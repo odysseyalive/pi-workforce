@@ -1,5 +1,6 @@
 /** Bounded in-process concurrency for subagent child spawns. */
 export const DEFAULT_SUBAGENT_LIMIT = 4;
+export const DEFAULT_NESTED_SUBAGENT_LIMIT = 1;
 export const MAX_SUBAGENT_LIMIT = 64;
 
 export function subagentLimit(env: NodeJS.ProcessEnv = process.env): number {
@@ -8,6 +9,15 @@ export function subagentLimit(env: NodeJS.ProcessEnv = process.env): number {
   if (raw === undefined || raw === "") return DEFAULT_SUBAGENT_LIMIT;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed)) return DEFAULT_SUBAGENT_LIMIT;
+  return Math.max(1, Math.min(MAX_SUBAGENT_LIMIT, Math.floor(parsed)));
+}
+
+export function nestedSubagentLimit(env: NodeJS.ProcessEnv = process.env): number {
+  let raw = env.PI_WORKFORCE_NESTED_SUBAGENTS;
+  if (raw === undefined || raw === "") raw = env.WORKFORCE_NESTED_SUBAGENTS;
+  if (raw === undefined || raw === "") return DEFAULT_NESTED_SUBAGENT_LIMIT;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return DEFAULT_NESTED_SUBAGENT_LIMIT;
   return Math.max(1, Math.min(MAX_SUBAGENT_LIMIT, Math.floor(parsed)));
 }
 

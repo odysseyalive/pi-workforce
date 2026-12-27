@@ -86,6 +86,7 @@ test("nested step cap warns before the cap, then aborts with a stderr marker", {
   assert.equal(aborts.length, 1);
   assert.match(marker, /PWF_STEP_CAP_REACHED/);
   assert.match(subagent.parseStepCapReason(marker) ?? "", /step cap reached/);
+  assert.equal(subagent.parseStepCapWarning(marker), true);
 });
 
 test("a one-step cap warns at run start in the system section and aborts turn one", { concurrency: false }, async (t) => {
@@ -144,6 +145,39 @@ test("a child answering on its final allowed step is completed with a partial no
   });
   assert.equal(legacy.status, "completed");
   assert.match(legacy.partialNote ?? "", /step cap reached/);
+});
+
+test("a wrapped-up child at the step cap is partial with a Left note, not completed", { concurrency: false }, async (t) => {
+  const { handlers, aborts } = withStepCapEnv(t, 2);
+  const turnEnd = handlers.get("turn_end")![0];
+  let marker = "";
+  const originalWrite = process.stderr.write;
+  process.stderr.write = ((chunk: any) => { marker += String(chunk); return true; }) as any;
+  t.after(() => { process.stderr.write = originalWrite; });
+  await turnEnd({ entries: [], message: { role: "assistant", stopReason: "toolUse",
+    content: [{ type: "toolCall", name: "read", arguments: { path: "f1.txt" } }] },
+    toolResults: [] }, { abort: async () => { aborts.push(1); } });
+  assert.equal(subagent.parseStepCapWarning(marker), true);
+  await turnEnd({ entries: [], message: { role: "assistant", stopReason: "stop",
+    content: [{ type: "text", text: "Left: read f2.txt and continue" }] },
+    toolResults: [] }, { abort: async () => { aborts.push(1); } });
+  assert.equal(aborts.length, 0);
+  marker += `${subagent.STEP_CAP_COMPLETED_MARKER}: completed on the last allowed step (cap 2)\n`;
+  const result = subagent.summarizeChildRun({
+    events: [{ type: "message_end", message: { role: "assistant", stopReason: "stop",
+      content: [{ type: "text", text: "Left: read f2.txt and continue" }] } }],
+    stderr: marker,
+    outcome: { code: 0, signal: null },
+  });
+  assert.equal(result.status, "partial");
+  assert.equal(result.partialNote, "wrapped up at the step cap, may be unfinished, see Left");
+  assert.equal(result.error, undefined);
+  const output = subagent.formatSubagentOutput({
+    status: "partial", spawnId: "x", finalText: "Left: read f2.txt and continue",
+    partialNote: result.partialNote, exitCode: 0,
+  });
+  assert.match(output, /Left: read f2\.txt and continue/);
+  assert.match(output, /wrapped up at the step cap, may be unfinished, see Left/);
 });
 
 test("completed children keep their final answer, while aborted/capped children keep partial text", () => {

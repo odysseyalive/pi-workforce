@@ -103,6 +103,8 @@ test("review, bug-check, research and explain asks get a per-turn delegation lin
     assert.match(String(sections["workforce-delegation"]), new RegExp(agent), text);
     assert.match(String(sections["workforce-delegation"]), /before reading files/i);
     assert.match(String(sections["workforce-delegation"]), /subagent tool/i);
+    assert.match(String(sections["workforce-delegation"]), /trust the agent's findings/i);
+    assert.match(String(sections["workforce-delegation"]), /spot-check at most one or two/i);
   }
   const plain = await host.start("Fix the typo in README.md.");
   assert.equal(plain["workforce-delegation"], undefined);

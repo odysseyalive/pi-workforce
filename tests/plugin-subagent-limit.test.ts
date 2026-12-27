@@ -379,3 +379,81 @@ test("default polling backs off to 1-2 seconds for machine slots and heavy waits
   assert.ok(heavyElapsed >= 1800, "default heavy polling should back off, got " + heavyElapsed);
   await handle.release();
 });
+
+test("nested child pool defaults to one worker at a time per parent", { concurrency: false, timeout: 10000 }, async (t) => {
+  const saved = {
+    HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
+    PATH: process.env.PATH, CHILD: process.env.PI_WORKFORCE_CHILD,
+    DEPTH: process.env.PI_WORKFORCE_DEPTH, NESTED: process.env.PI_WORKFORCE_NESTED_SUBAGENTS,
+    STARTS: process.env.PWF_TEST_STARTS, RELEASE: process.env.PWF_TEST_RELEASE,
+  };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pwf-subagent-nested-one-"));
+  const project = path.join(root, "project");
+  const agent = path.join(root, "agent");
+  fs.mkdirSync(project, { recursive: true });
+  t.after(() => {
+    restoreEnv("HOME", saved.HOME);
+    restoreEnv("PI_CODING_AGENT_DIR", saved.PI_CODING_AGENT_DIR);
+    restoreEnv("PATH", saved.PATH);
+    restoreEnv("PI_WORKFORCE_CHILD", saved.CHILD);
+    restoreEnv("PI_WORKFORCE_DEPTH", saved.DEPTH);
+    restoreEnv("PI_WORKFORCE_NESTED_SUBAGENTS", saved.NESTED);
+    restoreEnv("PWF_TEST_STARTS", saved.STARTS);
+    restoreEnv("PWF_TEST_RELEASE", saved.RELEASE);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  process.env.HOME = path.join(root, "home");
+  process.env.PI_CODING_AGENT_DIR = agent;
+  process.env.PI_WORKFORCE_CHILD = "lead";
+  process.env.PI_WORKFORCE_DEPTH = "1";
+  delete process.env.PI_WORKFORCE_NESTED_SUBAGENTS;
+  const agents = path.join(agent, "workforce", "agents");
+  fs.mkdirSync(agents, { recursive: true });
+  fs.writeFileSync(path.join(agents, "lead.md"),
+    "---\nname: lead\ndescription: lead\ntools: [read, subagent]\nspawn: true\nreadonly: false\n---\nLead.\n");
+  fs.writeFileSync(path.join(agents, "worker.md"),
+    "---\nname: worker\ndescription: worker\ntools: [read]\nspawn: false\nreadonly: true\n---\nWork.\n");
+  const starts = path.join(root, "starts.txt");
+  const release = path.join(root, "release");
+  process.env.PWF_TEST_STARTS = starts;
+  process.env.PWF_TEST_RELEASE = release;
+  const bin = path.join(root, "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "pi"), [
+    "#!/bin/sh",
+    "prompt=\"\"",
+    "for arg in \"$@\"; do prompt=\"$arg\"; done",
+    "printf '%s\\n' \"$prompt\" >> \"$PWF_TEST_STARTS\"",
+    "if [ \"$prompt\" = \"hold\" ]; then",
+    "  while [ ! -f \"$PWF_TEST_RELEASE\" ]; do sleep 0.02; done",
+    "fi",
+    "printf '%s\\n' '{\"type\":\"session\",\"id\":\"child-nested\"}' '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}'",
+  ].join("\n") + "\n", { mode: 0o755 });
+  process.env.PATH = bin + ":" + (process.env.PATH || "");
+  createIssue(project, "session-one", "Nested concurrency");
+  const tools = new Map<string, any>();
+  const pi = { on() {}, registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand() {}, sendUserMessage: async () => {} };
+  const { registerSubagentTool } = await import("../pwf/plugin/subagent.ts");
+  registerSubagentTool(pi as any);
+  const ctx = { cwd: project, sessionManager: { getSessionId: () => "session-one" },
+    model: { provider: "stub", id: "stub" }, thinkingLevel: "off" };
+  const run = (prompt: string) => tools.get("subagent").execute(
+    "call-" + prompt, { agent: "worker", prompt, description: "nested pool" }, undefined, undefined, ctx);
+  const first = run("hold");
+  try {
+    await waitFor(() => fs.existsSync(starts) && fs.readFileSync(starts, "utf8").includes("hold\n"));
+    const second = run("second");
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    assert.deepEqual(fs.readFileSync(starts, "utf8").trim().split("\n"), ["hold"]);
+    fs.writeFileSync(release, "go\n");
+    const [one, two] = await Promise.all([first, second]);
+    assert.equal(one.details.status, "completed");
+    assert.equal(two.details.status, "completed");
+    assert.equal(one.details.limit, 1);
+    assert.deepEqual(fs.readFileSync(starts, "utf8").trim().split("\n"), ["hold", "second"]);
+  } finally {
+    fs.writeFileSync(release, "go\n");
+    await first.catch(() => undefined);
+  }
+});

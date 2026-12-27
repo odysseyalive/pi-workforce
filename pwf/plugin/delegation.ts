@@ -28,7 +28,7 @@ export function delegationHint(prompt: string): DelegationHint | undefined {
   return {
     kind,
     agent,
-    line: `Delegation: before reading files yourself, dispatch the ${agent} subagent for this ${kind} ask: call the subagent tool with agent "${agent}" and the scope; keep only its conclusions in the main session.`,
+    line: `Delegation: before reading files yourself, dispatch the ${agent} subagent for this ${kind} ask: call the subagent tool with agent "${agent}" and the scope; trust the agent's findings, spot-check at most one or two, then answer; keep only its conclusions in the main session.`,
   };
 }
 

@@ -11,7 +11,7 @@ import { agentSlotsSidecar, waitForAgentSlot } from "./agent-slots.ts";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
 import { agentDir } from "./config.ts";
 import { finishSpawn, loadLatestWork, startSpawn } from "./issues.ts";
-import { SlotPool, subagentLimit } from "./limits.ts";
+import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
 import { paths, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
 
 export interface ChildRequest {
@@ -28,7 +28,7 @@ export interface ChildRequest {
 }
 
 export interface ChildResult {
-  status: "completed" | "failed" | "aborted" | "UNAVAILABLE";
+  status: "completed" | "partial" | "failed" | "aborted" | "UNAVAILABLE";
   spawnId: string;
   childSessionId?: string;
   finalText: string;
@@ -41,6 +41,7 @@ export interface ChildResult {
 
 export const STEP_CAP_MARKER = "PWF_STEP_CAP_REACHED";
 export const STEP_CAP_COMPLETED_MARKER = "PWF_STEP_CAP_COMPLETED";
+export const STEP_CAP_WARNING_MARKER = "PWF_STEP_CAP_WARNING";
 export const STEP_CAP_WARNING_TYPE = "workforce-step-cap-warning";
 export const STEP_CAP_REASON = "step cap reached";
 
@@ -86,6 +87,10 @@ export function parseStepCapCompleted(stderr: string): string | undefined {
   return markerDetail(stderr, STEP_CAP_COMPLETED_MARKER);
 }
 
+export function parseStepCapWarning(stderr: string): boolean {
+  return stderr.split(/\r?\n/).some((row) => row.includes(STEP_CAP_WARNING_MARKER));
+}
+
 export function isFinalAssistantAnswer(message: any): boolean {
   if (!message || message.role !== "assistant") return false;
   const content = Array.isArray(message.content) ? message.content : [];
@@ -106,6 +111,7 @@ export function summarizeChildRun(input: {
   const lastText = assistantMessageText(lastMessage);
   const stepCap = parseStepCapReason(input.stderr);
   const stepCapCompleted = parseStepCapCompleted(input.stderr);
+  const warned = parseStepCapWarning(input.stderr);
   const answeredAtCap = Boolean(stepCapCompleted || stepCap) && isFinalAssistantAnswer(lastMessage);
   const responseFailed = lastMessage?.stopReason === "aborted" || lastMessage?.stopReason === "error";
   const failed = Boolean(input.outcome.error || input.outcome.signal ||
@@ -113,11 +119,14 @@ export function summarizeChildRun(input: {
   if (answeredAtCap) {
     const partialText = assistants.map((event) => assistantMessageText(event.message))
       .filter((text) => text.trim()).join("\n\n");
+    const unfinished = warned && Boolean(stepCapCompleted || stepCap);
     return {
-      status: "completed",
+      status: unfinished ? "partial" : "completed",
       finalText: lastText || partialText,
       partialText: partialText && partialText !== lastText ? partialText : undefined,
-      partialNote: stepCapCompleted || "step cap reached; returned the final answer on the last allowed step (partial if scope remained)",
+      partialNote: unfinished
+        ? "wrapped up at the step cap, may be unfinished, see Left"
+        : (stepCapCompleted || "step cap reached; returned the final answer on the last allowed step (partial if scope remained)"),
       error: undefined,
     };
   }
@@ -143,7 +152,7 @@ export function summarizeChildRun(input: {
 }
 
 export function formatSubagentOutput(result: ChildResult): string {
-  if (result.status === "completed") {
+  if (result.status === "completed" || result.status === "partial") {
     const note = result.partialNote?.trim();
     return note ? `${result.finalText}\n\nPartial note: ${note}` : result.finalText;
   }
@@ -306,6 +315,7 @@ export function registerNestedStepCap(pi: ExtensionAPI): void {
   if (warningTurn === 0) {
     pi.on("before_agent_start", async (event: any) => {
       const warning = stepCapWarning(0, cap);
+      process.stderr.write(`${STEP_CAP_WARNING_MARKER}: wrap-up warning sent at run start (cap ${cap})\n`);
       const sections = event?.systemPromptOptions?.sections;
       if (sections) sections["workforce-step-budget"] = warning;
       else return { systemPrompt: `${event?.systemPrompt ?? ""}\n\n${warning}` };
@@ -323,6 +333,7 @@ export function registerNestedStepCap(pi: ExtensionAPI): void {
       return;
     }
     if (turns === warningTurn) {
+      process.stderr.write(`${STEP_CAP_WARNING_MARKER}: wrap-up warning sent at turn ${turns} (cap ${cap})\n`);
       return {
         entries: [...(event?.entries ?? []), {
           type: "custom_message",
@@ -341,6 +352,7 @@ export interface SubagentToolOptions {
 
 export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOptions = {}): void {
   const slots = new SlotPool(subagentLimit());
+  const nestedSlots = new SlotPool(nestedSubagentLimit());
   pi.registerTool({
     name: "subagent",
     label: "Subagent",
@@ -375,8 +387,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       try {
         if (depth > 0) {
           // A nested child must not wait on a machine slot its own ancestor holds.
-          release = await slots.acquire(signal);
-          limit = slots.limit;
+          release = await nestedSlots.acquire(signal);
+          limit = nestedSlots.limit;
         } else if (sidecar) {
           try {
             const handle = await waitForAgentSlot(ctx.cwd, sidecar, {
@@ -415,11 +427,12 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           agent, prompt: params.canary ? `P2_CANARY ${agent.name}\n${params.prompt}` : params.prompt,
           spawnId, parentSession: ownerSession, signal });
         finishSpawn(ctx.cwd, ownerSession, work.issue.id, spawnId,
-          result.status === "completed" ? "returned" : "handoff", result.error);
+          result.status === "completed" ? "returned" : "handoff",
+          result.error ?? result.partialNote);
         return {
           content: [{ type: "text", text: formatSubagentOutput(result) }],
           details: { ...result, limit },
-          isError: result.status !== "completed",
+          isError: result.status !== "completed" && result.status !== "partial",
         };
       } finally {
         if (release) {
