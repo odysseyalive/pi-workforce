@@ -57,6 +57,19 @@ class PayloadParityTests(unittest.TestCase):
         self.assertIn(".pi/workforce/asks/", work_list)
         self.assertIn("never one row for the block", work_list)
 
+    def test_frontmatter_descriptions_have_no_nested_mapping_colon(self):
+        paths = list((ROOT / "pwf" / "commands").glob("*.md"))
+        paths += list((ROOT / "pwf" / "skills").glob("*/SKILL.md"))
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            head = text.split("\n---\n", 1)[0]
+            for line in head.splitlines():
+                if not line.startswith("description:"):
+                    continue
+                value = line.split(":", 1)[1].strip()
+                if value[:1] not in ("'", '"'):
+                    self.assertNotIn(": ", value, "%s has an unquoted colon in description" % path)
+
     def test_none_of_the_payload_selects_a_model_or_effort(self):
         for path in list((ROOT / "pwf" / "agents").glob("*.md")) + [
                 ROOT / "pwf" / "skills" / name / "SKILL.md" for name in SKILLS]:

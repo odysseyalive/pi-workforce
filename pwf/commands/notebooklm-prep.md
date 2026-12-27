@@ -1,5 +1,5 @@
 ---
-description: Prepare material for NotebookLM: source text, checked links, an Audio Overview prompt
+description: Prepare NotebookLM source text, checked links, and an Audio Overview prompt
 ---
 
 Load the `notebooklm-prep` skill and follow it with `$ARGUMENTS`.

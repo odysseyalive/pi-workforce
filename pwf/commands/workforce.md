@@ -1,5 +1,5 @@
 ---
-description: The Workforce dispatcher: audit, hire, roster, update and the rest
+description: The Workforce dispatcher for audit, hire, roster, update and the rest
 ---
 
 `/workforce` is the dispatcher. The procedure lives in one place only, so it is not copied here and

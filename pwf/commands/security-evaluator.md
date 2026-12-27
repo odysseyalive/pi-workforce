@@ -1,5 +1,5 @@
 ---
-description: Security-review a change: injection, XSS, SSRF, authz, deserialization
+description: Security-review a change for injection, XSS, SSRF, authz, deserialization
 ---
 
 Load the `security-evaluator` skill and follow it with `$ARGUMENTS`.
