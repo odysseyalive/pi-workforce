@@ -25,9 +25,17 @@ export function isLongScriptCommand(command: string): boolean {
 
 export function backgroundGraceMs(): number {
   const raw = process.env.WORKFORCE_BG_GRACE_MS;
-  if (raw === undefined || raw.trim() === "") return 500;
+  if (raw === undefined || raw.trim() === "") return 5000;
   const value = Number(raw);
-  if (!Number.isFinite(value) || value < 0) return 500;
+  if (!Number.isFinite(value) || value < 0) return 5000;
+  return Math.floor(value);
+}
+
+export function backgroundNotifyMs(): number {
+  const raw = process.env.WORKFORCE_BG_NOTIFY_MS;
+  if (raw === undefined || raw.trim() === "") return 1000;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return 1000;
   return Math.floor(value);
 }
 
@@ -51,7 +59,7 @@ export function extractBackgroundPid(text: string): number | undefined {
 }
 
 export function extractBackgroundLog(text: string): string | undefined {
-  const match = /PWF_BG_LOG=([^\r\n]+)/.exec(text);
+  const match = /PWF_BG_LOG=([^\r\n]+?)(?:\\n|[\r\n]|$)/.exec(text);
   return match ? match[1].trim() : undefined;
 }
 
@@ -74,7 +82,11 @@ export function createBackgroundLogPath(label = "test"): string {
 export function wrapAutoBackgroundCommand(command: string, logPath: string): string {
   const base = command.trim();
   const quotedLog = quoteShellArg(logPath);
-  return `( ${base} ) > ${quotedLog} 2>&1 & child=$!; printf '\\nPWF_BG_PID=%s\\nPWF_BG_LOG=%s\\n' "$child" ${quotedLog}`;
+  const statusPath = `${logPath}.status`;
+  const quotedStatus = quoteShellArg(statusPath);
+  const quotedTemp = quoteShellArg(`${statusPath}.tmp`);
+  return `( ${base}\nec=$?; printf '%s\\n' "$ec" > ${quotedTemp} && mv ${quotedTemp} ${quotedStatus}; exit "$ec" ) > ${quotedLog} 2>&1 & child=$!; ` +
+    `printf '\\nPWF_BG_PID=%s\\nPWF_BG_LOG=%s\\n' "$child" ${quotedLog}`;
 }
 
 /**
@@ -103,10 +115,11 @@ export interface HeavyBackgroundOptions {
   label?: string;
   lane: "cpu" | "gpu";
   requestId: string;
+  graceMs?: number;
 }
 
-/** Auto-background a heavy command through wf-heavy run so the wrapper waits for its queue/GPU slot. */
-export function wrapHeavyBackgroundCommand(options: HeavyBackgroundOptions): string {
+/** Build the wf-heavy run invocation that waits for a slot and runs the command with output to the log. */
+export function heavyRunCommand(options: HeavyBackgroundOptions): string {
   const quotedLog = quoteShellArg(options.logPath);
   const args = [
     "python3", quoteShellArg(options.sidecar), "run",
@@ -118,7 +131,24 @@ export function wrapHeavyBackgroundCommand(options: HeavyBackgroundOptions): str
     "--request-id", quoteShellArg(options.requestId),
     "--command", quoteShellArg(options.command),
   ];
-  return `${args.join(" ")} >> ${quotedLog} 2>&1 & child=$!; printf '\\nPWF_BG_PID=%s\\nPWF_BG_LOG=%s\\n' "$child" ${quotedLog}`;
+  return args.join(" ");
+}
+
+/**
+ * Auto-background a heavy command through wf-heavy run so the wrapper waits for its queue/GPU slot.
+ * With graceMs set, the heavy run is wrapped in the grace wrapper instead of detaching immediately.
+ */
+export function wrapHeavyBackgroundCommand(options: HeavyBackgroundOptions): string {
+  const run = heavyRunCommand(options);
+  if (options.graceMs !== undefined) {
+    return wrapGraceBackgroundCommand(run, options.logPath, options.graceMs);
+  }
+  const quotedLog = quoteShellArg(options.logPath);
+  const statusPath = `${options.logPath}.status`;
+  const quotedStatus = quoteShellArg(statusPath);
+  const quotedTemp = quoteShellArg(`${statusPath}.tmp`);
+  return `( ${run}\nec=$?; printf '%s\\n' "$ec" > ${quotedTemp} && mv ${quotedTemp} ${quotedStatus}; exit "$ec" ) >> ${quotedLog} 2>&1 & child=$!; ` +
+    `printf '\\nPWF_BG_PID=%s\\nPWF_BG_LOG=%s\\n' "$child" ${quotedLog}`;
 }
 
 export function backgroundSidecar(cwd: string): string | undefined {
@@ -134,7 +164,7 @@ export function registerBackgroundJob(cwd: string, session: string, pid: number,
   if (!sidecar) return "Workforce background watcher unavailable; continuing.";
   const label = `bash-${createHash("sha256").update(command).digest("hex").slice(0, 10)}`;
   const args = [sidecar, "add", "--pid", String(pid), "--session", session, "--label", label];
-  if (logPath) args.push("--log", logPath);
+  if (logPath) args.push("--log", logPath, "--exit-file", `${logPath}.status`);
   try {
     const output = execFileSync("python3", args,
       { cwd, env: process.env, encoding: "utf8", timeout: 1500 });
@@ -146,15 +176,55 @@ export function registerBackgroundJob(cwd: string, session: string, pid: number,
   }
 }
 
-export function sampleBackground(cwd: string, session: string): string[] {
+export interface BackgroundNotice {
+  id?: string;
+  timestamp?: string;
+  job?: string;
+  session?: string;
+  message?: string;
+  log?: string;
+  exitCode?: number;
+  tail?: string;
+}
+
+export interface BackgroundSample {
+  notices: BackgroundNotice[];
+  running: number;
+  runningBySession?: Record<string, number>;
+}
+
+export function formatBackgroundNotice(notice: BackgroundNotice): string {
+  let message = String(notice?.message ?? `Background job ended: ${notice?.job ?? "job"}`);
+  const exitCode = notice?.exitCode;
+  if (exitCode !== undefined && exitCode !== null && !/exit code/i.test(message)) {
+    message += ` (exit code: ${exitCode})`;
+  }
+  const tail = typeof notice?.tail === "string" ? notice.tail : "";
+  if (tail && !message.includes(tail)) {
+    message += `\nLast output:\n${tail}`;
+  }
+  return message;
+}
+
+export function sampleBackgroundState(cwd: string): BackgroundSample {
   const sidecar = backgroundSidecar(cwd);
-  if (!sidecar) return [];
+  if (!sidecar) return { notices: [], running: 0 };
   try {
     const output = execFileSync("python3", [sidecar, "sample"], { cwd, env: process.env, encoding: "utf8", timeout: 1500 });
     const parsed = JSON.parse(output.trim().split("\n").pop() || "{}");
-    return (parsed.notices ?? []).filter((notice: any) => notice.session === session).map((notice: any) => notice.message);
+    return {
+      notices: Array.isArray(parsed.notices) ? parsed.notices : [],
+      running: Number(parsed.running ?? 0),
+      runningBySession: parsed.runningBySession && typeof parsed.runningBySession === "object" ? parsed.runningBySession : undefined,
+    };
   } catch (error) {
     process.stderr.write(`Workforce background sample degraded: ${error instanceof Error ? error.message : String(error)}\n`);
-    return [];
+    return { notices: [], running: 0 };
   }
+}
+
+export function sampleBackground(cwd: string, session: string): string[] {
+  return sampleBackgroundState(cwd).notices
+    .filter((notice) => notice.session === session)
+    .map((notice) => formatBackgroundNotice(notice));
 }

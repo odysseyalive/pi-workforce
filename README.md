@@ -171,17 +171,23 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   (`pytest`, `python -m pytest`, `npm test`, `npm run test`, `node --test`, `cargo test`,
   `go test`, `jest`, `vitest`, `bun test`, `deno test`, `rspec`, `make test`, `ctest`, and
   package-manager test variants), heavy commands (detected from command positions, shell `-c`
-  bodies, or shell script file bodies), and other non-light script commands. Test and heavy
-  commands auto-background immediately through a log path under `WORKFORCE_BG_DIR/logs` (or
-  `$TMPDIR/workforce-bg/logs`) and report `PWF_BG_PID` / `PWF_BG_LOG`; heavy commands wait for
-  queue/GPU slots inside the background wrapper via `wf-heavy run`, so a busy queue never blocks
-  the parent turn. Other script commands run for a short grace window (`WORKFORCE_BG_GRACE_MS`,
-  default 500 ms): quick ones return normal output inline, while long ones detach with a log and
-  pid. Light commands are unchanged; set `PI_WORKFORCE_BG=off` to disable auto-backgrounding
-  (foreground heavy holds remain available). Child agents (`PI_WORKFORCE_DEPTH > 0`) and
-  no-UI modes (JSON/print) never auto-background; their bash runs foreground and heavy
-  commands still wait in the heavy queue. Other detached jobs use the explicit
-  `wf-bg-watch add|sample|status` sidecar API.
+  bodies, or shell script file bodies), and other non-light script commands. Test commands and
+  other non-light script commands run for a grace window (`WORKFORCE_BG_GRACE_MS`, default
+  5000 ms, about 5 s): quick ones return normal output and status inline, while long ones
+  detach with a log path under `WORKFORCE_BG_DIR/logs` (or `$TMPDIR/workforce-bg/logs`) and
+  report `PWF_BG_PID` / `PWF_BG_LOG`. Heavy test commands wrap `wf-heavy run` inside the same
+  grace wrapper; heavy non-test commands and explicit `&` heavy commands auto-background
+  immediately through `wf-heavy run` so a busy queue/GPU slot never blocks the parent turn.
+  Auto-background jobs record their exit code in `<log>.status`, and `wf-bg-watch` reads that
+  exit file plus the last bounded lines of the log for the completion notice. In UI sessions,
+  tracked jobs are polled (`WORKFORCE_BG_NOTIFY_MS`, default 1000 ms) and completion wakes the
+  session via `pi.sendMessage` (steer + triggerTurn) with the exit code and log tail;
+  next-prompt sampling remains for no-UI and backwards use. Light commands are unchanged; set
+  `PI_WORKFORCE_BG=off` to disable auto-backgrounding (foreground heavy holds remain
+  available). Child agents (`PI_WORKFORCE_DEPTH > 0`) and no-UI modes (JSON/print) never
+  auto-background; their bash runs foreground and heavy commands still wait in the heavy
+  queue. Other detached jobs use the explicit
+  `wf-bg-watch add [--log PATH] [--exit-file PATH]|sample|status` sidecar API.
 - Evaluator catalogs and helpers install with the skills; `pwf/plugin/evaluators.ts` remains a
   deterministic helper used by tests. The gate counts successful tool channels. Live browser
   execution uses the configured e2e-proof-mcp tools, and absent proof is reported as UNAVAILABLE.

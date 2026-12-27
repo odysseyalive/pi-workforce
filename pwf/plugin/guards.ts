@@ -2,7 +2,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { basename, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { backgroundGraceMs, createBackgroundLogPath, extractBackgroundLog, extractBackgroundPid, isBackgroundCommand, isLongScriptCommand, registerBackgroundJob, sampleBackground, stripBackgroundSuffix, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand } from "./background.ts";
+import { backgroundGraceMs, backgroundNotifyMs, createBackgroundLogPath, extractBackgroundLog, extractBackgroundPid, formatBackgroundNotice, isBackgroundCommand, isLongScriptCommand, registerBackgroundJob, sampleBackgroundState, stripBackgroundSuffix, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
 import { commandDigest, heavyLane, heavyRequestId, isHeavyCommand, isManualChildPiCommand, isTestCommand, releaseAdvisory, reownHeavySlot, shellScriptTargets, sidecarPath, waitForHeavySlot, type HeavySlotHandle } from "./heavy.ts";
 import { applyZoneCommand } from "./timezone.ts";
@@ -83,11 +83,85 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
   const backgroundCalls = new Set<string>();
   const autoBackgroundLabels = new Map<string, string>();
   const autoBackgroundLogs = new Map<string, string>();
+  const backgroundWakeTimers = new Map<string, ReturnType<typeof setInterval>>();
+  const backgroundWakeContexts = new Map<string, any>();
+
+  const stopBackgroundWakeTimer = (session: string) => {
+    const timer = backgroundWakeTimers.get(session);
+    if (timer !== undefined) {
+      clearInterval(timer);
+      backgroundWakeTimers.delete(session);
+    }
+    backgroundWakeContexts.delete(session);
+  };
+  const stopAllBackgroundWakeTimers = () => {
+    for (const session of [...backgroundWakeTimers.keys()]) stopBackgroundWakeTimer(session);
+  };
+  const runningForSession = (sample: { running: number; runningBySession?: Record<string, number> }, session: string): number => {
+    if (sample.runningBySession && typeof sample.runningBySession === "object") {
+      return Number(sample.runningBySession[session] ?? 0);
+    }
+    return sample.running;
+  };
+  const deliverBackgroundNotice = (ctx: any, notice: any) => {
+    const content = `Workforce background: ${formatBackgroundNotice(notice)}`;
+    const sendMessage = (pi as any).sendMessage;
+    if (typeof sendMessage !== "function") {
+      process.stderr.write("Workforce background delivery degraded: pi.sendMessage unavailable\n");
+      return;
+    }
+    const fail = (error: unknown) => {
+      process.stderr.write(`Workforce background delivery failed: ${error instanceof Error ? error.message : String(error)}\n`);
+    };
+    try {
+      const pending = sendMessage.call(pi, {
+        customType: "workforce-background",
+        content,
+        display: true,
+        details: notice,
+      }, { triggerTurn: true, deliverAs: "steer" });
+      if (pending && typeof pending.catch === "function") pending.catch(fail);
+    } catch (error) {
+      fail(error);
+    }
+  };
+  const pollBackgroundWake = (session: string) => {
+    const ctx = backgroundWakeContexts.get(session);
+    if (!ctx) {
+      stopBackgroundWakeTimer(session);
+      return;
+    }
+    const sample = sampleBackgroundState(ctx.cwd);
+    for (const notice of sample.notices) {
+      if (notice.session === session) deliverBackgroundNotice(ctx, notice);
+    }
+    if (runningForSession(sample, session) <= 0) stopBackgroundWakeTimer(session);
+  };
+  const ensureBackgroundWakeTimer = (ctx: any, session: string) => {
+    if (!ctx?.hasUI || !session) return;
+    if (process.env.PI_WORKFORCE_BG === "off") return;
+    const depth = Number(process.env.PI_WORKFORCE_DEPTH ?? "0");
+    if ((Number.isFinite(depth) && depth > 0) || process.env.PI_WORKFORCE_CHILD || process.env.PI_WORKFORCE_JUROR) return;
+    backgroundWakeContexts.set(session, ctx);
+    if (backgroundWakeTimers.has(session)) return;
+    pollBackgroundWake(session);
+    if (!backgroundWakeContexts.has(session) || backgroundWakeTimers.has(session)) return;
+    const timer = setInterval(() => pollBackgroundWake(session), Math.max(10, backgroundNotifyMs()));
+    if (typeof (timer as any).unref === "function") (timer as any).unref();
+    backgroundWakeTimers.set(session, timer);
+  };
 
   pi.on("before_agent_start", async (event, ctx) => {
     if (process.env.PI_WORKFORCE_BG === "off") return;
-    const messages = sampleBackground(ctx.cwd, ctx.sessionManager.getSessionId());
-    if (!messages.length) return;
+    const session = ctx.sessionManager.getSessionId();
+    if (backgroundWakeTimers.has(session) && ctx?.hasUI) backgroundWakeContexts.set(session, ctx);
+    const sample = sampleBackgroundState(ctx.cwd);
+    const notices = sample.notices.filter((notice) => notice.session === session);
+    if (backgroundWakeTimers.has(session) && runningForSession(sample, session) <= 0) {
+      stopBackgroundWakeTimer(session);
+    }
+    if (!notices.length) return;
+    const messages = notices.map((notice) => formatBackgroundNotice(notice));
     const current = event.systemPromptOptions.sections["workforce-bg"];
     const lines = messages.map((message) => `- ${message}`);
     event.systemPromptOptions.sections["workforce-bg"] = current ? `${current}\n${lines.join("\n")}` : lines.join("\n");
@@ -95,6 +169,12 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       if (ctx.hasUI) ctx.ui.notify(`Workforce background: ${message}`, "info");
       else process.stderr.write(`Workforce background: ${message}\n`);
     }
+  });
+
+  pi.on("session_shutdown", async (_event, ctx) => {
+    const session = ctx?.sessionManager?.getSessionId?.();
+    if (session) stopBackgroundWakeTimer(session);
+    else stopAllBackgroundWakeTimers();
   });
 
   pi.on("tool_call", async (event, ctx) => {
@@ -137,7 +217,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       const testCommand = isTestCommand(command);
       const scriptCandidate = !testCommand && !heavy && isLongScriptCommand(command);
       const autoBackground = autoBackgroundAllowed && event.toolName === "bash" && !explicitBackground && (testCommand || heavy || scriptCandidate);
-      const wrapHeavy = (source: string, label: string, logPath: string): string | undefined => {
+      const wrapHeavy = (source: string, label: string, logPath: string, graceMs?: number): string | undefined => {
         const sidecar = sidecarPath(ctx.cwd);
         if (!sidecar) {
           const notice = "Workforce heavy sidecar unavailable; continuing without heavy queue.";
@@ -156,15 +236,23 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
           label,
           lane: heavyLane(laneSource),
           requestId: heavyRequestId(session, event.toolCallId, source),
+          ...(graceMs !== undefined ? { graceMs } : {}),
         });
       };
       if (autoBackground) {
         const label = testCommand ? "test" : heavy ? "heavy" : "script";
         const logPath = createBackgroundLogPath(label);
         let wrapped: string | undefined;
-        if (heavy) wrapped = wrapHeavy(command, label, logPath);
-        if (!wrapped && scriptCandidate) wrapped = wrapGraceBackgroundCommand(command, logPath, backgroundGraceMs());
-        if (!wrapped) wrapped = wrapAutoBackgroundCommand(command, logPath);
+        if (testCommand) {
+          const graceMs = backgroundGraceMs();
+          if (heavy) wrapped = wrapHeavy(command, label, logPath, graceMs);
+          if (!wrapped) wrapped = wrapGraceBackgroundCommand(command, logPath, graceMs);
+        } else if (heavy) {
+          wrapped = wrapHeavy(command, label, logPath);
+          if (!wrapped) wrapped = wrapAutoBackgroundCommand(command, logPath);
+        } else {
+          wrapped = wrapGraceBackgroundCommand(command, logPath, backgroundGraceMs());
+        }
         command = wrapped;
         (event.input as any).command = command;
         backgroundCalls.add(event.toolCallId);
@@ -277,8 +365,10 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
             if (ctx.hasUI) ctx.ui.notify(message, "warning");
           }
         }
-        const message = registerBackgroundJob(ctx.cwd, ctx.sessionManager.getSessionId(), pid, command, logPath);
-        notifyActivity(ctx, ctx.sessionManager.getSessionId(), "background-registered");
+        const session = ctx.sessionManager.getSessionId();
+        const message = registerBackgroundJob(ctx.cwd, session, pid, command, logPath);
+        if (message.startsWith("tracked")) ensureBackgroundWakeTimer(ctx, session);
+        notifyActivity(ctx, session, "background-registered");
         const detail = autoLabel
           ? `${autoLabel} command running in background as pid ${pid}${logPath ? `; log: ${logPath}` : ""}; ${message}`
           : logPath ? `tracked background pid ${pid}; log: ${logPath}; ${message}` : message;

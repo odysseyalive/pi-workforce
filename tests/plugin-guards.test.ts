@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAskFile } from "../pwf/plugin/asks.ts";
-import { extractBackgroundLog, extractBackgroundPid, isBackgroundCommand, isLongScriptCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand } from "../pwf/plugin/background.ts";
+import { backgroundGraceMs, extractBackgroundLog, extractBackgroundPid, isBackgroundCommand, isLongScriptCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand } from "../pwf/plugin/background.ts";
 import { dispatchBlockReason } from "../pwf/plugin/dispatch.ts";
 import { evaluateBrowserProof, evaluateEvidence, isBrowserProofTool } from "../pwf/plugin/evaluators.ts";
 import { isFetchCommand, isProtectedBashWrite, isTestCommand, needsStdinWarning, protectedPathReason, registerGuards } from "../pwf/plugin/guards.ts";
@@ -30,6 +30,7 @@ function isolated(t: any): string {
     PI_WORKFORCE_CHILD: process.env.PI_WORKFORCE_CHILD,
     PI_WORKFORCE_JUROR: process.env.PI_WORKFORCE_JUROR,
     WORKFORCE_BG_GRACE_MS: process.env.WORKFORCE_BG_GRACE_MS,
+    WORKFORCE_BG_NOTIFY_MS: process.env.WORKFORCE_BG_NOTIFY_MS,
     WORKFORCE_HEAVY_POLL_SECONDS: process.env.WORKFORCE_HEAVY_POLL_SECONDS };
   const root = mkdtempSync(join(tmpdir(), "pwf-guard-test-"));
   process.env.HOME = join(root, "home");
@@ -46,6 +47,7 @@ function isolated(t: any): string {
   delete process.env.PI_WORKFORCE_CHILD;
   delete process.env.PI_WORKFORCE_JUROR;
   delete process.env.WORKFORCE_BG_GRACE_MS;
+  delete process.env.WORKFORCE_BG_NOTIFY_MS;
   delete process.env.WORKFORCE_HEAVY_POLL_SECONDS;
   delete process.env.WORKFORCE_GPU_SYSFS;
   delete process.env.WORKFORCE_HEAVY_GPU_JOBS;
@@ -59,7 +61,7 @@ function isolated(t: any): string {
       "WORKFORCE_BG_DIR", "WORKFORCE_LOADAVG_FILE", "WORKFORCE_HEAVY_CPU_LOAD",
       "WORKFORCE_HEAVY_WAIT_TIMEOUT_MS", "PI_WORKFORCE_HEAVY_WAIT_TIMEOUT_MS",
       "PI_WORKFORCE_HEAVY", "PI_WORKFORCE_BG", "PI_WORKFORCE_DEPTH", "PI_WORKFORCE_CHILD",
-      "PI_WORKFORCE_JUROR", "WORKFORCE_BG_GRACE_MS",
+      "PI_WORKFORCE_JUROR", "WORKFORCE_BG_GRACE_MS", "WORKFORCE_BG_NOTIFY_MS",
       "WORKFORCE_HEAVY_POLL_SECONDS"] as const) {
       const value = previous[key];
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
@@ -77,9 +79,16 @@ async function waitFor(check: () => boolean, timeoutMs = 3000): Promise<void> {
   }
 }
 
-function guardHarness(root: string, session: string, hasUI = false) {
+function guardHarness(root: string, session: string, hasUI = false, options: { sendMessage?: boolean } = {}) {
   const handlers = new Map<string, any>();
-  const pi = { on(event: string, handler: any) { handlers.set(event, handler); } };
+  const messages: Array<{ message: any; options: any }> = [];
+  const pi: any = { on(event: string, handler: any) { handlers.set(event, handler); } };
+  if (options.sendMessage !== false) {
+    pi.sendMessage = (message: any, sendOptions: any) => {
+      messages.push({ message, options: sendOptions });
+      return Promise.resolve();
+    };
+  }
   registerGuards(pi as any);
   const notifications: string[] = [];
   const ctx = {
@@ -88,7 +97,17 @@ function guardHarness(root: string, session: string, hasUI = false) {
     hasUI,
     ui: { notify(message: string) { notifications.push(message); } },
   };
-  return { handlers, ctx, notifications };
+  return { handlers, ctx, notifications, messages, pi };
+}
+
+function installSidecars(root: string): string {
+  const bin = join(root, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  for (const name of ["wf-heavy", "wf-bg-watch"]) {
+    copyFileSync(join(process.cwd(), "pwf", "bin", name), join(bin, name));
+    chmodSync(join(bin, name), 0o755);
+  }
+  return bin;
 }
 
 test("manual child pi bash commands are blocked while mentions and ordinary pi commands pass", { concurrency: false }, async (t) => {
@@ -300,7 +319,7 @@ test("isTestCommand classifies script test commands at command positions only", 
   }
 });
 
-test("heavy test commands auto-background through wf-heavy run without waiting for a busy slot", { concurrency: false, timeout: 10000 }, async (t) => {
+test("heavy test commands wrap wf-heavy run inside the grace wrapper without waiting for a busy slot", { concurrency: false, timeout: 10000 }, async (t) => {
   const root = isolated(t);
   const bin = join(root, ".pi", "workforce", "bin");
   mkdirSync(bin, { recursive: true });
@@ -323,6 +342,8 @@ test("heavy test commands auto-background through wf-heavy run without waiting f
   assert.match(input.command, / run /);
   assert.match(input.command, /PWF_BG_PID=/);
   assert.match(input.command, /PWF_BG_LOG=/);
+  assert.match(input.command, /while \[ ! -f /, "heavy test must run inside the grace wrapper");
+  assert.ok(input.command.includes(".status"));
   assert.ok(input.command.includes(" --log "));
   assert.ok(input.command.includes("pytest -q"));
   const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
@@ -346,20 +367,24 @@ test("heavy test commands auto-background through wf-heavy run without waiting f
   const bgState = JSON.parse(readFileSync(join(process.env.WORKFORCE_BG_DIR!, "state.json"), "utf8"));
   assert.equal(bgState.jobs.length, 1);
   assert.equal(bgState.jobs[0].log, logPath);
+  assert.equal(bgState.jobs[0].exitFile, `${logPath}.status`);
   await handlers.get("tool_execution_end")!({ toolCallId: "call-auto-heavy-test" }, ctx);
   releaseAdvisory(root, held.ticketId!);
 });
 
-test("non-heavy test commands auto-background with a log and no wf-heavy run", { concurrency: false }, async (t) => {
+test("non-heavy test commands use the grace wrapper with a log and no wf-heavy run", { concurrency: false }, async (t) => {
   const root = isolated(t);
+  installSidecars(root);
   const { handlers, ctx } = guardHarness(root, "session-auto-light-test", true);
-  const input = { command: "node --test tests/*.test.ts" };
+  const input = { command: "jest -q" };
   const result = await handlers.get("tool_call")!({
-    toolName: "bash", toolCallId: "call-auto-node-test", input,
+    toolName: "bash", toolCallId: "call-auto-jest", input,
   }, ctx);
   assert.equal(result, undefined);
   assert.match(input.command, /PWF_BG_PID=/);
   assert.match(input.command, /PWF_BG_LOG=/);
+  assert.match(input.command, /while \[ ! -f /);
+  assert.ok(input.command.includes(".status"));
   assert.ok(!input.command.includes("wf-heavy"));
   assert.ok(!input.command.includes(" run "));
   const logMatch = /\) > '([^']+)' 2>&1/.exec(input.command);
@@ -367,13 +392,72 @@ test("non-heavy test commands auto-background with a log and no wf-heavy run", {
   const logPath = logMatch![1];
   assert.equal(existsSync(logPath), true);
   const toolResult = await handlers.get("tool_result")!({
-    toolCallId: "call-auto-node-test", input,
+    toolCallId: "call-auto-jest", input,
     content: [{ type: "text", text: `\nPWF_BG_PID=${process.pid}\nPWF_BG_LOG=${logPath}\n` }],
   }, ctx);
   const notice = JSON.stringify(toolResult ?? {});
   assert.match(notice, /\[workforce background\]/);
   assert.match(notice, /test command running in background/i);
   assert.ok(notice.includes(logPath));
+  const bgState = JSON.parse(readFileSync(join(process.env.WORKFORCE_BG_DIR!, "state.json"), "utf8"));
+  assert.equal(bgState.jobs[0].exitFile, `${logPath}.status`);
+});
+
+test("default grace is 5000 ms and quick test commands return inline output without a background pid", { concurrency: false, timeout: 10000 }, async (t) => {
+  const root = isolated(t);
+  assert.equal(backgroundGraceMs(), 5000);
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  const jest = join(bin, "jest");
+  writeFileSync(jest, "#!/bin/sh\nprintf 'JEST_QUICK_OK\\n'\n");
+  chmodSync(jest, 0o755);
+  const { handlers, ctx } = guardHarness(root, "session-quick-test", true);
+  const input = { command: "jest" };
+  const result = await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-quick-jest", input,
+  }, ctx);
+  assert.equal(result, undefined);
+  assert.match(input.command, /while \[ ! -f /);
+  const started = Date.now();
+  const run = spawnSync("bash", ["-c", input.command], {
+    cwd: root, env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` }, encoding: "utf8", timeout: 3000,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(Date.now() - started < 2000, "quick test command returns inline within the grace window");
+  assert.match(run.stdout, /JEST_QUICK_OK/);
+  assert.ok(!run.stdout.includes("PWF_BG_PID="), "quick test returns inline output without detaching");
+});
+
+test("long test commands detach after a small grace window with pid, log, and status capture", { concurrency: false, timeout: 10000 }, async (t) => {
+  const root = isolated(t);
+  process.env.WORKFORCE_BG_GRACE_MS = "120";
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  const marker = join(root, "slow-test-marker");
+  const jest = join(bin, "jest");
+  writeFileSync(jest, '#!/bin/sh\nsleep 0.6\nprintf SLOW_TEST_DONE > "$SLOW_TEST_MARKER"\n');
+  chmodSync(jest, 0o755);
+  const { handlers, ctx } = guardHarness(root, "session-slow-test", true);
+  const input = { command: "jest" };
+  const result = await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-slow-jest", input,
+  }, ctx);
+  assert.equal(result, undefined);
+  assert.match(input.command, /while \[ ! -f /);
+  const run = spawnSync("bash", ["-c", input.command], {
+    cwd: root, env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, SLOW_TEST_MARKER: marker },
+    encoding: "utf8", timeout: 3000,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const pid = extractBackgroundPid(run.stdout);
+  const logPath = extractBackgroundLog(run.stdout);
+  assert.ok(pid, `expected PWF_BG_PID in ${run.stdout}`);
+  assert.ok(logPath, `expected PWF_BG_LOG in ${run.stdout}`);
+  assert.equal(existsSync(logPath!), true);
+  assert.equal(existsSync(marker), false, "long test must still be running after the grace window");
+  await waitFor(() => existsSync(marker) && readFileSync(marker, "utf8") === "SLOW_TEST_DONE", 3000);
+  await waitFor(() => existsSync(`${logPath!}.status`), 2000);
+  assert.equal(readFileSync(`${logPath!}.status`, "utf8").trim(), "0");
 });
 
 test("light commands are unchanged and not auto-backgrounded", { concurrency: false }, async (t) => {
@@ -470,6 +554,8 @@ test("heavy long scripts wait in the heavy queue without blocking the main sessi
   assert.match(input.command, /PWF_BG_PID=/);
   assert.match(input.command, /PWF_BG_LOG=/);
   assert.ok(input.command.includes("sh heavy.sh"));
+  assert.ok(!input.command.includes("while [ ! -f "), "heavy non-test commands must stay immediate");
+  assert.ok(input.command.includes(".status"));
 
   const runStarted = Date.now();
   const run = spawnSync("bash", ["-c", input.command], {
@@ -795,6 +881,88 @@ test("heavy wait is CPU load-aware, cancelable, and optionally timed out", { con
   delete process.env.WORKFORCE_HEAVY_WAIT_TIMEOUT_MS;
   const state = JSON.parse(readFileSync(join(process.env.WORKFORCE_HEAVY_DIR!, "state.json"), "utf8"));
   assert.deepEqual(state.queue, []);
+});
+
+test("background job completion wakes the session with exit code and log tail, then stops polling", { concurrency: false, timeout: 10000 }, async (t) => {
+  const root = isolated(t);
+  process.env.WORKFORCE_BG_NOTIFY_MS = "40";
+  installSidecars(root);
+  const session = "session-bg-wake";
+  const logPath = join(root, "wake.log");
+  const statusPath = `${logPath}.status`;
+  writeFileSync(logPath, "older line\nmarker-one\nmarker-two\n");
+  writeFileSync(statusPath, "7\n");
+  const child = spawn("sh", ["-c", "sleep 0.12"]);
+  const exited = new Promise<void>((resolve) => child.on("exit", () => resolve()));
+  try {
+    const { handlers, ctx, messages } = guardHarness(root, session, true);
+    const input = { command: "sleep 0.12 &" };
+    const result = await handlers.get("tool_call")!({
+      toolName: "bash", toolCallId: "call-bg-wake", input,
+    }, ctx);
+    assert.equal(result, undefined);
+    const toolResult = await handlers.get("tool_result")!({
+      toolCallId: "call-bg-wake", input,
+      content: [{ type: "text", text: `\nPWF_BG_PID=${child.pid}\nPWF_BG_LOG=${logPath}\n` }],
+    }, ctx);
+    assert.match(JSON.stringify(toolResult ?? {}), /tracked background pid/);
+    await exited;
+    await waitFor(() => messages.length === 1, 4000);
+    const delivered = messages[0];
+    assert.equal(delivered.message.customType, "workforce-background");
+    assert.equal(delivered.message.display, true);
+    assert.match(delivered.message.content, /exit code: 7/);
+    assert.match(delivered.message.content, /marker-one/);
+    assert.match(delivered.message.content, /marker-two/);
+    assert.equal(delivered.message.details.exitCode, 7);
+    assert.match(delivered.message.details.tail, /marker-two/);
+    assert.equal(delivered.options.triggerTurn, true);
+    assert.equal(delivered.options.deliverAs, "steer");
+
+    // The timer stopped once no jobs remained: a later sidecar job is not sampled by this session.
+    const sidecar = join(root, ".pi", "workforce", "bin", "wf-bg-watch");
+    const dead = spawn("sh", ["-c", "exit 0"]);
+    await new Promise<void>((resolve) => dead.on("exit", () => resolve()));
+    const added = spawnSync("python3", [sidecar, "add", "--pid", String(dead.pid), "--session", session, "--label", "late"], {
+      cwd: root, env: process.env, encoding: "utf8", timeout: 2000,
+    });
+    assert.equal(added.status, 0, added.stderr);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(messages.length, 1, "stopped wake timer must not poll new jobs");
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  }
+});
+
+test("session_shutdown clears the background wake timer", { concurrency: false, timeout: 10000 }, async (t) => {
+  const root = isolated(t);
+  process.env.WORKFORCE_BG_NOTIFY_MS = "30";
+  installSidecars(root);
+  const session = "session-bg-shutdown";
+  const logPath = join(root, "shutdown.log");
+  writeFileSync(logPath, "shutdown output\n");
+  writeFileSync(`${logPath}.status`, "0\n");
+  const child = spawn("sh", ["-c", "sleep 0.4"]);
+  const exited = new Promise<void>((resolve) => child.on("exit", () => resolve()));
+  try {
+    const { handlers, ctx, messages } = guardHarness(root, session, true);
+    const input = { command: "sleep 0.4 &" };
+    await handlers.get("tool_call")!({
+      toolName: "bash", toolCallId: "call-bg-shutdown", input,
+    }, ctx);
+    await handlers.get("tool_result")!({
+      toolCallId: "call-bg-shutdown", input,
+      content: [{ type: "text", text: `\nPWF_BG_PID=${child.pid}\nPWF_BG_LOG=${logPath}\n` }],
+    }, ctx);
+    await handlers.get("session_shutdown")!({}, ctx);
+    await exited;
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    assert.equal(messages.length, 0, "shutdown timer must not deliver a wake message");
+    const state = JSON.parse(readFileSync(join(process.env.WORKFORCE_BG_DIR!, "state.json"), "utf8"));
+    assert.equal(state.jobs[0].state, "running", "timer must stop sampling after session_shutdown");
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  }
 });
 
 test("memory is optional, valid arrays load, and malformed degrades loudly", { concurrency: false }, (t) => {

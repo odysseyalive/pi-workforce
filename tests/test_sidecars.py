@@ -535,6 +535,63 @@ class SidecarTests(unittest.TestCase):
         self.assertEqual(status["jobs"][0]["state"], "done")
 
 
+    def test_bg_watch_reads_exit_file_and_includes_tail_in_notice(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.2)"])
+        log_path = self.root / "logs" / "nested" / "job.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        lines = ["old-1", "old-2", "old-3", "keep-1", "keep-2", "keep-3", "marker-one", "marker-two"]
+        log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        exit_path = self.root / "logs" / "nested" / "job.log.status"
+        exit_path.write_text("7\n", encoding="utf-8")
+        try:
+            added = run_cli([sys.executable, str(BG), "add", "--pid", str(child.pid),
+                             "--session", "s-exit", "--label", "with-exit",
+                             "--log", str(log_path), "--exit-file", str(exit_path)], self.env)
+            self.assertEqual(added["job"]["exitFile"], str(exit_path))
+            child.wait()
+            time.sleep(0.1)
+            sampled = run_cli([sys.executable, str(BG), "sample"], self.env)
+            self.assertEqual(len(sampled["notices"]), 1)
+            notice = sampled["notices"][0]
+            self.assertEqual(notice["exitCode"], 7)
+            self.assertEqual(notice["log"], str(log_path))
+            self.assertIn("keep-1", notice["tail"])
+            self.assertIn("marker-one", notice["tail"])
+            self.assertIn("marker-two", notice["tail"])
+            self.assertNotIn("old-1", notice["tail"])
+            self.assertIn((str(log_path)), notice["message"])
+            self.assertIn("exit code: 7", notice["message"])
+            self.assertIn("marker-two", notice["message"])
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+
+    def test_bg_watch_tail_is_bounded_to_last_lines_and_chars(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.2)"])
+        log_path = self.root / "logs" / "big.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("first-line\n" + ("A" * 1200) + "ENDMARK\n", encoding="utf-8")
+        exit_path = self.root / "logs" / "big.log.status"
+        exit_path.write_text("3\n", encoding="utf-8")
+        try:
+            run_cli([sys.executable, str(BG), "add", "--pid", str(child.pid),
+                     "--session", "s-tail", "--label", "big-tail",
+                     "--log", str(log_path), "--exit-file", str(exit_path)], self.env)
+            child.wait()
+            time.sleep(0.1)
+            sampled = run_cli([sys.executable, str(BG), "sample"], self.env)
+            notice = sampled["notices"][0]
+            self.assertEqual(notice["exitCode"], 3)
+            self.assertLessEqual(len(notice["tail"]), 800)
+            self.assertIn("ENDMARK", notice["tail"])
+            self.assertNotIn("first-line", notice["tail"])
+            self.assertNotIn("first-line", notice["message"])
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+
     def test_bg_watch_add_accepts_optional_log_and_includes_it_in_notice(self):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.2)"])
         log_path = str(self.root / "logs" / "bg.log")

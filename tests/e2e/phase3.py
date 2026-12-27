@@ -201,10 +201,11 @@ def main():
                        and issue["items"][0].get("fallback") is True
                        and "Peer asks to inspect fixture" in issue["items"][0]["ask"]
                        and asks["prompt"].startswith("From peer-agent:") and issue["sha256"]))
-        requests = [row.get("systemPrompt", "") for row in read_jsonl(trace) if row.get("kind") == "request"]
+        trace_rows = [row for row in read_jsonl(trace) if row.get("kind") == "request"]
+        requests = [row.get("systemPrompt", "") for row in trace_rows]
         checks.append(("memory notice reaches system prompt", any("Remember invariant P3" in p for p in requests)))
-        checks.append(("background completion notice reaches next system prompt",
-                       any("Background job ended" in p for p in requests)))
+        checks.append(("background completion notice delivered (next prompt or wake)",
+                       any("Background job ended" in json.dumps(row) for row in trace_rows)))
         checks.append(("no forbidden Claude/OpenCode outputs",
                        not (project / ".claude").exists() and not (project / ".opencode").exists()
                        and not (project / "CLAUDE.md").exists()))

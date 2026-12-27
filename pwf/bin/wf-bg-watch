@@ -36,6 +36,35 @@ def alive(pid, expected_start):
     return expected_start is None or current == expected_start
 
 
+TAIL_LINES = 5
+TAIL_CHARS = 800
+
+
+def read_exit_code(path):
+    if not path:
+        return None
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        raw = lines[0].strip() if lines else ""
+        return int(raw)
+    except Exception:
+        return None
+
+
+def read_log_tail(path):
+    if not path:
+        return None
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return None
+    lines = text.splitlines()[-TAIL_LINES:]
+    tail = "\n".join(lines)
+    if len(tail) > TAIL_CHARS:
+        tail = tail[-TAIL_CHARS:]
+    return tail if tail else None
+
+
 def with_lock(operation):
     directory = state_dir()
     directory.mkdir(parents=True, exist_ok=True)
@@ -62,6 +91,9 @@ def cmd_add(args):
         log_path = getattr(args, "log", None)
         if log_path:
             job["log"] = log_path
+        exit_file = getattr(args, "exit_file", None)
+        if exit_file:
+            job["exitFile"] = exit_file
         state["jobs"].append(job)
         return {"job": job}
     return with_lock(operation)
@@ -78,19 +110,35 @@ def cmd_sample(_args):
                 job["ended"] = now_iso()
                 if not job.get("notified"):
                     job["notified"] = True
+                    exit_code = read_exit_code(job.get("exitFile"))
+                    tail = read_log_tail(job.get("log"))
                     message = "Background job ended: %s" % job.get("label", job["pid"])
                     if job.get("log"):
                         message += " (log: %s)" % job["log"]
+                    if exit_code is not None:
+                        message += " (exit code: %s)" % exit_code
+                    if tail:
+                        message += "\nLast output:\n%s" % tail
                     notice = {"id": uuid.uuid4().hex[:12], "timestamp": now_iso(),
                               "job": job["id"], "session": job["session"],
                               "message": message}
                     if job.get("log"):
                         notice["log"] = job["log"]
+                    if exit_code is not None:
+                        notice["exitCode"] = exit_code
+                    if tail:
+                        notice["tail"] = tail
                     state["notices"].append(notice)
                     emitted.append(notice)
         if len(state["notices"]) > 200:
             state["notices"] = state["notices"][-200:]
-        return {"notices": emitted, "running": sum(1 for j in state["jobs"] if j.get("state") == "running")}
+        running_jobs = [j for j in state["jobs"] if j.get("state") == "running"]
+        running_by_session = {}
+        for job in running_jobs:
+            session = job.get("session")
+            running_by_session[session] = running_by_session.get(session, 0) + 1
+        return {"notices": emitted, "running": len(running_jobs),
+                "runningBySession": running_by_session}
     return with_lock(operation)
 
 
@@ -108,6 +156,7 @@ def main():
     add.add_argument("--session", required=True)
     add.add_argument("--label", default="background")
     add.add_argument("--log")
+    add.add_argument("--exit-file")
     sub.add_parser("sample")
     sub.add_parser("status")
     args = parser.parse_args()
