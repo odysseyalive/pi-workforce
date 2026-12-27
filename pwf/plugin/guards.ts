@@ -450,12 +450,25 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
           const source = explicit ? stripBackgroundSuffix(command) : command;
           const options = heavyOptions(source, label, logPath);
           if (options) {
-            const wrapped = explicit
-              ? wrapHeavyDetachedQueueCommand(options)
-              : wrapHeavyForegroundCommand(options);
-            (event.input as any).command = wrapped;
-            command = wrapped;
-            if (explicit) skipBackgroundWrap = true;
+            if (explicit) {
+              const wrapped = wrapHeavyDetachedQueueCommand(options);
+              (event.input as any).command = wrapped;
+              command = wrapped;
+              skipBackgroundWrap = true;
+            } else {
+              const rawTimeout = (event.input as any)?.timeout;
+              const timeoutSeconds = typeof rawTimeout === "number" && Number.isFinite(rawTimeout) && rawTimeout > 0
+                ? rawTimeout : undefined;
+              const wrapped = timeoutSeconds !== undefined
+                ? wrapHeavyForegroundCommand({ ...options, timeoutSeconds })
+                : wrapHeavyForegroundCommand(options);
+              (event.input as any).command = wrapped;
+              command = wrapped;
+              if (timeoutSeconds !== undefined) {
+                const raised = Math.max(3600, timeoutSeconds * 20);
+                (event.input as any).timeout = Number.isFinite(raised) ? raised : 3600;
+              }
+            }
           }
         }
         if (!skipBackgroundWrap && process.env.PI_WORKFORCE_BG !== "off" && isBackgroundCommand(command)) {

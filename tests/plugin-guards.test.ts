@@ -975,6 +975,66 @@ test("foreground heavy wrapper waits inside the command for a held slot, then ru
   assert.deepEqual(state().queue, []);
 });
 
+test("foreground heavy wrapper starts a positive timeout after the slot and raises the tool timeout", { concurrency: false, timeout: 15000 }, async (t) => {
+  const root = isolated(t);
+  process.env.PI_WORKFORCE_BG = "off";
+  process.env.WORKFORCE_HEAVY_POLL_SECONDS = "0.05";
+  installSidecars(root);
+  const fakeBin = join(root, "fakebin");
+  mkdirSync(fakeBin, { recursive: true });
+  const marker = join(root, "timeout-started");
+  const fakeFfmpeg = join(fakeBin, "ffmpeg");
+  writeFileSync(fakeFfmpeg, '#!/bin/sh\nprintf START > "$PWF_TIMEOUT_MARKER"\nexec sleep 5\n');
+  chmodSync(fakeFfmpeg, 0o755);
+  const { handlers, ctx } = guardHarness(root, "session-heavy-timeout", true);
+  for (const [label, timeout] of [["no-timeout", undefined], ["zero-timeout", 0], ["bad-timeout", Number.NaN]] as const) {
+    const input: any = { command: `ffmpeg -i ${label}` };
+    if (timeout !== undefined) input.timeout = timeout;
+    const result = await handlers.get("tool_call")!({
+      toolName: "bash", toolCallId: `call-heavy-timeout-${label}`, input,
+    }, ctx);
+    assert.equal(result, undefined);
+    assert.deepEqual(input.timeout, timeout, `${label}: timeout must stay unchanged`);
+    assert.doesNotMatch(input.command, /--command 'timeout /, `${label}: timeoutless wrapper must not add timeout`);
+  }
+  const held = heavyAdvisory(root, "holder-timeout", "ffmpeg -i held", process.pid);
+  assert.equal(held.acquired, true);
+  const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
+  const state = () => JSON.parse(readFileSync(statePath, "utf8"));
+  const input: any = { command: "ffmpeg -i timed-in.mp4 out.mp4", timeout: 1 };
+  const call = await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-heavy-positive-timeout", input,
+  }, ctx);
+  assert.equal(call, undefined);
+  assert.ok(input.timeout >= 3600, `tool timeout must be raised, got ${input.timeout}`);
+  assert.match(input.command, /--command 'timeout 1 \/bin\/sh -c /);
+  let stdout = "";
+  let stderr = "";
+  let code: number | null | undefined;
+  let closed = false;
+  const run = spawn("bash", ["-c", input.command], {
+    cwd: root, env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}`, PWF_TIMEOUT_MARKER: marker },
+  });
+  run.stdout.on("data", (chunk) => { stdout += String(chunk); });
+  run.stderr.on("data", (chunk) => { stderr += String(chunk); });
+  const exited = new Promise<void>((resolve, reject) => {
+    run.on("error", reject);
+    run.on("close", (status) => { code = status; closed = true; resolve(); });
+  });
+  await waitFor(() => state().queue.length === 1 && state().active.length === 1, 3000);
+  await new Promise((resolve) => setTimeout(resolve, 1400));
+  assert.equal(closed, false, "queue wait must outlast the command's own timeout");
+  assert.equal(existsSync(marker), false, "timed-out command must not start while queued");
+  const releasedAt = Date.now();
+  releaseAdvisory(root, held.ticketId!);
+  await waitFor(() => existsSync(marker), 3000);
+  await exited;
+  assert.equal(code, 124, `command timeout should kill the started command; stdout=${stdout} stderr=${stderr}`);
+  assert.ok(Date.now() - releasedAt >= 600, "command timeout must begin after the slot is acquired");
+  assert.deepEqual(state().active, []);
+  assert.deepEqual(state().queue, []);
+});
+
 test("foreground heavy command degrades loudly without blocking when the sidecar is missing", { concurrency: false, timeout: 5000 }, async (t) => {
   const root = isolated(t);
   const { handlers, ctx } = guardHarness(root, "session-missing");

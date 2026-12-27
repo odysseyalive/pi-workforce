@@ -116,6 +116,7 @@ export interface HeavyBackgroundOptions {
   lane: "cpu" | "gpu";
   requestId: string;
   graceMs?: number;
+  timeoutSeconds?: number;
 }
 
 /** Build the wf-heavy run invocation that waits for a slot and runs the command with output to the log. */
@@ -140,7 +141,11 @@ export function heavyRunCommand(options: HeavyBackgroundOptions): string {
  * (including wf-heavy exit 75 on an optional wait timeout). Never called from tool_call waiting.
  */
 export function wrapHeavyForegroundCommand(options: HeavyBackgroundOptions): string {
-  const run = heavyRunCommand(options);
+  const timeoutSeconds = options.timeoutSeconds;
+  const command = typeof timeoutSeconds === "number" && Number.isFinite(timeoutSeconds) && timeoutSeconds > 0
+    ? `timeout ${timeoutSeconds} /bin/sh -c ${quoteShellArg(options.command)}`
+    : options.command;
+  const run = heavyRunCommand({ ...options, command });
   const quotedLog = quoteShellArg(options.logPath);
   return `( ${run} >> ${quotedLog} 2>&1; ec=$?; cat ${quotedLog}; exit "$ec" )`;
 }
