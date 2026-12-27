@@ -42,8 +42,11 @@ function withIsolatedHost(t: any) {
   process.env.PI_CODING_AGENT_DIR = agentDir;
 
   for (const [name, description] of [
-    ["researcher", "read broadly and report findings"],
+    ["coder", "implement or repair code"],
     ["tester", "run tests and report results"],
+    ["writer", "draft or revise prose"],
+    ["designer", "design interface and layout"],
+    ["researcher", "read broadly and report findings"],
     ["reviewer", "review changes and report issues"],
   ]) {
     writeFileSync(join(project, ".pi", "agents", `${name}.md`),
@@ -99,14 +102,24 @@ async function createHost(t: any) {
 
 function assertDelegationGuidance(text: string): void {
   assert.match(text, /delegate/i);
-  assert.match(text, /reading/i);
-  assert.match(text, /research/i);
-  assert.match(text, /test runs|tests/i);
-  assert.match(text, /reviews?/i);
-  assert.match(text, /researcher/i);
-  assert.match(text, /tester/i);
-  assert.match(text, /reviewer/i);
+  assert.match(text, /code[^.\n]*\bcoder\b/i);
+  assert.match(text, /tests?[^.\n]*\btester\b/i);
+  assert.match(text, /prose[^.\n]*\bwriter\b/i);
+  assert.match(text, /visuals?[^.\n]*\bdesigner\b/i);
+  assert.match(text, /reading[^.\n]*\bresearcher\b/i);
+  assert.match(text, /research[^.\n]*\bresearcher\b/i);
+  assert.match(text, /reviews?[^.\n]*\breviewer\b/i);
+  assert.match(text, /\bcoder\b/i);
+  assert.match(text, /\btester\b/i);
+  assert.match(text, /\bwriter\b/i);
+  assert.match(text, /\bdesigner\b/i);
+  assert.match(text, /\bresearcher\b/i);
+  assert.match(text, /\breviewer\b/i);
   assert.match(text, /main session/i);
+  assert.match(text, /plans/i);
+  assert.match(text, /hands off/i);
+  assert.match(text, /checks/i);
+  assert.match(text, /answers/i);
   assert.match(text, /conclusions?/i);
   assert.match(text, /one message/i);
   assert.match(text, /parallel/i);
@@ -131,7 +144,7 @@ test("workforce-org system section prepends delegation guidance before the handb
   assert.ok(firstBullet > 0, "agent list follows guidance");
   assertDelegationGuidance(org.slice(0, firstBullet));
   assert.match(org, /Available agents:/);
-  assert.match(org, /^- researcher \(readonly,/m);
-  assert.match(org, /^- tester \(readonly,/m);
-  assert.match(org, /^- reviewer \(readonly,/m);
+  for (const name of ["coder", "tester", "writer", "designer", "researcher", "reviewer"]) {
+    assert.match(org, new RegExp(`^- ${name} \\(readonly,`, "m"), name);
+  }
 });

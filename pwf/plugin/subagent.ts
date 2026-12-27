@@ -163,10 +163,11 @@ export function formatSubagentOutput(result: ChildResult): string {
 }
 
 export const DELEGATION_GUIDANCE =
-  "Delegate broad reading, research, test runs, and reviews to subagents (researcher, tester, reviewer, " +
-  "or another appropriate handbook) instead of doing them in the main session; keep only conclusions in " +
-  "the main session. When delegating several independent tasks, send all subagent calls in one message so " +
-  "they run in parallel.";
+  "Every kind of work goes to a subagent instead of being done in the main session: delegate code to " +
+  "coder, tests to tester, prose to writer, visuals to designer, reading and research to researcher, and " +
+  "review to reviewer. The main session plans, hands off, checks results, and answers, keeping only " +
+  "conclusions from the subagents. Give each subagent a scoped brief with the paths and context it needs. " +
+  "When delegating several independent tasks, send all subagent calls in one message so they run in parallel.";
 
 function invocation(args: string[]): { command: string; args: string[] } {
   return { command: "pi", args };

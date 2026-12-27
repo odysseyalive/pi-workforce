@@ -91,30 +91,32 @@ async function createHost(t: any) {
   };
 }
 
-test("review, bug-check, research and explain asks get a per-turn delegation line", { concurrency: false }, async (t) => {
+test("delegation guidance is prompt-independent with no per-turn hint section", { concurrency: false }, async (t) => {
   const host = await createHost(t);
-  for (const [text, agent] of [
-    ["Review pwf/bin/wf-heavy and pwf/bin/wf-agents for bugs.", "reviewer"],
-    ["Check pwf/plugin/limits.ts and subagent.ts for bugs and give me a prioritised list.", "reviewer"],
-    ["Research how the heavy queue works across the repo.", "researcher"],
-    ["Explain how the jury mechanism works end to end; cite file and line.", "researcher"],
+  for (const text of [
+    "Review pwf/bin/wf-heavy and pwf/bin/wf-agents for bugs.",
+    "Check pwf/plugin/limits.ts and subagent.ts for bugs and give me a prioritised list.",
+    "Research how the heavy queue works across the repo.",
+    "Explain how the jury mechanism works end to end; cite file and line.",
+    "continue from the handoff",
+    "[agent-msg from=peer re=12345678/i1] look at src/peer.ts",
+    "Fix the typo in README.md.",
+    "Call the subagent tool for this review.",
   ]) {
     const sections = await host.start(text);
-    assert.match(String(sections["workforce-delegation"]), new RegExp(agent), text);
-    assert.match(String(sections["workforce-delegation"]), /before reading files/i);
-    assert.match(String(sections["workforce-delegation"]), /subagent tool/i);
-    assert.match(String(sections["workforce-delegation"]), /trust the agent's findings/i);
-    assert.match(String(sections["workforce-delegation"]), /spot-check at most one or two/i);
+    assert.equal(sections["workforce-delegation"], undefined, text);
+    assert.ok(!Object.keys(sections).some((key) => /delegation/i.test(key)),
+      `no prompt-specific delegation section for: ${text}`);
+    const org = String(sections["workforce-org"] ?? "");
+    assert.match(org, /delegate code to coder/i, text);
+    assert.match(org, /main session/i, text);
+    assert.match(org, /one message/i, text);
   }
-  const plain = await host.start("Fix the typo in README.md.");
-  assert.equal(plain["workforce-delegation"], undefined);
-  const explicit = await host.start("Call the subagent tool for this review.");
-  assert.equal(explicit["workforce-delegation"], undefined);
 });
 
 test("reminder repeats every 15 bash/read/edit calls and a subagent suppresses it", { concurrency: false }, async (t) => {
   const host = await createHost(t);
-  await host.start("Review this code for bugs.");
+  await host.start("continue from the handoff");
   const call = (toolName: string) => host.emit("tool_result", {
     toolName, toolCallId: "call-" + Math.random(), content: [{ type: "text", text: "ok" }],
   });
@@ -131,7 +133,7 @@ test("reminder repeats every 15 bash/read/edit calls and a subagent suppresses i
   for (let i = 0; i < 20; i += 1) assert.equal(await call("read"), undefined,
     "a subagent call suppresses reminders for the work item");
 
-  await host.start("Explain how the jury works end to end.");
+  await host.start("[agent-msg from=peer re=12345678/i1] look at src/peer.ts");
   for (let i = 0; i < 14; i += 1) assert.equal(await call("bash"), undefined);
   const fresh = await call("read");
   assert.match(JSON.stringify(fresh ?? {}), /15 tool calls/);

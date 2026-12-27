@@ -224,8 +224,9 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   once if no subagent was dispatched for it (covering edit/write and bash file writes, with
   `.pi/workforce/`, scratch, and outside-project paths exempt); the exact retry and later
   changes pass. Without a dispatch, a delegation reminder repeats about every 15 bash/read/edit
-  calls. Children are never blocked. Review, bug-check, research, and explain asks also add a
-  per-turn delegation line naming the `reviewer` or `researcher` subagent.
+  calls. Children are never blocked. Delegation guidance is prompt-independent and covers every
+  kind of work: code to `coder`, tests to `tester`, prose to `writer`, visuals to `designer`,
+  reading/research to `researcher`, and review to `reviewer`.
 
 ## The Full Theory
 

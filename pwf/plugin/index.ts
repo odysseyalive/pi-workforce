@@ -12,7 +12,6 @@ import { asksLine, itemDone, opensIssue } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
 import { agentDir } from "./config.ts";
-import { delegationHint, type DelegationHint } from "./delegation.ts";
 import { delegationReminder, file_change, inChildSession, isCountedTool, isSubagentTool, INLINE_REASON, REMINDER_EVERY, workItemIdentity, type WorkItemGuardState } from "./dispatch-guard.ts";
 import { blockingSenses, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck } from "./gate.ts";
 import { registerGuards } from "./guards.ts";
@@ -63,7 +62,6 @@ export default function workforce(pi: ExtensionAPI): void {
   const skipGateTurn = new Set<string>();
   const juryRounds = new Map<string, number>();
   const loops = new Map<string, LoopState>();
-  const delegationHints = new Map<string, DelegationHint | undefined>();
   const guardStates = new Map<string, WorkItemGuardState>();
   const currentItemHints = new Map<string, string>();
   const gateDisabled = process.env.PI_WORKFORCE_GATE === "off" || process.env.OWF_GATE === "off";
@@ -206,7 +204,6 @@ export default function workforce(pi: ExtensionAPI): void {
         Number(process.env.PI_WORKFORCE_LOOP_CAP ?? 25));
       loop.prompt = event.text;
       loops.set(session, loop);
-      delegationHints.set(session, delegationHint(event.text));
       if (admitted) {
         try { writeQueueFile(ctx.cwd, session, work.issue.id); }
         catch (error) { degrade(ctx, "queue_file", error); }
@@ -240,12 +237,6 @@ export default function workforce(pi: ExtensionAPI): void {
           "\nAvailable agents:\n" + agents
             .map((agent) => `- ${agent.name} (${agent.readonly ? "readonly" : "write"}, spawn=${agent.spawn}): ${agent.description}`)
             .join("\n");
-      }
-      const hint = delegationHints.get(session) ??
-        delegationHint(loops.get(session)?.prompt || work.asks.prompt || work.issue.ask || "");
-      delegationHints.set(session, hint);
-      if (hint && agents.some((agent) => agent.name === hint.agent)) {
-        _event.systemPromptOptions.sections["workforce-delegation"] = hint.line;
       }
       const jobs = discoverJobs(ctx.cwd);
       if (jobs.note) _event.systemPromptOptions.sections["workforce-jobs"] = jobs.note;
@@ -723,7 +714,6 @@ export default function workforce(pi: ExtensionAPI): void {
     toolCounts.delete(session);
     channels.delete(session);
     loops.delete(session);
-    delegationHints.delete(session);
     guardStates.delete(session);
     currentItemHints.delete(session);
     if (ctx.hasUI) {
