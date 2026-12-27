@@ -1,0 +1,263 @@
+// The jury judges the reply that answered an ask, once. Later replies on the same answered
+// issue (agent result turns, follow-up chatter, side-question turns) must not re-seat a
+// jury against the old ask for not restating its answer. New/unanswered asks still seat.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { absorbSessionChecklist, loadIssue } from "../pwf/plugin/issues.ts";
+
+const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "typebox") {
+      return { url: "data:text/javascript," + encodeURIComponent(TYPEBOX_STUB), shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+function isolated(t: any) {
+  const saved = new Map<string, string | undefined>();
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("PI_WORKFORCE_") || key === "PWF_WORKFORCE_EXTENSION" ||
+        key === "PWF_TEST_STARTS" || key === "WORKFORCE_SUBAGENTS_DIR" || key === "WORKFORCE_BG_DIR") {
+      saved.set(key, process.env[key]);
+    }
+  }
+  for (const key of ["HOME", "PI_CODING_AGENT_DIR", "PATH"]) saved.set(key, process.env[key]);
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("PI_WORKFORCE_") || key === "PWF_WORKFORCE_EXTENSION") delete process.env[key];
+  }
+  const root = mkdtempSync(join(tmpdir(), "pwf-jury-answer-"));
+  const home = join(root, "home");
+  const agent = join(root, "agent");
+  const project = join(root, "project");
+  const subagents = join(root, "subagents");
+  const bg = join(root, "bg");
+  for (const directory of [home, agent, project, subagents, bg]) mkdirSync(directory, { recursive: true });
+  process.env.HOME = home;
+  process.env.PI_CODING_AGENT_DIR = agent;
+  process.env.WORKFORCE_SUBAGENTS_DIR = subagents;
+  process.env.WORKFORCE_BG_DIR = bg;
+  process.env.PI_WORKFORCE_GATE = "off";
+  process.env.PI_WORKFORCE_BG = "off";
+  const thresholds = join(root, "thresholds.json");
+  writeFileSync(thresholds, JSON.stringify({
+    version: 1, samples: { blind: 0, audit: 0 }, jury: { enabled: true },
+  }));
+  process.env.PI_WORKFORCE_THRESHOLDS = thresholds;
+  t.after(() => {
+    for (const [key, value] of saved) restoreEnv(key, value);
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { root, home, agent, project, subagents, bg };
+}
+
+function installAgent(agentDir: string, name: string): void {
+  const agents = join(agentDir, "workforce", "agents");
+  mkdirSync(agents, { recursive: true });
+  writeFileSync(join(agents, `${name}.md`),
+    `---\nname: ${name}\ndescription: test ${name}\ntools: [read]\nspawn: false\nreadonly: true\n---\nJudge.\n`);
+}
+
+function installFakePi(root: string): void {
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "pi"), [
+    "#!/usr/bin/env node",
+    'const fs = require("node:fs");',
+    "const args = process.argv.slice(2);",
+    "const modeAt = args.indexOf('--mode');",
+    "const mode = modeAt >= 0 ? args[modeAt + 1] : 'json';",
+    "const emit = (value) => process.stdout.write(JSON.stringify(value) + '\\n');",
+    "const prompt = mode === 'json' ? (args[args.length - 1] || '') : '';",
+    "if (process.env.PWF_TEST_STARTS) fs.appendFileSync(process.env.PWF_TEST_STARTS, JSON.stringify({ mode, prompt }) + '\\n');",
+    "emit({ type: 'session', id: 'child-juror' });",
+    "emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ok: yes\\nreason: supported by the record' }] } });",
+    "emit({ type: 'agent_settled', aborted: false });",
+  ].join("\n") + "\n", { mode: 0o755 });
+  process.env.PATH = bin + ":" + (process.env.PATH || "");
+}
+
+async function createHost(project: string, session: string) {
+  const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
+  const tools = new Map<string, any>();
+  const messages: any[] = [];
+  const ctx: any = {
+    cwd: project, hasUI: true, mode: "rpc",
+    model: { provider: "stub", id: "stub" }, thinkingLevel: "off",
+    sessionManager: { getSessionId: () => session },
+    ui: {
+      notify() {},
+      setWidget() {}, setStatus() {},
+      select: async () => undefined, input: async () => undefined,
+    },
+    abort: async () => {},
+  };
+  const pi: any = {
+    on(name: string, handler: (event: any, ctx: any) => any) {
+      const list = handlers.get(name) ?? [];
+      list.push(handler);
+      handlers.set(name, list);
+    },
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand() {},
+    sendUserMessage: async () => {},
+    sendMessage(message: any, options: any) { messages.push({ message, options }); },
+  };
+  const { default: workforce } = await import("../pwf/plugin/index.ts");
+  workforce(pi);
+  return {
+    ctx, tools, messages, handlers,
+    async emit(name: string, event: any) {
+      let result: any;
+      for (const handler of handlers.get(name) ?? []) {
+        const value = await handler(event, ctx);
+        if (value !== undefined) result = value;
+      }
+      return result;
+    },
+    async shutdown() {
+      for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
+    },
+  };
+}
+
+function turnEnd(text: string): any {
+  return {
+    message: { role: "assistant", content: [{ type: "text", text }] },
+    entries: [], toolResults: [],
+  };
+}
+
+function jurorCalls(path: string): Array<{ mode: string; prompt: string }> {
+  let raw = "";
+  try { raw = readFileSync(path, "utf8"); } catch { return []; }
+  return raw.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+}
+
+function customEntries(result: any, event: any): any[] {
+  const entries = result?.entries ?? event.entries ?? [];
+  return entries.filter((entry: any) => entry?.type === "custom_message");
+}
+
+function writeAnswered(project: string, session: string, issueId: string, ask: string, status: string): void {
+  const asksPath = join(project, ".pi", "workforce", "asks", `${session}.${issueId}.json`);
+  const asks = JSON.parse(readFileSync(asksPath, "utf8"));
+  asks.items = [{ ask, status }];
+  writeFileSync(asksPath, JSON.stringify(asks, null, 2) + "\n");
+}
+
+function writeRows(project: string, session: string, issueId: string, rows: string[]): void {
+  const asksPath = join(project, ".pi", "workforce", "asks", `${session}.${issueId}.json`);
+  const asks = JSON.parse(readFileSync(asksPath, "utf8"));
+  asks.items = rows.map((ask) => ({ ask, status: "open" }));
+  writeFileSync(asksPath, JSON.stringify(asks, null, 2) + "\n");
+  absorbSessionChecklist(project, session, issueId);
+}
+
+test("the answering reply is judged once; later replies on the answered issue do not re-seat the jury", { concurrency: false }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "juror");
+  installFakePi(root);
+  const starts = join(root, "starts.jsonl");
+  process.env.PWF_TEST_STARTS = starts;
+  const session = "ses-jury-answer";
+  const host = await createHost(project, session);
+
+  await host.emit("input", { source: "user", text: "Check this question: what is 17 times 23? Just the number." });
+  writeAnswered(project, session, "i1", "what is 17 times 23? Just the number.", "answered");
+  await host.emit("turn_end", turnEnd("391"));
+  assert.equal(jurorCalls(starts).length, 1, "the answering turn seats and is judged");
+  assert.match(jurorCalls(starts)[0].prompt, /17 times 23/);
+  assert.match(jurorCalls(starts)[0].prompt, /391/);
+  const answered = loadIssue(project, session, "i1");
+  assert.equal(answered.state, "closed");
+  assert.equal(answered.answerReply, "391");
+  assert.ok(answered.answerDigest, "the answering reply digest is recorded on the issue");
+
+  const laterTwo = turnEnd("Agent result arrived: tests pass.");
+  const resultTwo = await host.emit("turn_end", laterTwo);
+  assert.equal(jurorCalls(starts).length, 1, "a later reply without 391 does not seat the jury");
+  assert.equal(customEntries(resultTwo, laterTwo).some((entry: any) =>
+    entry.customType === "workforce-jury" || entry.customType === "workforce-jury-no"), false);
+
+  const laterThree = turnEnd("Follow-up chatter without repeating the number.");
+  const resultThree = await host.emit("turn_end", laterThree);
+  assert.equal(jurorCalls(starts).length, 1, "a third later reply on the same issue does not seat the jury");
+  assert.equal(customEntries(resultThree, laterThree).some((entry: any) =>
+    entry.customType === "workforce-jury" || entry.customType === "workforce-jury-no"), false);
+
+  await host.emit("input", { source: "user", text: "Check this other question: what is 8 times 9? Just the number." });
+  await host.emit("turn_end", turnEnd("72"));
+  assert.equal(jurorCalls(starts).length, 2, "a genuinely new unanswered ask still seats the jury");
+  assert.match(jurorCalls(starts)[1].prompt, /8 times 9/);
+
+  await host.shutdown();
+});
+
+test("a later work item reopened on the same issue still seats the jury", { concurrency: false }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "juror");
+  installFakePi(root);
+  const starts = join(root, "starts.jsonl");
+  process.env.PWF_TEST_STARTS = starts;
+  const session = "ses-jury-reopen";
+  const host = await createHost(project, session);
+
+  await host.emit("input", { source: "user", text: "Check this question: what is 17 times 23? Just the number." });
+  writeAnswered(project, session, "i1", "what is 17 times 23? Just the number.", "answered");
+  await host.emit("turn_end", turnEnd("391"));
+  assert.equal(jurorCalls(starts).length, 1);
+  assert.equal(loadIssue(project, session, "i1").state, "closed");
+
+  writeAnswered(project, session, "i1", "run the test suite for calc", "open");
+  await host.emit("turn_end", turnEnd("I will run the test suite now."));
+  assert.equal(loadIssue(project, session, "i1").state, "open");
+  assert.equal(jurorCalls(starts).length, 2, "new open work on a reopened issue is judged");
+  assert.match(jurorCalls(starts)[1].prompt, /run the test suite for calc|17 times 23/);
+
+  await host.shutdown();
+});
+
+test("a side-question reply turn judges the side ask, not the earlier issue, and later replies do not re-judge it", { concurrency: false }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "juror");
+  installFakePi(root);
+  const starts = join(root, "starts.jsonl");
+  process.env.PWF_TEST_STARTS = starts;
+  const session = "ses-jury-side";
+  const host = await createHost(project, session);
+
+  await host.emit("input", { source: "user", text: "Check this main task: build calc.py with add and subtract." });
+  writeRows(project, session, "i1", ["Main row one", "Main row two"]);
+  await host.emit("input", { source: "user", text: "While they work: test what is 17 times 23? Just the number." });
+  assert.equal(loadIssue(project, session, "i2").ask, "While they work: test what is 17 times 23? Just the number.".replace(/\s+/g, " ").slice(0, 200));
+
+  const sideEvent = turnEnd("391");
+  const sideResult = await host.emit("turn_end", sideEvent);
+  assert.equal(sideResult?.continue, true, "the loop returns to the earlier issue");
+  assert.equal(loadIssue(project, session, "i2").state, "closed");
+  assert.equal(loadIssue(project, session, "i2").answerReply, "391");
+  assert.equal(jurorCalls(starts).length, 1, "the side answer turn is judged against the side ask");
+  assert.match(jurorCalls(starts)[0].prompt, /17 times 23/);
+  assert.match(jurorCalls(starts)[0].prompt, /391/);
+  assert.doesNotMatch(jurorCalls(starts)[0].prompt, /build calc\.py/,
+    "the side answer turn does not re-judge the earlier issue ask");
+
+  await host.emit("turn_end", turnEnd("I will work main row one now."));
+  for (const call of jurorCalls(starts).slice(1)) {
+    assert.doesNotMatch(call.prompt, /17 times 23/,
+      "later replies are not judged against the already-answered side ask");
+  }
+
+  await host.shutdown();
+});

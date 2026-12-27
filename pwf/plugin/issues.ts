@@ -59,6 +59,9 @@ export interface IssueRecord extends IssueSummary {
   items: AskItem[];
   spawns: SpawnRow[];
   createdAt: string;
+  answerReply?: string;
+  answerDigest?: string;
+  answeredAt?: string;
 }
 
 export interface IssueIndex {
@@ -100,6 +103,51 @@ function oneLine(text: string): string {
   return String(text || "").replace(/\s+/g, " ").trim().slice(0, 200);
 }
 
+const ANSWER_REPLY_MAX = 20000;
+
+/** Digest of the reply text used to tie an issue to the turn that answered it. */
+export function replyDigest(reply: string): string {
+  return sha256(String(reply ?? "").trim());
+}
+
+/** True once every substantive row is finished (or the issue record is closed). */
+export function issueIsAnswered(issue: any): boolean {
+  if (!issue) return false;
+  if (issue.state === "closed") return true;
+  const items = Array.isArray(issue.items) ? issue.items : [];
+  const rows = items.filter((item: any) => item && !item.channel && item.ask);
+  return rows.length > 0 && rows.every((item: any) => itemDone(item));
+}
+
+function clearAnswer(issue: any): void {
+  delete issue.answerReply;
+  delete issue.answerDigest;
+  delete issue.answeredAt;
+}
+
+/** Record the reply that answered an ask/issue so later replies are not judged against it. */
+export function recordAnswerReply(cwd: string, sessionId: string, issueId: string, reply: string): boolean {
+  const text = String(reply ?? "").trim();
+  if (!text) return false;
+  const session = safeId(sessionId);
+  const id = safeId(issueId);
+  const target = join(paths(cwd).issues, `${session}.${id}.json`);
+  if (!existsSync(target)) return false;
+  return withStateLock(cwd, () => {
+    if (!existsSync(target)) return false;
+    const issue = readJsonFile<IssueRecord>(target);
+    if (!issue || !issue.id) return false;
+    const digest = replyDigest(text);
+    if (issue.answerDigest === digest && issue.answerReply === text) return false;
+    issue.answerReply = text.length > ANSWER_REPLY_MAX ? text.slice(0, ANSWER_REPLY_MAX) : text;
+    issue.answerDigest = digest;
+    issue.answeredAt = utcNow();
+    assertOwnedWritable(cwd, target);
+    writeOwnedJson(cwd, target, issue, "pwf/plugin/issues.ts:recordAnswerReply");
+    return true;
+  });
+}
+
 
 export interface SessionLedger {
   sessionID: string;
@@ -122,6 +170,7 @@ function persistReopenedIssue(cwd: string, target: string): IssueRecord | undefi
       if (!closedWithUnfinishedRow(current)) return current;
       current.state = "open";
       delete current.closed_at;
+      clearAnswer(current);
       assertOwnedWritable(cwd, target);
       writeOwnedJson(cwd, target, current, "pwf/plugin/issues.ts:reopenClosed");
       return current;
@@ -152,6 +201,7 @@ export function loadAllSessionLedgers(cwd: string, includeSession?: string): Map
     if (closedWithUnfinishedRow(data)) {
       data.state = "open";
       delete data.closed_at;
+      clearAnswer(data);
       reopened = true;
     }
     if (reopened) {
@@ -194,7 +244,7 @@ export function loadOneSessionLedger(cwd: string, sessionId: string): SessionLed
       const data = readJsonFile<IssueRecord>(join(directory, name));
       if (data && data.id) {
         if (closedWithUnfinishedRow(data)) {
-          data.state = "open"; delete data.closed_at;
+          data.state = "open"; delete data.closed_at; clearAnswer(data);
         }
         issues.push(data);
       }
@@ -298,6 +348,7 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
         }
         existing.repeats = (existing.repeats ?? 0) + 1;
         existing.updatedAt = now;
+        clearAnswer(existing);
         const carried = carriedFor(cwd, session, existing.id);
         const asks = createAskFile(existing.id, words, carried);
         const asksPath = join(p.asks, `${session}.${existing.id}.json`);
@@ -392,6 +443,7 @@ export function answerSideIssue(cwd: string, sessionId: string, issueId: string,
     if (!issue || !issue.id || issue.state === "closed") return false;
     let changed = false;
     const reply = askCut(proof);
+    const fullReply = String(proof ?? "").trim();
     for (const item of issue.items ?? []) {
       if (!item || item.channel || !item.ask || itemDone(item)) continue;
       item.status = "answered";
@@ -399,9 +451,15 @@ export function answerSideIssue(cwd: string, sessionId: string, issueId: string,
       changed = true;
     }
     if (!changed) return false;
+    const now = utcNow();
     issue.state = "closed";
-    issue.closed_at = issue.closed_at || utcNow();
-    issue.updatedAt = utcNow();
+    issue.closed_at = issue.closed_at || now;
+    if (fullReply) {
+      issue.answerReply = fullReply.length > ANSWER_REPLY_MAX ? fullReply.slice(0, ANSWER_REPLY_MAX) : fullReply;
+      issue.answerDigest = replyDigest(fullReply);
+      issue.answeredAt = now;
+    }
+    issue.updatedAt = now;
     let asks: AskFile | undefined;
     try { asks = loadAskFile(cwd, session, id); } catch { asks = undefined; }
     const p = paths(cwd);
@@ -485,6 +543,7 @@ export function appendAskItems(cwd: string, sessionId: string, issueId: string, 
     asks.items.push(...additions);
     issue.items = asks.items.map((item) => ({ ...item }));
     issue.state = "open";
+    clearAnswer(issue);
     issue.updatedAt = utcNow();
     const p = paths(cwd);
     const index = readJsonFile<IssueIndex>(p.index);
@@ -624,7 +683,18 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
     const at = utcNow();
     const changed = absorbFile(ledger, id, raw, { at });
     let closed = 0;
-    for (const row of issues) if (closeIfFinished(row, at)) closed += 1;
+    for (const row of issues) {
+      if (closeIfFinished(row, at)) closed += 1;
+      if (issueIsAnswered(row) && !row.answerDigest) {
+        const proof = (row.items || []).find((item: any) =>
+          item && !item.channel && typeof item.proof === "string" && item.proof.trim())?.proof;
+        if (proof) {
+          row.answerReply = String(proof).trim();
+          row.answerDigest = replyDigest(proof);
+          row.answeredAt = row.answeredAt || at;
+        }
+      }
+    }
     // A carried row may name another session's issue; land it in that session's own file.
     const foreign = new Map<string, any[]>();
     for (const row of raw.carried || []) {

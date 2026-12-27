@@ -247,6 +247,9 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
       item.fallback !== true && !itemDone(item))) {
       issue.state = "open";
       delete issue.closed_at;
+      delete issue.answerReply;
+      delete issue.answerDigest;
+      delete issue.answeredAt;
     }
   }
   if (absorbCarried(ledger, file.carried, opts)) changed = true;
