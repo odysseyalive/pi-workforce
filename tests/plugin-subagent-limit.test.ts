@@ -5,7 +5,7 @@ import fs from "node:fs";
 import { registerHooks } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { createIssue } from "../pwf/plugin/issues.ts";
+import { createIssue, loadIssue } from "../pwf/plugin/issues.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 registerHooks({
@@ -38,6 +38,8 @@ test("subagent tool queues a spawn past the concurrency cap", { concurrency: fal
     LIMIT: process.env.PI_WORKFORCE_SUBAGENTS,
     STARTS: process.env.PWF_TEST_STARTS,
     RELEASE: process.env.PWF_TEST_RELEASE,
+    SUBAGENTS_DIR: process.env.WORKFORCE_SUBAGENTS_DIR,
+    WORKFORCE_LIMIT: process.env.WORKFORCE_SUBAGENTS,
   };
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pwf-subagent-limit-"));
   const project = path.join(root, "project");
@@ -50,12 +52,24 @@ test("subagent tool queues a spawn past the concurrency cap", { concurrency: fal
     restoreEnv("PI_WORKFORCE_SUBAGENTS", saved.LIMIT);
     restoreEnv("PWF_TEST_STARTS", saved.STARTS);
     restoreEnv("PWF_TEST_RELEASE", saved.RELEASE);
+    restoreEnv("WORKFORCE_SUBAGENTS_DIR", saved.SUBAGENTS_DIR);
+    restoreEnv("WORKFORCE_SUBAGENTS", saved.WORKFORCE_LIMIT);
     fs.rmSync(root, { recursive: true, force: true });
   });
+
+  const stderrChunks: string[] = [];
+  const originalWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: any, ...args: any[]) => {
+    stderrChunks.push(String(chunk));
+    return originalWrite(chunk, ...args);
+  }) as any;
+  t.after(() => { process.stderr.write = originalWrite; });
 
   process.env.HOME = path.join(root, "home");
   process.env.PI_CODING_AGENT_DIR = agent;
   process.env.PI_WORKFORCE_SUBAGENTS = "1";
+  delete process.env.WORKFORCE_SUBAGENTS;
+  delete process.env.WORKFORCE_SUBAGENTS_DIR;
   const agents = path.join(agent, "workforce", "agents");
   fs.mkdirSync(agents, { recursive: true });
   fs.writeFileSync(path.join(agents, "worker.md"),
@@ -110,6 +124,114 @@ test("subagent tool queues a spawn past the concurrency cap", { concurrency: fal
     assert.equal(one.details.limit, 1);
     assert.equal(two.details.limit, 1);
     assert.deepEqual(fs.readFileSync(starts, "utf8").trim().split("\n"), ["hold", "second"]);
+    assert.match(stderrChunks.join(""), /degraded.*wf-agents.*unavailable/i);
+  } finally {
+    fs.writeFileSync(release, "go\n");
+    await first.catch(() => undefined);
+  }
+});
+
+test("subagent tool waits and releases through the machine-wide sidecar", { concurrency: false, timeout: 10000 }, async (t) => {
+  const saved = {
+    HOME: process.env.HOME,
+    PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
+    PATH: process.env.PATH,
+    LIMIT: process.env.PI_WORKFORCE_SUBAGENTS,
+    WORKFORCE_LIMIT: process.env.WORKFORCE_SUBAGENTS,
+    SUBAGENTS_DIR: process.env.WORKFORCE_SUBAGENTS_DIR,
+    STARTS: process.env.PWF_TEST_STARTS,
+    RELEASE: process.env.PWF_TEST_RELEASE,
+  };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pwf-subagent-machine-"));
+  const project = path.join(root, "project");
+  const agent = path.join(root, "agent");
+  const subagentsDir = path.join(root, "subagents");
+  fs.mkdirSync(project, { recursive: true });
+  t.after(() => {
+    restoreEnv("HOME", saved.HOME);
+    restoreEnv("PI_CODING_AGENT_DIR", saved.PI_CODING_AGENT_DIR);
+    restoreEnv("PATH", saved.PATH);
+    restoreEnv("PI_WORKFORCE_SUBAGENTS", saved.LIMIT);
+    restoreEnv("WORKFORCE_SUBAGENTS", saved.WORKFORCE_LIMIT);
+    restoreEnv("WORKFORCE_SUBAGENTS_DIR", saved.SUBAGENTS_DIR);
+    restoreEnv("PWF_TEST_STARTS", saved.STARTS);
+    restoreEnv("PWF_TEST_RELEASE", saved.RELEASE);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  process.env.HOME = path.join(root, "home");
+  process.env.PI_CODING_AGENT_DIR = agent;
+  process.env.PI_WORKFORCE_SUBAGENTS = "1";
+  delete process.env.WORKFORCE_SUBAGENTS;
+  process.env.WORKFORCE_SUBAGENTS_DIR = subagentsDir;
+  const agents = path.join(agent, "workforce", "agents");
+  fs.mkdirSync(agents, { recursive: true });
+  fs.writeFileSync(path.join(agents, "worker.md"),
+    "---\nname: worker\ndescription: machine cap test\ntools: [read]\nspawn: false\nreadonly: true\n---\nWork.\n");
+  const sidecarDest = path.join(project, ".pi", "workforce", "bin", "wf-agents");
+  fs.mkdirSync(path.dirname(sidecarDest), { recursive: true });
+  fs.copyFileSync(path.resolve(import.meta.dirname, "..", "pwf", "bin", "wf-agents"), sidecarDest);
+  fs.chmodSync(sidecarDest, 0o755);
+
+  const starts = path.join(root, "starts.txt");
+  const release = path.join(root, "release");
+  process.env.PWF_TEST_STARTS = starts;
+  process.env.PWF_TEST_RELEASE = release;
+  const bin = path.join(root, "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "pi"), [
+    "#!/bin/sh",
+    "prompt=\"\"",
+    "for arg in \"$@\"; do prompt=\"$arg\"; done",
+    "printf '%s\\n' \"$prompt\" >> \"$PWF_TEST_STARTS\"",
+    "if [ \"$prompt\" = \"hold\" ]; then",
+    "  while [ ! -f \"$PWF_TEST_RELEASE\" ]; do sleep 0.02; done",
+    "fi",
+    "printf '%s\\n' '{\"type\":\"session\",\"id\":\"child-1\"}' '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}'",
+  ].join("\n") + "\n", { mode: 0o755 });
+  process.env.PATH = bin + ":" + (process.env.PATH || "");
+
+  const work = createIssue(project, "session-one", "Run two machine workers");
+  const tools = new Map<string, any>();
+  const pi = {
+    on() {},
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand() {},
+    sendUserMessage: async () => {},
+  };
+  const { registerSubagentTool } = await import("../pwf/plugin/subagent.ts");
+  registerSubagentTool(pi as any);
+  const ctx = {
+    cwd: project,
+    sessionManager: { getSessionId: () => "session-one" },
+    model: { provider: "stub", id: "stub" },
+    thinkingLevel: "off",
+  };
+  const run = (prompt: string) => tools.get("subagent").execute(
+    "call-" + prompt, { agent: "worker", prompt, description: "machine cap test" }, undefined, undefined, ctx);
+  const statePath = path.join(subagentsDir, "state.json");
+  const state = () => JSON.parse(fs.readFileSync(statePath, "utf8"));
+  const first = run("hold");
+  try {
+    await waitFor(() => fs.existsSync(starts) && fs.readFileSync(starts, "utf8").includes("hold\n"));
+    assert.equal(state().active.length, 1);
+    assert.equal(state().active[0].pid, process.pid);
+    assert.equal(state().active[0].session, "session-one");
+    assert.match(state().active[0].spawnId, /^wf-/);
+    const second = run("second");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.deepEqual(fs.readFileSync(starts, "utf8").trim().split("\n"), ["hold"]);
+    assert.equal(state().active.length, 1);
+    assert.equal(loadIssue(project, "session-one", work.issue.id).spawns.length, 1,
+      "waiting spawn row must not be written before a slot is acquired");
+    fs.writeFileSync(release, "go\n");
+    const [one, two] = await Promise.all([first, second]);
+    assert.equal(one.details.status, "completed");
+    assert.equal(two.details.status, "completed");
+    assert.equal(one.details.limit, 1);
+    assert.equal(two.details.limit, 1);
+    assert.deepEqual(fs.readFileSync(starts, "utf8").trim().split("\n"), ["hold", "second"]);
+    assert.equal(state().active.length, 0);
   } finally {
     fs.writeFileSync(release, "go\n");
     await first.catch(() => undefined);

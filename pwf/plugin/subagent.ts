@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { agentSlotsSidecar, waitForAgentSlot } from "./agent-slots.ts";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
 import { agentDir } from "./config.ts";
 import { finishSpawn, loadLatestWork, startSpawn } from "./issues.ts";
@@ -316,18 +317,39 @@ export function registerSubagentTool(pi: ExtensionAPI): void {
       const ownerSession = loadLatestWork(ctx.cwd, session) ? session : (process.env.PI_WORKFORCE_PARENT ?? session);
       const work = loadLatestWork(ctx.cwd, ownerSession);
       if (!work) return { content: [{ type: "text", text: "SUBAGENT_UNAVAILABLE: no parent issue" }], details: {}, isError: true };
-      let release: () => void;
+      const spawnId = `wf-${Date.now()}-${randomBytes(4).toString("hex")}`;
+      const sidecar = agentSlotsSidecar(ctx.cwd);
+      let release: (() => void | Promise<void>) | undefined;
+      let limit = slots.limit;
       try {
-        release = await slots.acquire(signal);
+        if (sidecar) {
+          try {
+            const handle = await waitForAgentSlot(ctx.cwd, sidecar, {
+              pid: process.pid, session: ownerSession, spawnId, signal,
+              onLimit: (value) => { limit = value; },
+            });
+            limit = handle.limit;
+            release = handle.release;
+          } catch (error) {
+            if (signal?.aborted || (error instanceof Error && error.message === "aborted")) throw error;
+            const reason = error instanceof Error ? error.message : String(error);
+            process.stderr.write(`Workforce subagent slots degraded: wf-agents sidecar failed (${reason}); using per-process SlotPool\n`);
+            release = await slots.acquire(signal);
+            limit = slots.limit;
+          }
+        } else {
+          process.stderr.write("Workforce subagent slots degraded: wf-agents sidecar unavailable; using per-process SlotPool\n");
+          release = await slots.acquire(signal);
+          limit = slots.limit;
+        }
       } catch (error) {
         if (signal?.aborted || (error instanceof Error && error.message === "aborted")) {
           return { content: [{ type: "text", text: "SUBAGENT_ABORTED: cancelled while waiting for a subagent slot" }],
-            details: { status: "aborted", limit: slots.limit }, isError: true };
+            details: { status: "aborted", limit }, isError: true };
         }
         throw error;
       }
       try {
-        const spawnId = `wf-${Date.now()}-${randomBytes(4).toString("hex")}`;
         startSpawn(ctx.cwd, ownerSession, work.issue.id, { id: spawnId, agent: agent.name,
           description: params.description, state: "running", childSession: spawnId });
         const result = await runChild({ cwd: ctx.cwd, agentDir: agentDir(),
@@ -339,11 +361,18 @@ export function registerSubagentTool(pi: ExtensionAPI): void {
           result.status === "completed" ? "returned" : "handoff", result.error);
         return {
           content: [{ type: "text", text: formatSubagentOutput(result) }],
-          details: { ...result, limit: slots.limit },
+          details: { ...result, limit },
           isError: result.status !== "completed",
         };
       } finally {
-        release();
+        if (release) {
+          try {
+            await release();
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            process.stderr.write(`Workforce subagent slot release degraded: ${reason}\n`);
+          }
+        }
       }
     },
   });

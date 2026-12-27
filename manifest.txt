@@ -47,6 +47,7 @@ pwf/bin/host_engine.py	0644
 pwf/bin/legacy_bridge.py	0644
 pwf/bin/org_engine.py	0644
 pwf/bin/release_engine.py	0644
+pwf/bin/wf-agents	0755
 pwf/bin/wf-bg-watch	0755
 pwf/bin/wf-code-eval	0755
 pwf/bin/wf-heavy	0755
@@ -77,6 +78,7 @@ pwf/data/task-kinds.json	0644
 pwf/data/thresholds.json	0644
 pwf/platform.md	0644
 pwf/plugin/activity.ts	0644
+pwf/plugin/agent-slots.ts	0644
 pwf/plugin/agents.ts	0644
 pwf/plugin/asks.ts	0644
 pwf/plugin/background.ts	0644

@@ -3,7 +3,8 @@ export const DEFAULT_SUBAGENT_LIMIT = 4;
 export const MAX_SUBAGENT_LIMIT = 64;
 
 export function subagentLimit(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env.PI_WORKFORCE_SUBAGENTS;
+  let raw = env.PI_WORKFORCE_SUBAGENTS;
+  if (raw === undefined || raw === "") raw = env.WORKFORCE_SUBAGENTS;
   if (raw === undefined || raw === "") return DEFAULT_SUBAGENT_LIMIT;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed)) return DEFAULT_SUBAGENT_LIMIT;

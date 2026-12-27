@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Machine-wide subagent slot counter with dead-holder recovery (Python 3.6+).
+
+The sidecar only observes /proc and records slots in a locked state file. It
+never sends signals to, pauses, or kills any process.
+"""
+from __future__ import print_function
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import uuid
+
+DEFAULT_LIMIT = 4
+MAX_LIMIT = 64
+
+
+def state_dir():
+    return Path(os.environ.get(
+        "WORKFORCE_SUBAGENTS_DIR",
+        os.path.join(tempfile.gettempdir(), "workforce-subagents"),
+    ))
+
+
+def now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def empty_state():
+    return {"version": 1, "active": []}
+
+
+def with_lock(operation):
+    directory = state_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    lock_path = directory / "state.lock"
+    with lock_path.open("a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            path = directory / "state.json"
+            if path.exists():
+                try:
+                    state = json.loads(path.read_text(encoding="utf-8"))
+                except ValueError:
+                    state = empty_state()
+            else:
+                state = empty_state()
+            if not isinstance(state, dict):
+                state = empty_state()
+            if not isinstance(state.get("active"), list):
+                state["active"] = []
+            result = operation(state)
+            temporary = directory / ("state.%s.tmp" % os.getpid())
+            temporary.write_text(
+                json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            os.replace(str(temporary), str(path))
+            return result
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def limit():
+    raw = os.environ.get("PI_WORKFORCE_SUBAGENTS")
+    if raw is None or raw.strip() == "":
+        raw = os.environ.get("WORKFORCE_SUBAGENTS")
+    if raw is None or raw.strip() == "":
+        return DEFAULT_LIMIT
+    try:
+        value = int(float(raw.strip()))
+    except ValueError:
+        return DEFAULT_LIMIT
+    return max(1, min(MAX_LIMIT, value))
+
+
+def proc_stat_info(pid):
+    try:
+        raw = Path("/proc/%s/stat" % int(pid)).read_text(
+            encoding="utf-8", errors="ignore")
+        tail = raw[raw.rfind(")") + 2:].split()
+        state = tail[0]
+        started = int(tail[19])
+        return state, started
+    except Exception:
+        return None, None
+
+
+def start_time(pid):
+    return proc_stat_info(pid)[1]
+
+
+def pid_alive(pid):
+    try:
+        number = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if number <= 0:
+        return False
+    try:
+        os.kill(number, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    state, _ = proc_stat_info(number)
+    if state in ("Z", "X"):
+        return False
+    return True
+
+
+def slot_dead(slot):
+    pid = slot.get("pid")
+    if not pid_alive(pid):
+        return True
+    recorded = slot.get("startTime")
+    if recorded is None:
+        return False
+    current = start_time(pid)
+    if current is None:
+        return True
+    try:
+        return int(recorded) != int(current)
+    except (TypeError, ValueError):
+        return True
+
+
+def prune_dead(state):
+    state["active"] = [slot for slot in state["active"] if not slot_dead(slot)]
+
+
+def command_acquire(args):
+    pid = args.pid if args.pid is not None else os.getpid()
+
+    def operation(state):
+        prune_dead(state)
+        current_limit = limit()
+        if len(state["active"]) < current_limit:
+            slot = {
+                "id": "s-" + uuid.uuid4().hex[:10],
+                "pid": int(pid),
+                "startTime": start_time(pid),
+                "session": args.session or "",
+                "spawnId": args.spawn_id or "",
+                "acquiredAt": now_iso(),
+            }
+            state["active"].append(slot)
+            return {"acquired": True, "slot": slot,
+                    "active": len(state["active"]), "limit": current_limit}
+        return {
+            "acquired": False,
+            "active": len(state["active"]),
+            "limit": current_limit,
+            "position": max(1, len(state["active"]) - current_limit + 1),
+        }
+
+    return with_lock(operation)
+
+
+def command_release(args):
+    def operation(state):
+        prune_dead(state)
+        rows = state["active"]
+        kept = [row for row in rows if row.get("id") != args.id]
+        released = len(kept) != len(rows)
+        state["active"] = kept
+        return {"released": released, "id": args.id,
+                "active": len(kept), "limit": limit()}
+
+    return with_lock(operation)
+
+
+def command_status(_args):
+    def operation(state):
+        prune_dead(state)
+        return {"active": state["active"], "count": len(state["active"]), "limit": limit()}
+
+    return with_lock(operation)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="wf-agents",
+        description="Machine-wide subagent slot counter (never kills processes)")
+    sub = parser.add_subparsers(dest="command")
+    acquire = sub.add_parser("acquire")
+    acquire.add_argument("--pid", type=int, default=None)
+    acquire.add_argument("--session", default="")
+    acquire.add_argument("--spawn-id", "--spawn", dest="spawn_id", default="")
+    release = sub.add_parser("release")
+    release.add_argument("--id", required=True)
+    sub.add_parser("status")
+    args = parser.parse_args()
+    if args.command == "acquire":
+        result = command_acquire(args)
+    elif args.command == "release":
+        result = command_release(args)
+    elif args.command == "status":
+        result = command_status(args)
+    else:
+        parser.print_help()
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
