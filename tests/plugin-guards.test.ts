@@ -354,6 +354,101 @@ test("write/edit/bash tool calls block protected issue index and owners but allo
   assert.equal(asks, undefined);
 });
 
+test("protected bash writes require a protected target and ignore read-only redirects", { concurrency: false }, async (t) => {
+  for (const command of [
+    "ls .pi/workforce/owners 2>/dev/null",
+    "cat .pi/workforce/issues/index.json >/dev/null",
+    "cat .pi/workforce/directives.md 2>/dev/null",
+    "ls .claude 2>/dev/null",
+    "echo x 2>&1",
+    "echo x >&2",
+    "echo x 1>&2",
+    "echo x >&-",
+    "echo x 2>/dev/null",
+    "printf '%s\\n' '> .claude/settings.json'",
+    "echo 'x > .claude/settings.json'",
+    "cat .pi/workforce/owners/issues__index.json.json",
+    "echo x > .pi/workforce/issues/index.json.tmp",
+    "echo x > .pi/workforce/owners2",
+    "printf ok > out.txt",
+  ]) {
+    assert.equal(isProtectedBashWrite(command), undefined, command);
+  }
+  for (const [command, pattern] of [
+    ["printf bad > CLAUDE.md", /CLAUDE/],
+    ["echo x >> CLAUDE.md", /CLAUDE/],
+    ["touch CLAUDE.md", /CLAUDE/],
+    ["rm CLAUDE.md", /CLAUDE/],
+    ["cp foo CLAUDE.md", /CLAUDE/],
+    ["mv foo CLAUDE.md", /CLAUDE/],
+    ["printf x > .claude/settings.json", /protected/],
+    ["printf x >> .claude/settings.json", /protected/],
+    ["printf x >\".claude/settings.json\"", /protected/],
+    ["tee .claude/settings.json", /protected/],
+    ["touch .claude/settings.json", /protected/],
+    ["rm .claude/settings.json", /protected/],
+    ["cp foo .claude/settings.json", /protected/],
+    ["cp -t .claude/settings.json foo", /protected/],
+    ["mv foo .claude/settings.json", /protected/],
+    ["mv .claude/settings.json /tmp/out", /protected/],
+    ["printf x > .opencode/plugin.ts", /protected/],
+    ["printf x >> .opencode/plugin.ts", /protected/],
+    ["tee .opencode/plugin.ts", /protected/],
+    ["touch .opencode/plugin.ts", /protected/],
+    ["rm .opencode/plugin.ts", /protected/],
+    ["cp foo .opencode/plugin.ts", /protected/],
+    ["mv foo .opencode/plugin.ts", /protected/],
+    ["echo x > .pi/workforce/installed.tsv", /protected/],
+    ["echo x >> .pi/workforce/installed.tsv", /protected/],
+    ["tee .pi/workforce/installed.tsv", /protected/],
+    ["touch .pi/workforce/installed.tsv", /protected/],
+    ["rm .pi/workforce/installed.tsv", /protected/],
+    ["cp foo .pi/workforce/installed.tsv", /protected/],
+    ["mv foo .pi/workforce/installed.tsv", /protected/],
+    ["echo x > .pi/workforce/directives.md", /protected/],
+    ["tee .pi/workforce/directives.md", /protected/],
+    ["touch .pi/workforce/directives.md", /protected/],
+    ["rm .pi/workforce/directives.md", /protected/],
+    ["cp foo .pi/workforce/directives.md", /protected/],
+    ["mv foo .pi/workforce/directives.md", /protected/],
+    ["echo '{}' > .pi/workforce/issues/index.json", /protected/],
+    ["echo '{}' >> .pi/workforce/issues/index.json", /protected/],
+    ["tee .pi/workforce/issues/index.json", /protected/],
+    ["touch .pi/workforce/issues/index.json", /protected/],
+    ["rm .pi/workforce/issues/index.json", /protected/],
+    ["cp foo .pi/workforce/issues/index.json", /protected/],
+    ["mv foo .pi/workforce/issues/index.json", /protected/],
+    ["rm .pi/workforce/owners/issues__index.json.json", /protected/],
+    ["touch .pi/workforce/owners/asks__s1.i1.json.json", /protected/],
+    ["echo x > .pi/workforce/owners/new.json", /protected/],
+    ["tee .pi/workforce/owners/new.json", /protected/],
+    ["cp foo .pi/workforce/owners/new.json", /protected/],
+    ["mv foo .pi/workforce/owners/new.json", /protected/],
+    ["touch .pi/workforce/owners", /protected/],
+    ["rm -rf .pi/workforce/owners", /protected/],
+    ["rm .claude/x >/dev/null 2>&1", /protected/],
+    ["echo ok && touch .claude/x", /protected/],
+    ["sudo touch .claude/x", /protected/],
+    ["env FOO=1 rm .opencode/x", /protected/],
+    ["bash -c 'echo x > .claude/settings.json'", /protected/],
+  ] as const) {
+    assert.match(isProtectedBashWrite(command) ?? "", pattern, command);
+  }
+  const root = isolated(t);
+  const harness = guardHarness(root, "session-protected-shell");
+  const allowed = await harness.handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-shell-readonly",
+    input: { command: "ls .pi/workforce/owners 2>/dev/null" },
+  }, harness.ctx);
+  assert.equal(allowed, undefined);
+  const blocked = await harness.handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-shell-write",
+    input: { command: "echo x > .claude/settings.json" },
+  }, harness.ctx);
+  assert.equal(blocked?.block, true);
+  assert.match(blocked?.reason ?? "", /P03_GUARD_PROTECTED_WRITE/);
+});
+
 test("heavy prefilter only handles candidate commands and records advisory tickets", { concurrency: false }, (t) => {
   const root = isolated(t);
   assert.equal(isHeavyCommand("ffmpeg -i in.mp4 out.mp4"), true);

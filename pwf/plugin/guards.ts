@@ -34,15 +34,392 @@ export function isFetchCommand(command: string): boolean {
   return /\b(?:curl|wget)\b[^\n]*(?:https?:\/\/)/i.test(command);
 }
 
-export function isProtectedBashWrite(command: string): string | undefined {
-  const writes = /(?:>>?|\btee\b|\btouch\b|\bmkdir\b|\bcp\b|\bmv\b|\brm\b)/;
-  if (!writes.test(command)) return undefined;
-  if (/(?:^|[\s/])\.claude(?:[/\s]|$)|(?:^|[\s/])\.opencode(?:[/\s]|$)/.test(command)) return "protected .claude/.opencode path";
-  if (/\bCLAUDE\.md\b/.test(command)) return "CLAUDE.md is forbidden";
-  if (/\.pi\/workforce\/installed\.tsv|\.pi\/workforce\/directives\.md/.test(command)) return "protected Workforce file";
-  if (/\.pi\/workforce\/issues\/index\.json(?![A-Za-z0-9._-])/.test(command)) return "protected Workforce issue index/ownership file";
-  if (/\.pi\/workforce\/owners(?![A-Za-z0-9._-])/.test(command)) return "protected Workforce issue index/ownership file";
+const BASH_WRITE_COMMANDS = new Set(["tee", "touch", "mkdir", "rm", "cp", "mv"]);
+const BASH_REDIRECTION = /^(\d*)(<<<|<<-|<<|<&|<>|&>>|&>|>>|>\||>&|>|<)(.*)$/;
+const BASH_SHELL_PREFIXES = new Set(["sudo", "env", "time", "nice", "command", "nohup"]);
+const BASH_PREFIX_VALUE_OPTIONS: Record<string, Set<string>> = {
+  sudo: new Set(["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U",
+    "--user", "--group", "--chdir", "--host", "--prompt", "--role", "--type", "--other-user"]),
+  nice: new Set(["-n", "--adjustment"]),
+  env: new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]),
+  time: new Set(["-f", "--format", "-o", "--output"]),
+};
+
+function bashProtectedTargetReason(target: string): string | undefined {
+  const normalized = target.replace(/\\/g, "/").replace(/\/+/g, "/");
+  const parts = normalized.split("/").filter(Boolean);
+  if (!parts.length) return undefined;
+  if (parts[parts.length - 1] === "CLAUDE.md") return "CLAUDE.md is forbidden";
+  if (parts.some((part) => part === ".claude" || part === ".opencode")) return "protected .claude/.opencode path";
+  if (/(?:^|\/)\.pi\/workforce\/(?:installed\.tsv|directives\.md)$/.test(normalized)) {
+    return "protected Workforce file";
+  }
+  if (/(?:^|\/)\.pi\/workforce\/issues\/index\.json(?=$|\/)/.test(normalized) ||
+      /(?:^|\/)\.pi\/workforce\/owners(?=$|\/)/.test(normalized)) {
+    return "protected Workforce issue index/ownership file";
+  }
   return undefined;
+}
+
+interface GuardShellToken {
+  value: string;
+  unquotedPrefix: number;
+}
+
+/** Shell-aware tokens with the leading unquoted character count, so quoted `>` stays data. */
+function parseGuardShellCommands(command: string): GuardShellToken[][] {
+  const segments: GuardShellToken[][] = [];
+  let tokens: GuardShellToken[] = [];
+  let token = "";
+  let unquotedPrefix = 0;
+  let prefixStillUnquoted = true;
+  let hasToken = false;
+  let quote: "'" | '"' | null = null;
+  const heredocs: { delimiter: string; stripTabs: boolean }[] = [];
+  const appendUnquoted = (ch: string) => {
+    token += ch;
+    if (prefixStillUnquoted) unquotedPrefix++;
+    hasToken = true;
+  };
+  const appendQuoted = (ch: string) => {
+    token += ch;
+    prefixStillUnquoted = false;
+    hasToken = true;
+  };
+  const flushToken = () => {
+    if (hasToken) {
+      tokens.push({ value: token, unquotedPrefix });
+      token = "";
+      unquotedPrefix = 0;
+      prefixStillUnquoted = true;
+      hasToken = false;
+    }
+  };
+  const endSegment = () => {
+    flushToken();
+    if (tokens.length) {
+      segments.push(tokens);
+      tokens = [];
+    }
+  };
+  const consumeHeredocs = (start: number): number => {
+    let index = start;
+    for (const heredoc of heredocs) {
+      let found = false;
+      while (index < command.length) {
+        let lineEnd = command.indexOf("\n", index);
+        if (lineEnd < 0) lineEnd = command.length;
+        let line = command.slice(index, lineEnd);
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        const compare = heredoc.stripTabs ? line.replace(/^\t+/, "") : line;
+        index = lineEnd < command.length ? lineEnd + 1 : command.length;
+        if (compare === heredoc.delimiter) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) return command.length;
+    }
+    heredocs.length = 0;
+    return index;
+  };
+  let index = 0;
+  while (index < command.length) {
+    const ch = command[index];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else appendQuoted(ch);
+      index++;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') { quote = null; index++; continue; }
+      if (ch === "\\" && index + 1 < command.length && ['"', '$', '`', '\\', '\n'].includes(command[index + 1])) {
+        if (command[index + 1] !== "\n") appendQuoted(command[index + 1]);
+        index += 2;
+        continue;
+      }
+      appendQuoted(ch);
+      index++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      prefixStillUnquoted = false;
+      hasToken = true;
+      index++;
+      continue;
+    }
+    if (ch === "\\") {
+      if (index + 1 < command.length) {
+        if (command[index + 1] === "\n") { index += 2; continue; }
+        appendQuoted(command[index + 1]);
+        index += 2;
+        continue;
+      }
+      index++;
+      continue;
+    }
+    if (ch === " " || ch === "\t" || ch === "\r") {
+      flushToken();
+      index++;
+      continue;
+    }
+    if (ch === "\n") {
+      endSegment();
+      index++;
+      if (heredocs.length) index = consumeHeredocs(index);
+      continue;
+    }
+    if (ch === "#" && !hasToken) {
+      while (index < command.length && command[index] !== "\n") index++;
+      continue;
+    }
+    if (ch === ";") {
+      endSegment();
+      index++;
+      continue;
+    }
+    if (ch === "&") {
+      const prev = index > 0 ? command[index - 1] : "";
+      const next = command[index + 1];
+      if (next === "&") { endSegment(); index += 2; continue; }
+      if (prev === ">" || prev === "<" || next === ">") {
+        appendUnquoted(ch);
+        index++;
+        continue;
+      }
+      endSegment();
+      index++;
+      continue;
+    }
+    if (ch === "|") {
+      endSegment();
+      if (command[index + 1] === "|" || command[index + 1] === "&") index += 2;
+      else index++;
+      continue;
+    }
+    if (ch === "<" && command[index + 1] === "<" && command[index + 2] !== "<") {
+      flushToken();
+      index += 2;
+      let stripTabs = false;
+      if (command[index] === "-") { stripTabs = true; index++; }
+      while (index < command.length && (command[index] === " " || command[index] === "\t")) index++;
+      let delimiter = "";
+      let sawDelimiter = false;
+      while (index < command.length) {
+        const c = command[index];
+        if (c === "'" || c === '"') {
+          const q = c;
+          index++;
+          sawDelimiter = true;
+          while (index < command.length && command[index] !== q) {
+            delimiter += command[index];
+            index++;
+          }
+          if (index < command.length) index++;
+          continue;
+        }
+        if (c === "\\" && index + 1 < command.length) {
+          delimiter += command[index + 1];
+          index += 2;
+          sawDelimiter = true;
+          continue;
+        }
+        if (/\s/.test(c) || c === ";" || c === "&" || c === "|" || c === "<" || c === ">") break;
+        delimiter += c;
+        sawDelimiter = true;
+        index++;
+      }
+      if (sawDelimiter && delimiter) heredocs.push({ delimiter, stripTabs });
+      continue;
+    }
+    appendUnquoted(ch);
+    index++;
+  }
+  endSegment();
+  return segments;
+}
+
+interface BashRedirection {
+  op: string;
+  rest: string;
+  kind: "output" | "input" | "fd";
+}
+
+function parseBashRedirection(token: GuardShellToken): BashRedirection | undefined {
+  const match = BASH_REDIRECTION.exec(token.value);
+  if (!match) return undefined;
+  const operatorEnd = match[1].length + match[2].length;
+  if (token.unquotedPrefix < operatorEnd) return undefined;
+  const op = match[2];
+  const rest = match[3];
+  if (op === "<" || op === "<&" || op === "<<" || op === "<<-" || op === "<<<") {
+    return { op, rest, kind: "input" };
+  }
+  if (op === ">&" && rest !== "" && /^(?:\d+|-)$/.test(rest)) {
+    return { op, rest, kind: "fd" };
+  }
+  return { op, rest, kind: "output" };
+}
+
+function scanBashRedirections(tokens: GuardShellToken[]): { targets: string[]; consumed: Set<number> } {
+  const targets: string[] = [];
+  const consumed = new Set<number>();
+  for (let index = 0; index < tokens.length; index++) {
+    if (consumed.has(index)) continue;
+    const parsed = parseBashRedirection(tokens[index]);
+    if (!parsed) continue;
+    consumed.add(index);
+    let target = parsed.rest;
+    if (!target && index + 1 < tokens.length) {
+      consumed.add(index + 1);
+      target = tokens[index + 1].value;
+    }
+    if (parsed.kind !== "output" || !target) continue;
+    if (target === "/dev/null") continue;
+    if (parsed.op === ">&" && /^(?:\d+|-)$/.test(target)) continue;
+    targets.push(target);
+  }
+  return { targets, consumed };
+}
+
+function bashCommandName(value: string): string {
+  const cleaned = value.replace(/^[({]+/, "");
+  const slash = cleaned.lastIndexOf("/");
+  return (slash >= 0 ? cleaned.slice(slash + 1) : cleaned).toLowerCase();
+}
+
+function bashIsEnvAssignment(token: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*=/.test(token);
+}
+
+function bashCommandStart(tokens: string[]): number {
+  let index = 0;
+  for (;;) {
+    if (index >= tokens.length) return index;
+    const token = tokens[index];
+    if (!token) { index++; continue; }
+    if (bashIsEnvAssignment(token)) { index++; continue; }
+    if (token === "{" || token === "}" || token === "!" || token === "(" || token === ")") {
+      index++;
+      continue;
+    }
+    const name = bashCommandName(token);
+    if (BASH_SHELL_PREFIXES.has(name)) {
+      index++;
+      while (index < tokens.length) {
+        const next = tokens[index];
+        if (!next) { index++; continue; }
+        if (bashIsEnvAssignment(next)) { index++; continue; }
+        if (next.startsWith("-")) {
+          const option = next;
+          index++;
+          const valueOptions = BASH_PREFIX_VALUE_OPTIONS[name];
+          if (valueOptions?.has(option) && index < tokens.length) index++;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    return index;
+  }
+}
+
+function bashCommandOperands(
+  args: string[],
+  valueOptions: Set<string>,
+  targetDirOptions?: Set<string>,
+): { operands: string[]; targetDir?: string } {
+  const operands: string[] = [];
+  let targetDir: string | undefined;
+  let endOptions = false;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!endOptions && arg === "--") { endOptions = true; continue; }
+    if (!endOptions && arg.startsWith("-") && arg !== "-") {
+      if (targetDirOptions?.has(arg)) {
+        if (index + 1 < args.length) targetDir = args[++index];
+        continue;
+      }
+      let matchedTargetDir = false;
+      if (targetDirOptions) {
+        for (const option of targetDirOptions) {
+          if (option.startsWith("--") && arg.startsWith(`${option}=`)) {
+            targetDir = arg.slice(option.length + 1);
+            matchedTargetDir = true;
+            break;
+          }
+        }
+      }
+      if (matchedTargetDir) continue;
+      if (valueOptions.has(arg) && index + 1 < args.length) index++;
+      continue;
+    }
+    operands.push(arg);
+  }
+  return targetDir === undefined ? { operands } : { operands, targetDir };
+}
+
+function bashWriteTargets(name: string, args: string[]): string[] {
+  if (name === "touch") {
+    return bashCommandOperands(args, new Set(["-d", "-r", "-t", "--date", "--reference"])).operands;
+  }
+  if (name === "mkdir") {
+    return bashCommandOperands(args, new Set(["-m", "--mode"])).operands;
+  }
+  if (name === "rm" || name === "tee") {
+    return bashCommandOperands(args, new Set()).operands;
+  }
+  if (name === "cp" || name === "mv") {
+    const { operands, targetDir } = bashCommandOperands(
+      args,
+      new Set(["-S", "--suffix"]),
+      new Set(["-t", "--target-directory"]),
+    );
+    if (name === "cp") {
+      if (targetDir !== undefined) return [targetDir];
+      return operands.length >= 2 ? [operands[operands.length - 1]] : [];
+    }
+    return targetDir !== undefined ? [targetDir, ...operands] : operands;
+  }
+  return [];
+}
+
+function isProtectedBashWriteDepth(command: string, depth: number): string | undefined {
+  for (const tokens of parseGuardShellCommands(command)) {
+    const scan = scanBashRedirections(tokens);
+    for (const target of scan.targets) {
+      const reason = bashProtectedTargetReason(target);
+      if (reason) return reason;
+    }
+    const words = tokens.filter((_token, index) => !scan.consumed.has(index)).map((token) => token.value);
+    const start = bashCommandStart(words);
+    if (start >= words.length) continue;
+    const name = bashCommandName(words[start]);
+    const args = words.slice(start + 1);
+    if (SHELL_INTERPRETERS.has(name)) {
+      if (depth < 3) {
+        const code = shellCodeArgument(args);
+        if (code !== undefined) {
+          const reason = isProtectedBashWriteDepth(code, depth + 1);
+          if (reason) return reason;
+        }
+      }
+      continue;
+    }
+    if (!BASH_WRITE_COMMANDS.has(name)) continue;
+    for (const target of bashWriteTargets(name, args)) {
+      const reason = bashProtectedTargetReason(target);
+      if (reason) return reason;
+    }
+  }
+  return undefined;
+}
+
+export function isProtectedBashWrite(command: string): string | undefined {
+  return isProtectedBashWriteDepth(command, 0);
 }
 
 export function needsStdinWarning(command: string): boolean {
