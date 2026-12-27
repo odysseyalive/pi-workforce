@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { absorbSessionChecklist, carriedFor, createIssue, loadAskFile, loadIssue } from "../pwf/plugin/issues.ts";
-import { orderRows, peerFrom, peerWords } from "../pwf/plugin/peer.ts";
+import { absorbSessionChecklist, carriedFor, createIssue, loadAskFile, loadIssue, resolvePeerShow } from "../pwf/plugin/issues.ts";
+import { agentSayShowIds, orderRows, peerFrom, peerWords } from "../pwf/plugin/peer.ts";
 import { asksLine, countAsks, sectionCount } from "../pwf/plugin/checklist.ts";
 import { renderVisibleList } from "../pwf/plugin/worklist.ts";
 
@@ -103,4 +103,44 @@ test("multi-request prompts carry the ASKS count and independent row statuses ab
   const issue = loadIssue(root, "s1", "i1");
   assert.deepEqual(issue.items.map((row) => row.status), ["done", "open"]);
   assert.equal(issue.state, "open");
+});
+
+test("shell-aware agent-say show detection ignores quoted and other invocations", () => {
+  assert.deepEqual(agentSayShowIds("agent-say show 20261227181600-1234"), ["20261227181600-1234"]);
+  assert.deepEqual(agentSayShowIds("cd /tmp && /usr/local/bin/agent-say show 12-3 | head -50"), ["12-3"]);
+  assert.deepEqual(agentSayShowIds("bash -lc 'env FOO=1 agent-say show 12-4'"), ["12-4"]);
+  assert.deepEqual(agentSayShowIds('echo "agent-say show 12-3"'), []);
+  assert.deepEqual(agentSayShowIds("agent-say read 2"), []);
+});
+
+test("showing a peer pointer message replaces the unread row with the shown ask", { concurrency: false }, (t) => {
+  const root = isolated(t);
+  const envelope = "[agent-msg from=peer-dev 18:16Z] Long message, read it by running: " +
+    "agent-say show 20261227181600-1234. If you answer, run the shell command: " +
+    "agent-say --from pi peer-dev \"<your reply>\"";
+  assert.deepEqual(peerFrom(envelope), { from: "peer-dev", show: "20261227181600-1234" });
+  assert.equal(peerWords(envelope),
+    "Message from peer-dev, not read yet (agent-say show 20261227181600-1234)");
+  const work = createIssue(root, "s1", envelope);
+  assert.match(loadIssue(root, "s1", work.issue.id).ask ?? "", /not read yet/);
+  const output = "## [peer-dev -> pi 2026-12-27T18:16:00Z] #20261227181600-1234\n" +
+    "Inspect the fixture and report the result.\nSecond line.\n\n";
+  assert.equal(resolvePeerShow(root, "s1", "20261227181600-1234", output), true);
+  const issue = loadIssue(root, "s1", work.issue.id);
+  assert.doesNotMatch(issue.ask ?? "", /not read yet/);
+  assert.match(issue.ask ?? "", /^From peer-dev: Inspect the fixture and report the result\./);
+  const fallback = issue.items.find((row) => row.fallback);
+  assert.equal(fallback?.status, "open");
+  assert.match(fallback?.ask ?? "", /^From peer-dev: Inspect the fixture/);
+  assert.equal(issue.items.some((row) => /not read yet/.test(row.ask)), false);
+  const asks = loadAskFile(root, "s1", work.issue.id);
+  assert.match(asks.prompt, /^From peer-dev: Inspect the fixture/);
+  assert.doesNotMatch(asks.prompt, /not read yet/);
+  assert.equal(resolvePeerShow(root, "s1", "20261227181600-1234", output), false,
+    "repeated show is idempotent");
+  const again = loadIssue(root, "s1", work.issue.id);
+  assert.equal(again.ask, issue.ask);
+  assert.equal(again.items.length, issue.items.length);
+  assert.equal(resolvePeerShow(root, "s1", "20261227181600-9999", output), false,
+    "another id does not touch the row");
 });

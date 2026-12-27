@@ -5,7 +5,7 @@ import { type AskFile, type AskItem, createAskFile, openCount, transitionAsk } f
 import { classifyPrompt, type Sense, type TaskKind } from "./classify.ts";
 import { ASKS_RULES, absorbCarried, absorbFile, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, pruneFile, readFile as readChecklist, reminderLine, untitledIssues, wantsChecklist } from "./checklist.ts";
 import { fileRows, queueRows, quiet } from "./queue.ts";
-import { peerFrom, peerWords, type PeerInfo } from "./peer.ts";
+import { peerFrom, peerShownWords, peerWords, shownPeerBody, type PeerInfo } from "./peer.ts";
 import {
   assertOwnedWritable,
   paths,
@@ -399,6 +399,89 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
     index.sessions[session] = sessionIndex;
     writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:createIssue");
     return { issue, asks, issuePath, asksPath };
+  });
+}
+
+function peerPointerAsk(text: unknown, showId: string, oldAsk?: string): boolean {
+  const value = String(text || "").trim();
+  if (!value) return false;
+  if (oldAsk && value === oldAsk) return true;
+  if (/\bnot read yet\b/i.test(value)) return true;
+  const id = showId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp("\\bagent-say show\\s+" + id + "\\b").test(value);
+}
+
+/** Replace a peer pointer row ("not read yet") with the message body shown by agent-say show. */
+export function resolvePeerShow(cwd: string, sessionId: string, showId: string, output: string): boolean {
+  const id = String(showId || "").trim();
+  if (!id) return false;
+  const shown = shownPeerBody(output, id);
+  if (!shown || !shown.body.trim()) return false;
+  return withStateLock(cwd, () => {
+    const p = paths(cwd);
+    const session = safeId(sessionId);
+    if (!existsSync(p.index)) return false;
+    const index = readJsonFile<IssueIndex>(p.index);
+    const sessionIndex = index.sessions[session];
+    if (!sessionIndex) return false;
+    let changed = false;
+    for (const summary of sessionIndex.issues) {
+      const issuePath = join(p.issues, `${session}.${safeId(summary.id)}.json`);
+      if (!existsSync(issuePath)) continue;
+      const issue = readJsonFile<IssueRecord>(issuePath);
+      if (!issue || issue.state !== "open" || !issue.peer) continue;
+      const pointer = String(issue.peer.show || "").trim() ||
+        (/\bagent-say show ([0-9]+-[0-9]+)\b/.exec(String(issue.ask || ""))?.[1] ?? "");
+      if (pointer !== id) continue;
+      const from = issue.peer.from || shown.from || "peer";
+      const ask = oneLine(peerShownWords(from, shown.body));
+      if (!ask) continue;
+      const oldAsk = String(issue.ask || "");
+      let issueChanged = false;
+      if (issue.peer.show !== id) { issue.peer.show = id; issueChanged = true; }
+      if (issue.ask !== ask) { issue.ask = ask; issueChanged = true; }
+      for (const item of issue.items ?? []) {
+        if (!item || item.channel || !item.ask || item.ask === ask) continue;
+        if (!peerPointerAsk(item.ask, id, oldAsk)) continue;
+        item.ask = ask;
+        issueChanged = true;
+      }
+      let asks: AskFile | undefined;
+      try { asks = loadAskFile(cwd, session, issue.id); } catch { asks = undefined; }
+      let asksChanged = false;
+      if (asks) {
+        const oldPrompt = String(asks.prompt || "");
+        if (oldPrompt !== ask && (peerPointerAsk(oldPrompt, id, oldAsk) || !oldPrompt)) {
+          asks.prompt = ask;
+          asksChanged = true;
+        }
+        for (const item of asks.items ?? []) {
+          if (!item || item.channel || !item.ask || item.ask === ask) continue;
+          if (!peerPointerAsk(item.ask, id, oldAsk)) continue;
+          item.ask = ask;
+          asksChanged = true;
+        }
+      }
+      if (asks && asksChanged) {
+        const asksPath = join(p.asks, `${session}.${safeId(issue.id)}.json`);
+        assertOwnedWritable(cwd, asksPath);
+        writeOwnedJson(cwd, asksPath, asks, "pwf/plugin/issues.ts:resolvePeerShow");
+        changed = true;
+      }
+      if (!issueChanged) continue;
+      issue.updatedAt = utcNow();
+      assertOwnedWritable(cwd, issuePath);
+      writeOwnedJson(cwd, issuePath, issue, "pwf/plugin/issues.ts:resolvePeerShow");
+      Object.assign(summary, summaryOf(issue, asks ?? {
+        version: STATE_VERSION, issue: issue.id, prompt: "", title: issue.title, items: [], carried: [],
+      } as AskFile));
+      changed = true;
+    }
+    if (changed) {
+      assertOwnedWritable(cwd, p.index);
+      writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:resolvePeerShow");
+    }
+    return changed;
   });
 }
 

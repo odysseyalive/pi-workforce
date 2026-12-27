@@ -16,7 +16,7 @@ import { delegationReminder, file_change, inChildSession, isCountedTool, isSubag
 import { blockingSenses, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck } from "./gate.ts";
 import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
-import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedFor, checklistPrompt, createIssue, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markReminderDue, queueForSession, recordAnswerReply, replyDigest, resolveCurrentWork, updateQueueItem, writeQueueFile } from "./issues.ts";
+import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedFor, checklistPrompt, createIssue, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markReminderDue, queueForSession, recordAnswerReply, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
 import { composePrompt, continuationReason, runJuror, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerDegraded, ledgerInput, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
@@ -27,6 +27,7 @@ import { claimTrips, gateTrips, loadThresholds, seat, sampleRate } from "./seati
 import { unfinished } from "./stop.ts";
 import { initialLoopState, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
 import { HEAD, WAITING, fileRows, heldByAgent, rowKey, signature, workable } from "./queue.ts";
+import { agentSayShowIds } from "./peer.ts";
 import { renderCommand, renderStatusLine, renderSystemSection, renderVisibleList, renderWidget } from "./worklist.ts";
 import { renderStop as renderWidenStop } from "./widenline.ts";
 import { renderVisible as renderJuryVisible } from "./juryline.ts";
@@ -35,6 +36,26 @@ import { groundingLine } from "./stoplines.ts";
 function assistantText(message: any): string {
   if (!Array.isArray(message?.content)) return "";
   return message.content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("\n");
+}
+
+function toolResultText(result: any): string {
+  if (typeof result === "string") return result;
+  if (!result || typeof result !== "object") return result == null ? "" : String(result);
+  const textOf = (parts: any) => Array.isArray(parts)
+    ? parts.filter((part: any) => part && typeof part.text === "string").map((part: any) => part.text).join("\n")
+    : "";
+  const content = textOf(result.content);
+  if (content) return content;
+  if (typeof result.output === "string") return result.output;
+  if (typeof result.text === "string") return result.text;
+  const details = result.details;
+  if (details && typeof details === "object") {
+    if (typeof details.output === "string") return details.output;
+    if (typeof details.text === "string") return details.text;
+    const nested = textOf(details.content);
+    if (nested) return nested;
+  }
+  return "";
 }
 
 export default function workforce(pi: ExtensionAPI): void {
@@ -429,6 +450,22 @@ export default function workforce(pi: ExtensionAPI): void {
       if (!event.isError && isWriteTool(event.toolName) && /[\\/]\.pi[\\/]workforce[\\/]asks[\\/]/.test(writtenPath)) {
         try { absorbAllSessionChecklists(ctx.cwd, session); }
         catch (error) { degrade(ctx, "tool_checklist", error); }
+      }
+      if (!event.isError && ["bash", "shell"].includes(String(event.toolName || "").toLowerCase())) {
+        const command = String((args as any)?.command ?? (args as any)?.cmd ?? "");
+        const showIds = agentSayShowIds(command);
+        if (showIds.length) {
+          const result = (event as any).result;
+          const exitCode = result && typeof result === "object"
+            ? (result.details?.exitCode ?? result.exitCode) : undefined;
+          if (exitCode === undefined || Number(exitCode) === 0) {
+            const output = toolResultText(result);
+            for (const id of showIds) {
+              try { resolvePeerShow(ctx.cwd, session, id, output); }
+              catch (error) { degrade(ctx, "peer_show", error); }
+            }
+          }
+        }
       }
       refreshWorkforceUi(ctx, session, currentIssue.get(session));
     } catch (error) { degrade(ctx, "tool_execution_end", error); }
