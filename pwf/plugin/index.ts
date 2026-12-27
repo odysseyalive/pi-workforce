@@ -295,10 +295,10 @@ export default function workforce(pi: ExtensionAPI): void {
       const previous = admitted
         ? resolveCurrentWork(ctx.cwd, session, currentIssue.get(session))
         : undefined;
-      const side = Boolean(admitted && previous && issueHasOpenWork(previous.issue) &&
-        sideQuestion(event.text));
+      const question = Boolean(admitted && sideQuestion(event.text));
+      const side = Boolean(question && previous && issueHasOpenWork(previous.issue));
       const work = admitted
-        ? createIssue(ctx.cwd, session, event.text, side ? { carry: false } : {})
+        ? createIssue(ctx.cwd, session, event.text, question ? { carry: false } : {})
         : (resolveCurrentWork(ctx.cwd, session, currentIssue.get(session))
           ?? loadLatestWork(ctx.cwd, session));
       if (!work) return { action: "continue" };
@@ -326,6 +326,11 @@ export default function workforce(pi: ExtensionAPI): void {
         return { action: "continue" };
       }
       currentIssue.set(session, work.issue.id);
+      if (question) {
+        const pending = sideIssues.get(session) ?? new Set<string>();
+        pending.add(work.issue.id);
+        sideIssues.set(session, pending);
+      }
       currentItemHints.set(session, work.issue.ask || work.asks.prompt || "");
       toolCounts.set(session, 0);
       channels.set(session, emptyChannels());

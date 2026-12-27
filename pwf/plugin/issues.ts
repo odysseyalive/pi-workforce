@@ -515,47 +515,102 @@ export function resolveCurrentWork(cwd: string, sessionId: string, preferredId?:
   return undefined;
 }
 
-/** Mark a side-question issue answered and closed once its reply has arrived. */
+/** Mark a side-question issue answered/closed and normalize its asks file.
+ * Also repairs an already-closed issue that still carries an unfinished/tracked row. */
 export function answerSideIssue(cwd: string, sessionId: string, issueId: string, proof = ""): boolean {
   return withStateLock(cwd, () => {
     const session = safeId(sessionId);
     const id = safeId(issueId);
-    const target = join(paths(cwd).issues, `${session}.${id}.json`);
+    const p = paths(cwd);
+    const target = join(p.issues, `${session}.${id}.json`);
     if (!existsSync(target)) return false;
     const issue = readJsonFile<IssueRecord>(target);
-    if (!issue || !issue.id || issue.state === "closed") return false;
-    let changed = false;
+    if (!issue || !issue.id) return false;
     const reply = askCut(proof);
     const fullReply = String(proof ?? "").trim();
+    const now = utcNow();
+    let issueChanged = false;
     for (const item of issue.items ?? []) {
-      if (!item || item.channel || !item.ask || itemDone(item)) continue;
+      if (!item || item.channel || !item.ask) continue;
+      if (item.fallback === true) {
+        delete item.fallback;
+        issueChanged = true;
+      }
+      if (itemDone(item)) continue;
       item.status = "answered";
       if (reply) item.proof = reply;
-      changed = true;
+      issueChanged = true;
     }
-    if (!changed) return false;
-    const now = utcNow();
-    issue.state = "closed";
-    issue.closed_at = issue.closed_at || now;
+    if (issue.state !== "closed") {
+      issue.state = "closed";
+      issue.closed_at = issue.closed_at || now;
+      issueChanged = true;
+    }
     if (fullReply) {
-      issue.answerReply = fullReply.length > ANSWER_REPLY_MAX ? fullReply.slice(0, ANSWER_REPLY_MAX) : fullReply;
-      issue.answerDigest = replyDigest(fullReply);
-      issue.answeredAt = now;
+      const clipped = fullReply.length > ANSWER_REPLY_MAX ? fullReply.slice(0, ANSWER_REPLY_MAX) : fullReply;
+      const digest = replyDigest(fullReply);
+      if (issue.answerReply !== clipped || issue.answerDigest !== digest || !issue.answeredAt) {
+        issue.answerReply = clipped;
+        issue.answerDigest = digest;
+        issue.answeredAt = issue.answeredAt || now;
+        issueChanged = true;
+      }
     }
-    issue.updatedAt = now;
-    let asks: AskFile | undefined;
-    try { asks = loadAskFile(cwd, session, id); } catch { asks = undefined; }
-    const p = paths(cwd);
-    const index = existsSync(p.index) ? readJsonFile<IssueIndex>(p.index) : undefined;
-    const summary = index?.sessions[session]?.issues.find((row) => row.id === id);
-    if (summary) Object.assign(summary, summaryOf(issue, asks ?? {
-      version: STATE_VERSION, issue: id, prompt: "", title: issue.title, items: [], carried: [],
-    } as AskFile));
-    assertOwnedWritable(cwd, target);
-    if (summary && index) assertOwnedWritable(cwd, p.index);
-    writeOwnedJson(cwd, target, issue, "pwf/plugin/issues.ts:answerSideIssue");
-    if (summary && index) writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:answerSideIssue");
-    return true;
+    if (issueChanged) issue.updatedAt = now;
+
+    // Normalize the side asks file too: mark its side rows answered, drop fallback
+    // markers and prune finished rows so no open/tracked row survives the closure.
+    const asksPath = join(p.asks, `${session}.${id}.json`);
+    let asksChanged = false;
+    let normalizedAsks: any | undefined;
+    if (existsSync(asksPath)) {
+      try {
+        const raw = readChecklist(readBytesNoFollow(asksPath).toString("utf8"));
+        if (raw) {
+          const items = raw.items.map((item) => {
+            if (item.channel) return item;
+            if (itemDone(item) && item.fallback !== true) return item;
+            const next: any = { ...item, status: "answered" };
+            delete next.fallback;
+            if (reply) next.proof = reply;
+            asksChanged = true;
+            return next;
+          });
+          const carried: any[] = [];
+          for (const row of raw.carried) {
+            if (row.issue !== id) {
+              carried.push(row);
+              continue;
+            }
+            // The side issue's own row is settled; prune it from carried as well.
+            asksChanged = true;
+          }
+          const pruned = pruneFile({ items });
+          if (pruned.items.length !== items.length) asksChanged = true;
+          normalizedAsks = {
+            version: 1, issue: raw.issue || id, prompt: raw.prompt, title: raw.title,
+            items: pruned.items, carried, titles: raw.titles || {},
+          };
+        }
+      } catch { normalizedAsks = undefined; }
+    }
+
+    if (issueChanged) {
+      const asks = loadAskFile(cwd, session, id);
+      const index = existsSync(p.index) ? readJsonFile<IssueIndex>(p.index) : undefined;
+      const summary = index?.sessions[session]?.issues.find((row) => row.id === id);
+      if (summary) Object.assign(summary, summaryOf(issue, asks ?? {
+        version: STATE_VERSION, issue: id, prompt: "", title: issue.title, items: [], carried: [],
+      } as AskFile));
+      assertOwnedWritable(cwd, target);
+      if (summary && index) assertOwnedWritable(cwd, p.index);
+      writeOwnedJson(cwd, target, issue, "pwf/plugin/issues.ts:answerSideIssue");
+      if (summary && index) writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:answerSideIssue");
+    }
+    if (asksChanged && normalizedAsks) {
+      writeOwnedJsonAdopting(cwd, asksPath, normalizedAsks, "pwf/plugin/issues.ts:answerSideIssue");
+    }
+    return issueChanged || asksChanged;
   });
 }
 
