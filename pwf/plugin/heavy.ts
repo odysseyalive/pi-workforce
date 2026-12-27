@@ -246,17 +246,21 @@ function heavySegment(tokens: string[]): boolean {
     return args.some((arg) => arg === "-b" || arg === "--background" || arg.startsWith("--background="));
   }
   if (name === "make") {
-    return args.some((arg) => arg.startsWith("-j") || arg === "--jobs" || arg.startsWith("--jobs="));
+    return args.some((arg) => arg.startsWith("-j") || arg === "--jobs" || arg.startsWith("--jobs=")) ||
+      args.includes("test") || args.includes("check");
   }
   if (name === "cmake") return args.includes("--build");
   if (name === "cargo") return args[0] === "build" || args[0] === "test";
   if (name === "go") return args[0] === "test";
+  if (name === "node") return args[0] === "--test";
+  if (name === "npx") return args[0] === "playwright" && args.includes("test");
+  if (name === "docker") return args[0] === "build" || (args[0] === "buildx" && args[1] === "build");
   if (name === "npm" || name === "pnpm" || name === "yarn") {
     if (args[0] === "test" || args[0] === "build") return true;
     return args[0] === "run" && (args[1] === "test" || args[1] === "build");
   }
   if (/^python(?:\d+(?:\.\d+)?)?$/.test(name)) {
-    return args[0] === "-m" && args[1] === "pytest";
+    return args[0] === "-m" && (args[1] === "pytest" || args[1] === "unittest");
   }
   return false;
 }
@@ -268,9 +272,10 @@ function testSegment(tokens: string[]): boolean {
   const args = tokens.slice(start + 1).map((token) => token.toLowerCase());
   if (["pytest", "jest", "vitest", "rspec", "ctest"].includes(name)) return true;
   if (/^python(?:\d+(?:\.\d+)?)?$/.test(name)) {
-    return args[0] === "-m" && args[1] === "pytest";
+    return args[0] === "-m" && (args[1] === "pytest" || args[1] === "unittest");
   }
   if (name === "node") return args[0] === "--test";
+  if (name === "npx") return args[0] === "playwright" && args.includes("test");
   if (name === "npm" || name === "pnpm" || name === "yarn") {
     if (args[0] === "test") return true;
     return args[0] === "run" && args[1] === "test";
@@ -278,7 +283,7 @@ function testSegment(tokens: string[]): boolean {
   if (name === "cargo" || name === "go" || name === "bun" || name === "deno") {
     return args[0] === "test";
   }
-  if (name === "make") return args.includes("test");
+  if (name === "make") return args.includes("test") || args.includes("check");
   return false;
 }
 

@@ -153,6 +153,9 @@ test("heavy prefilter only handles candidate commands and records advisory ticke
   for (const command of ["npm test", "pnpm test", "yarn test", "npm run test", "npm run build",
     "cargo test", "cargo build", "go test ./...", "cmake --build build", "ninja", "blender -b scene.blend",
     "python -m pytest", "python3 -m pytest tests", "make -j 4",
+    "node --test", "node --test tests/*.test.ts", "make test", "make check",
+    "npx playwright test", "npx playwright test tests/e2e", "python -m unittest",
+    "python3 -m unittest discover -s tests", "docker build .", "docker buildx build .",
     "sudo ffmpeg -i in.mp4 out.mp4", "env FOO=1 pytest", "time -p make -j4",
     "nice -n 10 ninja", "command ffmpeg -version", "nohup blender -b scene.blend",
     "echo ok && cargo test", "true; go test ./...", "ls | npm test",
@@ -162,7 +165,9 @@ test("heavy prefilter only handles candidate commands and records advisory ticke
   for (const command of ["npm install", "go version", "printf ok", "sleep 1",
     "grep ffmpeg file", 'echo "blender -b scene"', "VAR='ffmpeg ...' pi --mode json -e x",
     "printf ok # ffmpeg", "printf ok; # ffmpeg", "echo npm test",
-    "cat <<EOF\nffmpeg -i in.mp4 out.mp4\nEOF", "cat <<'EOF'\nmake -j4\nEOF"]) {
+    "cat <<EOF\nffmpeg -i in.mp4 out.mp4\nEOF", "cat <<'EOF'\nmake -j4\nEOF",
+    "node app.js", "npx playwright install", "python -m json.tool", "docker run hello",
+    "make all"]) {
     assert.equal(isHeavyCommand(command), false, command);
   }
   assert.equal(commandDigest("ffmpeg"), commandDigest("ffmpeg"));
@@ -216,7 +221,8 @@ test("isTestCommand classifies script test commands at command positions only", 
     "pytest", "pytest -q tests", "python -m pytest tests", "python3 -m pytest",
     "npm test", "npm run test", "pnpm test", "pnpm run test", "yarn test", "yarn run test",
     "node --test", "node --test tests/*.test.ts", "cargo test", "go test ./...",
-    "jest", "vitest run", "bun test", "deno test", "rspec", "make test", "ctest",
+    "jest", "vitest run", "bun test", "deno test", "rspec", "make test", "make check", "ctest",
+    "python -m unittest", "python3 -m unittest discover -s tests", "npx playwright test",
     "VAR=1 pytest", "sudo pytest", "cd tests && npm test",
   ]) {
     assert.equal(isTestCommand(command), true, command);
@@ -225,6 +231,7 @@ test("isTestCommand classifies script test commands at command positions only", 
     "grep pytest file", 'echo "npm test"', "printf ok # pytest", "printf ok; # npm test",
     "VAR='pytest' pi --mode json -e x", "node script.js --test",
     "cargo build", "make all", "git diff -- test", "printf ok", "sleep 1",
+    "npx playwright install", "python -m json.tool", "node app.js", "docker build .",
     "cat <<EOF\npytest\nEOF", 'echo "python -m pytest"',
   ]) {
     assert.equal(isTestCommand(command), false, command);
