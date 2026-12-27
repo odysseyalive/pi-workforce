@@ -82,9 +82,17 @@ class SidecarTests(unittest.TestCase):
         self.assertFalse(repeated["acquired"])
         self.assertEqual(repeated["ticket"]["id"], queued_id)
         self.assertEqual(repeated["position"], 1)
+        for _ in range(3):
+            again = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "waiter", "--digest", "dw",
+                             "--pid", str(os.getpid()), "--request-id", "req-wait"], self.env)
+            self.assertFalse(again["acquired"])
+            self.assertEqual(again["notice"]["id"], first["notice"]["id"])
         status = run_cli([sys.executable, str(HEAVY), "status"], self.env)
         self.assertEqual(len(status["queue"]), 1)
         self.assertEqual(status["queue"][0]["id"], queued_id)
+        escalate = [n for n in status["notices"] if n["kind"] == "escalate_heavy"
+                    and n["message"].find("waiter") >= 0]
+        self.assertEqual(len(escalate), 1, "one wait notice per request id")
         released_holder = run_cli([sys.executable, str(HEAVY), "release", "--id", holder["ticket"]["id"]], self.env)
         self.assertTrue(released_holder["released"])
         promoted = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "waiter", "--digest", "dw",
@@ -374,7 +382,7 @@ class SidecarTests(unittest.TestCase):
         log = self.root / "run.log"
         env = dict(self.env, WORKFORCE_HEAVY_DIR=str(self.root / "h-run"),
                    WORKFORCE_LOADAVG_FILE=str(high), WORKFORCE_HEAVY_CPU_LOAD="0.5",
-                   WORKFORCE_HEAVY_WAIT_TIMEOUT_MS="150")
+                   WORKFORCE_HEAVY_POLL_SECONDS="0.05", WORKFORCE_HEAVY_WAIT_TIMEOUT_MS="150")
         timed = subprocess.run([sys.executable, str(HEAVY), "run", "--session", "run", "--digest", "d",
                                 "--log", str(log), "--command", "printf SHOULD_NOT_RUN"],
                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10, check=False)

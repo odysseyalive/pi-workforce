@@ -263,6 +263,7 @@ def perform_acquire(state, args, request_id):
             if block is None:
                 state["queue"].pop(index)
                 ticket["state"] = "active"
+                ticket.pop("queuedNotice", None)
                 ticket["started"] = now_iso()
                 if args.pid is not None:
                     ticket["pid"] = args.pid
@@ -276,8 +277,11 @@ def perform_acquire(state, args, request_id):
                                "gpuActive": active_gpu_count(state)})
                 return result
             position = index + 1
-            message = queued_message(args, block, position)
-            notice = add_notice(state, "escalate_heavy", message)
+            notice = ticket.get("queuedNotice")
+            if not notice:
+                message = queued_message(args, block, position)
+                notice = add_notice(state, "escalate_heavy", message)
+                ticket["queuedNotice"] = notice
             result = dict(base)
             result.update({"acquired": False, "ticket": ticket, "position": position, "notice": notice})
             return result
@@ -296,6 +300,7 @@ def perform_acquire(state, args, request_id):
     position = len(state["queue"])
     message = queued_message(args, block, position)
     notice = add_notice(state, "escalate_heavy", message)
+    ticket["queuedNotice"] = notice
     result = dict(base)
     result.update({"acquired": False, "ticket": ticket, "position": position, "notice": notice})
     return result
@@ -344,12 +349,15 @@ def wait_timeout_ms():
 def command_run(args):
     """Wait for a heavy slot, run one command with output to a log, release, propagate status."""
     request_id = getattr(args, "request_id", None) or ("run-" + uuid.uuid4().hex[:16])
+    raw_poll = os.environ.get("WORKFORCE_HEAVY_POLL_SECONDS")
     try:
-        poll_seconds = float(os.environ.get("WORKFORCE_HEAVY_POLL_SECONDS", "0.1"))
+        poll_seconds = float(raw_poll) if raw_poll not in (None, "") else 1.0
     except (TypeError, ValueError):
-        poll_seconds = 0.1
+        poll_seconds = 1.0
     if not math.isfinite(poll_seconds) or poll_seconds <= 0:
-        poll_seconds = 0.1
+        poll_seconds = 1.0
+    poll_seconds = min(2.0, poll_seconds)
+    explicit_poll = raw_poll not in (None, "")
     acquire_args = argparse.Namespace(
         session=args.session,
         digest=args.digest,
@@ -386,7 +394,13 @@ def command_run(args):
             with log_path.open("ab") as handle:
                 handle.write(("Workforce heavy wait timed out after %dms; job not started\n" % int(timeout_ms)).encode("utf-8"))
             return 75
-        time.sleep(poll_seconds)
+        sleep_for = poll_seconds
+        if timeout_ms is not None:
+            remaining = (timeout_ms - (time.time() - started) * 1000) / 1000.0
+            sleep_for = max(0.01, min(sleep_for, remaining))
+        time.sleep(sleep_for)
+        if not explicit_poll:
+            poll_seconds = min(2.0, poll_seconds * 1.5)
 
     log_path = Path(args.log)
     if log_path.parent and str(log_path.parent) not in ("", "."):

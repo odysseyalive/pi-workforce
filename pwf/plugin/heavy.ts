@@ -8,7 +8,8 @@ import { agentDir } from "./config.ts";
 const GPU_COMMAND_PATTERN = /\b(?:blender|cuda|vulkan\w*|rocm\w*|nvcc|torchrun|nvidia-smi)\b/i;
 const GPU_TOKEN_PATTERN = /(?:^|[\s"'=:(])(?:--?gpu|gpu)(?:[\s"'=:,)]|$)/i;
 const FFMPEG_GPU_PATTERN = /(?:hwaccel|nvenc|vaapi)/i;
-const DEFAULT_POLL_MS = 100;
+const DEFAULT_POLL_MS = 1000;
+const MAX_POLL_MS = 2000;
 
 const SHELL_PREFIXES = new Set(["sudo", "env", "time", "nice", "command", "nohup"]);
 const PREFIX_VALUE_OPTIONS: Record<string, Set<string>> = {
@@ -520,7 +521,8 @@ export async function waitForHeavySlot(
     };
   }
   const requestId = request.requestId ?? heavyRequestId(request.session, request.toolCallId ?? request.command, request.command);
-  const pollMs = request.pollIntervalMs ?? DEFAULT_POLL_MS;
+  const explicitPoll = request.pollIntervalMs;
+  let pollMs = explicitPoll ?? DEFAULT_POLL_MS;
   const timeoutMs = request.timeoutMs ?? heavyWaitTimeoutMs();
   const started = Date.now();
   let queued = false;
@@ -563,14 +565,18 @@ export async function waitForHeavySlot(
       }
       if (request.signal?.aborted) throw new Error("aborted");
       if (timedOut()) throw new Error(`heavy wait timeout after ${timeoutMs}ms; job not started`);
+      const delayMs = timeoutMs !== undefined
+        ? Math.max(1, Math.min(pollMs, timeoutMs - (Date.now() - started)))
+        : pollMs;
       try {
-        await abortableDelay(pollMs, request.signal);
+        await abortableDelay(delayMs, request.signal);
       } catch (error) {
         if (queuedTicketId) {
           try { await releaseHeavySlot(cwd, sidecar, queuedTicketId); } catch { /* best effort */ }
         }
         throw error;
       }
+      if (explicitPoll === undefined) pollMs = Math.min(MAX_POLL_MS, Math.round(pollMs * 1.5));
     }
   } catch (error) {
     if (request.signal?.aborted || (error instanceof Error && error.message === "aborted")) {

@@ -200,7 +200,7 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   above `WORKFORCE_HEAVY_GPU_PERCENT` (default 80) and the GPU lane cap; missing readings allow
   the job with a loud unknown note. Queued jobs never kill, pause, or throttle running jobs or
   agents, and there is no default timeout; set `WORKFORCE_HEAVY_WAIT_TIMEOUT_MS` for an optional
-  bounded wait and Esc cancels the wait. Light commands never wait. GPU-lane commands (clear GPU-heavy commands such as blender, cuda/vulkan/rocm/nvcc,
+  bounded wait and Esc cancels the wait. Waits poll with a 1-2 s backoff and emit one notice per wait. Light commands never wait. GPU-lane commands (clear GPU-heavy commands such as blender, cuda/vulkan/rocm/nvcc,
   torchrun, nvidia-smi, GPU flags, or ffmpeg hwaccel/nvenc/vaapi) are additionally gated by the
   live `gpu_busy_percent` reading: a GPU-lane acquire waits while busy is at or above
   `WORKFORCE_HEAVY_GPU_PERCENT` (default 80) or active GPU-lane tickets reach

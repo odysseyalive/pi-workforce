@@ -4,7 +4,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { agentDir } from "./config.ts";
 
-const DEFAULT_POLL_MS = 100;
+const DEFAULT_POLL_MS = 1000;
+const MAX_POLL_MS = 2000;
 
 export interface AgentSlot {
   id: string;
@@ -127,7 +128,8 @@ export async function waitForAgentSlot(
     onLimit?: (limit: number) => void;
   },
 ): Promise<MachineSlotHandle> {
-  const pollMs = request.pollIntervalMs ?? DEFAULT_POLL_MS;
+  const explicitPoll = request.pollIntervalMs;
+  let pollMs = explicitPoll ?? DEFAULT_POLL_MS;
   for (;;) {
     if (request.signal?.aborted) throw new Error("aborted");
     const result = await acquireAgentSlot(cwd, sidecar, request);
@@ -147,5 +149,6 @@ export async function waitForAgentSlot(
     }
     if (request.signal?.aborted) throw new Error("aborted");
     await abortableDelay(pollMs, request.signal);
+    if (explicitPoll === undefined) pollMs = Math.min(MAX_POLL_MS, Math.round(pollMs * 1.5));
   }
 }

@@ -329,3 +329,53 @@ test("subagent tool waits and releases through the machine-wide sidecar", { conc
     await first.catch(() => undefined);
   }
 });
+
+test("default polling backs off to 1-2 seconds for machine slots and heavy waits", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { waitForAgentSlot } = await import("../pwf/plugin/agent-slots.ts");
+  const { waitForHeavySlot } = await import("../pwf/plugin/heavy.ts");
+  const savedTimeout = process.env.WORKFORCE_HEAVY_WAIT_TIMEOUT_MS;
+  const savedPiTimeout = process.env.PI_WORKFORCE_HEAVY_WAIT_TIMEOUT_MS;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pwf-poll-backoff-"));
+  t.after(() => {
+    restoreEnv("WORKFORCE_HEAVY_WAIT_TIMEOUT_MS", savedTimeout);
+    restoreEnv("PI_WORKFORCE_HEAVY_WAIT_TIMEOUT_MS", savedPiTimeout);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  delete process.env.WORKFORCE_HEAVY_WAIT_TIMEOUT_MS;
+  delete process.env.PI_WORKFORCE_HEAVY_WAIT_TIMEOUT_MS;
+  const log = path.join(root, "calls.log");
+  const sidecar = path.join(root, "fake-sidecar");
+  fs.writeFileSync(sidecar, [
+    "#!/usr/bin/env python3",
+    "import json, sys, time",
+    "from pathlib import Path",
+    "log = Path(" + JSON.stringify(log) + ")",
+    "lines = log.read_text().splitlines() if log.exists() else []",
+    "attempt = len(lines) + 1",
+    "with log.open('a') as handle: handle.write(str(int(time.time() * 1000)) + '\\n')",
+    "command = sys.argv[1]",
+    "if command == 'release':",
+    "    print(json.dumps({'released': True, 'id': sys.argv[3]}))",
+    "elif command == 'acquire' and attempt < 3:",
+    "    print(json.dumps({'acquired': False, 'active': 1, 'limit': 1, 'position': 1, 'notice': {'message': 'busy'}}))",
+    "else:",
+    "    print(json.dumps({'acquired': True, 'active': 1, 'limit': 1,",
+    "      'slot': {'id': 'slot-1', 'pid': 1, 'startTime': None, 'session': 's', 'spawnId': 'sp', 'acquiredAt': 'x'},",
+    "      'ticket': {'id': 't-1'}, 'notice': {'message': 'acquired'}}))",
+  ].join("\n") + "\n", { mode: 0o755 });
+  fs.chmodSync(sidecar, 0o755);
+  const started = Date.now();
+  const slot = await waitForAgentSlot(root, sidecar, { pid: process.pid, session: "s", spawnId: "sp" });
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed >= 1800, "default polling should wait about 1s then 1.5s, got " + elapsed);
+  await slot.release();
+
+  fs.writeFileSync(log, "");
+  const heavyStarted = Date.now();
+  const handle = await waitForHeavySlot(root, sidecar, {
+    session: "s", command: "ffmpeg -i x", pid: process.pid, requestId: "req-backoff",
+  });
+  const heavyElapsed = Date.now() - heavyStarted;
+  assert.ok(heavyElapsed >= 1800, "default heavy polling should back off, got " + heavyElapsed);
+  await handle.release();
+});
