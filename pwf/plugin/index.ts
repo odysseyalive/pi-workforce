@@ -103,9 +103,10 @@ export default function workforce(pi: ExtensionAPI): void {
     const work = loadLatestWork(cwd, session);
     if (!work) return undefined;
     const id = issueId ?? work.issue.id;
-    const queue = queueForSession(cwd, session, id);
-    const activity = activityCounts(cwd);
     const agents = liveAgents.get(session) ?? [];
+    const liveSpawnIds = new Set(agents.map((agent) => agent.spawnId));
+    const queue = queueForSession(cwd, session, id, { liveSpawnIds });
+    const activity = activityCounts(cwd);
     return { ...work, carried: carriedFor(cwd, session, id), queueRows: queue.rows, activity, agents };
   }
 
@@ -352,11 +353,24 @@ export default function workforce(pi: ExtensionAPI): void {
       if (Array.isArray((event as any).toolResults) && (event as any).toolResults.length > 0) return;
       // Count only agents alive in this process; stale on-disk spawn rows from a crashed
       // session must not silence promise/gate/loop handling forever.
-      const running = (liveAgents.get(session) ?? []).length;
+      const liveSnapshots = liveAgents.get(session) ?? [];
+      const running = liveSnapshots.length;
+      const liveSpawnIds = new Set(liveSnapshots.map((agent) => agent.spawnId));
+      const loop = loops.get(session);
       if (running > 0) {
-        // A background child is still working; its result will wake the session when it ends.
-        refreshWorkforceUi(ctx, session, issueId);
-        return { entries: event.entries };
+        const liveRows = queueForSession(ctx.cwd, session, issueId, { liveSpawnIds }).rows;
+        const liveWrote = Boolean((issue.items ?? []).some((item: any) =>
+          item && !item.channel && item.fallback !== true));
+        const liveWorkable = workable(liveRows, {
+          current: issueId, prompt: loop?.prompt || "", passed: loop?.passed ?? [],
+          running: loop ? loop.count > 0 : false, wrote: liveWrote,
+        });
+        if (!liveWorkable.length) {
+          // Every open row is held by a running agent, or no other row is workable.
+          // The result arrives by itself and wakes the session when it ends.
+          refreshWorkforceUi(ctx, session, issueId);
+          return { entries: event.entries };
+        }
       }
       markReminderDue(ctx.cwd, session, issueId);
       const key = `${session}.${issueId}`;
@@ -380,7 +394,6 @@ export default function workforce(pi: ExtensionAPI): void {
       event.entries.push({ type: "custom_message", customType: "workforce-stop",
         content: stopLine, display: true });
       const gateSkipped = skipGateTurn.delete(session);
-      const loop = loops.get(session);
       const promise = unfinished(reply, { running });
       if (promise) {
         refreshWorkforceUi(ctx, session, issueId);
@@ -486,7 +499,7 @@ export default function workforce(pi: ExtensionAPI): void {
         refreshWorkforceUi(ctx, session, issueId);
         return { entries: event.entries };
       }
-      const queueNow = queueForSession(ctx.cwd, session, issueId);
+      const queueNow = queueForSession(ctx.cwd, session, issueId, { liveSpawnIds });
       const rows = queueNow.rows;
       const passed = loop.passed ?? (loop.passed = []);
       if (loop.worked) {

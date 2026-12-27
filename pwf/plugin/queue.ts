@@ -50,9 +50,12 @@ export function quiet(ledger: QueueLedger | null | undefined, now: number): bool
   return !Number.isFinite(at) || now - at > QUIET_MS;
 }
 
-function agentHolds(issue: QueueIssue, item: any): boolean {
-  return (issue.spawns || []).some((spawn) => spawn && spawn.state === "running" &&
-    Array.isArray(spawn.items) && spawn.items.includes(item.ask));
+function agentHolds(issue: QueueIssue, item: any, liveSpawnIds?: Set<string>): boolean {
+  return (issue.spawns || []).some((spawn) => {
+    if (!spawn || spawn.state !== "running") return false;
+    if (liveSpawnIds && !liveSpawnIds.has(spawn.id)) return false;
+    return Array.isArray(spawn.items) && spawn.items.includes(item.ask);
+  });
 }
 
 function statusOf(item: any, _issue: QueueIssue): string {
@@ -62,8 +65,8 @@ function statusOf(item: any, _issue: QueueIssue): string {
 }
 
 function rankOf(issue: QueueIssue, item: any, status: string, elsewhere: boolean,
-  current: string | null | undefined): number {
-  if (!elsewhere && agentHolds(issue, item)) return OWN.agent;
+  current: string | null | undefined, liveSpawnIds?: Set<string>): number {
+  if (!elsewhere && agentHolds(issue, item, liveSpawnIds)) return OWN.agent;
   if (["blocked", "decision", "standing"].includes(status) || item.asked) return WAITING;
   if (item.tries) return TRIED;
   if (elsewhere) return ELSEWHERE;
@@ -86,7 +89,7 @@ export function queueRows(ledger: QueueLedger, options: any = {}): QueueRow[] {
         rows.push({
           session: session || null, issue: issue.id, ask: item.ask, status, item,
           label: statusOf(item, issue),
-          rank: rankOf(issue, item, status, Boolean(session), options.current),
+          rank: rankOf(issue, item, status, Boolean(session), options.current, options.liveSpawnIds),
           at: String(item.at || issue.createdAt || issue.opened_at || ""), order: rows.length,
         });
       }
@@ -101,6 +104,10 @@ export function queueRows(ledger: QueueLedger, options: any = {}): QueueRow[] {
 
 export function rowKey(row: QueueRow): string {
   return [row.session || "", row.issue, row.ask].join("\n");
+}
+
+export function heldByAgent(row: QueueRow): boolean {
+  return row.rank === OWN.agent;
 }
 
 export function signature(rows: QueueRow[]): string {

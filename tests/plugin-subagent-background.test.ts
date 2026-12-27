@@ -6,8 +6,9 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  absorbSessionChecklist, createIssue, loadIssue, loadLatestWork, startSpawn, writeQueueFile,
+  absorbSessionChecklist, createIssue, loadIssue, loadLatestWork, queueForSession, startSpawn, writeQueueFile,
 } from "../pwf/plugin/issues.ts";
+import { heldByAgent, workable } from "../pwf/plugin/queue.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 registerHooks({
@@ -84,7 +85,7 @@ function installFakePi(root: string): void {
     "const run = async (prompt) => {",
     "  if (process.env.PWF_TEST_STARTS) fs.appendFileSync(process.env.PWF_TEST_STARTS, prompt + '\\n');",
     "  if (process.env.PWF_TEST_PID_DIR) fs.writeFileSync(process.env.PWF_TEST_PID_DIR + '/' + process.pid + '.pid', String(process.pid));",
-    "  if (prompt === 'hold') {",
+    "  if (prompt === 'hold' || prompt.startsWith('hold\\n')) {",
     "    while (!fs.existsSync(process.env.PWF_TEST_RELEASE)) await new Promise((resolve) => setTimeout(resolve, 20));",
     "  }",
     "  if (prompt === 'sleep') await new Promise((resolve) => setTimeout(resolve, 350));",
@@ -172,6 +173,11 @@ test("background subagent returns promptly, delivers result with steer, returns 
   assert.equal(result.details.id, result.details.spawnId);
   assert.match(result.content[0].text, new RegExp(result.details.spawnId));
   assert.match(result.content[0].text, /\/subagent-stop/);
+  assert.match(result.content[0].text, /do not check on this subagent/i);
+  assert.match(result.content[0].text, /result arrives by itself/i);
+  assert.match(result.content[0].text, /do other work or end your turn/i);
+  assert.match(result.content[0].text, /no polling, sleep, pgrep/i);
+  assert.match(String(result.details.guidance), /result arrives by itself/i);
   const spawnId = result.details.spawnId;
 
   await waitFor(() => host.messages.length === 1, 6000, "background result delivery");
@@ -242,6 +248,9 @@ test("background call returns while queued for a slot, then completes after the 
   const secondElapsed = Date.now() - beforeSecond;
   assert.ok(secondElapsed < 250, `queued background call returned promptly, took ${secondElapsed}ms`);
   assert.equal(second.details.status, "running");
+  assert.match(second.content[0].text, /do not check on this subagent/i);
+  assert.match(second.content[0].text, /result arrives by itself/i);
+  assert.match(second.content[0].text, /do other work or end your turn/i);
   await new Promise((resolve) => setTimeout(resolve, 150));
   assert.deepEqual(readFileSync(starts, "utf8").trim().split("\n"), ["hold"]);
   const queuedRows = loadIssue(project, "session-queue", "i1").spawns;
@@ -461,6 +470,116 @@ test("turn_end with a live background agent ends quietly and refreshes the UI", 
     writeFileSync(release, "go\n");
     await waitFor(() => messages.length === 1, 6000, "live background result delivered");
     assert.equal(messages[0].details.status, "completed");
+  } finally {
+    writeFileSync(release, "go\n");
+    for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
+  }
+});
+
+test("a held row is skipped while its agent runs, another row is worked, and the row is released on result", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "worker");
+  installFakePi(root);
+  process.env.PI_WORKFORCE_GATE = "off";
+  process.env.PI_WORKFORCE_JURY = "off";
+  const release = join(root, "release");
+  const starts = join(root, "starts.txt");
+  process.env.PWF_TEST_RELEASE = release;
+  process.env.PWF_TEST_STARTS = starts;
+  const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
+  const tools = new Map<string, any>();
+  const messages: any[] = [];
+  const widgets: Array<{ name: string; value: any }> = [];
+  const session = "session-row-hold";
+  const ctx: any = {
+    cwd: project, hasUI: true, mode: "rpc",
+    model: { provider: "stub", id: "stub" }, thinkingLevel: "off",
+    sessionManager: { getSessionId: () => session },
+    ui: {
+      notify() {},
+      setWidget(name: string, value: any) { widgets.push({ name, value }); },
+      setStatus() {},
+      select: async () => undefined, input: async () => undefined,
+    },
+    abort: async () => {},
+  };
+  const pi: any = {
+    on(name: string, handler: (event: any, ctx: any) => any) {
+      const list = handlers.get(name) ?? [];
+      list.push(handler);
+      handlers.set(name, list);
+    },
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand() {},
+    sendUserMessage: async () => {},
+    sendMessage(message: any) { messages.push(message); },
+  };
+  const { default: workforce } = await import("../pwf/plugin/index.ts");
+  workforce(pi);
+  const emit = async (name: string, event: any) => {
+    let result: any;
+    for (const handler of handlers.get(name) ?? []) {
+      const value = await handler(event, ctx);
+      if (value !== undefined) result = value;
+    }
+    return result;
+  };
+
+  try {
+    await emit("input", { source: "user", text: "Implement two rows with a held agent" });
+    const work = loadLatestWork(project, session)!;
+    const issueId = work.issue.id;
+    const asksPath = join(project, ".pi", "workforce", "asks", `${session}.${issueId}.json`);
+    const asks = JSON.parse(readFileSync(asksPath, "utf8"));
+    asks.items = [
+      { ask: "First held row", status: "open" },
+      { ask: "Second open row", status: "open" },
+    ];
+    writeFileSync(asksPath, JSON.stringify(asks, null, 2) + "\n");
+    absorbSessionChecklist(project, session, issueId);
+    writeQueueFile(project, session, issueId);
+
+    const started = await tools.get("subagent").execute("call-held",
+      { agent: "worker", prompt: "hold\nIssue: i1 items 1\n", description: "hold first row" },
+      undefined, undefined, ctx);
+    const spawnId = started.details.spawnId;
+    assert.equal(started.details.status, "running");
+    await waitFor(() => existsSync(starts) && readFileSync(starts, "utf8").includes("hold\n"), 4000, "held child started");
+    const spawnRow = loadIssue(project, session, issueId).spawns.find((row) => row.id === spawnId);
+    assert.deepEqual(spawnRow?.items, ["First held row"], "agent holds only the ordered row");
+
+    const live = queueForSession(project, session, issueId, { liveSpawnIds: new Set([spawnId]) }).rows;
+    const held = live.find((row) => row.ask === "First held row");
+    const open = live.find((row) => row.ask === "Second open row");
+    assert.ok(held && heldByAgent(held), "ordered row is ranked as held by the running agent");
+    assert.ok(open && !heldByAgent(open), "second row is not held");
+    const workableLive = workable(live, { current: issueId, prompt: "Ready.", passed: [],
+      running: false, wrote: true });
+    assert.deepEqual(workableLive.map((row) => row.ask), ["Second open row"]);
+
+    const event: any = {
+      message: { role: "assistant", content: [{ type: "text", text: "Ready." }] },
+      entries: [], toolResults: [],
+    };
+    const result = await emit("turn_end", event);
+    assert.equal(result?.continue, true, "a non-held row keeps the work-list loop going");
+    const entries = (result?.entries ?? event.entries).filter((entry: any) => entry?.type === "custom_message");
+    const loopEntry = entries.find((entry: any) => entry.customType === "workforce-loop");
+    assert.ok(loopEntry, "workforce-loop continuation emitted");
+    assert.match(loopEntry.content, /Second open row/);
+    assert.doesNotMatch(loopEntry.content, /First held row/);
+
+    writeFileSync(release, "go\n");
+    await waitFor(() => messages.length === 1, 6000, "held agent result delivered");
+    assert.equal(messages[0].details.status, "completed");
+    const finished = loadIssue(project, session, issueId).spawns.find((row) => row.id === spawnId);
+    assert.equal(finished?.state, "returned");
+    const after = queueForSession(project, session, issueId, { liveSpawnIds: new Set() }).rows;
+    const released = after.find((row) => row.ask === "First held row");
+    assert.ok(released && !heldByAgent(released), "row is no longer held after the result");
+    const workableAfter = workable(after, { current: issueId, prompt: "Ready.", passed: [],
+      running: false, wrote: true });
+    assert.ok(workableAfter.some((row) => row.ask === "First held row"), "released row is workable again");
   } finally {
     writeFileSync(release, "go\n");
     for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);

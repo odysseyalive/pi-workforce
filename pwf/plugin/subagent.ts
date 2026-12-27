@@ -10,8 +10,9 @@ import { Type } from "typebox";
 import { agentSlotsSidecar, waitForAgentSlot } from "./agent-slots.ts";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
 import { agentDir } from "./config.ts";
-import { finishSpawn, loadLatestWork, startSpawn } from "./issues.ts";
+import { finishSpawn, loadLatestWork, loadSessionIssues, queueForSession, startSpawn } from "./issues.ts";
 import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
+import { orderRows } from "./peer.ts";
 import { paths, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
 
 export interface ChildRequest {
@@ -225,12 +226,18 @@ export function latestToolFromEvent(event: any): string | undefined {
   return undefined;
 }
 
+export const BACKGROUND_AGENT_GUIDANCE =
+  "Do not check on this subagent (no polling, sleep, pgrep, or reading its session files): " +
+  "its result arrives by itself. Do other work or end your turn.";
+
 export const DELEGATION_GUIDANCE =
   "Every kind of work goes to a subagent instead of being done in the main session: delegate code to " +
   "coder, tests to tester, prose to writer, visuals to designer, reading and research to researcher, and " +
   "review to reviewer. The main session plans, hands off, checks results, and answers, keeping only " +
   "conclusions from the subagents. Give each subagent a scoped brief with the paths and context it needs. " +
-  "When delegating several independent tasks, send all subagent calls in one message so they run in parallel.";
+  "When delegating several independent tasks, send all subagent calls in one message so they run in parallel. " +
+  "After dispatching a background subagent, do not check on it (no polling, sleep, pgrep, or reading " +
+  "session files): its result arrives by itself. Do other work or end your turn.";
 
 function invocation(args: string[]): { command: string; args: string[] } {
   return { command: "pi", args };
@@ -763,6 +770,17 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       const ownerSession = loadLatestWork(ctx.cwd, session) ? session : (process.env.PI_WORKFORCE_PARENT ?? session);
       const work = loadLatestWork(ctx.cwd, ownerSession);
       if (!work) return { content: [{ type: "text", text: "SUBAGENT_UNAVAILABLE: no parent issue" }], details: {}, isError: true };
+      const sessionIssues = loadSessionIssues(ctx.cwd, ownerSession);
+      const ledgerIssues = sessionIssues.some((row) => row.id === work.issue.id)
+        ? sessionIssues : [...sessionIssues, work.issue];
+      const named = orderRows(params.prompt, { issues: ledgerIssues });
+      const heldIssueId = named && ledgerIssues.some((row) => row.id === named.issue)
+        ? named.issue : work.issue.id;
+      const heldItems = named && Array.isArray(named.items)
+        ? named.items
+        : queueForSession(ctx.cwd, ownerSession, work.issue.id).rows
+            .filter((row) => !row.session && row.issue === heldIssueId)
+            .map((row) => row.ask);
       const spawnId = `wf-${Date.now()}-${randomBytes(4).toString("hex")}`;
       const sidecar = agentSlotsSidecar(ctx.cwd);
       let limit = slots.limit;
@@ -809,7 +827,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         };
         const entry: BackgroundAgentEntry = {
           spawnId, agent: agent.name, controller,
-          cwd: ctx.cwd, ownerSession, issueId: work.issue.id,
+          cwd: ctx.cwd, ownerSession, issueId: heldIssueId,
           task: String(params.description ?? "").trim() || params.prompt,
           description: params.description,
           startedAt: Date.now(),
@@ -818,8 +836,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         };
         backgroundAgents.set(spawnId, entry);
         try {
-          startSpawn(ctx.cwd, ownerSession, work.issue.id, { id: spawnId, agent: agent.name,
-            description: params.description, state: "running", childSession: spawnId });
+          startSpawn(ctx.cwd, ownerSession, heldIssueId, { id: spawnId, agent: agent.name,
+            description: params.description, state: "running", childSession: spawnId, items: heldItems });
         } catch (error) {
           backgroundAgents.delete(spawnId);
           notifyAgents(ctx, ownerSession, "create-failed");
@@ -863,7 +881,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
             result = { status: "failed", spawnId, finalText: "", exitCode: null, error: "background child produced no result" };
           }
           try {
-            finishSpawn(ctx.cwd, ownerSession, work.issue.id, spawnId,
+            finishSpawn(ctx.cwd, ownerSession, heldIssueId, spawnId,
               result.status === "completed" ? "returned" : "handoff",
               result.error ?? result.partialNote);
           } catch (error) {
@@ -884,8 +902,10 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         })();
         return {
           content: [{ type: "text", text: `Subagent ${agent.name} started in background as ${spawnId} ` +
-            `(status: running). Use /subagent-stop ${spawnId} to stop it.` }],
-          details: { status: "running", spawnId, id: spawnId, agent: agent.name, background: true, limit },
+            `(status: running; it may wait for a slot first). ${BACKGROUND_AGENT_GUIDANCE} ` +
+            `Use /subagent-stop ${spawnId} to stop it.` }],
+          details: { status: "running", spawnId, id: spawnId, agent: agent.name, background: true,
+            limit, guidance: BACKGROUND_AGENT_GUIDANCE },
         };
       }
 
@@ -901,15 +921,15 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       }
       notifyActivity("subagent-acquired");
       try {
-        startSpawn(ctx.cwd, ownerSession, work.issue.id, { id: spawnId, agent: agent.name,
-          description: params.description, state: "running", childSession: spawnId });
+        startSpawn(ctx.cwd, ownerSession, heldIssueId, { id: spawnId, agent: agent.name,
+          description: params.description, state: "running", childSession: spawnId, items: heldItems });
         notifyActivity("subagent-started");
         const result = await runChild({ cwd: ctx.cwd, agentDir: agentDir(),
           sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
           model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
           agent, prompt,
           spawnId, parentSession: ownerSession, signal });
-        finishSpawn(ctx.cwd, ownerSession, work.issue.id, spawnId,
+        finishSpawn(ctx.cwd, ownerSession, heldIssueId, spawnId,
           result.status === "completed" ? "returned" : "handoff",
           result.error ?? result.partialNote);
         return {

@@ -37,6 +37,7 @@ export interface SpawnRow {
   description: string;
   state: "running" | "returned" | "handoff";
   childSession: string;
+  items?: string[];
   error?: string;
   createdAt: string;
   updatedAt: string;
@@ -205,7 +206,8 @@ export function loadOneSessionLedger(cwd: string, sessionId: string): SessionLed
   return { sessionID: session, updated: stamps.length ? stamps[stamps.length - 1] : null, issues };
 }
 
-export function queueForSession(cwd: string, sessionId: string, currentIssueId?: string | null): {
+export function queueForSession(cwd: string, sessionId: string, currentIssueId?: string | null,
+  options: { liveSpawnIds?: Set<string> } = {}): {
   current: SessionLedger; rows: any[]; others: SessionLedger[];
 } {
   const session = safeId(sessionId);
@@ -218,6 +220,7 @@ export function queueForSession(cwd: string, sessionId: string, currentIssueId?:
   const rows = queueRows(current, {
     current: currentIssueId ?? null, others: quietOthers,
     free: (item: any) => !item.held || !busy.has(item.held),
+    liveSpawnIds: options.liveSpawnIds,
   });
   return { current, rows, others };
 }

@@ -123,7 +123,23 @@ function assertDelegationGuidance(text: string): void {
   assert.match(text, /conclusions?/i);
   assert.match(text, /one message/i);
   assert.match(text, /parallel/i);
+  assert.match(text, /do not check/i);
+  assert.match(text, /polling/i);
+  assert.match(text, /sleep/i);
+  assert.match(text, /pgrep/i);
+  assert.match(text, /session files?/i);
+  assert.match(text, /result arrives by itself/i);
+  assert.match(text, /other work or end your turn/i);
 }
+
+test("delegation guidance tells main not to poll background agents", { concurrency: false }, async () => {
+  const { DELEGATION_GUIDANCE } = await import("../pwf/plugin/subagent.ts");
+  assert.match(DELEGATION_GUIDANCE, /do not check on (?:it|a background subagent)/i);
+  assert.match(DELEGATION_GUIDANCE, /no polling, sleep, pgrep, or reading/i);
+  assert.match(DELEGATION_GUIDANCE, /session files?/i);
+  assert.match(DELEGATION_GUIDANCE, /result arrives by itself/i);
+  assert.match(DELEGATION_GUIDANCE, /other work or end your turn/i);
+});
 
 test("subagent tool description says when to delegate and to batch independent calls", { concurrency: false }, async (t) => {
   const host = await createHost(t);
