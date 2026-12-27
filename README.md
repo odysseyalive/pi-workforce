@@ -178,6 +178,8 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   it.
 - `/workforce` RPC completion is measured by its `notify` content; a command response was not
   observed in the compatibility run.
+- Concurrent subagents are capped per Pi process (default 4, `PI_WORKFORCE_SUBAGENTS=1..64`);
+  extra spawns wait for a free slot and can be cancelled by the tool call signal.
 - Heavy-job notices advise and queue. They never kill, pause, or throttle an agent, and there is
   no default timeout.
 - The optional legacy bridge reads only a project's `.claude/` in dry-run/apply mode; it never

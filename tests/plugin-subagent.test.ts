@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canSpawn, discoverAgents, parseAgent, stepCapReached } from "../pwf/plugin/agents.ts";
 import { finishSpawn, loadIssue, createIssue, startSpawn } from "../pwf/plugin/issues.ts";
+import { DEFAULT_SUBAGENT_LIMIT, SlotPool, subagentLimit } from "../pwf/plugin/limits.ts";
 import { parseVerdict, shouldSeat } from "../pwf/plugin/verdict.ts";
 
 function isolated(t: any): string {
@@ -85,6 +86,47 @@ test("verdict parsing and seating are conservative", () => {
   assert.equal(shouldSeat({ kinds: ["judgment"] }, false), true);
   assert.equal(shouldSeat({ kinds: ["inspection"] }, true), true);
   assert.equal(shouldSeat({ kinds: ["inspection"] }, false), false);
+});
+
+test("subagent limit defaults to 4, reads the env, and clamps to 1..64", () => {
+  assert.equal(DEFAULT_SUBAGENT_LIMIT, 4);
+  assert.equal(subagentLimit({} as any), 4);
+  assert.equal(subagentLimit({ PI_WORKFORCE_SUBAGENTS: "2" } as any), 2);
+  assert.equal(subagentLimit({ PI_WORKFORCE_SUBAGENTS: "0" } as any), 1);
+  assert.equal(subagentLimit({ PI_WORKFORCE_SUBAGENTS: "999" } as any), 64);
+  assert.equal(subagentLimit({ PI_WORKFORCE_SUBAGENTS: "nope" } as any), 4);
+});
+
+test("slot pool caps concurrent holders, queues the rest, and honors abort", { concurrency: false }, async () => {
+  const pool = new SlotPool(2);
+  assert.equal(pool.limit, 2);
+  const first = await pool.acquire();
+  const second = await pool.acquire();
+  assert.equal(pool.running, 2);
+  let thirdStarted = false;
+  const thirdPromise = pool.acquire().then((release) => { thirdStarted = true; return release; });
+  assert.equal(pool.queued, 1);
+  assert.equal(thirdStarted, false);
+  first();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(thirdStarted, true);
+  const third = await thirdPromise;
+  assert.equal(pool.running, 2);
+  assert.equal(pool.queued, 0);
+  second();
+  third();
+  assert.equal(pool.running, 0);
+
+  const single = new SlotPool(1);
+  const hold = await single.acquire();
+  const controller = new AbortController();
+  const waiting = single.acquire(controller.signal);
+  assert.equal(single.queued, 1);
+  controller.abort();
+  await assert.rejects(waiting, /aborted/);
+  assert.equal(single.queued, 0);
+  hold();
+  assert.equal(single.running, 0);
 });
 
 test("spawn rows are written before handback and linked to child session", { concurrency: false }, (t) => {

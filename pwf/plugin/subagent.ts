@@ -7,6 +7,7 @@ import { Type } from "typebox";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
 import { agentDir } from "./config.ts";
 import { finishSpawn, loadLatestWork, startSpawn } from "./issues.ts";
+import { SlotPool, subagentLimit } from "./limits.ts";
 import { paths, writeOwnedText, withStateLock } from "./state.ts";
 
 export interface ChildRequest {
@@ -113,6 +114,7 @@ export function registerNestedStepCap(pi: ExtensionAPI): void {
 }
 
 export function registerSubagentTool(pi: ExtensionAPI): void {
+  const slots = new SlotPool(subagentLimit());
   pi.registerTool({
     name: "subagent",
     label: "Subagent",
@@ -136,21 +138,35 @@ export function registerSubagentTool(pi: ExtensionAPI): void {
       const ownerSession = loadLatestWork(ctx.cwd, session) ? session : (process.env.PI_WORKFORCE_PARENT ?? session);
       const work = loadLatestWork(ctx.cwd, ownerSession);
       if (!work) return { content: [{ type: "text", text: "SUBAGENT_UNAVAILABLE: no parent issue" }], details: {}, isError: true };
-      const spawnId = `wf-${Date.now()}-${randomBytes(4).toString("hex")}`;
-      startSpawn(ctx.cwd, ownerSession, work.issue.id, { id: spawnId, agent: agent.name,
-        description: params.description, state: "running", childSession: spawnId });
-      const result = await runChild({ cwd: ctx.cwd, agentDir: agentDir(),
-        sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
-        model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
-        agent, prompt: params.canary ? `P2_CANARY ${agent.name}\n${params.prompt}` : params.prompt,
-        spawnId, parentSession: ownerSession, signal });
-      finishSpawn(ctx.cwd, ownerSession, work.issue.id, spawnId,
-        result.status === "completed" ? "returned" : "handoff", result.error);
-      return {
-        content: [{ type: "text", text: result.finalText || `${result.status}: ${result.error ?? "no child output"}` }],
-        details: result,
-        isError: result.status !== "completed",
-      };
+      let release: () => void;
+      try {
+        release = await slots.acquire(signal);
+      } catch (error) {
+        if (signal?.aborted || (error instanceof Error && error.message === "aborted")) {
+          return { content: [{ type: "text", text: "SUBAGENT_ABORTED: cancelled while waiting for a subagent slot" }],
+            details: { status: "aborted", limit: slots.limit }, isError: true };
+        }
+        throw error;
+      }
+      try {
+        const spawnId = `wf-${Date.now()}-${randomBytes(4).toString("hex")}`;
+        startSpawn(ctx.cwd, ownerSession, work.issue.id, { id: spawnId, agent: agent.name,
+          description: params.description, state: "running", childSession: spawnId });
+        const result = await runChild({ cwd: ctx.cwd, agentDir: agentDir(),
+          sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
+          model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
+          agent, prompt: params.canary ? `P2_CANARY ${agent.name}\n${params.prompt}` : params.prompt,
+          spawnId, parentSession: ownerSession, signal });
+        finishSpawn(ctx.cwd, ownerSession, work.issue.id, spawnId,
+          result.status === "completed" ? "returned" : "handoff", result.error);
+        return {
+          content: [{ type: "text", text: result.finalText || `${result.status}: ${result.error ?? "no child output"}` }],
+          details: { ...result, limit: slots.limit },
+          isError: result.status !== "completed",
+        };
+      } finally {
+        release();
+      }
     },
   });
 }
