@@ -366,3 +366,26 @@ test("subagent renderCall and renderResult show agent/task, background hints, an
   assert.match(failedText, /failed/);
   assert.match(failedText, /child exited 1/);
 });
+
+test("bash latest-tool labels strip leading cd and env setup prefixes and keep the actual command", { concurrency: false }, async () => {
+  const { formatToolActivity, latestToolFromEvent } = await import("../pwf/plugin/subagent.ts");
+  const label = (command: string) => formatToolActivity("bash", { command });
+  assert.equal(label("cd /repo && FOO=1 npm test"), "bash npm test");
+  assert.equal(label("cd src && env NODE_ENV=test node --test"), "bash node --test");
+  assert.equal(label("cd /repo; pushd src && export FOO=1 BAR=2 && npm test"), "bash npm test");
+  assert.equal(label("env -u OLD NODE_ENV=test node --test"), "bash node --test");
+  assert.equal(label("printf done"), "bash printf done");
+  assert.equal(label("echo FOO=1"), "bash echo FOO=1");
+  assert.equal(label("node script.js \"FOO=1\""), "bash node script.js \"FOO=1\"");
+  assert.equal(label("printf 'FOO=bar'"), "bash printf 'FOO=bar'");
+  assert.equal(label("FOO=1 node -e \"console.log('FOO=1')\""),
+    "bash node -e \"console.log('FOO=1')\"");
+  assert.equal(formatToolActivity("Shell", { cmd: "cd /repo && npm test" }), "Shell npm test");
+  assert.equal(latestToolFromEvent({ type: "tool_execution_start", toolName: "bash",
+    args: { command: "cd /repo && FOO=1 npm test" } }), "bash npm test");
+  assert.equal(latestToolFromEvent({ type: "message_end", message: { role: "assistant", content: [
+    { type: "toolCall", name: "bash", arguments: { command: "cd src && env NODE_ENV=test node --test" } },
+  ] } }), "bash node --test");
+  const long = label("cd /repo && " + "a".repeat(40) + " " + "b".repeat(40));
+  assert.equal(long, "bash " + ("a".repeat(40) + " " + "b".repeat(40)).slice(0, 57) + "...");
+});

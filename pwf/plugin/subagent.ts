@@ -190,13 +190,208 @@ function parseArgs(value: unknown): Record<string, any> {
   return {};
 }
 
+interface DisplayToken {
+  type: "word" | "operator";
+  value: string;
+  raw: string;
+  start: number;
+  end: number;
+}
+
+const DISPLAY_PREFIX_NAMES = new Set(["sudo", "env", "time", "nice", "command", "nohup", "builtin"]);
+const DISPLAY_PREFIX_VALUE_OPTIONS: Record<string, Set<string>> = {
+  sudo: new Set(["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U",
+    "--user", "--group", "--chdir", "--host", "--prompt", "--role", "--type", "--other-user"]),
+  nice: new Set(["-n", "--adjustment"]),
+  env: new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]),
+  time: new Set(["-f", "--format", "-o", "--output"]),
+};
+const DISPLAY_SETUP_COMMANDS = new Set(["cd", "pushd", "export", "unset"]);
+
+function displayCommandName(value: string): string {
+  const cleaned = value.replace(/^[({]+/, "");
+  const slash = cleaned.lastIndexOf("/");
+  return (slash >= 0 ? cleaned.slice(slash + 1) : cleaned).toLowerCase();
+}
+
+function isDisplayAssignment(token: DisplayToken): boolean {
+  return token.type === "word" && /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(token.raw);
+}
+
+function isDisplayRedirection(token: DisplayToken): boolean {
+  return token.type === "word" && /^\d*(?:>>?|<<?|<>|>&|<&|&>>?)/.test(token.raw);
+}
+
+function tokenizeDisplayCommand(command: string): DisplayToken[] {
+  const tokens: DisplayToken[] = [];
+  let i = 0;
+  while (i < command.length) {
+    const ch = command[i];
+    if (ch === " " || ch === "\t" || ch === "\r") { i++; continue; }
+    if (ch === "\n") {
+      tokens.push({ type: "operator", value: "\n", raw: "\n", start: i, end: i + 1 });
+      i++;
+      continue;
+    }
+    if (ch === "#") {
+      while (i < command.length && command[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === ";") {
+      tokens.push({ type: "operator", value: ";", raw: ";", start: i, end: i + 1 });
+      i++;
+      continue;
+    }
+    if (ch === "&") {
+      const next = command[i + 1];
+      if (next === "&") {
+        tokens.push({ type: "operator", value: "&&", raw: "&&", start: i, end: i + 2 });
+        i += 2;
+      } else if (next === ">") {
+        const start = i;
+        i++;
+        while (i < command.length && !/[\s;&|]/.test(command[i])) i++;
+        const raw = command.slice(start, i);
+        tokens.push({ type: "word", value: raw, raw, start, end: i });
+      } else {
+        tokens.push({ type: "operator", value: "&", raw: "&", start: i, end: i + 1 });
+        i++;
+      }
+      continue;
+    }
+    if (ch === "|") {
+      const start = i;
+      const next = command[i + 1];
+      const raw = next === "|" || next === "&" ? ch + next : ch;
+      i += raw.length;
+      tokens.push({ type: "operator", value: raw, raw, start, end: i });
+      continue;
+    }
+    const start = i;
+    let value = "";
+    let quote: "'" | '"' | null = null;
+    while (i < command.length) {
+      const c = command[i];
+      if (quote === "'") {
+        if (c === "'") quote = null;
+        else value += c;
+        i++;
+        continue;
+      }
+      if (quote === '"') {
+        if (c === '"') { quote = null; i++; continue; }
+        if (c === "\\" && i + 1 < command.length && ['"', "$", "`", "\\", "\n"].includes(command[i + 1])) {
+          if (command[i + 1] !== "\n") value += command[i + 1];
+          i += 2;
+          continue;
+        }
+        value += c;
+        i++;
+        continue;
+      }
+      if (c === "'" || c === '"') { quote = c; i++; continue; }
+      if (c === "\\" && i + 1 < command.length) {
+        if (command[i + 1] !== "\n") value += command[i + 1];
+        i += 2;
+        continue;
+      }
+      if (c === " " || c === "\t" || c === "\r" || c === "\n" || c === ";" || c === "|") break;
+      if (c === "&") {
+        const prev = i > 0 ? command[i - 1] : "";
+        if (prev === ">" || prev === "<" || command[i + 1] === ">") {
+          value += c;
+          i++;
+          continue;
+        }
+        break;
+      }
+      value += c;
+      i++;
+    }
+    if (i === start) { i++; continue; }
+    tokens.push({ type: "word", value, raw: command.slice(start, i), start, end: i });
+  }
+  return tokens;
+}
+
+function displayCommandStart(tokens: DisplayToken[], start: number, end: number): number {
+  let i = start;
+  for (;;) {
+    while (i < end) {
+      const token = tokens[i];
+      if (token.type !== "word") return i;
+      if (isDisplayAssignment(token)) { i++; continue; }
+      if (["{", "}", "!", "(", ")"].includes(token.raw)) { i++; continue; }
+      if (isDisplayRedirection(token)) {
+        i++;
+        if (/^\d*(?:>>?|<<?|<>)$/.test(token.raw) && i < end) i++;
+        continue;
+      }
+      break;
+    }
+    if (i >= end) return i;
+    const name = displayCommandName(tokens[i].value);
+    if (!DISPLAY_PREFIX_NAMES.has(name)) return i;
+    if (name === "command") {
+      const next = tokens[i + 1];
+      if (next && next.type === "word" && /^-[A-Za-z]*[vV]/.test(next.raw)) return i;
+    }
+    i++;
+    while (i < end) {
+      const next = tokens[i];
+      if (next.type !== "word") break;
+      if (isDisplayAssignment(next)) { i++; continue; }
+      if (next.raw.startsWith("-")) {
+        const option = next.raw.includes("=") ? next.raw.slice(0, next.raw.indexOf("=")) : next.raw;
+        i++;
+        const valueOptions = DISPLAY_PREFIX_VALUE_OPTIONS[name];
+        if (valueOptions?.has(option) && i < end) i++;
+        continue;
+      }
+      break;
+    }
+  }
+}
+
+/** Show the actual bash command, dropping leading cd/pushd and env setup prefixes. */
+export function normalizeBashDisplay(command: string): string {
+  const original = command.trim();
+  if (!original) return original;
+  const tokens = tokenizeDisplayCommand(original);
+  if (!tokens.length) return original;
+  let pos = 0;
+  while (pos < tokens.length) {
+    let segEnd = pos;
+    while (segEnd < tokens.length && tokens[segEnd].type === "word") segEnd++;
+    if (segEnd === pos) return original;
+    const sep = segEnd < tokens.length ? tokens[segEnd] : undefined;
+    const commandIndex = displayCommandStart(tokens, pos, segEnd);
+    const commandToken = commandIndex < segEnd ? tokens[commandIndex] : undefined;
+    const commandName = commandToken ? displayCommandName(commandToken.value) : "";
+    if (!commandToken || DISPLAY_SETUP_COMMANDS.has(commandName)) {
+      if (sep && (sep.value === "&&" || sep.value === ";" || sep.value === "\n")
+        && segEnd + 1 < tokens.length) {
+        pos = segEnd + 1;
+        continue;
+      }
+      return original;
+    }
+    const result = original.slice(commandToken.start).trim();
+    return result || original;
+  }
+  return original;
+}
+
 /** Short preview of a child tool call, e.g. "read src/app.ts" or "bash npm test". */
 export function formatToolActivity(toolName: unknown, rawArgs: unknown): string {
   const tool = oneLine(toolName) || "tool";
   const args = parseArgs(rawArgs);
   const lower = tool.toLowerCase();
   let target: unknown;
-  if (lower === "bash" || lower === "shell") target = args.command ?? args.cmd;
+  if (lower === "bash" || lower === "shell") {
+    const rawCommand = args.command ?? args.cmd;
+    target = typeof rawCommand === "string" ? normalizeBashDisplay(rawCommand) : rawCommand;
+  }
   else if (args.path !== undefined) target = args.path;
   else if (args.file_path !== undefined) target = args.file_path;
   else if (args.filePath !== undefined) target = args.filePath;
