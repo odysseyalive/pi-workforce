@@ -75,18 +75,21 @@ function emptyIndex(): IssueIndex {
   return { version: STATE_VERSION, sessions: {} };
 }
 
-function summaryOf(issue: IssueRecord, asks: AskFile): IssueSummary {
-  const fallbackOpen = (issue.items ?? []).filter((item) => item.fallback === true &&
+function summaryOf(issue: IssueRecord, _asks: AskFile): IssueSummary {
+  const items = issue.items ?? [];
+  const written = items.filter((item) => !item.channel && item.fallback !== true);
+  const fallbackOpen = items.filter((item) => item.fallback === true &&
     !item.channel && item.ask && !itemDone(item));
-  const countFallback = asks.items.length === 0 && !fromAgent(issue) && fallbackOpen.length > 0;
+  const countFallback = written.length === 0 && !fromAgent(issue) && fallbackOpen.length > 0;
+  const openWritten = openCount({ items } as AskFile);
   return {
     id: issue.id,
     title: issue.title,
     sha256: issue.sha256,
     chars: issue.chars,
     state: issue.state,
-    askCount: asks.items.length || (countFallback ? fallbackOpen.length : 0),
-    openCount: countFallback ? fallbackOpen.length : openCount(asks),
+    askCount: written.length || (countFallback ? fallbackOpen.length : 0),
+    openCount: countFallback ? fallbackOpen.length : openWritten,
     updatedAt: issue.updatedAt,
   };
 }

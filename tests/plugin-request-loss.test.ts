@@ -178,3 +178,31 @@ test("an answered short message with its own row closes i2", { concurrency: fals
   absorbAllSessionChecklists(root, "s1");
   assert.equal(loadIssue(root, "s1", "i2").state, "closed");
 });
+
+test("index openCount follows the issue record when carried marks close one of two rows", { concurrency: false }, (t) => {
+  const root = isolated(t);
+  createIssue(root, "s1", "also the carts leave no tracks in the snow");
+  const target = createIssue(root, "s1", "write the two rows for this tracked request");
+  const file = JSON.parse(readFileSync(target.asksPath, "utf8"));
+  file.items = [{ ask: "row one", status: "open" }, { ask: "row two", status: "open" }];
+  writeFileSync(target.asksPath, JSON.stringify(file, null, 2) + "\n");
+  absorbSessionChecklist(root, "s1", target.issue.id);
+  const later = createIssue(root, "s1", "another follow up request with enough words to track");
+  const carried = JSON.parse(readFileSync(later.asksPath, "utf8"));
+  carried.carried = carried.carried.map((row: any) =>
+    row.issue === target.issue.id && row.ask === "row one" ? { ...row, status: "done" } : row);
+  writeFileSync(later.asksPath, JSON.stringify(carried, null, 2) + "\n");
+  absorbAllSessionChecklists(root, "s1");
+  let index = JSON.parse(readFileSync(join(root, ".pi", "workforce", "issues", "index.json"), "utf8"));
+  let row = index.sessions.s1.issues.find((item: any) => item.id === target.issue.id);
+  assert.equal(row.openCount, 1);
+  const both = JSON.parse(readFileSync(later.asksPath, "utf8"));
+  both.carried = both.carried.map((item: any) => item.issue === target.issue.id
+    ? { ...item, status: "done" } : item);
+  writeFileSync(later.asksPath, JSON.stringify(both, null, 2) + "\n");
+  absorbAllSessionChecklists(root, "s1");
+  index = JSON.parse(readFileSync(join(root, ".pi", "workforce", "issues", "index.json"), "utf8"));
+  row = index.sessions.s1.issues.find((item: any) => item.id === target.issue.id);
+  assert.equal(row.openCount, 0);
+  assert.equal(loadIssue(root, "s1", target.issue.id).state, "closed");
+});
