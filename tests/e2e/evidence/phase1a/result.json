@@ -1,0 +1,58 @@
+{
+  "checks": [
+    {
+      "name": "project install",
+      "status": "PASS"
+    },
+    {
+      "name": "initial RPC exits cleanly",
+      "status": "PASS"
+    },
+    {
+      "name": "resumed /workforce exits cleanly",
+      "status": "PASS"
+    },
+    {
+      "name": "installed payload verifies",
+      "status": "PASS"
+    },
+    {
+      "name": "two separate asks",
+      "status": "PASS"
+    },
+    {
+      "name": "prose does not close asks",
+      "status": "PASS"
+    },
+    {
+      "name": "exact prompt checksum and chars",
+      "status": "PASS"
+    },
+    {
+      "name": "input and turn ledger records",
+      "status": "PASS"
+    },
+    {
+      "name": "ledger excludes full prompt and reply",
+      "status": "PASS"
+    },
+    {
+      "name": "work-list widget delivered",
+      "status": "PASS"
+    },
+    {
+      "name": "resumed command reads persisted work",
+      "status": "PASS"
+    },
+    {
+      "name": "model receives work-list section",
+      "status": "PASS"
+    }
+  ],
+  "notes": [
+    "RPC /workforce completion is measured by its notify content; a command response was not observed in the initial expectation run, and optional repeated widget delivery is not required."
+  ],
+  "phase": "1a",
+  "status": "PASS",
+  "timestamp": "2026-12-27T03:56:10.835481+00:00"
+}

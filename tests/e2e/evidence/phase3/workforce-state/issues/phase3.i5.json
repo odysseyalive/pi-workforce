@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "i5",
+  "session": "phase3",
+  "title": "P3_FETCH",
+  "sha256": "71a610d05321a35e68badd51169b59dacedd0aa2e15f9c49b326f2e94099f99a",
+  "chars": 8,
+  "kinds": [
+    "conversation"
+  ],
+  "senses": [],
+  "state": "open",
+  "items": [
+    {
+      "ask": "P3_FETCH",
+      "status": "open"
+    }
+  ],
+  "spawns": [],
+  "createdAt": "2026-12-27T03:56:19.932Z",
+  "updatedAt": "2026-12-27T03:56:19.932Z"
+}

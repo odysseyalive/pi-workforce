@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "issue": "i1",
+  "prompt": "P1C_LOOP\n1. Keep working",
+  "title": "P1C_LOOP",
+  "items": [
+    {
+      "ask": "Keep working",
+      "status": "open"
+    }
+  ],
+  "carried": []
+}

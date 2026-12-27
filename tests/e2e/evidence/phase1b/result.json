@@ -1,0 +1,69 @@
+{
+  "checks": [
+    {
+      "name": "project install",
+      "status": "PASS"
+    },
+    {
+      "name": "rpc-success exits cleanly",
+      "status": "PASS"
+    },
+    {
+      "name": "rpc-capped exits cleanly",
+      "status": "PASS"
+    },
+    {
+      "name": "successful correction closes with gate evidence",
+      "status": "PASS"
+    },
+    {
+      "name": "successful issue and index close",
+      "status": "PASS"
+    },
+    {
+      "name": "index records closed issue",
+      "status": "PASS"
+    },
+    {
+      "name": "read supplies one successful sight channel",
+      "status": "PASS"
+    },
+    {
+      "name": "success continuation occurs exactly once",
+      "status": "PASS"
+    },
+    {
+      "name": "success uses three assistant responses",
+      "status": "PASS"
+    },
+    {
+      "name": "gate cites measured facts and stores no reply prose",
+      "status": "PASS"
+    },
+    {
+      "name": "missing evidence after correction remains open",
+      "status": "PASS"
+    },
+    {
+      "name": "capped continuation never continues itself",
+      "status": "PASS"
+    },
+    {
+      "name": "capped path uses two assistant responses",
+      "status": "PASS"
+    },
+    {
+      "name": "installed payload verifies",
+      "status": "PASS"
+    }
+  ],
+  "gateFacts": [
+    "P04.MUTATE",
+    "P04.BLOCK",
+    "P05.TURN_END",
+    "P05.LOOP_GUARD"
+  ],
+  "phase": "1b",
+  "status": "PASS",
+  "timestamp": "2026-12-27T03:56:11.889006+00:00"
+}

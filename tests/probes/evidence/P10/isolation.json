@@ -1,0 +1,135 @@
+{
+  "commands": [
+    {
+      "args": [
+        "pi",
+        "--mode",
+        "rpc",
+        "--agent-dir",
+        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/agent",
+        "--session-dir",
+        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/sessions",
+        "--session-id",
+        "pwf-p10-rpc",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+        "--no-mcp",
+        "--offline",
+        "--model",
+        "pwf-scripted/scripted-a",
+        "--thinking",
+        "low",
+        "--tools",
+        "bash,read,probe_ui,probe_spawn,probe_question",
+        "-e",
+        "/home/francis/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
+        "-e",
+        "/home/francis/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts"
+      ],
+      "mode": "rpc",
+      "returncode": 0
+    },
+    {
+      "args": [
+        "pi",
+        "--mode",
+        "json",
+        "--agent-dir",
+        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/agent",
+        "--session-dir",
+        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/sessions",
+        "--session-id",
+        "pwf-p10-headless",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+        "--no-mcp",
+        "--offline",
+        "--model",
+        "pwf-scripted/scripted-a",
+        "--thinking",
+        "low",
+        "--tools",
+        "bash,read,probe_ui,probe_spawn,probe_question",
+        "-e",
+        "/home/francis/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
+        "-e",
+        "/home/francis/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts",
+        "P10_QUESTION"
+      ],
+      "elapsedSeconds": 0.278,
+      "jsonlValid": true,
+      "returncode": 0
+    }
+  ],
+  "environmentWhitelist": [
+    "HOME",
+    "LANG",
+    "NO_COLOR",
+    "PATH",
+    "PI_CODING_AGENT_DIR",
+    "PI_CODING_AGENT_SESSION_DIR",
+    "PI_OFFLINE",
+    "PI_SKIP_VERSION_CHECK",
+    "PWF_BG_FILE",
+    "PWF_BLOCK_FILE",
+    "PWF_CAPABILITY_EXTENSION",
+    "PWF_CHILD_CWD",
+    "PWF_CHILD_READ_FILE",
+    "PWF_PROBE_ARTIFACTS",
+    "PWF_PROBE_TRACE",
+    "PWF_PROVIDER_EXTENSION",
+    "PWF_TIMEOUT_FILE",
+    "TERM",
+    "TMPDIR",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME"
+  ],
+  "filesBeforeCleanup": [
+    {
+      "bytes": 2,
+      "path": "agent/auth.json",
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "bytes": 2,
+      "path": "agent/models-store.json",
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "bytes": 17,
+      "path": "child-project/child-fixture.txt",
+      "sha256": "d0280079c72b72a5b3484ef8f008902a5ed9386cb069187da774903f438a1bcd"
+    },
+    {
+      "bytes": 15,
+      "path": "project/fixture.txt",
+      "sha256": "e5ff88b953b473a3f1977b4e4dfd82197e9e44b39315762e54c6ab95fbcf0d26"
+    },
+    {
+      "bytes": 6111,
+      "path": "sessions/2026-12-27T03-56-31-785Z_pwf-p10-rpc.jsonl",
+      "sha256": "fc8a491f231c52464928e23a9a080d83185c6fd8b3fe6a5f50c84105d8777bc9"
+    },
+    {
+      "bytes": 5925,
+      "path": "sessions/2026-12-27T03-56-32-063Z_pwf-p10-headless.jsonl",
+      "sha256": "fed1a8ddc332335a286d18ab8d8f7d735cdb458083587d2ee27611f6ca6645f9"
+    },
+    {
+      "bytes": 71726,
+      "path": "trace.jsonl",
+      "sha256": "a86c6a360e47c41643a9e9cae1c4a908e23a07540c614f9478ad58b589df60e6"
+    }
+  ],
+  "realHomeNotUsed": true,
+  "temporaryAgentDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/agent",
+  "temporaryHomeWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/home",
+  "temporarySessionDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/sessions"
+}

@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "id": "i2",
+  "session": "phase2-sub",
+  "title": "P2_CANARY_SPAWN",
+  "sha256": "6d14d441f6248b758678cbe262fcc10a41a6317408a651062aae760dc0c2a686",
+  "chars": 15,
+  "kinds": [
+    "conversation"
+  ],
+  "senses": [],
+  "state": "open",
+  "items": [
+    {
+      "ask": "P2_CANARY_SPAWN",
+      "status": "open"
+    }
+  ],
+  "spawns": [
+    {
+      "id": "wf-1798343774846-474a8753",
+      "agent": "worker",
+      "description": "Canary spawn",
+      "state": "returned",
+      "childSession": "wf-1798343774846-474a8753",
+      "createdAt": "2026-12-27T03:56:14.846Z",
+      "updatedAt": "2026-12-27T03:56:15.179Z"
+    }
+  ],
+  "createdAt": "2026-12-27T03:56:14.799Z",
+  "updatedAt": "2026-12-27T03:56:15.179Z"
+}

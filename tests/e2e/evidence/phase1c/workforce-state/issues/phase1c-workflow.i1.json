@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "id": "i1",
+  "session": "phase1c-workflow",
+  "title": "Initial task",
+  "sha256": "f1ef206587d4085048e03ab2f74d717f26c6699cc54ec763a5ce830c41d5e99a",
+  "chars": 12,
+  "kinds": [
+    "conversation"
+  ],
+  "senses": [],
+  "state": "open",
+  "items": [
+    {
+      "ask": "Initial task",
+      "status": "open"
+    },
+    {
+      "ask": "Resume saved task",
+      "status": "open",
+      "from": "handoff-e2e/items.json#resume-1"
+    },
+    {
+      "ask": "First blueprint step",
+      "status": "open",
+      "from": "plan/tracker.md#Current:1"
+    },
+    {
+      "ask": "Second blueprint step",
+      "status": "open",
+      "from": "plan/tracker.md#Current:2"
+    }
+  ],
+  "spawns": [],
+  "createdAt": "2026-12-27T03:56:13.565Z",
+  "updatedAt": "2026-12-27T03:56:13.635Z"
+}

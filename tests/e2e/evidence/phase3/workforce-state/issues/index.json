@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "sessions": {
+    "phase3": {
+      "issues": [
+        {
+          "id": "i1",
+          "title": "P3_HEAVY",
+          "sha256": "39396c97ae76e05d591fca04fbb309dfccc1d92c4d71ec2636f8ea7ab1e99a88",
+          "chars": 8,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:19.456Z"
+        },
+        {
+          "id": "i2",
+          "title": "P3_HEAVY",
+          "sha256": "39396c97ae76e05d591fca04fbb309dfccc1d92c4d71ec2636f8ea7ab1e99a88",
+          "chars": 8,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:19.649Z"
+        },
+        {
+          "id": "i3",
+          "title": "P3_GUARD_TOOL",
+          "sha256": "d712c78ae951f34f571be507f537860a65c79834573dca6bfdeb7716f7cc842b",
+          "chars": 13,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:19.824Z"
+        },
+        {
+          "id": "i4",
+          "title": "P3_GUARD_WRITE",
+          "sha256": "8a02e9ad407a8b736cf3d2be596192416cc8316aa0e7599d9f5e4ad6c9e176e7",
+          "chars": 14,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:19.879Z"
+        },
+        {
+          "id": "i5",
+          "title": "P3_FETCH",
+          "sha256": "71a610d05321a35e68badd51169b59dacedd0aa2e15f9c49b326f2e94099f99a",
+          "chars": 8,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:19.932Z"
+        },
+        {
+          "id": "i6",
+          "title": "P3_STDIN",
+          "sha256": "85d0857e1dbfbef0134acbd95ad3ba9e1ac654853fa53e34f920bc34fbd35920",
+          "chars": 8,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:19.984Z"
+        },
+        {
+          "id": "i7",
+          "title": "Peer asks to inspect fixture",
+          "sha256": "be7e80f0c9d3b86ae0fa119fdab30a02e568d29124404ab68aa10d29ce3c09f9",
+          "chars": 64,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:20.044Z"
+        },
+        {
+          "id": "i8",
+          "title": "P3_BACKGROUND",
+          "sha256": "eaacdd087e6f3c00ef778d2690a0f2d8b02841ea5be593d2f67638106d9cee0a",
+          "chars": 13,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:20.090Z"
+        },
+        {
+          "id": "i9",
+          "title": "P3_BG_CHECK",
+          "sha256": "be0d9cf120733dc80a15058e86e15c9e7284daa62141d6e1bb50162626bfd7fd",
+          "chars": 11,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:20.736Z"
+        }
+      ]
+    }
+  }
+}

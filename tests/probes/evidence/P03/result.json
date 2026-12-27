@@ -1,0 +1,41 @@
+{
+  "facts": [
+    {
+      "class": "MEASURED",
+      "evidence": "P03/rpc.jsonl",
+      "id": "P03.RPC_WIDGET",
+      "probe": "P03",
+      "status": "PASS",
+      "summary": "RPC emits status, string-widget, and notification delivery records."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P03/rpc.jsonl",
+      "id": "P03.WIDGET_LINES",
+      "probe": "P03",
+      "status": "PASS",
+      "summary": "The exact work-list-shaped widget lines survive RPC delivery."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P03/rpc.jsonl; P03/trace.jsonl",
+      "id": "P03.CUSTOM_CHANNELS",
+      "probe": "P03",
+      "status": "PASS",
+      "summary": "Custom entries persist outside model context; custom messages persist and reach later model context."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P03/rpc.jsonl",
+      "id": "P03.TUI_RENDER",
+      "probe": "P03",
+      "status": "UNAVAILABLE",
+      "summary": "This run measures RPC delivery, not pixel-level TUI renderer output."
+    }
+  ],
+  "piVersion": "1.12.0",
+  "probe": "P03",
+  "status": "PASS",
+  "timestamp": "2026-12-27T03:56:22.800863+00:00",
+  "title": "Display and custom delivery"
+}

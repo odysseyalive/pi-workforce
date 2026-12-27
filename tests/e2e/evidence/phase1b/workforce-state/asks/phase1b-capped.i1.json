@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "issue": "i1",
+  "prompt": "P1B_NO_EVIDENCE\n1. Inspect fixture",
+  "title": "P1B_NO_EVIDENCE",
+  "items": [
+    {
+      "ask": "Inspect fixture",
+      "status": "open"
+    }
+  ],
+  "carried": []
+}

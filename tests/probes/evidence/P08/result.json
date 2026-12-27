@@ -1,0 +1,33 @@
+{
+  "facts": [
+    {
+      "class": "MEASURED",
+      "evidence": "P08/trace.jsonl",
+      "id": "P08.COUNT",
+      "probe": "P08",
+      "status": "PASS",
+      "summary": "turn_end provides a usable per-response counter in the child extension."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P08/parent.jsonl; P08/trace.jsonl",
+      "id": "P08.ABORT_FALLBACK",
+      "probe": "P08",
+      "status": "PASS",
+      "summary": "ctx.abort at the measured third turn stops the fixture run and emits an aborted settled event."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P08/cli-help.txt; P08/parent.jsonl; P08/trace.jsonl",
+      "id": "P08.NATIVE_CAP",
+      "probe": "P08",
+      "status": "UNAVAILABLE",
+      "summary": "Installed CLI help exposes no --steps/--max-steps option; only the measured extension abort fallback is available here."
+    }
+  ],
+  "piVersion": "1.12.0",
+  "probe": "P08",
+  "status": "PASS",
+  "timestamp": "2026-12-27T03:56:26.086593+00:00",
+  "title": "Step counting and cap mechanism"
+}

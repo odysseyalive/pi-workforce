@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "issue": "i5",
+  "prompt": "P2_STEPPER_SPAWN",
+  "title": "P2_STEPPER_SPAWN",
+  "items": [
+    {
+      "ask": "P2_STEPPER_SPAWN",
+      "status": "open"
+    }
+  ],
+  "carried": []
+}

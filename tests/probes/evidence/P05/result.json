@@ -1,0 +1,33 @@
+{
+  "facts": [
+    {
+      "class": "MEASURED",
+      "evidence": "P05/turn.jsonl; P05/trace.jsonl",
+      "id": "P05.TURN_END",
+      "probe": "P05",
+      "status": "PASS",
+      "summary": "turn_end adds one custom user-role continuation; the next model request sees it exactly once."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P05/settle.jsonl; P05/trace.jsonl",
+      "id": "P05.BEFORE_SETTLE",
+      "probe": "P05",
+      "status": "PASS",
+      "summary": "agent_before_settle is an actionable final boundary and its continuation reaches the model."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P05/turn.jsonl; P05/settle.jsonl; P05/trace.jsonl",
+      "id": "P05.LOOP_GUARD",
+      "probe": "P05",
+      "status": "PASS",
+      "summary": "One-shot guards prevent unbounded probe continuation and preserve final settled delivery."
+    }
+  ],
+  "piVersion": "1.12.0",
+  "probe": "P05",
+  "status": "PASS",
+  "timestamp": "2026-12-27T03:56:24.364111+00:00",
+  "title": "Turn and settle continuation"
+}

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Pi Workforce installer / updater entry point.
+# One-line install:
+#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/odysseyalive/pi-workforce/main/install)"
+# Local checkout:
+#   bash pi-workforce/install --user
+#   bash pi-workforce/install --project DIR
+# Flags: --user|--project [DIR]|--dry-run|--quiet|--restore-agents|--uninstall
+set -u
+
+ARGS=("$@")
+if [ "${#ARGS[@]}" -eq 0 ]; then
+  if [ -t 0 ]; then
+    printf 'Install scope: [u]ser (every project) or [p]roject (this tree)? '
+    read -r answer
+    case "$answer" in
+      p|P|project) ARGS=(--project) ;;
+      *) ARGS=(--user) ;;
+    esac
+  else
+    ARGS=(--user)
+  fi
+fi
+
+SELF="${BASH_SOURCE[0]:-}"
+if [ -n "$SELF" ] && [ -f "$SELF" ]; then
+  HERE="$(cd "$(dirname "$SELF")" && pwd)"
+  if [ -f "$HERE/manifest.txt" ] && [ -d "$HERE/pwf" ]; then
+    exec python3 "$HERE/pwf/bin/workforce_install.py" "${ARGS[@]}"
+  fi
+fi
+
+SRC="${PI_WORKFORCE_REPO_DIR:-}"
+if [ -n "$SRC" ]; then
+  if [ ! -f "$SRC/pwf/bin/workforce_install.py" ]; then
+    echo "install: PI_WORKFORCE_REPO_DIR is not a Pi Workforce checkout: $SRC" >&2
+    exit 1
+  fi
+  exec python3 "$SRC/pwf/bin/workforce_install.py" "${ARGS[@]}"
+fi
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+URL="${PI_WORKFORCE_ARCHIVE_URL:-https://codeload.github.com/odysseyalive/pi-workforce/tar.gz/refs/heads/main}"
+if ! curl -fsSL --connect-timeout 10 --max-time 60 "$URL" | tar -xz -C "$TMP"; then
+  echo "install: failed to download Pi Workforce from $URL" >&2
+  exit 1
+fi
+SRC="$(find "$TMP" -maxdepth 1 -mindepth 1 -type d | head -n 1)"
+if [ -z "$SRC" ] || [ ! -f "$SRC/manifest.txt" ] || [ ! -d "$SRC/pwf" ]; then
+  echo "install: downloaded archive is not a Pi Workforce payload" >&2
+  exit 1
+fi
+python3 "$SRC/pwf/bin/workforce_install.py" "${ARGS[@]}"
+STATUS=$?
+exit "$STATUS"

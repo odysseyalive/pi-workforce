@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "sessions": {
+    "phase1c-loop": {
+      "issues": [
+        {
+          "id": "i1",
+          "title": "P1C_LOOP",
+          "sha256": "5436a7e4b4bcd153cb2b4fbcd724ca6d76482f22e7d0f0336ce5cc6d041bd26b",
+          "chars": 24,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:12.512Z"
+        }
+      ]
+    },
+    "phase1c-question": {
+      "issues": [
+        {
+          "id": "i1",
+          "title": "P1C_QUESTION",
+          "sha256": "d27ebb4ff24e368c8d1adcf1d2e571aaccc0b8cd9a425e3daec330da39d9d35c",
+          "chars": 12,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:12.863Z"
+        }
+      ]
+    },
+    "phase1c-headless": {
+      "issues": [
+        {
+          "id": "i1",
+          "title": "P1C_QUESTION",
+          "sha256": "d27ebb4ff24e368c8d1adcf1d2e571aaccc0b8cd9a425e3daec330da39d9d35c",
+          "chars": 12,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:13.208Z"
+        }
+      ]
+    },
+    "phase1c-workflow": {
+      "issues": [
+        {
+          "id": "i1",
+          "title": "Initial task",
+          "sha256": "f1ef206587d4085048e03ab2f74d717f26c6699cc54ec763a5ce830c41d5e99a",
+          "chars": 12,
+          "state": "open",
+          "askCount": 4,
+          "openCount": 4,
+          "updatedAt": "2026-12-27T03:56:13.635Z"
+        }
+      ]
+    }
+  }
+}

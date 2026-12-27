@@ -1,0 +1,41 @@
+{
+  "facts": [
+    {
+      "class": "MEASURED",
+      "evidence": "P06/parent.jsonl; P06/child-P06.jsonl",
+      "id": "P06.SPAWN",
+      "probe": "P06",
+      "status": "PASS",
+      "summary": "A probe tool spawns a real one-shot Pi child with JSONL output."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P06/child-P06.jsonl; P06/sessions/; P06/trace.jsonl",
+      "id": "P06.SESSION",
+      "probe": "P06",
+      "status": "PASS",
+      "summary": "The child JSON header supplies its session ID and its JSONL transcript is readable in isolated session storage."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P06/child-P06.jsonl",
+      "id": "P06.FINAL",
+      "probe": "P06",
+      "status": "PASS",
+      "summary": "Authoritative child message_end records provide final text and lifecycle evidence."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P06/trace.jsonl",
+      "id": "P06.NESTED_INERT",
+      "probe": "P06",
+      "status": "PASS",
+      "summary": "An inherited child marker makes the probe extension skip parent-only run hooks."
+    }
+  ],
+  "piVersion": "1.12.0",
+  "probe": "P06",
+  "status": "PASS",
+  "timestamp": "2026-12-27T03:56:24.950701+00:00",
+  "title": "Child JSON runtime"
+}

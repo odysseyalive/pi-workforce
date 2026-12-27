@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+"""Pi Workforce Phase 4 org/audit/checksum CLI engine (Python 3.6+ stdlib)."""
+from __future__ import print_function
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import workforce_install
+
+
+def digest(path):
+    value = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for block in iter(lambda: handle.read(65536), b""):
+            value.update(block)
+    return value.hexdigest()
+
+
+def atomic_write(path, text):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".%s." % path.name, dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, str(path))
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def parse_agent(path):
+    text = Path(path).read_text(encoding="utf-8")
+    match = re.match(r"^---\s*\n([\s\S]*?)\n---\s*\n?", text)
+    fields = {}
+    if match:
+        for line in match.group(1).splitlines():
+            row = re.match(r"^([A-Za-z][A-Za-z0-9_-]*):\s*(.*?)\s*$", line)
+            if row:
+                fields[row.group(1)] = row.group(2)
+    return {"file": Path(path).name, "name": fields.get("name"), "description": fields.get("description", ""),
+            "tools": fields.get("tools", ""), "steps": fields.get("steps"),
+            "spawn": fields.get("spawn"), "readonly": fields.get("readonly"),
+            "forbidden": [key for key in ("model", "thinking", "effort") if key in fields]}
+
+
+def agent_dirs(project):
+    dirs = [project / ".pi" / "agents"]
+    user = os.environ.get("PI_CODING_AGENT_DIR")
+    if user:
+        dirs.append(Path(user) / "workforce" / "agents")
+    return dirs
+
+
+def roster(project):
+    agents = []
+    for directory in agent_dirs(project):
+        if directory.is_dir():
+            for path in sorted(directory.glob("*.md")):
+                agents.append(parse_agent(path))
+    return agents
+
+
+def cmd_roster(args):
+    project = Path(args.project).resolve()
+    agents = roster(project)
+    if args.json:
+        print(json.dumps(agents, indent=2, sort_keys=True))
+    else:
+        if not agents:
+            print("No agent handbooks found.")
+        for agent in agents:
+            print("%s\t%s\ttools=%s\tsteps=%s\tspawn=%s\treadonly=%s" % (
+                agent["name"], agent["description"], agent["tools"], agent["steps"],
+                agent["spawn"], agent["readonly"]))
+    bad = [agent for agent in agents if agent["forbidden"]]
+    if bad:
+        for agent in bad:
+            print("INVALID %s names forbidden field(s): %s" % (agent["file"], ",".join(agent["forbidden"])), file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_org(args):
+    project = Path(args.project).resolve()
+    agents = roster(project)
+    if args.action == "chart":
+        print("main")
+        for agent in agents:
+            name = agent["name"] or agent["file"]
+            parent = "lead" if name in ("worker", "coder", "designer", "writer", "tester") else "main"
+            print("  %s -> %s" % (parent, name))
+        print("  main -> juror, advisor (read-only review)")
+    else:
+        return cmd_roster(argparse.Namespace(project=str(project), json=args.json))
+    return 0
+
+
+def read_index(project):
+    path = project / ".pi" / "workforce" / "issues" / "index.json"
+    if not path.exists():
+        return {"version": 1, "sessions": {}}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def cmd_issues(args):
+    project = Path(args.project).resolve()
+    index = read_index(project)
+    rows = []
+    for session, value in sorted(index.get("sessions", {}).items()):
+        for issue in value.get("issues", []):
+            rows.append({"session": session, **issue})
+    if args.json:
+        print(json.dumps(rows, indent=2, sort_keys=True))
+    else:
+        if not rows:
+            print("No issues recorded.")
+        for row in rows:
+            print("%s/%s\t%s\t%s\topen=%s/%s\t%s" % (
+                row["session"], row["id"], row.get("state"), row.get("title"),
+                row.get("openCount", 0), row.get("askCount", 0), row.get("sha256", "")[:12]))
+    return 0
+
+
+def cmd_ledger(args):
+    project = Path(args.project).resolve()
+    directory = project / ".pi" / "workforce" / "ledger"
+    summary = {"records": 0, "byKind": {}, "tools": {}, "toolErrors": 0, "gate": 0}
+    for path in sorted(directory.glob("*.jsonl")) if directory.is_dir() else []:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line:
+                continue
+            record = json.loads(line)
+            summary["records"] += 1
+            kind = record.get("kind", "?")
+            summary["byKind"][kind] = summary["byKind"].get(kind, 0) + 1
+            if kind == "tool":
+                name = record.get("toolName", "?")
+                summary["tools"][name] = summary["tools"].get(name, 0) + 1
+                if record.get("isError"):
+                    summary["toolErrors"] += 1
+            if kind == "gate":
+                summary["gate"] += 1
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
+def payload_hashes():
+    rows = []
+    for source, mode in workforce_install.read_manifest():
+        path = ROOT / source
+        rows.append({"source": source, "mode": "%04o" % mode, "sha256": digest(path) if path.exists() else None})
+    return rows
+
+
+def cmd_checksums(args):
+    project = Path(args.project).resolve()
+    rows = payload_hashes()
+    result = {"payload": rows, "payloadFiles": len(rows), "payloadHash": hashlib.sha256(
+        "".join(row["sha256"] or "" for row in rows).encode("utf-8")).hexdigest()}
+    verify = workforce_install.verify(project, quiet=True)
+    result["installedVerify"] = "PASS" if verify == 0 else "FAIL"
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        for row in rows:
+            print("%s  %s" % (row["sha256"], row["source"]))
+        print("installedVerify=%s" % result["installedVerify"])
+    return 0 if verify == 0 or not (project / ".pi" / "workforce" / "installed.tsv").exists() else 1
+
+
+def platform_counts():
+    path = ROOT / "pwf" / "platform.md"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    measured = re.findall(r"^\| `(P[^`]+)` \| \*\*(PASS|FAIL|UNAVAILABLE)\*\*", text, re.M)
+    documented = re.findall(r"^\| `(D[^`]+)` \|", text, re.M)
+    return {"measured": len(measured), "pass": sum(1 for _, status in measured if status == "PASS"),
+            "fail": sum(1 for _, status in measured if status == "FAIL"),
+            "unavailable": sum(1 for _, status in measured if status == "UNAVAILABLE"),
+            "documented": len(documented)}
+
+
+def provenance_counts():
+    path = ROOT / "pwf" / "provenance.md"
+    if not path.exists():
+        return {"rows": 0}
+    rows = [line for line in path.read_text(encoding="utf-8").splitlines()
+            if line.startswith("|") and not line.startswith("| Mechanism") and not line.startswith("|---")]
+    return {"rows": len(rows)}
+
+
+def conformance_failures(project):
+    failures = []
+    for forbidden in [project / ".claude", project / ".opencode", project / "CLAUDE.md"]:
+        if forbidden.exists() or forbidden.is_symlink():
+            failures.append("forbidden path present: %s" % forbidden)
+    if not failures and workforce_install.verify(project, quiet=True) != 0:
+        failures.append("installed payload verification failed")
+    for agent in roster(project):
+        if agent["forbidden"]:
+            failures.append("agent %s names forbidden model/thinking field" % agent["file"])
+    return failures
+
+
+def cmd_conform(args):
+    project = Path(args.project).resolve()
+    failures = conformance_failures(project)
+    if failures:
+        for failure in failures:
+            print("FAIL %s" % failure)
+        return 1
+    print("OK native layout, payload, and agent handbooks conform")
+    return 0
+
+
+REQUIRED_AGENTS = ["lead", "worker", "juror", "coder", "designer", "writer", "advisor", "researcher", "reviewer", "tester"]
+
+
+def cmd_audit(args):
+    project = Path(args.project).resolve()
+    action = getattr(args, "action", "run")
+    if action == "survey":
+        agents = roster(project)
+        skills = list((project / ".pi" / "skills").glob("*/SKILL.md")) if (project / ".pi" / "skills").is_dir() else []
+        index = read_index(project)
+        issues = [issue for value in index.get("sessions", {}).values() for issue in value.get("issues", [])]
+        report = {"agents": len(agents), "agentNames": sorted(a["name"] for a in agents if a["name"]),
+                  "skills": len(skills), "issues": len(issues),
+                  "openIssues": sum(1 for row in issues if row.get("state") == "open"),
+                  "openAsks": sum(int(row.get("openCount", 0)) for row in issues)}
+        if getattr(args, "json", False):
+            print(json.dumps(report, indent=2, sort_keys=True))
+        else:
+            print("Survey: %d agents, %d skills, %d issues (%d open), %d open asks" % (
+                report["agents"], report["skills"], report["issues"], report["openIssues"], report["openAsks"]))
+        return 0
+    if action == "design":
+        names = sorted(a["name"] for a in roster(project) if a["name"])
+        missing = [name for name in REQUIRED_AGENTS if name not in names]
+        report = {"present": names, "required": REQUIRED_AGENTS, "missing": missing,
+                  "suggestedHires": ["pwf hire --name %s --description '...' --tools read" % name for name in missing]}
+        if getattr(args, "json", False):
+            print(json.dumps(report, indent=2, sort_keys=True))
+        else:
+            print("Design: present=%s missing=%s" % (",".join(names), ",".join(missing) or "none"))
+        return 0
+    index = read_index(project)
+    issues = [issue for value in index.get("sessions", {}).values() for issue in value.get("issues", [])]
+    report = {
+        "version": (ROOT / "VERSION").read_text(encoding="utf-8").strip() if (ROOT / "VERSION").exists() else "unknown",
+        "project": str(project),
+        "platform": platform_counts(),
+        "provenance": provenance_counts(),
+        "issues": {"total": len(issues), "open": sum(1 for row in issues if row.get("state") == "open"),
+                   "closed": sum(1 for row in issues if row.get("state") == "closed")},
+        "conformance": conformance_failures(project),
+        "payloadFiles": len(workforce_install.read_manifest()),
+    }
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print("Pi Workforce %s" % report["version"])
+        print("platform measured=%d pass=%d fail=%d unavailable=%d documented=%d" % (
+            report["platform"]["measured"], report["platform"]["pass"], report["platform"]["fail"],
+            report["platform"]["unavailable"], report["platform"]["documented"]))
+        print("provenance rows=%d" % report["provenance"]["rows"])
+        print("issues total=%d open=%d closed=%d" % (
+            report["issues"]["total"], report["issues"]["open"], report["issues"]["closed"]))
+        print("payload files=%d" % report["payloadFiles"])
+    for failure in report["conformance"]:
+        print("FAIL %s" % failure, file=sys.stderr)
+    return 1 if report["conformance"] else 0
+
+
+def cmd_companion(args):
+    project = Path(args.project).resolve()
+    checks = {
+        "extension": (project / ".pi" / "extensions" / "workforce" / "index.ts").is_file(),
+        "wf-heavy": (project / ".pi" / "workforce" / "bin" / "wf-heavy").is_file()
+        and os.access(str(project / ".pi" / "workforce" / "bin" / "wf-heavy"), os.X_OK),
+        "wf-bg-watch": (project / ".pi" / "workforce" / "bin" / "wf-bg-watch").is_file()
+        and os.access(str(project / ".pi" / "workforce" / "bin" / "wf-bg-watch"), os.X_OK),
+        "platform": (ROOT / "pwf" / "platform.md").is_file(),
+        "provenance": (ROOT / "pwf" / "provenance.md").is_file(),
+    }
+    skills = len(list((project / ".pi" / "skills").glob("*/SKILL.md"))) if (project / ".pi" / "skills").is_dir() else 0
+    agents = len(roster(project))
+    report = {"checks": checks, "skills": skills, "agents": agents}
+    print(json.dumps(report, indent=2, sort_keys=True) if args.json else
+          "companion: " + ", ".join("%s=%s" % item for item in sorted(checks.items()))
+          + ", skills=%d agents=%d" % (skills, agents))
+    return 0 if all(checks.values()) else 1
+
+
+def cmd_ratchet(args):
+    project = Path(args.project).resolve()
+    current = {"platform": platform_counts(), "provenance": provenance_counts(),
+               "payloadFiles": len(workforce_install.read_manifest())}
+    path = project / ".pi" / "workforce" / "ratchet.json"
+    previous = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    baseline = previous.get("current", previous) if isinstance(previous, dict) else None
+    regressions = []
+    if baseline:
+        for area in ("platform", "provenance", "payloadFiles"):
+            if isinstance(current[area], dict):
+                for key, value in current[area].items():
+                    if isinstance(value, int) and baseline.get(area, {}).get(key, 0) > value:
+                        regressions.append("%s.%s %d -> %d" % (area, key, baseline[area][key], value))
+            elif baseline.get(area, 0) > current[area]:
+                regressions.append("%s %d -> %d" % (area, baseline[area], current[area]))
+    body = {"version": 1, "updatedAt": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+            "current": current, "previous": previous}
+    if regressions:
+        print("RATCHET FAIL: " + "; ".join(regressions))
+        return 1
+    atomic_write(path, json.dumps(body, indent=2, sort_keys=True) + "\n")
+    print("RATCHET OK: " + json.dumps(current, sort_keys=True))
+    return 0
+
+
+def cmd_stamp(args):
+    project = Path(args.project).resolve()
+    stamp_path = project / ".pi" / "workforce" / "stamp.json"
+    value = {"version": (ROOT / "VERSION").read_text(encoding="utf-8").strip() if (ROOT / "VERSION").exists() else "unknown",
+             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+             "platformHash": digest(ROOT / "pwf" / "platform.md") if (ROOT / "pwf" / "platform.md").exists() else None,
+             "payloadHash": hashlib.sha256("".join(row["sha256"] or "" for row in payload_hashes()).encode()).hexdigest()}
+    text = json.dumps(value, indent=2, sort_keys=True) + "\n"
+    if stamp_path.exists() and stamp_path.read_text(encoding="utf-8") != text and not args.force:
+        print("STAMP refuses to overwrite existing differing stamp (use --force)")
+        return 1
+    atomic_write(stamp_path, text)
+    print("STAMP OK %s" % stamp_path)
+    return 0
+
+
+def cmd_hire(args):
+    name = args.name
+    if not re.match(r"^[a-z0-9]+(?:-[a-z0-9]+)*$", name) or len(name) > 64:
+        print("invalid agent name: use lowercase letters, numbers, single hyphens", file=sys.stderr)
+        return 1
+    project = Path(args.project).resolve()
+    directory = project / ".pi" / "agents"
+    path = directory / (name + ".md")
+    if path.exists():
+        print("agent already exists: %s" % path, file=sys.stderr)
+        return 1
+    if args.steps < 1 or args.steps > 25:
+        print("invalid steps: must be 1..25", file=sys.stderr)
+        return 1
+    tools = ",".join(part.strip() for part in args.tools.split(",") if part.strip())
+    lines = ["---", "name: %s" % name, "description: %s" % args.description,
+             "tools: [%s]" % tools, "steps: %d" % args.steps,
+             "spawn: %s" % ("true" if args.spawn else "false"),
+             "readonly: %s" % ("true" if args.readonly else "false"), "---", "",
+             args.description, ""]
+    atomic_write(path, "\n".join(lines))
+    print("HIRED %s -> %s" % (name, path))
+    return 0
+
+
+def cmd_legacy(args):
+    import legacy_bridge
+    return legacy_bridge.legacy_cli(args.project, args.apply)
+
+
+def org_cli(argv):
+    parser = argparse.ArgumentParser(prog="pwf", description="Pi Workforce org/audit CLI")
+    sub = parser.add_subparsers(dest="command")
+
+    def add(name):
+        p = sub.add_parser(name)
+        p.add_argument("--project", default=".")
+        return p
+
+    roster_p = add("roster")
+    roster_p.add_argument("--json", action="store_true")
+    org_p = sub.add_parser("org")
+    org_p.add_argument("action", nargs="?", default="chart", choices=["chart", "roster"])
+    org_p.add_argument("--project", default=".")
+    org_p.add_argument("--json", action="store_true")
+    issues_p = add("issues")
+    issues_p.add_argument("--json", action="store_true")
+    add("ledger")
+    checksums_p = add("checksums")
+    checksums_p.add_argument("--json", action="store_true")
+    audit_p = add("audit")
+    audit_p.add_argument("action", nargs="?", default="run", choices=["run", "survey", "design"])
+    audit_p.add_argument("--json", action="store_true")
+    add("conform")
+    comp = add("companion")
+    comp.add_argument("--json", action="store_true")
+    add("ratchet")
+    stamp = add("stamp")
+    stamp.add_argument("--force", action="store_true")
+    hire = add("hire")
+    hire.add_argument("--name", required=True)
+    hire.add_argument("--description", required=True)
+    hire.add_argument("--tools", default="read")
+    hire.add_argument("--steps", type=int, default=5)
+    hire.add_argument("--spawn", action="store_true")
+    hire.add_argument("--readonly", action="store_true")
+    legacy = add("legacy")
+    legacy.add_argument("--apply", action="store_true")
+    args = parser.parse_args(argv)
+    commands = {
+        "roster": cmd_roster, "org": cmd_org, "issues": cmd_issues, "ledger": cmd_ledger,
+        "checksums": cmd_checksums, "audit": cmd_audit, "conform": cmd_conform,
+        "companion": cmd_companion, "ratchet": cmd_ratchet, "stamp": cmd_stamp, "hire": cmd_hire,
+        "legacy": cmd_legacy,
+    }
+    if args.command not in commands:
+        parser.print_help()
+        return 2
+    return commands[args.command](args)
+
+
+if __name__ == "__main__":
+    sys.exit(org_cli(sys.argv[1:]))

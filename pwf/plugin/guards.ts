@@ -1,0 +1,119 @@
+/** Fetch guard, protected-path/directive guard, bash stdin warning, heavy advisory. */
+import { basename, relative, resolve } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { extractBackgroundPid, isBackgroundCommand, registerBackgroundJob, sampleBackground, wrapBackgroundCommand } from "./background.ts";
+import { dispatchBlockReason } from "./dispatch.ts";
+import { heavyAdvisory, isHeavyCommand, releaseAdvisory } from "./heavy.ts";
+
+const PROTECTED_SEGMENTS = new Set([".claude", ".opencode"]);
+const PROTECTED_PATHS = new Set([".pi/workforce/installed.tsv", ".pi/workforce/directives.md"]);
+
+export function protectedPathReason(cwd: string, target: string): string | undefined {
+  const absolute = resolve(cwd, target);
+  const rel = relative(resolve(cwd), absolute).replace(/\\/g, "/");
+  if (basename(absolute) === "CLAUDE.md") return "CLAUDE.md is forbidden";
+  if (rel.split("/").some((part) => PROTECTED_SEGMENTS.has(part))) return ".claude/.opencode are forbidden";
+  if (PROTECTED_PATHS.has(rel)) return "protected Workforce directive/ownership file";
+  return undefined;
+}
+
+export function isFetchCommand(command: string): boolean {
+  return /\b(?:curl|wget)\b[^\n]*(?:https?:\/\/)/i.test(command);
+}
+
+export function isProtectedBashWrite(command: string): string | undefined {
+  const writes = /(?:>>?|\btee\b|\btouch\b|\bmkdir\b|\bcp\b|\bmv\b|\brm\b)/;
+  if (!writes.test(command)) return undefined;
+  if (/(?:^|[\s/])\.claude(?:[/\s]|$)|(?:^|[\s/])\.opencode(?:[/\s]|$)/.test(command)) return "protected .claude/.opencode path";
+  if (/\bCLAUDE\.md\b/.test(command)) return "CLAUDE.md is forbidden";
+  if (/\.pi\/workforce\/installed\.tsv|\.pi\/workforce\/directives\.md/.test(command)) return "protected Workforce file";
+  return undefined;
+}
+
+export function needsStdinWarning(command: string): boolean {
+  const trimmed = command.trim();
+  return /(?:^|[;&|]\s*)read\b/.test(trimmed) || /(?:^|[;&|]\s*)cat\s*(?:$|[;&|])/.test(trimmed);
+}
+
+export function registerGuards(pi: ExtensionAPI): void {
+  const stdinWarnings = new Set<string>();
+  const heavyNotices = new Map<string, string>();
+  const heavyTickets = new Map<string, string>();
+  const backgroundCalls = new Set<string>();
+
+  pi.on("before_agent_start", async (event, ctx) => {
+    if (process.env.PI_WORKFORCE_BG === "off") return;
+    const messages = sampleBackground(ctx.cwd, ctx.sessionManager.getSessionId());
+    if (!messages.length) return;
+    const current = event.systemPromptOptions.sections["workforce-bg"];
+    const lines = messages.map((message) => `- ${message}`);
+    event.systemPromptOptions.sections["workforce-bg"] = current ? `${current}\n${lines.join("\n")}` : lines.join("\n");
+    for (const message of messages) {
+      if (ctx.hasUI) ctx.ui.notify(`Workforce background: ${message}`, "info");
+      else process.stderr.write(`Workforce background: ${message}\n`);
+    }
+  });
+
+  pi.on("tool_call", async (event, ctx) => {
+    const dispatchReason = dispatchBlockReason(ctx.cwd, event.toolName, event.input,
+      Number(process.env.PI_WORKFORCE_DEPTH ?? "0"), process.env.PI_WORKFORCE_CHILD);
+    if (dispatchReason) return { block: true, reason: `P03_DISPATCH_GUARD: ${dispatchReason}` };
+    if (event.toolName === "write" || event.toolName === "edit") {
+      const target = String((event.input as any)?.path ?? (event.input as any)?.file_path ?? "");
+      const reason = target ? protectedPathReason(ctx.cwd, target) : undefined;
+      if (reason) return { block: true, reason: `P03_GUARD_PROTECTED_WRITE: ${reason}` };
+    }
+    if (event.toolName === "bash" || event.toolName === "powershell") {
+      let command = String((event.input as any)?.command ?? "");
+      const protectedReason = isProtectedBashWrite(command);
+      if (protectedReason) return { block: true, reason: `P03_GUARD_PROTECTED_WRITE: ${protectedReason}` };
+      if (isFetchCommand(command) && process.env.PI_WORKFORCE_FETCH_BYPASS !== "1") {
+        return { block: true, reason: "P03_FETCH_GUARD: use e2e-proof-mcp web_fetch for HTTP(S) page fetches, not curl/wget." };
+      }
+      if (needsStdinWarning(command)) stdinWarnings.add(event.toolCallId);
+      if (process.env.PI_WORKFORCE_HEAVY !== "off" && isHeavyCommand(command)) {
+        const session = ctx.sessionManager.getSessionId();
+        const advisory = heavyAdvisory(ctx.cwd, session, command, process.pid);
+        heavyNotices.set(event.toolCallId, advisory.notice);
+        if (advisory.ticketId) heavyTickets.set(event.toolCallId, advisory.ticketId);
+        if (advisory.degraded) {
+          process.stderr.write(`Workforce heavy degraded: ${advisory.notice}\n`);
+          if (ctx.hasUI) ctx.ui.notify(advisory.notice, "warning");
+        }
+      }
+      if (process.env.PI_WORKFORCE_BG !== "off" && isBackgroundCommand(command)) {
+        const wrapped = wrapBackgroundCommand(command);
+        (event.input as any).command = wrapped;
+        backgroundCalls.add(event.toolCallId);
+      }
+    }
+  });
+
+  pi.on("tool_result", async (event, ctx) => {
+    const additions: any[] = [];
+    if (stdinWarnings.delete(event.toolCallId)) {
+      additions.push({ type: "text", text: "[workforce] This bash command reads stdin; pass a heredoc or file instead." });
+    }
+    if (backgroundCalls.delete(event.toolCallId)) {
+      const pid = extractBackgroundPid(JSON.stringify(event.content ?? []));
+      if (pid) {
+        const command = String((event.input as any)?.command ?? "");
+        const message = registerBackgroundJob(ctx.cwd, ctx.sessionManager.getSessionId(), pid, command);
+        additions.push({ type: "text", text: `[workforce background] ${message}` });
+      }
+    }
+    const heavyNotice = heavyNotices.get(event.toolCallId);
+    if (heavyNotice !== undefined) {
+      heavyNotices.delete(event.toolCallId);
+      additions.push({ type: "text", text: `[workforce heavy advisory] ${heavyNotice}` });
+    }
+    if (additions.length) return { content: [...(event.content ?? []), ...additions] };
+  });
+
+  pi.on("tool_execution_end", async (event, ctx) => {
+    const ticket = heavyTickets.get(event.toolCallId);
+    if (!ticket) return;
+    heavyTickets.delete(event.toolCallId);
+    releaseAdvisory(ctx.cwd, ticket);
+  });
+}

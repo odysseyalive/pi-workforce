@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "issue": "i4",
+  "prompt": "P3_GUARD_WRITE",
+  "title": "P3_GUARD_WRITE",
+  "items": [
+    {
+      "ask": "P3_GUARD_WRITE",
+      "status": "open"
+    }
+  ],
+  "carried": []
+}

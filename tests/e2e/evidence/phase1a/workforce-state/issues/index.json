@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "sessions": {
+    "phase1a": {
+      "issues": [
+        {
+          "id": "i1",
+          "title": "P1A_PROSE_CLOSE",
+          "sha256": "87286da50724c222d1e5d08ec133555f080eaf26170c7fc7d434e2165261db07",
+          "chars": 51,
+          "state": "open",
+          "askCount": 2,
+          "openCount": 2,
+          "updatedAt": "2026-12-27T03:56:10.438Z"
+        }
+      ]
+    }
+  }
+}

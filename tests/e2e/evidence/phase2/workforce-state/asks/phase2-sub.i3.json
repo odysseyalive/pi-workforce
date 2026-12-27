@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "issue": "i3",
+  "prompt": "P2_LEAD_SPAWN",
+  "title": "P2_LEAD_SPAWN",
+  "items": [
+    {
+      "ask": "P2_LEAD_SPAWN",
+      "status": "open"
+    }
+  ],
+  "carried": []
+}

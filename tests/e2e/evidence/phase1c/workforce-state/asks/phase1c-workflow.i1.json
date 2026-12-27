@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "issue": "i1",
+  "prompt": "Initial task",
+  "title": "Initial task",
+  "items": [
+    {
+      "ask": "Initial task",
+      "status": "open"
+    },
+    {
+      "ask": "Resume saved task",
+      "status": "open",
+      "from": "handoff-e2e/items.json#resume-1"
+    },
+    {
+      "ask": "First blueprint step",
+      "status": "open",
+      "from": "plan/tracker.md#Current:1"
+    },
+    {
+      "ask": "Second blueprint step",
+      "status": "open",
+      "from": "plan/tracker.md#Current:2"
+    }
+  ],
+  "carried": []
+}

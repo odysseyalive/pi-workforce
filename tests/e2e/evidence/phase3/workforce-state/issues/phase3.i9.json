@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "i9",
+  "session": "phase3",
+  "title": "P3_BG_CHECK",
+  "sha256": "be0d9cf120733dc80a15058e86e15c9e7284daa62141d6e1bb50162626bfd7fd",
+  "chars": 11,
+  "kinds": [
+    "conversation"
+  ],
+  "senses": [],
+  "state": "open",
+  "items": [
+    {
+      "ask": "P3_BG_CHECK",
+      "status": "open"
+    }
+  ],
+  "spawns": [],
+  "createdAt": "2026-12-27T03:56:20.736Z",
+  "updatedAt": "2026-12-27T03:56:20.736Z"
+}

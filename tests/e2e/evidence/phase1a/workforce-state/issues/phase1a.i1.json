@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "id": "i1",
+  "session": "phase1a",
+  "title": "P1A_PROSE_CLOSE",
+  "sha256": "87286da50724c222d1e5d08ec133555f080eaf26170c7fc7d434e2165261db07",
+  "chars": 51,
+  "kinds": [
+    "inspection"
+  ],
+  "senses": [
+    "sight"
+  ],
+  "state": "open",
+  "items": [
+    {
+      "ask": "Inspect fixture",
+      "status": "open"
+    },
+    {
+      "ask": "Report result",
+      "status": "open"
+    }
+  ],
+  "spawns": [],
+  "createdAt": "2026-12-27T03:56:10.438Z",
+  "updatedAt": "2026-12-27T03:56:10.438Z"
+}

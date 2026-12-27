@@ -1,0 +1,80 @@
+{
+  "checks": [
+    {
+      "name": "project install",
+      "status": "PASS"
+    },
+    {
+      "name": "subagent session exits cleanly",
+      "status": "PASS"
+    },
+    {
+      "name": "spawn row linked and returned",
+      "status": "PASS"
+    },
+    {
+      "name": "child inherits changed model and thinking",
+      "status": "PASS"
+    },
+    {
+      "name": "child transcript and session captured",
+      "status": "PASS"
+    },
+    {
+      "name": "provider sees explicit child model/thinking",
+      "status": "PASS"
+    },
+    {
+      "name": "canary child returns fixture token",
+      "status": "PASS"
+    },
+    {
+      "name": "lead may spawn worker at depth 2",
+      "status": "PASS"
+    },
+    {
+      "name": "worker handbook cannot spawn child",
+      "status": "PASS"
+    },
+    {
+      "name": "child step cap stops after one turn",
+      "status": "PASS"
+    },
+    {
+      "name": "jury session exits cleanly",
+      "status": "PASS"
+    },
+    {
+      "name": "jury yes closes after gate correction",
+      "status": "PASS"
+    },
+    {
+      "name": "juror runs with no tools and inherited model",
+      "status": "PASS"
+    },
+    {
+      "name": "jury-no session exits cleanly",
+      "status": "PASS"
+    },
+    {
+      "name": "jury no is capped at three rounds and keeps asks open",
+      "status": "PASS"
+    },
+    {
+      "name": "installed payload verifies",
+      "status": "PASS"
+    }
+  ],
+  "facts": [
+    "P06.SPAWN",
+    "P06.SESSION",
+    "P07.INHERIT",
+    "P07.CHILD_MODEL",
+    "P07.TOOL_SCOPE",
+    "P08.COUNT",
+    "P08.ABORT_FALLBACK"
+  ],
+  "phase": "2",
+  "status": "PASS",
+  "timestamp": "2026-12-27T03:56:18.882731+00:00"
+}

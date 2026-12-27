@@ -1,0 +1,48 @@
+# Phase 0 Pi capability probes
+
+These are **measurement fixtures**, not Workforce runtime/gate code.
+
+## Run
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 tests/probes/run.py
+PYTHONDONTWRITEBYTECODE=1 python3 tests/probes/report.py
+```
+
+Run a subset by listing IDs, for example:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 tests/probes/run.py P04 P05
+PYTHONDONTWRITEBYTECODE=1 python3 tests/probes/report.py  # requires all final result records
+```
+
+The runner uses only the Python 3.6+ standard library. Pi loads the two TypeScript fixtures directly; there is no build or npm install step.
+
+## Isolation contract
+
+For every parent, RPC, child, help, and version invocation:
+
+- `HOME`, `PI_CODING_AGENT_DIR`, and `PI_CODING_AGENT_SESSION_DIR` point into a new temporary tree under `tests/probes/evidence/`.
+- `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, and `XDG_DATA_HOME` also point into that tree.
+- The environment is whitelisted and excludes provider credentials and user model defaults.
+- Discovered/configured extensions, skills, prompt templates, themes, context files, and MCP are disabled. Only the two explicit probe fixtures load.
+- `PI_OFFLINE=1` and the scripted provider prevent model/network dependence.
+- Children receive explicit isolated `--agent-dir` and `--session-dir` arguments in addition to inherited environment markers.
+- Temporary trees are deleted after JSONL, traces, session transcripts, and an isolation manifest are copied to the probe's evidence directory.
+
+The runner does not inspect protected real user configuration directories. It never uses the semantic/runtime donor repositories.
+
+## Evidence and status
+
+- `evidence/Pxx/result.json`: machine-readable measured facts.
+- `evidence/Pxx/*.jsonl`: real Pi JSON/RPC protocol streams.
+- `evidence/Pxx/trace.jsonl`: extension/provider observations.
+- `evidence/Pxx/sessions/`: persisted isolated session transcripts.
+- `evidence/Pxx/isolation.json`: commands, environment whitelist, and pre-cleanup file hashes.
+- `evidence/failures.jsonl`: retained failed expectations and failed runs.
+- `evidence/expectation-resolutions.jsonl`: diagnosis and correction of the initial fixture/expectation failures.
+- `pwf/platform.md`: generated MEASURED and DOCUMENTED fact tables with staleness rules.
+
+`PASS` applies only to the stated measured scenario. `UNAVAILABLE` is an explicit limit, not a failure to conceal and not permission to infer support. A `FAIL` is not a Pi defect until the probe expectation and fixture have been checked.
+
+The provider recognizes only probe prompts and emits `UNSCRIPTED:` for anything else. P00 runs that negative control. No probe implements a production gate, queue, juror, continuation loop, or subagent runtime.

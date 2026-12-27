@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "i3",
+  "session": "phase3",
+  "title": "P3_GUARD_TOOL",
+  "sha256": "d712c78ae951f34f571be507f537860a65c79834573dca6bfdeb7716f7cc842b",
+  "chars": 13,
+  "kinds": [
+    "conversation"
+  ],
+  "senses": [],
+  "state": "open",
+  "items": [
+    {
+      "ask": "P3_GUARD_TOOL",
+      "status": "open"
+    }
+  ],
+  "spawns": [],
+  "createdAt": "2026-12-27T03:56:19.824Z",
+  "updatedAt": "2026-12-27T03:56:19.824Z"
+}

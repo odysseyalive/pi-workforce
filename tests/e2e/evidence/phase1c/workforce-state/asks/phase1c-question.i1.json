@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "issue": "i1",
+  "prompt": "P1C_QUESTION",
+  "title": "P1C_QUESTION",
+  "items": [
+    {
+      "ask": "P1C_QUESTION",
+      "status": "open"
+    }
+  ],
+  "carried": []
+}

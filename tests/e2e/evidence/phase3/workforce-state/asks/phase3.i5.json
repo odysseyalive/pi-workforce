@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "issue": "i5",
+  "prompt": "P3_FETCH",
+  "title": "P3_FETCH",
+  "items": [
+    {
+      "ask": "P3_FETCH",
+      "status": "open"
+    }
+  ],
+  "carried": []
+}

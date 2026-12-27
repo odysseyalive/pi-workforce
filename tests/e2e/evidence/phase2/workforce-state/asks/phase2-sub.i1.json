@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "issue": "i1",
+  "prompt": "P2_SUBAGENT",
+  "title": "P2_SUBAGENT",
+  "items": [
+    {
+      "ask": "P2_SUBAGENT",
+      "status": "open"
+    }
+  ],
+  "carried": []
+}

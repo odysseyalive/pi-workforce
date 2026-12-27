@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "id": "i5",
+  "session": "phase2-sub",
+  "title": "P2_STEPPER_SPAWN",
+  "sha256": "49e616b2b0c44b75db18bffedb0cd61006ff39859b0c75aca05e388f5c0c7928",
+  "chars": 16,
+  "kinds": [
+    "conversation"
+  ],
+  "senses": [],
+  "state": "open",
+  "items": [
+    {
+      "ask": "P2_STEPPER_SPAWN",
+      "status": "open"
+    }
+  ],
+  "spawns": [
+    {
+      "id": "wf-1798343776395-16c130bf",
+      "agent": "stepper",
+      "description": "Step cap proof",
+      "state": "handoff",
+      "childSession": "wf-1798343776395-16c130bf",
+      "createdAt": "2026-12-27T03:56:16.395Z",
+      "updatedAt": "2026-12-27T03:56:16.748Z"
+    }
+  ],
+  "createdAt": "2026-12-27T03:56:16.356Z",
+  "updatedAt": "2026-12-27T03:56:16.748Z"
+}

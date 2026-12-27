@@ -1,0 +1,176 @@
+{
+  "commands": [
+    {
+      "args": [
+        "pi",
+        "--mode",
+        "json",
+        "--agent-dir",
+        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P04-_0qwcvt_/agent",
+        "--session-dir",
+        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P04-_0qwcvt_/sessions",
+        "--session-id",
+        "pwf-p04-mutate",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+        "--no-mcp",
+        "--offline",
+        "--model",
+        "pwf-scripted/scripted-a",
+        "--thinking",
+        "low",
+        "--tools",
+        "bash,read,probe_ui,probe_spawn,probe_question",
+        "-e",
+        "/home/francis/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
+        "-e",
+        "/home/francis/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts",
+        "P04_MUTATE"
+      ],
+      "elapsedSeconds": 0.287,
+      "jsonlValid": true,
+      "returncode": 0
+    },
+    {
+      "args": [
+        "pi",
+        "--mode",
+        "json",
+        "--agent-dir",
+        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P04-_0qwcvt_/agent",
+        "--session-dir",
+        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P04-_0qwcvt_/sessions",
+        "--session-id",
+        "pwf-p04-block",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+        "--no-mcp",
+        "--offline",
+        "--model",
+        "pwf-scripted/scripted-a",
+        "--thinking",
+        "low",
+        "--tools",
+        "bash,read,probe_ui,probe_spawn,probe_question",
+        "-e",
+        "/home/francis/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
+        "-e",
+        "/home/francis/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts",
+        "P04_BLOCK"
+      ],
+      "elapsedSeconds": 0.274,
+      "jsonlValid": true,
+      "returncode": 0
+    },
+    {
+      "args": [
+        "pi",
+        "--mode",
+        "json",
+        "--agent-dir",
+        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P04-_0qwcvt_/agent",
+        "--session-dir",
+        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P04-_0qwcvt_/sessions",
+        "--session-id",
+        "pwf-p04-hold",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+        "--no-mcp",
+        "--offline",
+        "--model",
+        "pwf-scripted/scripted-a",
+        "--thinking",
+        "low",
+        "--tools",
+        "bash,read,probe_ui,probe_spawn,probe_question",
+        "-e",
+        "/home/francis/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
+        "-e",
+        "/home/francis/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts",
+        "P04_HOLD"
+      ],
+      "elapsedSeconds": 0.431,
+      "jsonlValid": true,
+      "returncode": 0
+    }
+  ],
+  "environmentWhitelist": [
+    "HOME",
+    "LANG",
+    "NO_COLOR",
+    "PATH",
+    "PI_CODING_AGENT_DIR",
+    "PI_CODING_AGENT_SESSION_DIR",
+    "PI_OFFLINE",
+    "PI_SKIP_VERSION_CHECK",
+    "PWF_BG_FILE",
+    "PWF_BLOCK_FILE",
+    "PWF_CAPABILITY_EXTENSION",
+    "PWF_CHILD_CWD",
+    "PWF_CHILD_READ_FILE",
+    "PWF_PROBE_ARTIFACTS",
+    "PWF_PROBE_TRACE",
+    "PWF_PROVIDER_EXTENSION",
+    "PWF_TIMEOUT_FILE",
+    "TERM",
+    "TMPDIR",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME"
+  ],
+  "filesBeforeCleanup": [
+    {
+      "bytes": 2,
+      "path": "agent/auth.json",
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "bytes": 2,
+      "path": "agent/models-store.json",
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "bytes": 17,
+      "path": "child-project/child-fixture.txt",
+      "sha256": "d0280079c72b72a5b3484ef8f008902a5ed9386cb069187da774903f438a1bcd"
+    },
+    {
+      "bytes": 15,
+      "path": "project/fixture.txt",
+      "sha256": "e5ff88b953b473a3f1977b4e4dfd82197e9e44b39315762e54c6ab95fbcf0d26"
+    },
+    {
+      "bytes": 5876,
+      "path": "sessions/2026-12-27T03-56-23-014Z_pwf-p04-mutate.jsonl",
+      "sha256": "b8051d232bc60c70a6f0badd274f12be0b1073e767e562f23aa2b97e78d7dfef"
+    },
+    {
+      "bytes": 5893,
+      "path": "sessions/2026-12-27T03-56-23-295Z_pwf-p04-block.jsonl",
+      "sha256": "b501be149c9668670c46e76d2f5377867a21e5c95d95063a765f6e52c3d8ed9c"
+    },
+    {
+      "bytes": 5871,
+      "path": "sessions/2026-12-27T03-56-23-573Z_pwf-p04-hold.jsonl",
+      "sha256": "4f253e7c4ef8a8a36449b946e529436fccc713d6246607a24d25a2a472af49a5"
+    },
+    {
+      "bytes": 105252,
+      "path": "trace.jsonl",
+      "sha256": "bef9f9f07f6f286f1d58087b6d62699dde74775a8a9e1cf2d106221727a578b2"
+    }
+  ],
+  "realHomeNotUsed": true,
+  "temporaryAgentDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P04-_0qwcvt_/agent",
+  "temporaryHomeWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P04-_0qwcvt_/home",
+  "temporarySessionDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P04-_0qwcvt_/sessions"
+}

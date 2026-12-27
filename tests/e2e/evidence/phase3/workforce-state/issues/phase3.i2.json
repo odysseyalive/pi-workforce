@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "i2",
+  "session": "phase3",
+  "title": "P3_HEAVY",
+  "sha256": "39396c97ae76e05d591fca04fbb309dfccc1d92c4d71ec2636f8ea7ab1e99a88",
+  "chars": 8,
+  "kinds": [
+    "conversation"
+  ],
+  "senses": [],
+  "state": "open",
+  "items": [
+    {
+      "ask": "P3_HEAVY",
+      "status": "open"
+    }
+  ],
+  "spawns": [],
+  "createdAt": "2026-12-27T03:56:19.649Z",
+  "updatedAt": "2026-12-27T03:56:19.649Z"
+}

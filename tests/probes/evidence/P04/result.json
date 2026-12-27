@@ -1,0 +1,33 @@
+{
+  "facts": [
+    {
+      "class": "MEASURED",
+      "evidence": "P04/mutate.jsonl; P04/trace.jsonl",
+      "id": "P04.MUTATE",
+      "probe": "P04",
+      "status": "PASS",
+      "summary": "tool_call mutates actual bash input and tool_result patches model-facing content."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P04/block.jsonl; P04/trace.jsonl",
+      "id": "P04.BLOCK",
+      "probe": "P04",
+      "status": "PASS",
+      "summary": "A blocked bash call does not execute and yields a finalized error result."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P04/hold.jsonl; P04/trace.jsonl",
+      "id": "P04.HOLD",
+      "probe": "P04",
+      "status": "PASS",
+      "summary": "An awaited tool_call holds execution for a measured short fixture delay."
+    }
+  ],
+  "piVersion": "1.12.0",
+  "probe": "P04",
+  "status": "PASS",
+  "timestamp": "2026-12-27T03:56:23.800639+00:00",
+  "title": "Tool mutation, blocking, holding, and result patching"
+}

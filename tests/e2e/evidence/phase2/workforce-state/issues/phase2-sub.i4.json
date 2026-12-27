@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "id": "i4",
+  "session": "phase2-sub",
+  "title": "P2_TRY_SPAWN_SPAWN",
+  "sha256": "85288d0c5fdc867ec99e28e7233874f944f6ace857a25110db39d0fb71da85b6",
+  "chars": 18,
+  "kinds": [
+    "conversation"
+  ],
+  "senses": [],
+  "state": "open",
+  "items": [
+    {
+      "ask": "P2_TRY_SPAWN_SPAWN",
+      "status": "open"
+    }
+  ],
+  "spawns": [
+    {
+      "id": "wf-1798343775988-e5bbc365",
+      "agent": "worker",
+      "description": "Depth/worker refusal proof",
+      "state": "returned",
+      "childSession": "wf-1798343775988-e5bbc365",
+      "createdAt": "2026-12-27T03:56:15.988Z",
+      "updatedAt": "2026-12-27T03:56:16.345Z"
+    }
+  ],
+  "createdAt": "2026-12-27T03:56:15.941Z",
+  "updatedAt": "2026-12-27T03:56:16.345Z"
+}

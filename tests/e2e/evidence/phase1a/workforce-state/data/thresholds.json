@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "loopCap": 25,
+  "juryNoRounds": 3,
+  "heavyDefaultJobs": 1,
+  "escalatePercent": 90
+}

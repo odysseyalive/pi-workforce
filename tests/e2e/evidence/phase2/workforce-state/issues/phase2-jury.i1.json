@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "id": "i1",
+  "session": "phase2-jury",
+  "title": "P2_GATE",
+  "sha256": "5ddd6b112cb94ff02c144588b3617e06efd57fe016f639ff4ecb42daa9192079",
+  "chars": 26,
+  "kinds": [
+    "inspection"
+  ],
+  "senses": [
+    "sight"
+  ],
+  "state": "closed",
+  "items": [
+    {
+      "ask": "Inspect fixture",
+      "status": "done",
+      "evidence": {
+        "kind": "gate",
+        "ref": "gate/phase2-jury.i1.jsonl#g-6e19aa1d7f3b"
+      }
+    }
+  ],
+  "spawns": [],
+  "createdAt": "2026-12-27T03:56:17.055Z",
+  "updatedAt": "2026-12-27T03:56:17.465Z"
+}

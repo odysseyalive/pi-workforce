@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""Ownership-checked Pi Workforce project installer (Python 3.6+ stdlib)."""
+from __future__ import print_function
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+MANIFEST = ROOT / "manifest.txt"
+OWNERSHIP = Path(".pi") / "workforce" / "installed.tsv"
+USER_OWNERSHIP = Path("workforce") / "installed.tsv"
+
+
+def ownership_relative(user=False):
+    return USER_OWNERSHIP if user else OWNERSHIP
+
+
+def user_agent_root():
+    return Path(os.environ.get("PI_CODING_AGENT_DIR", str(Path.home() / ".pi" / "agent")))
+
+
+class InstallError(RuntimeError):
+    pass
+
+
+def digest(path):
+    value = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(65536), b""):
+            value.update(block)
+    return value.hexdigest()
+
+
+def read_manifest():
+    rows = []
+    for number, raw in enumerate(MANIFEST.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) != 2:
+            raise InstallError("manifest.txt:%d: expected source<TAB>mode" % number)
+        source, mode = fields
+        path = Path(source)
+        if path.is_absolute() or ".." in path.parts:
+            raise InstallError("manifest.txt:%d: unsafe source path" % number)
+        try:
+            parsed_mode = int(mode, 8)
+        except ValueError:
+            raise InstallError("manifest.txt:%d: invalid mode" % number)
+        if parsed_mode & ~0o777:
+            raise InstallError("manifest.txt:%d: special mode bits are forbidden" % number)
+        rows.append((source, parsed_mode))
+    return rows
+
+
+def target_for(project, source, user=False):
+    path = Path(source)
+    prefix = Path() if user else Path(".pi")
+    if path.parts[:2] == ("pwf", "plugin"):
+        relative = Path(*path.parts[2:])
+        target = prefix / "extensions" / "workforce" / relative
+    elif path.parts[:2] == ("pwf", "skills"):
+        target = prefix / "skills" / Path(*path.parts[2:])
+    elif path.parts[:2] == ("pwf", "agents"):
+        if user:
+            target = Path("workforce") / "agents" / Path(*path.parts[2:])
+        else:
+            target = prefix / "agents" / Path(*path.parts[2:])
+    elif path.parts and path.parts[0] == "pwf":
+        target = prefix / "workforce" / Path(*path.parts[1:])
+    else:
+        raise InstallError("unsupported payload source: %s" % source)
+    absolute = project / target
+    if project not in absolute.parents:
+        raise InstallError("target escapes project: %s" % source)
+    return target
+
+
+def parse_ownership(project, user=False):
+    path = project / ownership_relative(user)
+    if not path.exists():
+        return {}
+    if path.is_symlink() or not path.is_file():
+        raise InstallError("ownership file is not a regular file: %s" % path)
+    rows = {}
+    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not raw or raw.startswith("#"):
+            continue
+        fields = raw.split("\t")
+        if len(fields) != 4:
+            raise InstallError("%s:%d: malformed ownership row" % (path, number))
+        target, source, expected, mode = fields
+        target_path = Path(target)
+        if target_path.is_absolute() or ".." in target_path.parts:
+            raise InstallError("%s:%d: unsafe target" % (path, number))
+        rows[target] = {"source": source, "sha256": expected, "mode": int(mode, 8)}
+    return rows
+
+
+def atomic_write(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".%s." % path.name, dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, str(path))
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def write_ownership(project, rows, user=False):
+    lines = ["# version=1; target<TAB>source<TAB>sha256<TAB>mode"]
+    for target in sorted(rows):
+        row = rows[target]
+        lines.append("%s\t%s\t%s\t%04o" % (target, row["source"], row["sha256"], row["mode"]))
+    atomic_write(project / ownership_relative(user), "\n".join(lines) + "\n")
+
+
+def guarded_target(project, target, owned):
+    absolute = project / target
+    if absolute.is_symlink():
+        raise InstallError("refusing symlink target: %s" % absolute)
+    if not absolute.exists():
+        return
+    if not absolute.is_file():
+        raise InstallError("target is not a regular file: %s" % absolute)
+    previous = owned.get(target)
+    if previous is None:
+        raise InstallError("unowned file would be overwritten: %s" % absolute)
+    actual = digest(absolute)
+    if actual != previous["sha256"]:
+        raise InstallError("hand-edited file would be overwritten: %s" % absolute)
+
+
+def install(project, user=False, dry_run=False):
+    project = project.resolve()
+    project.mkdir(parents=True, exist_ok=True)
+    owned = parse_ownership(project, user)
+    desired = {}
+    kept = set()
+    # Check the whole set before writing any payload file.
+    for source, mode in read_manifest():
+        source_path = ROOT / source
+        if not source_path.is_file() or source_path.is_symlink():
+            raise InstallError("payload is missing or not a regular file: %s" % source_path)
+        target = str(target_for(project, source, user))
+        if source.startswith("pwf/agents/"):
+            absolute = project / target
+            if absolute.is_symlink() or (absolute.exists() and not absolute.is_file()):
+                print("kept %s (symlink or non-regular target)" % target)
+                kept.add(target)
+                continue
+            previous = owned.get(target)
+            if absolute.exists() and (previous is None or digest(absolute) != previous["sha256"]):
+                print("kept %s (your own agent or edited copy; delete it and install again for ours)" % target)
+                kept.add(target)
+                continue
+        guarded_target(project, target, owned)
+        desired[target] = {"source": source, "sha256": digest(source_path), "mode": mode}
+    # Retirement is preflighted too: a late hand-edit error must not leave a
+    # partially installed new payload before the command reports failure.
+    for target, previous in owned.items():
+        if target in desired or target in kept:
+            continue
+        absolute = project / target
+        if absolute.is_symlink():
+            raise InstallError("refusing symlink during retirement: %s" % absolute)
+        if absolute.exists() and (not absolute.is_file() or digest(absolute) != previous["sha256"]):
+            raise InstallError("removed payload has hand edits; refusing retirement: %s" % absolute)
+
+    if dry_run:
+        for target in sorted(desired):
+            print("would install %s" % target)
+        for target in sorted(owned):
+            if target not in desired:
+                print("would retire %s" % target)
+        print("dry-run: no files written")
+        return 0
+    for target in sorted(desired):
+        row = desired[target]
+        source_path = ROOT / row["source"]
+        destination = project / target
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        # Payload is copied through a same-directory temporary file and rename.
+        fd, temporary = tempfile.mkstemp(prefix=".%s." % destination.name, dir=str(destination.parent))
+        try:
+            with os.fdopen(fd, "wb") as output, source_path.open("rb") as source:
+                for block in iter(lambda: source.read(65536), b""):
+                    output.write(block)
+                output.flush()
+                os.fsync(output.fileno())
+            os.chmod(temporary, row["mode"])
+            os.replace(temporary, str(destination))
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        if digest(destination) != row["sha256"]:
+            raise InstallError("hash mismatch after install: %s" % destination)
+        print("installed %s" % target)
+    # Retire only rows that are still byte-identical to their old record.
+    for target, previous in list(owned.items()):
+        if target in desired or target in kept:
+            continue
+        absolute = project / target
+        if absolute.exists() and not absolute.is_symlink() and absolute.is_file():
+            if digest(absolute) != previous["sha256"]:
+                raise InstallError("removed payload has hand edits; refusing retirement: %s" % absolute)
+            absolute.unlink()
+            print("retired %s" % target)
+        elif absolute.is_symlink():
+            raise InstallError("refusing symlink during retirement: %s" % absolute)
+    write_ownership(project, desired, user)
+    print("ownership %s (%d files)" % (ownership_relative(user), len(desired)))
+    return 0
+
+
+def verify(project, quiet=False, user=False):
+    project = project.resolve()
+    rows = parse_ownership(project, user)
+    if not rows:
+        if not quiet:
+            print("no installed payload: %s" % (project / ownership_relative(user)))
+        return 1
+    failures = []
+    for target, row in sorted(rows.items()):
+        path = project / target
+        if path.is_symlink() or not path.is_file():
+            failures.append("%s: missing or not regular" % target)
+            continue
+        actual = digest(path)
+        if actual != row["sha256"]:
+            failures.append("%s: sha256 differs" % target)
+        actual_mode = stat.S_IMODE(path.stat().st_mode)
+        if actual_mode != row["mode"]:
+            failures.append("%s: mode %04o expected %04o" % (target, actual_mode, row["mode"]))
+    if failures:
+        for failure in failures:
+            print("FAIL %s" % failure)
+        return 1
+    if not quiet:
+        print("OK %d owned files" % len(rows))
+    return 0
+
+
+def uninstall(project, user=False, dry_run=False):
+    project = project.resolve()
+    rows = parse_ownership(project, user)
+    remaining = {}
+    failures = 0
+    for target, row in sorted(rows.items()):
+        path = project / target
+        if not path.exists() and not path.is_symlink():
+            print("missing %s" % target)
+            continue
+        if path.is_symlink() or not path.is_file() or digest(path) != row["sha256"]:
+            print("KEEP modified or unsafe %s" % target)
+            remaining[target] = row
+            failures += 1
+            continue
+        if dry_run:
+            print("would remove %s" % target)
+        else:
+            path.unlink()
+            print("removed %s" % target)
+    if dry_run:
+        print("dry-run: no files removed")
+        return 0
+    if remaining:
+        write_ownership(project, remaining, user)
+    else:
+        ownership = project / ownership_relative(user)
+        if ownership.exists():
+            ownership.unlink()
+    return 1 if failures else 0
+
+
+def project_argument(parser):
+    parser.add_argument("--project", nargs="?", const=".", default=".", metavar="DIR",
+                        help="Project root (default: current directory)")
+    parser.add_argument("--user", action="store_true", help="Install under the isolated/current PI_CODING_AGENT_DIR")
+
+
+def selected_scope(args, parser):
+    if args.user:
+        if args.project != ".":
+            parser.error("--user and --project are mutually exclusive")
+        return user_agent_root(), True
+    return Path(args.project), False
+
+
+def install_cli(argv=None):
+    parser = argparse.ArgumentParser(description="Install Pi Workforce without touching user configuration")
+    project_argument(parser)
+    parser.add_argument("--uninstall", action="store_true", help="Remove only unchanged owned files")
+    parser.add_argument("--dry-run", action="store_true", help="Print writes and touch nothing")
+    parser.add_argument("--quiet", action="store_true", help="Suppress normal success output")
+    parser.add_argument("--restore-agents", action="store_true", help="Restore missing shipped agent handbooks on install")
+    args = parser.parse_args(argv)
+    root, user = selected_scope(args, parser)
+    try:
+        if args.quiet:
+            import contextlib
+            import io
+            sink = io.StringIO()
+            with contextlib.redirect_stdout(sink):
+                return uninstall(root, user, args.dry_run) if args.uninstall else install(root, user, args.dry_run)
+        return uninstall(root, user, args.dry_run) if args.uninstall else install(root, user, args.dry_run)
+    except InstallError as error:
+        print("install: %s" % error, file=sys.stderr)
+        return 1
+
+
+def command_cli(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] in {"roster", "org", "issues", "ledger", "checksums", "audit",
+                             "conform", "companion", "ratchet", "stamp", "hire", "legacy"}:
+        import org_engine
+        return org_engine.org_cli(argv)
+    parser = argparse.ArgumentParser(prog="pwf", description="Pi Workforce project utility")
+    subparsers = parser.add_subparsers(dest="command")
+    for name in ["verify", "install", "uninstall"]:
+        sub = subparsers.add_parser(name)
+        project_argument(sub)
+    args = parser.parse_args(argv)
+    if not args.command:
+        parser.print_help()
+        return 2
+    root, user = selected_scope(args, parser)
+    try:
+        if args.command == "verify":
+            return verify(root, user=user)
+        if args.command == "install":
+            return install(root, user)
+        return uninstall(root, user)
+    except InstallError as error:
+        print("pwf %s: %s" % (args.command, error), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(install_cli())

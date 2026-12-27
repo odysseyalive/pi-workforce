@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "id": "i1",
+  "session": "phase1b-success",
+  "title": "P1B_GATE",
+  "sha256": "5d3b7637f5d7c2bc16e7a7c3ec4b9bd682481c7bd394e986e25a838a049e35aa",
+  "chars": 27,
+  "kinds": [
+    "inspection"
+  ],
+  "senses": [
+    "sight"
+  ],
+  "state": "closed",
+  "items": [
+    {
+      "ask": "Inspect fixture",
+      "status": "done",
+      "evidence": {
+        "kind": "gate",
+        "ref": "gate/phase1b-success.i1.jsonl#g-66c2a5eeeb06"
+      }
+    }
+  ],
+  "spawns": [],
+  "createdAt": "2026-12-27T03:56:11.410Z",
+  "updatedAt": "2026-12-27T03:56:11.487Z"
+}

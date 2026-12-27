@@ -1,0 +1,41 @@
+{
+  "facts": [
+    {
+      "class": "MEASURED",
+      "evidence": "P09/timeout.jsonl",
+      "id": "P09.TIMEOUT",
+      "probe": "P09",
+      "status": "PASS",
+      "summary": "bash timeout=1 cancels a five-second fixture and returns an error without waiting for normal completion."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P09/timeout-tree.jsonl",
+      "id": "P09.TIMEOUT_TREE",
+      "probe": "P09",
+      "status": "PASS",
+      "summary": "bash timeout also prevents the fixture's waiting descendant from writing its later marker."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P09/background.jsonl; P09/isolation.json",
+      "id": "P09.BACKGROUND",
+      "probe": "P09",
+      "status": "PASS",
+      "summary": "A shell-background fixture survives foreground return and writes its marker; ps output captures PID/PPID/PGID/SID."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P09/background.jsonl",
+      "id": "P09.PROCESS_FIELDS",
+      "probe": "P09",
+      "status": "PASS",
+      "summary": "The fixture records child/shell identity and process-tree fields; the detached subshell comm is bash."
+    }
+  ],
+  "piVersion": "1.12.0",
+  "probe": "P09",
+  "status": "PASS",
+  "timestamp": "2026-12-27T03:56:31.574276+00:00",
+  "title": "Bash timeout and detached process behavior"
+}

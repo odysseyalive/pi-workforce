@@ -1,0 +1,61 @@
+{
+  "checks": [
+    {
+      "name": "project install",
+      "status": "PASS"
+    },
+    {
+      "name": "loop RPC exits cleanly",
+      "status": "PASS"
+    },
+    {
+      "name": "plan then work each continue once",
+      "status": "PASS"
+    },
+    {
+      "name": "loop cap stops after two continuations",
+      "status": "PASS"
+    },
+    {
+      "name": "question RPC exits cleanly",
+      "status": "PASS"
+    },
+    {
+      "name": "question select round-trips Beta",
+      "status": "PASS"
+    },
+    {
+      "name": "question stops plan/work loop",
+      "status": "PASS"
+    },
+    {
+      "name": "JSON question degrades explicitly",
+      "status": "PASS"
+    },
+    {
+      "name": "handoff/blueprint commands exit cleanly",
+      "status": "PASS"
+    },
+    {
+      "name": "workforce update command runs",
+      "status": "PASS"
+    },
+    {
+      "name": "handoff adds persisted resume row",
+      "status": "PASS"
+    },
+    {
+      "name": "blueprint adds only pre-gate rows",
+      "status": "PASS"
+    }
+  ],
+  "facts": [
+    "P05.TURN_END",
+    "P05.LOOP_GUARD",
+    "P10.RPC_DIALOGS",
+    "P10.HEADLESS"
+  ],
+  "phase": "1c",
+  "status": "PASS",
+  "timestamp": "2026-12-27T03:56:13.792015+00:00"
+}

@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "i1",
+  "session": "phase1c-question",
+  "title": "P1C_QUESTION",
+  "sha256": "d27ebb4ff24e368c8d1adcf1d2e571aaccc0b8cd9a425e3daec330da39d9d35c",
+  "chars": 12,
+  "kinds": [
+    "conversation"
+  ],
+  "senses": [],
+  "state": "open",
+  "items": [
+    {
+      "ask": "P1C_QUESTION",
+      "status": "open"
+    }
+  ],
+  "spawns": [],
+  "createdAt": "2026-12-27T03:56:12.863Z",
+  "updatedAt": "2026-12-27T03:56:12.863Z"
+}

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "issue": "i1",
+  "prompt": "P1A_PROSE_CLOSE\n1. Inspect fixture\n2. Report result",
+  "title": "P1A_PROSE_CLOSE",
+  "items": [
+    {
+      "ask": "Inspect fixture",
+      "status": "open"
+    },
+    {
+      "ask": "Report result",
+      "status": "open"
+    }
+  ],
+  "carried": []
+}

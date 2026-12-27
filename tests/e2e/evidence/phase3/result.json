@@ -1,0 +1,72 @@
+{
+  "checks": [
+    {
+      "name": "project install",
+      "status": "PASS"
+    },
+    {
+      "name": "heavy command ran and advisory acquired",
+      "status": "PASS"
+    },
+    {
+      "name": "advisory ticket released after command",
+      "status": "PASS"
+    },
+    {
+      "name": "seed occupies heavy slot",
+      "status": "PASS"
+    },
+    {
+      "name": "busy heavy queue advises without blocking execution",
+      "status": "PASS"
+    },
+    {
+      "name": "protected write tool and bash guards block CLAUDE.md",
+      "status": "PASS"
+    },
+    {
+      "name": "fetch guard blocks curl and names web_fetch",
+      "status": "PASS"
+    },
+    {
+      "name": "bash stdin warning is delivered",
+      "status": "PASS"
+    },
+    {
+      "name": "background command auto-wrapped and registered",
+      "status": "PASS"
+    },
+    {
+      "name": "Phase 3 RPC exits cleanly",
+      "status": "PASS"
+    },
+    {
+      "name": "peer envelope becomes a peer work row",
+      "status": "PASS"
+    },
+    {
+      "name": "memory notice reaches system prompt",
+      "status": "PASS"
+    },
+    {
+      "name": "background completion notice reaches next system prompt",
+      "status": "PASS"
+    },
+    {
+      "name": "no forbidden Claude/OpenCode outputs",
+      "status": "PASS"
+    },
+    {
+      "name": "installed payload verifies executable sidecars",
+      "status": "PASS"
+    }
+  ],
+  "facts": [
+    "P04.BLOCK",
+    "P04.MUTATE",
+    "P09.BACKGROUND"
+  ],
+  "phase": "3",
+  "status": "PASS",
+  "timestamp": "2026-12-27T03:56:20.841517+00:00"
+}

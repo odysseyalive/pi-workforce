@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "sessions": {
+    "phase2-sub": {
+      "issues": [
+        {
+          "id": "i1",
+          "title": "P2_SUBAGENT",
+          "sha256": "f9bb8fbc898098ec5d017fe9fc17bfbea382f839b44bf5ca7156e1af573b3c6b",
+          "chars": 11,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:14.783Z"
+        },
+        {
+          "id": "i2",
+          "title": "P2_CANARY_SPAWN",
+          "sha256": "6d14d441f6248b758678cbe262fcc10a41a6317408a651062aae760dc0c2a686",
+          "chars": 15,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:15.179Z"
+        },
+        {
+          "id": "i3",
+          "title": "P2_LEAD_SPAWN",
+          "sha256": "5db402478b80feff0c2c4ea4100637c39a34099466f662d9cc3f62d5295ebbcd",
+          "chars": 13,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:15.928Z"
+        },
+        {
+          "id": "i4",
+          "title": "P2_TRY_SPAWN_SPAWN",
+          "sha256": "85288d0c5fdc867ec99e28e7233874f944f6ace857a25110db39d0fb71da85b6",
+          "chars": 18,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:16.345Z"
+        },
+        {
+          "id": "i5",
+          "title": "P2_STEPPER_SPAWN",
+          "sha256": "49e616b2b0c44b75db18bffedb0cd61006ff39859b0c75aca05e388f5c0c7928",
+          "chars": 16,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:16.748Z"
+        }
+      ]
+    },
+    "phase2-jury": {
+      "issues": [
+        {
+          "id": "i1",
+          "title": "P2_GATE",
+          "sha256": "5ddd6b112cb94ff02c144588b3617e06efd57fe016f639ff4ecb42daa9192079",
+          "chars": 26,
+          "state": "closed",
+          "askCount": 1,
+          "openCount": 0,
+          "updatedAt": "2026-12-27T03:56:17.465Z"
+        }
+      ]
+    },
+    "phase2-juryno": {
+      "issues": [
+        {
+          "id": "i1",
+          "title": "P2_GATE",
+          "sha256": "5ddd6b112cb94ff02c144588b3617e06efd57fe016f639ff4ecb42daa9192079",
+          "chars": 26,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:17.763Z"
+        }
+      ]
+    }
+  }
+}

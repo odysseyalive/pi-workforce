@@ -1,0 +1,7 @@
+id	status	proof
+ownership-install	carried	tests/test_install.py
+evidence-gate	carried	tests/e2e/evidence/phase1b/result.json
+child-runtime	carried	tests/e2e/evidence/phase2/result.json
+advisory-heavy	carried	tests/test_sidecars.py
+guards	carried	tests/plugin-guards.test.ts
+legacy-bridge	carried	tests/test_legacy.py

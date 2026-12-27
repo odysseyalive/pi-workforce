@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "issue": "i1",
+  "prompt": "P2_GATE\n1. Inspect fixture",
+  "title": "P2_GATE",
+  "items": [
+    {
+      "ask": "Inspect fixture",
+      "status": "done",
+      "evidence": {
+        "kind": "gate",
+        "ref": "gate/phase2-jury.i1.jsonl#g-6e19aa1d7f3b"
+      }
+    }
+  ],
+  "carried": []
+}

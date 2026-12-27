@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "issue": "i2",
+  "prompt": "P2_CANARY_SPAWN",
+  "title": "P2_CANARY_SPAWN",
+  "items": [
+    {
+      "ask": "P2_CANARY_SPAWN",
+      "status": "open"
+    }
+  ],
+  "carried": []
+}

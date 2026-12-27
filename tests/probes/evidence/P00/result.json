@@ -1,0 +1,33 @@
+{
+  "facts": [
+    {
+      "class": "MEASURED",
+      "evidence": "P00/isolation.json; P00/trace.jsonl",
+      "id": "P00.ISOLATION",
+      "probe": "P00",
+      "status": "PASS",
+      "summary": "Pi runs with temporary HOME, agent, and session paths."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P00/parent.jsonl; P00/trace.jsonl",
+      "id": "P00.STUB",
+      "probe": "P00",
+      "status": "PASS",
+      "summary": "A no-network scripted provider drives the real Pi agent loop."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P00/negative-control.jsonl",
+      "id": "P00.NEGATIVE_CONTROL",
+      "probe": "P00",
+      "status": "PASS",
+      "summary": "An unrecognized prompt produces UNSCRIPTED rather than a false positive."
+    }
+  ],
+  "piVersion": "1.12.0",
+  "probe": "P00",
+  "status": "PASS",
+  "timestamp": "2026-12-27T03:56:21.443553+00:00",
+  "title": "Isolation and deterministic harness"
+}

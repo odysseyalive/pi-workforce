@@ -1,0 +1,33 @@
+{
+  "facts": [
+    {
+      "class": "MEASURED",
+      "evidence": "P01/trace.jsonl",
+      "id": "P01.RAW",
+      "probe": "P01",
+      "status": "PASS",
+      "summary": "input sees the exact raw peer envelope; an initial CLI prompt has source interactive even in JSON mode."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P01/parent.jsonl; P01/trace.jsonl",
+      "id": "P01.TRANSFORM",
+      "probe": "P01",
+      "status": "PASS",
+      "summary": "input transform changes the text delivered to the model."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P01/trace.jsonl",
+      "id": "P01.FIELDS",
+      "probe": "P01",
+      "status": "PASS",
+      "summary": "Measured input fields: text, source, streamingBehavior, and images."
+    }
+  ],
+  "piVersion": "1.12.0",
+  "probe": "P01",
+  "status": "PASS",
+  "timestamp": "2026-12-27T03:56:21.938725+00:00",
+  "title": "Raw input interception"
+}

@@ -1,0 +1,33 @@
+{
+  "facts": [
+    {
+      "class": "MEASURED",
+      "evidence": "P10/rpc.jsonl; P10/trace.jsonl",
+      "id": "P10.RPC_DIALOGS",
+      "probe": "P10",
+      "status": "PASS",
+      "summary": "RPC select/input dialogs round-trip scripted answers to a custom tool."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P10/trace.jsonl",
+      "id": "P10.CUSTOM_DEGRADE",
+      "probe": "P10",
+      "status": "PASS",
+      "summary": "ctx.ui.custom returns undefined in RPC; the tool records that limit instead of blocking."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P10/headless.jsonl; P10/trace.jsonl",
+      "id": "P10.HEADLESS",
+      "probe": "P10",
+      "status": "PASS",
+      "summary": "JSON mode has no UI and the question fixture returns an explicit UNAVAILABLE result."
+    }
+  ],
+  "piVersion": "1.12.0",
+  "probe": "P10",
+  "status": "PASS",
+  "timestamp": "2026-12-27T03:56:32.139605+00:00",
+  "title": "Question UI and headless degradation"
+}

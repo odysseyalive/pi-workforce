@@ -1,0 +1,105 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { canSpawn, discoverAgents, parseAgent, stepCapReached } from "../pwf/plugin/agents.ts";
+import { finishSpawn, loadIssue, createIssue, startSpawn } from "../pwf/plugin/issues.ts";
+import { parseVerdict, shouldSeat } from "../pwf/plugin/verdict.ts";
+
+function isolated(t: any): string {
+  const previous = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
+  const root = mkdtempSync(join(tmpdir(), "pwf-subagent-test-"));
+  process.env.HOME = join(root, "home");
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  t.after(() => {
+    if (previous.HOME === undefined) delete process.env.HOME; else process.env.HOME = previous.HOME;
+    if (previous.PI_CODING_AGENT_DIR === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous.PI_CODING_AGENT_DIR;
+    rmSync(root, { recursive: true, force: true });
+  });
+  return root;
+}
+
+function handbook(dir: string, name: string, body: string): string {
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, `${name}.md`);
+  writeFileSync(path, body);
+  return path;
+}
+
+test("agent handbooks parse tools/steps and reject model or thinking overrides", { concurrency: false }, (t) => {
+  const root = isolated(t);
+  const path = handbook(join(root, "agents"), "worker",
+    "---\nname: worker\ndescription: do work\ntools: [read, bash]\nsteps: 5\nspawn: false\nreadonly: true\n---\nBody here.\n");
+  const agent = parseAgent(path);
+  assert.deepEqual(agent.tools, ["read", "bash"]);
+  assert.equal(agent.steps, 5);
+  assert.equal(agent.spawn, false);
+  assert.equal(agent.readonly, true);
+  assert.equal(agent.systemPrompt.trim(), "Body here.");
+  for (const field of ["model: x", "thinking: high", "effort: max"]) {
+    const bad = handbook(join(root, "agents"), "bad-" + field.split(":")[0],
+      `---\nname: bad\ndescription: x\n${field}\n---\nBody\n`);
+    assert.throws(() => parseAgent(bad), /inherit model\/thinking/);
+  }
+  const tooMany = handbook(join(root, "agents"), "steps",
+    "---\nname: steps\ndescription: x\nsteps: 26\n---\n");
+  assert.throws(() => parseAgent(tooMany), /steps must be 1..25/);
+  const missing = handbook(join(root, "agents"), "nofm", "plain text");
+  assert.throws(() => parseAgent(missing), /frontmatter missing/);
+});
+
+test("project handbooks override shipped user handbooks", { concurrency: false }, (t) => {
+  const root = isolated(t);
+  const agentDir = join(root, "agent");
+  const project = join(root, "project");
+  handbook(join(agentDir, "workforce", "agents"), "worker",
+    "---\nname: worker\ndescription: shipped\ntools: [read]\nspawn: false\nreadonly: true\n---\nShipped\n");
+  handbook(join(project, ".pi", "agents"), "worker",
+    "---\nname: worker\ndescription: project\ntools: [read, bash]\nspawn: false\nreadonly: false\n---\nProject\n");
+  handbook(join(project, ".pi", "agents"), "local",
+    "---\nname: local\ndescription: local\ntools: [read]\n---\nLocal\n");
+  const agents = discoverAgents(project);
+  assert.equal(agents.find((a) => a.name === "worker")?.description, "project");
+  assert.equal(agents.find((a) => a.name === "local")?.description, "local");
+});
+
+test("depth ceiling and parent spawn permission are explicit", () => {
+  const spawner = { spawn: true } as any;
+  const worker = { spawn: false } as any;
+  assert.equal(canSpawn(0, undefined), true);
+  assert.equal(canSpawn(1, spawner), true);
+  assert.equal(canSpawn(1, worker), false);
+  assert.equal(canSpawn(2, spawner), false);
+  assert.equal(stepCapReached(1, 1), true);
+  assert.equal(stepCapReached(1, 5), false);
+  assert.equal(stepCapReached(1, 0), false);
+});
+
+test("verdict parsing and seating are conservative", () => {
+  assert.deepEqual(parseVerdict('```json\n{"ok":"no","reason":"x"}\n```'),
+    { ok: "no", reason: "x", notes: "" });
+  assert.equal(parseVerdict('{"ok":"maybe"}'), undefined);
+  assert.equal(parseVerdict("plain prose"), undefined);
+  assert.equal(shouldSeat({ kinds: ["judgment"] }, false), true);
+  assert.equal(shouldSeat({ kinds: ["inspection"] }, true), true);
+  assert.equal(shouldSeat({ kinds: ["inspection"] }, false), false);
+});
+
+test("spawn rows are written before handback and linked to child session", { concurrency: false }, (t) => {
+  const root = isolated(t);
+  const work = createIssue(root, "session-one", "Delegate task");
+  startSpawn(root, "session-one", work.issue.id, { id: "spawn-1", agent: "worker",
+    description: "proof", state: "running", childSession: "spawn-1" });
+  const running = loadIssue(root, "session-one", work.issue.id).spawns;
+  assert.equal(running.length, 1);
+  assert.equal(running[0].state, "running");
+  assert.equal(running[0].childSession, "spawn-1");
+  assert.ok(running[0].createdAt);
+  finishSpawn(root, "session-one", work.issue.id, "spawn-1", "returned",
+    "transient warning");
+  const done = loadIssue(root, "session-one", work.issue.id).spawns[0];
+  assert.equal(done.state, "returned");
+  assert.equal(done.error, "transient warning");
+});

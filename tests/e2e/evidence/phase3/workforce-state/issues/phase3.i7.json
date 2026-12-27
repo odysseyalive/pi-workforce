@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "id": "i7",
+  "session": "phase3",
+  "title": "Peer asks to inspect fixture",
+  "sha256": "be7e80f0c9d3b86ae0fa119fdab30a02e568d29124404ab68aa10d29ce3c09f9",
+  "chars": 64,
+  "kinds": [
+    "inspection"
+  ],
+  "senses": [
+    "sight"
+  ],
+  "state": "open",
+  "items": [
+    {
+      "ask": "Peer asks to inspect fixture",
+      "status": "open",
+      "from": "peer:peer-agent"
+    }
+  ],
+  "spawns": [],
+  "createdAt": "2026-12-27T03:56:20.044Z",
+  "updatedAt": "2026-12-27T03:56:20.044Z"
+}

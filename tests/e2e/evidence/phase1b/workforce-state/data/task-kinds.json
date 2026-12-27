@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "kinds": ["inspection", "modification", "research", "verification", "judgment", "conversation"],
+  "senses": ["sight", "touch", "hearing", "taste"]
+}

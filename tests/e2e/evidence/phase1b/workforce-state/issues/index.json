@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "sessions": {
+    "phase1b-success": {
+      "issues": [
+        {
+          "id": "i1",
+          "title": "P1B_GATE",
+          "sha256": "5d3b7637f5d7c2bc16e7a7c3ec4b9bd682481c7bd394e986e25a838a049e35aa",
+          "chars": 27,
+          "state": "closed",
+          "askCount": 1,
+          "openCount": 0,
+          "updatedAt": "2026-12-27T03:56:11.487Z"
+        }
+      ]
+    },
+    "phase1b-capped": {
+      "issues": [
+        {
+          "id": "i1",
+          "title": "P1B_NO_EVIDENCE",
+          "sha256": "e65bd3d8c05f3560c5b6f37797167a38c19969bce3b2bcc4ac7c5954c2e5d976",
+          "chars": 34,
+          "state": "open",
+          "askCount": 1,
+          "openCount": 1,
+          "updatedAt": "2026-12-27T03:56:11.774Z"
+        }
+      ]
+    }
+  }
+}

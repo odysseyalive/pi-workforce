@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "issue": "i9",
+  "prompt": "P3_BG_CHECK",
+  "title": "P3_BG_CHECK",
+  "items": [
+    {
+      "ask": "P3_BG_CHECK",
+      "status": "open"
+    }
+  ],
+  "carried": []
+}

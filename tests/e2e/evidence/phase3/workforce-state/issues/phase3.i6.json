@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "i6",
+  "session": "phase3",
+  "title": "P3_STDIN",
+  "sha256": "85d0857e1dbfbef0134acbd95ad3ba9e1ac654853fa53e34f920bc34fbd35920",
+  "chars": 8,
+  "kinds": [
+    "conversation"
+  ],
+  "senses": [],
+  "state": "open",
+  "items": [
+    {
+      "ask": "P3_STDIN",
+      "status": "open"
+    }
+  ],
+  "spawns": [],
+  "createdAt": "2026-12-27T03:56:19.984Z",
+  "updatedAt": "2026-12-27T03:56:19.984Z"
+}

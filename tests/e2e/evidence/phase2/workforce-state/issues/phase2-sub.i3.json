@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "id": "i3",
+  "session": "phase2-sub",
+  "title": "P2_LEAD_SPAWN",
+  "sha256": "5db402478b80feff0c2c4ea4100637c39a34099466f662d9cc3f62d5295ebbcd",
+  "chars": 13,
+  "kinds": [
+    "conversation"
+  ],
+  "senses": [],
+  "state": "open",
+  "items": [
+    {
+      "ask": "P2_LEAD_SPAWN",
+      "status": "open"
+    }
+  ],
+  "spawns": [
+    {
+      "id": "wf-1798343775239-352beb3b",
+      "agent": "lead",
+      "description": "Lead spawn proof",
+      "state": "returned",
+      "childSession": "wf-1798343775239-352beb3b",
+      "createdAt": "2026-12-27T03:56:15.239Z",
+      "updatedAt": "2026-12-27T03:56:15.928Z"
+    },
+    {
+      "id": "wf-1798343775567-28688078",
+      "agent": "worker",
+      "description": "Lead child proof",
+      "state": "returned",
+      "childSession": "wf-1798343775567-28688078",
+      "createdAt": "2026-12-27T03:56:15.567Z",
+      "updatedAt": "2026-12-27T03:56:15.912Z"
+    }
+  ],
+  "createdAt": "2026-12-27T03:56:15.190Z",
+  "updatedAt": "2026-12-27T03:56:15.928Z"
+}

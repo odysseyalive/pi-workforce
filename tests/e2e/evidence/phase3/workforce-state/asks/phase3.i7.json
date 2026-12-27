@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "issue": "i7",
+  "prompt": "[agent-msg from=peer-agent depth=1] Peer asks to inspect fixture",
+  "title": "Peer asks to inspect fixture",
+  "items": [
+    {
+      "ask": "Peer asks to inspect fixture",
+      "status": "open",
+      "from": "peer:peer-agent"
+    }
+  ],
+  "carried": []
+}

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "id": "i1",
+  "session": "phase1b-capped",
+  "title": "P1B_NO_EVIDENCE",
+  "sha256": "e65bd3d8c05f3560c5b6f37797167a38c19969bce3b2bcc4ac7c5954c2e5d976",
+  "chars": 34,
+  "kinds": [
+    "inspection"
+  ],
+  "senses": [
+    "sight"
+  ],
+  "state": "open",
+  "items": [
+    {
+      "ask": "Inspect fixture",
+      "status": "open"
+    }
+  ],
+  "spawns": [],
+  "createdAt": "2026-12-27T03:56:11.774Z",
+  "updatedAt": "2026-12-27T03:56:11.774Z"
+}

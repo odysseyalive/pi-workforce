@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "issue": "i3",
+  "prompt": "P3_GUARD_TOOL",
+  "title": "P3_GUARD_TOOL",
+  "items": [
+    {
+      "ask": "P3_GUARD_TOOL",
+      "status": "open"
+    }
+  ],
+  "carried": []
+}

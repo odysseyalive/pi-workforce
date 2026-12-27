@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "id": "i1",
+  "session": "phase2-sub",
+  "title": "P2_SUBAGENT",
+  "sha256": "f9bb8fbc898098ec5d017fe9fc17bfbea382f839b44bf5ca7156e1af573b3c6b",
+  "chars": 11,
+  "kinds": [
+    "conversation"
+  ],
+  "senses": [],
+  "state": "open",
+  "items": [
+    {
+      "ask": "P2_SUBAGENT",
+      "status": "open"
+    }
+  ],
+  "spawns": [
+    {
+      "id": "wf-1798343774442-67ca60bd",
+      "agent": "worker",
+      "description": "Phase 2 child proof",
+      "state": "returned",
+      "childSession": "wf-1798343774442-67ca60bd",
+      "createdAt": "2026-12-27T03:56:14.442Z",
+      "updatedAt": "2026-12-27T03:56:14.783Z"
+    }
+  ],
+  "createdAt": "2026-12-27T03:56:14.386Z",
+  "updatedAt": "2026-12-27T03:56:14.783Z"
+}

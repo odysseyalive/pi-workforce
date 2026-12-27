@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "i8",
+  "session": "phase3",
+  "title": "P3_BACKGROUND",
+  "sha256": "eaacdd087e6f3c00ef778d2690a0f2d8b02841ea5be593d2f67638106d9cee0a",
+  "chars": 13,
+  "kinds": [
+    "conversation"
+  ],
+  "senses": [],
+  "state": "open",
+  "items": [
+    {
+      "ask": "P3_BACKGROUND",
+      "status": "open"
+    }
+  ],
+  "spawns": [],
+  "createdAt": "2026-12-27T03:56:20.090Z",
+  "updatedAt": "2026-12-27T03:56:20.090Z"
+}

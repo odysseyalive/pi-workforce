@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "issue": "i4",
+  "prompt": "P2_TRY_SPAWN_SPAWN",
+  "title": "P2_TRY_SPAWN_SPAWN",
+  "items": [
+    {
+      "ask": "P2_TRY_SPAWN_SPAWN",
+      "status": "open"
+    }
+  ],
+  "carried": []
+}

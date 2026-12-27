@@ -1,0 +1,96 @@
+{
+  "commands": [
+    {
+      "args": [
+        "pi",
+        "--mode",
+        "rpc",
+        "--agent-dir",
+        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P03-t44q8bg7/agent",
+        "--session-dir",
+        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P03-t44q8bg7/sessions",
+        "--session-id",
+        "pwf-p03-rpc",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+        "--no-mcp",
+        "--offline",
+        "--model",
+        "pwf-scripted/scripted-a",
+        "--thinking",
+        "low",
+        "--tools",
+        "bash,read,probe_ui,probe_spawn,probe_question",
+        "-e",
+        "/home/francis/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
+        "-e",
+        "/home/francis/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts"
+      ],
+      "mode": "rpc",
+      "returncode": 0
+    }
+  ],
+  "environmentWhitelist": [
+    "HOME",
+    "LANG",
+    "NO_COLOR",
+    "PATH",
+    "PI_CODING_AGENT_DIR",
+    "PI_CODING_AGENT_SESSION_DIR",
+    "PI_OFFLINE",
+    "PI_SKIP_VERSION_CHECK",
+    "PWF_BG_FILE",
+    "PWF_BLOCK_FILE",
+    "PWF_CAPABILITY_EXTENSION",
+    "PWF_CHILD_CWD",
+    "PWF_CHILD_READ_FILE",
+    "PWF_PROBE_ARTIFACTS",
+    "PWF_PROBE_TRACE",
+    "PWF_PROVIDER_EXTENSION",
+    "PWF_TIMEOUT_FILE",
+    "TERM",
+    "TMPDIR",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME"
+  ],
+  "filesBeforeCleanup": [
+    {
+      "bytes": 2,
+      "path": "agent/auth.json",
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "bytes": 2,
+      "path": "agent/models-store.json",
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "bytes": 17,
+      "path": "child-project/child-fixture.txt",
+      "sha256": "d0280079c72b72a5b3484ef8f008902a5ed9386cb069187da774903f438a1bcd"
+    },
+    {
+      "bytes": 15,
+      "path": "project/fixture.txt",
+      "sha256": "e5ff88b953b473a3f1977b4e4dfd82197e9e44b39315762e54c6ab95fbcf0d26"
+    },
+    {
+      "bytes": 6209,
+      "path": "sessions/2026-12-27T03-56-22-726Z_pwf-p03-rpc.jsonl",
+      "sha256": "e81436d765146286204bcce1b3b0c8da11f1e3277cce9906d87a5316f05e9618"
+    },
+    {
+      "bytes": 35849,
+      "path": "trace.jsonl",
+      "sha256": "71b99deb209b5eb94c7087b5145b11c98345eb1d019cc794c8bf74d4832f3fed"
+    }
+  ],
+  "realHomeNotUsed": true,
+  "temporaryAgentDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P03-t44q8bg7/agent",
+  "temporaryHomeWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P03-t44q8bg7/home",
+  "temporarySessionDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P03-t44q8bg7/sessions"
+}

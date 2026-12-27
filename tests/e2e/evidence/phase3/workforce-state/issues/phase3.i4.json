@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "i4",
+  "session": "phase3",
+  "title": "P3_GUARD_WRITE",
+  "sha256": "8a02e9ad407a8b736cf3d2be596192416cc8316aa0e7599d9f5e4ad6c9e176e7",
+  "chars": 14,
+  "kinds": [
+    "conversation"
+  ],
+  "senses": [],
+  "state": "open",
+  "items": [
+    {
+      "ask": "P3_GUARD_WRITE",
+      "status": "open"
+    }
+  ],
+  "spawns": [],
+  "createdAt": "2026-12-27T03:56:19.879Z",
+  "updatedAt": "2026-12-27T03:56:19.879Z"
+}

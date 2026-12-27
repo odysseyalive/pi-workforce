@@ -1,0 +1,34 @@
+# Mechanism provenance
+
+No runtime code was imported from the semantic source or runtime donor. Phase 1a/1b mechanisms are Pi-native implementations guided by the approved blueprint.
+
+| Mechanism | Origin | Defect it prevents | Proof |
+|---|---|---|---|
+| Manifest/ownership installation | Native Phase 1a | Unowned overwrites, unnoticed hand-edit loss, unsafe uninstall | `tests/test_install.py`; `tests/e2e/evidence/phase1a/result.json` |
+| Exact SHA-256 and character count | Native Phase 1a | Closing or resuming the wrong user ask | `tests/plugin-state.test.ts`; E2E checksum check |
+| Separate numbered/bulleted ask rows | Native Phase 1a | Hiding several requests in one generic checklist item | `tests/plugin-state.test.ts`; E2E two-ask check |
+| Evidence-only `done`/`answered` transition | Native Phase 1a | A model marking work complete on its own prose | `tests/plugin-state.test.ts`; E2E prose-closure check |
+| Atomic owned JSON and no-follow reads | Native Phase 1a | Partial writes, symlink substitution, silent hand-edit loss | `tests/plugin-state.test.ts` |
+| Nonwaiting writer lock | Native Phase 1a | Concurrent index/state overwrite without making light commands wait | `tests/plugin-state.test.ts` |
+| Digest-only JSONL ledger | Native Phase 1a | Full prompts, file contents, or replies leaking into telemetry | `tests/plugin-state.test.ts`; E2E ledger checks |
+| Raw input → issue → widget/system section | Native use of Pi carriers | Invisible or session-mismatched work | `P01.RAW`, `P02.SECTION`, `P03.RPC_WIDGET`, `P03.WIDGET_LINES`; E2E RPC/restart checks |
+| Child/juror early return | Native Phase 1a | Recursive parent bookkeeping in future nested sessions | Structural inspection in `pwf/plugin/index.ts`; nested runtime proof is deferred to Phase 2 |
+| Deterministic task/sense classification | Native Phase 1b | Model-dependent or drifting evidence requirements | `tests/plugin-gate.test.ts` classifier cases |
+| Tool attempts versus successful channels | Native Phase 1b | Counting blocked/failed tools as proof | `P04.BLOCK`; `tests/plugin-gate.test.ts`; Phase 1b E2E sight count |
+| One-shot channel-debt gate | Native Phase 1b on measured P04/P05 carriers | Unbounded corrections and closure without required evidence | `tests/plugin-gate.test.ts`; `tests/e2e/evidence/phase1b/result.json` |
+| Gate record before owned completion | Native Phase 1b | Reply prose or an absent record becoming `done` | `tests/plugin-gate.test.ts`; Phase 1b success/capped E2E branches |
+| Child spawner with inherited model/thinking | Native Phase 2 | Drift when the session model changes; silent model selection | `tests/e2e/evidence/phase2/result.json`; `tests/plugin-subagent.test.ts` |
+| Depth/tool/parent spawn guards | Native Phase 2 | Unbounded recursive agents; IC spawning beyond ceiling | `tests/plugin-subagent.test.ts`; Phase 2 lead/worker refusal checks |
+| Read-only no-tools juror and three-round no cap | Native Phase 2 | Tool access during judgment; endless rejection loop | Phase 2 juror yes/no checks; `tests/plugin-guard` verdict checks |
+| Advisory heavy queue and /proc sampler | Native Phase 3 | Uncoordinated heavy jobs without killing/throttling work | `tests/test_sidecars.py`; Phase 3 heavy busy-slot check |
+| Background pid/start-time watcher | Native Phase 3 | Duplicate or missed completion notices; stale PID reuse | `tests/test_sidecars.py` |
+| Protected-path, fetch, stdin, directive guards | Native Phase 3 | Writing forbidden compatibility paths; direct HTTP scraping; stdin hangs; directive edits | `tests/plugin-guards.test.ts`; Phase 3 E2E guards |
+| Memory notices and peer envelope rows | Native Phase 3 | Lost carried context and peer requests | `tests/plugin-guards.test.ts`; Phase 3 E2E |
+| Org roster/chart and audit/checksum CLI | Native Phase 4 | Invisible roles; unverifiable installation and evidence drift | `tests/test_org.py`; `/org` routing section |
+| Read-only project legacy bridge | Native Phase 5 | One-way migration without Claude/OpenCode writes or home reads | `tests/test_legacy.py` |
+| Dispatch role/depth guard | Native Phase 3 finish | Out-of-role or over-depth subagent dispatches | `tests/plugin-guards.test.ts`; `tests/e2e/evidence/phase2/result.json` |
+| Automatic `&` background wrapping/submit/sample | Native Phase 3 finish | Detached jobs disappearing without completion notice | `tests/plugin-guards.test.ts`; `tests/e2e/evidence/phase3/result.json` |
+| Deterministic evaluator/browser-proof helpers | Native Phase 2/4 finish | Unsupported browser-proof claims | `tests/plugin-guards.test.ts` |
+| Release census and assets | Native Phase 4 finish | Missing license/docs/assets or forbidden model fields/paths | `tests/test_release.py`; `tools/audit_rules.py` |
+
+The `/workforce` RPC command-response behavior remains an open observation recorded in `COMMANDS.md` and `tests/e2e/evidence/failures.jsonl`; it is not used as an enforcement assumption.

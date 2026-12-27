@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Advisory machine-wide heavy-job queue and /proc sampler (Python 3.6+).
+
+This sidecar never kills, pauses, or throttles a process. It records advisory
+tickets/notices so the extension can inform sessions and escalate contention.
+"""
+from __future__ import print_function
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import uuid
+
+
+def state_dir():
+    return Path(os.environ.get("WORKFORCE_HEAVY_DIR", os.path.join(tempfile.gettempdir(), "workforce-heavy")))
+
+
+def now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def empty_state():
+    return {"version": 1, "active": [], "queue": [], "notices": []}
+
+
+def with_lock(operation):
+    directory = state_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    lock_path = directory / "state.lock"
+    with lock_path.open("a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            path = directory / "state.json"
+            if path.exists():
+                state = json.loads(path.read_text(encoding="utf-8"))
+            else:
+                state = empty_state()
+            result = operation(state)
+            temporary = directory / ("state.%s.tmp" % os.getpid())
+            temporary.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            os.replace(str(temporary), str(path))
+            return result
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def limit():
+    try:
+        value = int(os.environ.get("WORKFORCE_HEAVY_JOBS", "1"))
+    except ValueError:
+        value = 1
+    return max(1, min(64, value))
+
+
+def pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def start_time(pid):
+    try:
+        raw = Path("/proc/%s/stat" % pid).read_text(encoding="utf-8")
+        tail = raw[raw.rfind(")") + 2:].split()
+        return int(tail[19])
+    except Exception:
+        return None
+
+
+def add_notice(state, kind, message):
+    record = {"id": uuid.uuid4().hex[:12], "timestamp": now_iso(), "kind": kind, "message": message}
+    state["notices"].append(record)
+    if len(state["notices"]) > 200:
+        state["notices"] = state["notices"][-200:]
+    return record
+
+
+def prune_dead(state):
+    kept_active = []
+    for ticket in state["active"]:
+        pid = ticket.get("pid")
+        if pid and not pid_alive(pid):
+            add_notice(state, "released_dead", "released dead ticket %s" % ticket.get("id"))
+        else:
+            kept_active.append(ticket)
+    state["active"] = kept_active
+
+
+def command_acquire(args):
+    def operation(state):
+        prune_dead(state)
+        if len(state["active"]) < limit():
+            ticket = {"id": "h-" + uuid.uuid4().hex[:10], "session": args.session,
+                      "digest": args.digest, "label": args.label, "lane": args.lane,
+                      "pid": args.pid, "started": now_iso(), "state": "active"}
+            state["active"].append(ticket)
+            notice = add_notice(state, "heavy_acquired", "Heavy slot acquired for session %s (%s)" % (args.session, ticket["id"]))
+            return {"acquired": True, "ticket": ticket, "notice": notice,
+                    "active": len(state["active"]), "limit": limit()}
+        ticket = {"id": "h-" + uuid.uuid4().hex[:10], "session": args.session,
+                  "digest": args.digest, "label": args.label, "lane": args.lane,
+                  "pid": args.pid, "started": now_iso(), "state": "queued"}
+        state["queue"].append(ticket)
+        position = len(state["queue"])
+        notice = add_notice(state, "escalate_heavy",
+            "Heavy slot busy (%d/%d); session %s queued at position %d (advisory only)" % (
+                len(state["active"]), limit(), args.session, position))
+        return {"acquired": False, "ticket": ticket, "position": position, "notice": notice,
+                "active": len(state["active"]), "limit": limit()}
+    return with_lock(operation)
+
+
+def command_release(args):
+    def operation(state):
+        for bucket in ("active", "queue"):
+            rows = state[bucket]
+            kept = [row for row in rows if row.get("id") != args.id]
+            if len(kept) != len(rows):
+                state[bucket] = kept
+                add_notice(state, "released", "Released advisory ticket %s" % args.id)
+                return {"released": True, "id": args.id}
+        return {"released": False, "id": args.id}
+    return with_lock(operation)
+
+
+def sample_load():
+    result = {"timestamp": now_iso(), "source": "proc", "available": False}
+    try:
+        result["loadavg"] = [float(x) for x in Path("/proc/loadavg").read_text().split()[:3]]
+        result["available"] = True
+    except Exception as error:
+        result["error"] = str(error)
+    try:
+        memory = {}
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if ":" in line:
+                key, value = line.split(":", 1)
+                memory[key] = int(value.strip().split()[0])
+        result["memAvailableKb"] = memory.get("MemAvailable")
+    except Exception:
+        pass
+    gpu_max = 0
+    try:
+        for proc in Path("/proc").iterdir():
+            if not proc.name.isdigit():
+                continue
+            fdinfo = proc / "fdinfo"
+            if not fdinfo.is_dir():
+                continue
+            for entry in fdinfo.iterdir():
+                try:
+                    text = entry.read_text(errors="ignore")
+                except Exception:
+                    continue
+                for line in text.splitlines():
+                    if line.startswith("drm-engine-"):
+                        for token in line.split():
+                            if token.isdigit():
+                                gpu_max = max(gpu_max, int(token))
+    except Exception:
+        pass
+    result["gpuCounterMax"] = gpu_max
+    result["gpuPercent"] = None  # fdinfo counters are raw clocks, not a portable busy percentage.
+    result["escalatePercent"] = int(os.environ.get("ESCALATE_PERCENT", "90"))
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="wf-heavy", description="Advisory heavy-job queue (never kills or throttles)")
+    sub = parser.add_subparsers(dest="command")
+    acquire = sub.add_parser("acquire")
+    acquire.add_argument("--session", required=True)
+    acquire.add_argument("--digest", required=True)
+    acquire.add_argument("--label", default="heavy")
+    acquire.add_argument("--lane", choices=["cpu", "gpu"], default="cpu")
+    acquire.add_argument("--pid", type=int)
+    release = sub.add_parser("release")
+    release.add_argument("--id", required=True)
+    sub.add_parser("status")
+    sub.add_parser("sample")
+    args = parser.parse_args()
+    if args.command == "acquire":
+        result = command_acquire(args)
+    elif args.command == "release":
+        result = command_release(args)
+    elif args.command == "sample":
+        result = sample_load()
+    elif args.command == "status":
+        def inspect(state):
+            prune_dead(state)
+            return {"active": state["active"], "queue": state["queue"],
+                    "notices": state["notices"][-20:], "limit": limit()}
+        result = with_lock(inspect)
+    else:
+        parser.print_help()
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

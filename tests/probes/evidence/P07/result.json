@@ -1,0 +1,41 @@
+{
+  "facts": [
+    {
+      "class": "MEASURED",
+      "evidence": "P07/trace.jsonl",
+      "id": "P07.INHERIT",
+      "probe": "P07",
+      "status": "PASS",
+      "summary": "A spawn fixture reads current ctx.model/ctx.thinkingLevel and passes both explicitly to its child."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P07/child-P07.jsonl",
+      "id": "P07.CHILD_MODEL",
+      "probe": "P07",
+      "status": "PASS",
+      "summary": "Every child assistant record names the parent's changed scripted-b/high selection; the restricted child finishes through JSON records."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P07/child-P07.jsonl",
+      "id": "P07.TOOL_SCOPE",
+      "probe": "P07",
+      "status": "PASS",
+      "summary": "The child can read its allowed fixture while a scripted bash attempt fails as unavailable."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P07/isolation.json; P07/trace.jsonl",
+      "id": "P07.SESSION_SCOPE",
+      "probe": "P07",
+      "status": "PASS",
+      "summary": "Child invocation remains in the same isolated agent/session roots."
+    }
+  ],
+  "piVersion": "1.12.0",
+  "probe": "P07",
+  "status": "PASS",
+  "timestamp": "2026-12-27T03:56:25.532777+00:00",
+  "title": "Model/thinking inheritance and child tool scoping"
+}
