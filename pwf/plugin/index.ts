@@ -47,15 +47,21 @@ export default function workforce(pi: ExtensionAPI): void {
   const reportAgentsChange = (ctx: any, session: string, agents: LiveAgentSnapshot[]) => {
     agentsChanged?.(ctx, session, agents);
   };
+  const liveAgents = new Map<string, LiveAgentSnapshot[]>();
   registerNestedStepCap(pi);
-  registerSubagentTool(pi, { onActivityChange: reportActivityChange, onAgentsChange: reportAgentsChange });
-  registerGuards(pi, { onActivityChange: reportActivityChange });
+  const subagentRuntime = registerSubagentTool(pi, {
+    onActivityChange: reportActivityChange, onAgentsChange: reportAgentsChange,
+  });
+  registerGuards(pi, {
+    onActivityChange: reportActivityChange,
+    getLiveAgentPids: () => subagentRuntime.liveAgentPids(),
+    getLiveAgents: () => subagentRuntime.liveAgents(),
+  });
   if (process.env.PI_WORKFORCE_CHILD || process.env.PI_WORKFORCE_JUROR) return;
 
   const currentIssue = new Map<string, string>();
   const activeTools = new Map<string, Set<string>>();
   const sessionContexts = new Map<string, ExtensionContext>();
-  const liveAgents = new Map<string, LiveAgentSnapshot[]>();
   const activityTimers = new Map<string, ReturnType<typeof setInterval>>();
   const toolCounts = new Map<string, number>();
   const toolArgs = new Map<string, any>();
@@ -165,6 +171,7 @@ export default function workforce(pi: ExtensionAPI): void {
         stopActivityTimer(session);
         return;
       }
+      subagentRuntime.refreshAgents(ctx, session, "timer");
       refreshWorkforceUi(ctx, session, currentIssue.get(session));
       if (!hasLiveActivity(session)) stopActivityTimer(session);
     }, activityRefreshMs());

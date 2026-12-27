@@ -79,7 +79,8 @@ async function waitFor(check: () => boolean, timeoutMs = 3000): Promise<void> {
   }
 }
 
-function guardHarness(root: string, session: string, hasUI = false, options: { sendMessage?: boolean } = {}) {
+function guardHarness(root: string, session: string, hasUI = false,
+  options: { sendMessage?: boolean; guard?: any } = {}) {
   const handlers = new Map<string, any>();
   const messages: Array<{ message: any; options: any }> = [];
   const pi: any = { on(event: string, handler: any) { handlers.set(event, handler); } };
@@ -89,7 +90,7 @@ function guardHarness(root: string, session: string, hasUI = false, options: { s
       return Promise.resolve();
     };
   }
-  registerGuards(pi as any);
+  registerGuards(pi as any, options.guard ?? {});
   const notifications: string[] = [];
   const ctx = {
     cwd: root,
@@ -149,6 +150,72 @@ test("manual child pi bash commands are blocked while mentions and ordinary pi c
         const input = { command };
         const result = await harness.handlers.get("tool_call")!({
           toolName: "bash", toolCallId: `call-pi-allowed-${label}-${index}`, input,
+        }, harness.ctx);
+        assert.equal(result, undefined, `${label}: ${command}`);
+        assert.equal(input.command, command, command);
+      }
+    } finally {
+      if (label === "child") delete process.env.PI_WORKFORCE_CHILD;
+    }
+  }
+});
+
+test("bash kill of a live agent pid is blocked with /subagent-stop in main and child sessions", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  const agentPid = 41001;
+  const otherPid = 41002;
+  const spawnId = "wf-test-agent-0001";
+  const blocked = [
+    `kill ${agentPid}`,
+    `kill -9 ${agentPid}`,
+    `kill -TERM ${agentPid}`,
+    `kill -SIGTERM ${agentPid}`,
+    `kill -s TERM ${agentPid}`,
+    `kill -n 9 ${agentPid}`,
+    `kill ${otherPid} ${agentPid}`,
+    `kill -- ${agentPid}`,
+    `/bin/kill -9 ${agentPid}`,
+    `echo ok && kill ${agentPid}`,
+    `bash -c 'kill -9 ${agentPid}'`,
+    `pkill ${agentPid}`,
+    `pkill -f ${spawnId}`,
+  ];
+  const allowed = [
+    `kill ${otherPid}`,
+    `kill -9 999999`,
+    `echo "kill ${agentPid}"`,
+    `printf '%s\\n' 'kill -9 ${agentPid}'`,
+    `grep 'kill ${agentPid}' file`,
+    `cat <<'EOF'\nkill ${agentPid}\nEOF`,
+    `echo kill ${agentPid} # kill ${agentPid}`,
+    `kill -0 ${agentPid}`,
+  ];
+  const main = guardHarness(root, "session-kill-main", false, {
+    guard: { getLiveAgents: () => [{ pid: agentPid, agent: "coder", spawnId }] },
+  });
+  const child = guardHarness(root, "session-kill-child", true, {
+    guard: {
+      getLiveAgentPids: () => [agentPid],
+      getLiveAgents: () => [{ pid: agentPid, agent: "coder", spawnId }],
+    },
+  });
+  for (const [label, harness] of [["main", main], ["child", child]] as const) {
+    if (label === "child") process.env.PI_WORKFORCE_CHILD = "coder";
+    try {
+      for (const [index, command] of blocked.entries()) {
+        const input = { command };
+        const result = await harness.handlers.get("tool_call")!({
+          toolName: "bash", toolCallId: `call-agent-kill-${label}-${index}`, input,
+        }, harness.ctx);
+        assert.equal(result?.block, true, `${label}: ${command}`);
+        assert.match(result?.reason ?? "", /P03_AGENT_STOP_GUARD/, command);
+        assert.match(result?.reason ?? "", /\/subagent-stop/, command);
+        assert.equal(input.command, command, "blocked kill command must not be rewritten");
+      }
+      for (const [index, command] of allowed.entries()) {
+        const input = { command };
+        const result = await harness.handlers.get("tool_call")!({
+          toolName: "bash", toolCallId: `call-agent-kill-allowed-${label}-${index}`, input,
         }, harness.ctx);
         assert.equal(result, undefined, `${label}: ${command}`);
         assert.equal(input.command, command, command);

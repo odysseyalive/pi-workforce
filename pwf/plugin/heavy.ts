@@ -1,7 +1,8 @@
 /** Machine-wide heavy-job queue. Heavy commands wait for a slot; nothing is killed, paused, or throttled. */
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentDir } from "./config.ts";
 
@@ -435,6 +436,25 @@ export function heavyRequestId(session: string, toolCallId: string, command: str
   return "hreq-" + createHash("sha256")
     .update(`${session}\n${toolCallId}\n${commandDigest(command)}`)
     .digest("hex").slice(0, 24);
+}
+
+export function heavyStatePath(env: NodeJS.ProcessEnv = process.env): string {
+  const base = env.WORKFORCE_HEAVY_DIR || join(tmpdir(), "workforce-heavy");
+  return join(base, "state.json");
+}
+
+/** Sessions whose heavy tickets are waiting in the wf-heavy queue (not yet active). */
+export function heavyQueuedSessions(env: NodeJS.ProcessEnv = process.env): Set<string> {
+  const sessions = new Set<string>();
+  try {
+    const parsed = JSON.parse(readFileSync(heavyStatePath(env), "utf8"));
+    const queue = Array.isArray(parsed?.queue) ? parsed.queue : [];
+    for (const ticket of queue) {
+      if (!ticket || typeof ticket !== "object") continue;
+      if (typeof ticket.session === "string" && ticket.session) sessions.add(ticket.session);
+    }
+  } catch { /* missing or malformed queue state means nothing is queued */ }
+  return sessions;
 }
 
 export function sidecarPath(cwd: string): string | undefined {

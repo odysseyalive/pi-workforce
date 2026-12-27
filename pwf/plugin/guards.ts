@@ -4,7 +4,7 @@ import { basename, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { backgroundGraceMs, backgroundNotifyMs, createBackgroundLogPath, extractBackgroundLog, extractBackgroundPid, formatBackgroundNotice, isBackgroundCommand, isLongScriptCommand, registerBackgroundJob, sampleBackgroundState, stripBackgroundSuffix, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand, wrapHeavyDetachedQueueCommand, wrapHeavyForegroundCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
-import { commandDigest, heavyLane, heavyRequestId, isHeavyCommand, isManualChildPiCommand, isTestCommand, shellScriptTargets, sidecarPath } from "./heavy.ts";
+import { commandDigest, commandInvocations, heavyLane, heavyRequestId, isHeavyCommand, isManualChildPiCommand, isTestCommand, shellScriptTargets, sidecarPath } from "./heavy.ts";
 import { applyZoneCommand } from "./timezone.ts";
 
 export { isTestCommand };
@@ -68,8 +68,168 @@ export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+export interface LiveAgentTarget {
+  pid?: number;
+  agent?: string;
+  spawnId?: string;
+}
+
 export interface GuardOptions {
   onActivityChange?: (ctx: any, session: string, reason: string) => void;
+  getLiveAgents?: () => LiveAgentTarget[];
+  getLiveAgentPids?: () => number[];
+  liveAgentPids?: number[] | (() => number[]);
+}
+
+const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish"]);
+
+function numericPid(value: unknown): number | undefined {
+  const pid = typeof value === "number" ? value
+    : typeof value === "string" && /^\d+$/.test(value) ? Number(value) : NaN;
+  return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+}
+
+function liveAgentTargets(options: GuardOptions = {}): LiveAgentTarget[] {
+  const targets: LiveAgentTarget[] = [];
+  const add = (source: LiveAgentTarget) => {
+    const pid = numericPid(source.pid);
+    if (pid === undefined) return;
+    const existing = targets.find((target) => target.pid === pid);
+    if (!existing) {
+      targets.push({ pid, ...(source.agent ? { agent: source.agent } : {}),
+        ...(source.spawnId ? { spawnId: source.spawnId } : {}) });
+      return;
+    }
+    if (source.agent && !existing.agent) existing.agent = source.agent;
+    if (source.spawnId && !existing.spawnId) existing.spawnId = source.spawnId;
+  };
+  if (typeof options.getLiveAgents === "function") {
+    try {
+      for (const agent of options.getLiveAgents() ?? []) if (agent) add(agent);
+    } catch { /* guard degrades open */ }
+  }
+  try {
+    const source = typeof options.getLiveAgentPids === "function" ? options.getLiveAgentPids()
+      : typeof options.liveAgentPids === "function" ? options.liveAgentPids()
+        : options.liveAgentPids;
+    if (Array.isArray(source)) {
+      for (const pid of source) add({ pid: pid as number });
+    }
+  } catch { /* guard degrades open */ }
+  return targets;
+}
+
+function killTargetPids(args: string[]): { pids: number[]; signal?: string } {
+  const pids: number[] = [];
+  let signal: string | undefined;
+  let afterDash = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === undefined) continue;
+    if (!afterDash && arg === "--") { afterDash = true; continue; }
+    if (!afterDash && (arg === "-s" || arg === "-n")) {
+      signal = args[i + 1];
+      i++;
+      continue;
+    }
+    if (!afterDash && /^-(?:s|n).+/.test(arg)) {
+      signal = arg.slice(2);
+      continue;
+    }
+    if (!afterDash && /^-[A-Za-z]+$/.test(arg)) {
+      if (arg === "-l" || arg === "-L") return { pids: [], signal: undefined };
+      signal = arg.slice(1);
+      continue;
+    }
+    if (!afterDash && /^-\d+$/.test(arg)) {
+      signal = arg.slice(1);
+      continue;
+    }
+    if (!afterDash && arg.startsWith("-")) continue;
+    const pid = numericPid(arg);
+    if (pid !== undefined) pids.push(pid);
+  }
+  return { pids, signal };
+}
+
+function shellCodeArgument(args: string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--") return undefined;
+    if (arg === "-o" || arg === "+o" || arg === "--rcfile") { i++; continue; }
+    if (arg.startsWith("-") || arg.startsWith("+")) {
+      if (arg === "-c" || /^-[A-Za-z]*c[A-Za-z]*$/.test(arg)) return args[i + 1];
+      continue;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+function findAgentStopTarget(command: string, targets: LiveAgentTarget[], depth = 0): LiveAgentTarget | undefined {
+  if (!command || !targets.length) return undefined;
+  const byPid = new Map<number, LiveAgentTarget>();
+  for (const target of targets) if (target.pid !== undefined) byPid.set(target.pid, target);
+  for (const invocation of commandInvocations(command)) {
+    if (invocation.name === "kill") {
+      const { pids, signal } = killTargetPids(invocation.args);
+      if (signal === "0") continue;
+      for (const pid of pids) {
+        const target = byPid.get(pid);
+        if (target) return target;
+      }
+      continue;
+    }
+    if (invocation.name === "pkill") {
+      for (const arg of invocation.args) {
+        if (!arg || arg === "--") continue;
+        if (/^\d+$/.test(arg)) {
+          const target = byPid.get(Number(arg));
+          if (target) return target;
+        }
+        if (/^-\d+$/.test(arg)) {
+          const target = byPid.get(Number(arg.slice(1)));
+          if (target) return target;
+        }
+        for (const target of targets) {
+          if (target.spawnId && arg.includes(target.spawnId)) return target;
+        }
+      }
+      continue;
+    }
+    if (SHELL_INTERPRETERS.has(invocation.name) && depth < 3) {
+      const code = shellCodeArgument(invocation.args);
+      if (code) {
+        const found = findAgentStopTarget(code, targets, depth + 1);
+        if (found) return found;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Reason for blocking a bash command that kills a running agent's child process. */
+export function agentStopReason(
+  command: string,
+  agentsOrPids: Array<number | LiveAgentTarget> = [],
+): string | undefined {
+  const targets: LiveAgentTarget[] = [];
+  for (const entry of agentsOrPids) {
+    const source = typeof entry === "number" ? { pid: entry } : entry;
+    const pid = numericPid(source?.pid);
+    if (pid === undefined) continue;
+    targets.push({ pid, ...(source.agent ? { agent: source.agent } : {}),
+      ...(source.spawnId ? { spawnId: source.spawnId } : {}) });
+  }
+  const target = findAgentStopTarget(command, targets);
+  if (!target) return undefined;
+  const pidPart = target.pid !== undefined ? ` process ${target.pid}` : "";
+  const who = target.agent || target.spawnId
+    ? ` (${[target.agent, target.spawnId].filter(Boolean).join(", ")})` : "";
+  const stop = target.spawnId
+    ? `Use /subagent-stop ${target.spawnId} instead.`
+    : "Use /subagent-stop instead.";
+  return `P03_AGENT_STOP_GUARD: refusing to kill running subagent${pidPart}${who}; ${stop}`;
 }
 
 export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): void {
@@ -192,6 +352,8 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       }
       const protectedReason = isProtectedBashWrite(command);
       if (protectedReason) return { block: true, reason: `P03_GUARD_PROTECTED_WRITE: ${protectedReason}` };
+      const stopReason = agentStopReason(command, liveAgentTargets(options));
+      if (stopReason) return { block: true, reason: stopReason };
       if (isManualChildPiCommand(command)) {
         return {
           block: true,

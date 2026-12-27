@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +28,7 @@ function isolated(t: any) {
     "HOME", "PI_CODING_AGENT_DIR", "PATH",
     "WORKFORCE_HEAVY_DIR", "WORKFORCE_HEAVY_JOBS",
     "WORKFORCE_BG_DIR", "WORKFORCE_SUBAGENTS_DIR",
-    "PWF_TEST_STARTS", "PWF_TEST_RELEASE",
+    "PWF_TEST_STARTS", "PWF_TEST_RELEASE", "PWF_TEST_PID_FILE",
   ]);
   for (const key of Object.keys(process.env)) {
     if (key.startsWith("PI_WORKFORCE_") || key === "PWF_WORKFORCE_EXTENSION") keys.add(key);
@@ -329,11 +329,14 @@ test("index widget shows a live agent row and timer updates elapsed while runnin
   process.env.PI_WORKFORCE_ACTIVITY_REFRESH_MS = "40";
   const release = join(root, "release");
   process.env.PWF_TEST_RELEASE = release;
+  const pidFile = join(root, "child.pid");
+  process.env.PWF_TEST_PID_FILE = pidFile;
   const fakeBin = join(root, "bin");
   mkdirSync(fakeBin, { recursive: true });
   writeFileSync(join(fakeBin, "pi"), [
     "#!/usr/bin/env node",
     'const fs = require("node:fs");',
+    "if (process.env.PWF_TEST_PID_FILE) fs.writeFileSync(process.env.PWF_TEST_PID_FILE, String(process.pid));",
     "const args = process.argv.slice(2);",
     "const modeAt = args.indexOf('--mode');",
     "const mode = modeAt >= 0 ? args[modeAt + 1] : 'json';",
@@ -390,6 +393,47 @@ test("index widget shows a live agent row and timer updates elapsed while runnin
   await waitFor(() => host.widgets.length >= beforeTicks + 2, 1500, "timer ticks while agent runs");
   await waitFor(() => /agent\s+worker\s+running\s+[1-9]\d*s/.test(widgetText(host)),
     4000, "timer updates elapsed seconds on the live agent row");
+
+  await waitFor(() => existsSync(pidFile), 4000, "live child pid captured");
+  const childPid = Number(readFileSync(pidFile, "utf8").trim());
+  assert.ok(childPid > 0);
+  const killInput: any = { command: `kill -9 ${childPid}` };
+  const killResult = await host.emit("tool_call", { toolCallId: "call-kill-agent", toolName: "bash", input: killInput });
+  assert.equal(killResult?.block, true, "killing a live agent pid is blocked");
+  assert.match(killResult?.reason ?? "", /P03_AGENT_STOP_GUARD/);
+  assert.match(killResult?.reason ?? "", /\/subagent-stop/);
+  assert.equal(killInput.command, `kill -9 ${childPid}`, "blocked kill command is not rewritten or executed");
+  assert.doesNotThrow(() => process.kill(childPid, 0), "agent child process stays alive after blocked kill");
+
+  const unrelatedInput: any = { command: "kill 99999999" };
+  const unrelated = await host.emit("tool_call", { toolCallId: "call-kill-other", toolName: "bash", input: unrelatedInput });
+  assert.equal(unrelated, undefined, "kill of an unrelated pid passes the guard");
+  const quotedInput: any = { command: `echo "kill -9 ${childPid}"` };
+  const quoted = await host.emit("tool_call", { toolCallId: "call-kill-quoted", toolName: "bash", input: quotedInput });
+  assert.equal(quoted, undefined, "quoted kill mention passes the guard");
+  for (const toolCallId of ["call-kill-agent", "call-kill-other", "call-kill-quoted"]) {
+    await host.emit("tool_execution_end", {
+      toolCallId, toolName: "bash", isError: false, result: "ok", durationMs: 1,
+    });
+  }
+
+  const spawnId = result.details.spawnId;
+  const heavyStatePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
+  writeFileSync(heavyStatePath, JSON.stringify({
+    version: 1, active: [], notices: [],
+    queue: [{ id: "h-live", session: spawnId, state: "queued", pid: childPid, lane: "cpu" }],
+  }, null, 2) + "\n");
+  await waitFor(() => /agent\s+worker\s+waiting for the heavy queue\s+\d+s/.test(widgetText(host)),
+    4000, "timer refreshes waiting-heavy state in widget");
+  const startEvent: any = { systemPromptOptions: { sections: {} } };
+  await host.emit("before_agent_start", startEvent);
+  assert.match(startEvent.systemPromptOptions.sections["workforce"] ?? "",
+    /agent\s+worker\s+waiting for the heavy queue/, "system section to main shows waiting-heavy");
+
+  writeFileSync(heavyStatePath, JSON.stringify({ version: 1, active: [], queue: [], notices: [] }));
+  await waitFor(() => /agent\s+worker\s+running\s+\d+s/.test(widgetText(host))
+    && !widgetText(host).includes("waiting for the heavy queue"),
+  4000, "timer refreshes running state after queue clears");
 
   writeFileSync(release, "go\n");
   await waitFor(() => !widgetText(host).includes("agent  worker"), 4000, "live agent row removed on finish");

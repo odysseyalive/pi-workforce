@@ -40,7 +40,10 @@ export function renderAgentLines(agents?: Array<LiveAgentSnapshot | any>): strin
   if (!Array.isArray(agents) || !agents.length) return [];
   return agents.map((agent) => {
     const name = clipText(agent?.agent || "agent", 40) || "agent";
-    const state = agent?.state === "queued" ? "queued" : "running";
+    const rawState = String(agent?.state ?? "");
+    const state = rawState === "queued" ? "queued"
+      : rawState === "waiting-heavy" || rawState === "waiting for the heavy queue"
+        ? "waiting for the heavy queue" : "running";
     const elapsed = agentElapsedSeconds(agent);
     const task = shortAsk(agent?.task || agent?.description || "(no task)");
     const latest = clipText(agent?.latestTool || "no tool yet", 80) || "no tool yet";

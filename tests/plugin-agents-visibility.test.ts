@@ -26,7 +26,7 @@ function restoreEnv(name: string, value: string | undefined): void {
 function isolated(t: any) {
   const keys = new Set<string>([
     "HOME", "PI_CODING_AGENT_DIR", "PATH",
-    "WORKFORCE_SUBAGENTS_DIR", "PWF_TEST_STARTS", "PWF_TEST_RELEASE",
+    "WORKFORCE_SUBAGENTS_DIR", "WORKFORCE_HEAVY_DIR", "PWF_TEST_STARTS", "PWF_TEST_RELEASE",
   ]);
   for (const key of Object.keys(process.env)) {
     if (key.startsWith("PI_WORKFORCE_") || key === "PWF_WORKFORCE_EXTENSION") keys.add(key);
@@ -41,16 +41,18 @@ function isolated(t: any) {
   const agent = join(root, "agent");
   const project = join(root, "project");
   const subagents = join(root, "subagents");
-  for (const directory of [home, agent, project, subagents]) mkdirSync(directory, { recursive: true });
+  const heavy = join(root, "heavy");
+  for (const directory of [home, agent, project, subagents, heavy]) mkdirSync(directory, { recursive: true });
   process.env.HOME = home;
   process.env.PI_CODING_AGENT_DIR = agent;
   process.env.WORKFORCE_SUBAGENTS_DIR = subagents;
+  process.env.WORKFORCE_HEAVY_DIR = heavy;
   process.env.PI_WORKFORCE_BG = "off";
   t.after(() => {
     for (const [key, value] of saved) restoreEnv(key, value);
     rmSync(root, { recursive: true, force: true });
   });
-  return { root, home, agent, project, subagents };
+  return { root, home, agent, project, subagents, heavy };
 }
 
 async function waitFor(check: () => boolean, timeoutMs = 5000, label = "condition"): Promise<void> {
@@ -154,12 +156,12 @@ async function createSubagentHost(project: string, session: string) {
     abort: async () => {},
   };
   const { registerSubagentTool } = await import("../pwf/plugin/subagent.ts");
-  registerSubagentTool(pi, {
+  const runtime = registerSubagentTool(pi, {
     onAgentsChange(_ctx: any, changedSession: string, agents: any[]) {
       snapshots.push({ session: changedSession, agents: agents.map((agent) => ({ ...agent })) });
     },
   });
-  return { pi, ctx, tools, snapshots, handlers };
+  return { pi, ctx, tools, snapshots, handlers, runtime };
 }
 
 test("live agent snapshots move queued -> running -> finished/removed and update elapsed/latest tool", { concurrency: false, timeout: 15000 }, async (t) => {
@@ -187,6 +189,12 @@ test("live agent snapshots move queued -> running -> finished/removed and update
   "initial snapshot is queued with the task description");
   await waitFor(() => hasFirst((agent) => agent.state === "running" && agent.latestTool === "read src/app.ts"),
     4000, "first agent running with read tool");
+  await waitFor(() => hasFirst((agent) => typeof agent.pid === "number" && agent.pid > 0),
+    4000, "first agent child pid in snapshot");
+  const firstPid = host.snapshots
+    .flatMap((entry) => entry.agents)
+    .find((agent) => agent.spawnId === firstId && typeof agent.pid === "number")!.pid;
+  assert.ok(host.runtime.liveAgentPids().includes(firstPid), "live agent pid exposed to guards");
 
   const second = await run("second", "second task");
   const secondId = second.details.spawnId;
@@ -210,6 +218,54 @@ test("live agent snapshots move queued -> running -> finished/removed and update
   await waitFor(() => host.snapshots.length > 0 && host.snapshots.at(-1)!.agents.length === 0,
     4000, "finished agents removed from live snapshots");
   assert.equal(host.snapshots.every((entry) => entry.session === "session-agents"), true);
+  assert.deepEqual(host.runtime.liveAgentPids(), [], "pid removed from live agents after finish");
+  const finalAgents = host.snapshots.at(-1)?.agents ?? [];
+  assert.equal(finalAgents.some((agent) => agent.spawnId === firstId || agent.spawnId === secondId), false);
+  assert.equal(finalAgents.some((agent) => agent.pid !== undefined), false, "finished pids are cleared");
+});
+
+test("waiting for the heavy queue is a live snapshot state and renders in widget and system section", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project, heavy } = isolated(t);
+  installAgent(agent, "worker");
+  installSlowPi(root);
+  installSlotSidecar(project);
+  const release = join(root, "release");
+  process.env.PWF_TEST_RELEASE = release;
+  const work = createIssue(project, "session-heavy-wait", "Wait in the heavy queue");
+  const host = await createSubagentHost(project, "session-heavy-wait");
+  const started = await host.tools.get("subagent").execute("call-heavy-wait",
+    { agent: "worker", prompt: "hold", description: "wait for heavy slot" }, undefined, undefined, host.ctx);
+  const spawnId = started.details.spawnId;
+  try {
+    await waitFor(() => host.snapshots.some((entry) =>
+      entry.agents.some((item) => item.spawnId === spawnId && item.state === "running"
+        && typeof item.pid === "number" && item.pid > 0)), 4000, "agent running with pid");
+    const running = host.runtime.agentSnapshots("session-heavy-wait").find((item) => item.spawnId === spawnId)!;
+    assert.ok(running.pid && running.pid > 0);
+    writeFileSync(join(heavy, "state.json"), JSON.stringify({
+      version: 1, active: [], notices: [],
+      queue: [{ id: "h-test", session: spawnId, state: "queued", pid: running.pid, lane: "cpu" }],
+    }, null, 2) + "\n");
+    host.runtime.refreshAgents(host.ctx, "session-heavy-wait", "test");
+    const waiting = host.runtime.agentSnapshots("session-heavy-wait").find((item) => item.spawnId === spawnId)!;
+    assert.equal(waiting.state, "waiting-heavy");
+    assert.equal(waiting.pid, running.pid);
+    const waitingSnapshot = host.snapshots.at(-1)!.agents.find((item) => item.spawnId === spawnId);
+    assert.equal(waitingSnapshot?.state, "waiting-heavy");
+
+    const widget = renderWidget({ ...work, agents: [waiting] }).join("\n");
+    assert.match(widget, /agent\s+worker\s+waiting for the heavy queue/);
+    const section = renderSystemSection({ ...work, agents: [waiting] });
+    assert.match(section, /agent\s+worker\s+waiting for the heavy queue/);
+
+    writeFileSync(join(heavy, "state.json"), JSON.stringify({ version: 1, active: [], queue: [], notices: [] }));
+    host.runtime.refreshAgents(host.ctx, "session-heavy-wait", "test");
+    const resumed = host.runtime.agentSnapshots("session-heavy-wait").find((item) => item.spawnId === spawnId)!;
+    assert.equal(resumed.state, "running");
+  } finally {
+    writeFileSync(release, "go\n");
+    await waitFor(() => host.runtime.liveAgents().length === 0, 4000, "agent finished cleanup");
+  }
 });
 
 test("renderWidget renders one row per live agent and keeps activity/status lines", { concurrency: false }, async (t) => {
@@ -243,6 +299,13 @@ test("renderWidget renders one row per live agent and keeps activity/status line
   assert.match(section, /agent  tester  queued/);
   assert.match(section, /Running: 2 subagents, 1 script/);
   assert.match(text, /WORK LIST|Workforce /);
+
+  const waitingView = { ...view, agents: [
+    { spawnId: "a3", agent: "coder", task: "Wait for the heavy queue", state: "waiting-heavy" as const,
+      startedAt: now - 4_000, latestTool: "bash npm test", elapsedSeconds: 4 },
+  ] };
+  assert.match(renderWidget(waitingView).join("\n"), /agent\s+coder\s+waiting for the heavy queue/);
+  assert.match(renderSystemSection(waitingView), /agent\s+coder\s+waiting for the heavy queue/);
 });
 
 test("subagent renderCall and renderResult show agent/task, background hints, and completed/failed output", { concurrency: false }, async (t) => {
