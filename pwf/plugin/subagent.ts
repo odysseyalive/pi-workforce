@@ -291,7 +291,11 @@ export function registerNestedStepCap(pi: ExtensionAPI): void {
   });
 }
 
-export function registerSubagentTool(pi: ExtensionAPI): void {
+export interface SubagentToolOptions {
+  onActivityChange?: (ctx: any, session: string, reason: string) => void;
+}
+
+export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOptions = {}): void {
   const slots = new SlotPool(subagentLimit());
   pi.registerTool({
     name: "subagent",
@@ -314,6 +318,9 @@ export function registerSubagentTool(pi: ExtensionAPI): void {
           details: { status: "UNAVAILABLE", available: agents.map((candidate) => candidate.name) }, isError: true };
       }
       const session = ctx.sessionManager.getSessionId();
+      const notifyActivity = (reason: string) => {
+        try { options.onActivityChange?.(ctx, session, reason); } catch { /* UI refresh is advisory */ }
+      };
       const ownerSession = loadLatestWork(ctx.cwd, session) ? session : (process.env.PI_WORKFORCE_PARENT ?? session);
       const work = loadLatestWork(ctx.cwd, ownerSession);
       if (!work) return { content: [{ type: "text", text: "SUBAGENT_UNAVAILABLE: no parent issue" }], details: {}, isError: true };
@@ -349,9 +356,11 @@ export function registerSubagentTool(pi: ExtensionAPI): void {
         }
         throw error;
       }
+      notifyActivity("subagent-acquired");
       try {
         startSpawn(ctx.cwd, ownerSession, work.issue.id, { id: spawnId, agent: agent.name,
           description: params.description, state: "running", childSession: spawnId });
+        notifyActivity("subagent-started");
         const result = await runChild({ cwd: ctx.cwd, agentDir: agentDir(),
           sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
           model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
@@ -373,6 +382,7 @@ export function registerSubagentTool(pi: ExtensionAPI): void {
             process.stderr.write(`Workforce subagent slot release degraded: ${reason}\n`);
           }
         }
+        notifyActivity("subagent-released");
       }
     },
   });

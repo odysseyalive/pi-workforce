@@ -53,7 +53,14 @@ export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-export function registerGuards(pi: ExtensionAPI): void {
+export interface GuardOptions {
+  onActivityChange?: (ctx: any, session: string, reason: string) => void;
+}
+
+export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): void {
+  const notifyActivity = (ctx: any, session: string, reason: string) => {
+    try { options.onActivityChange?.(ctx, session, reason); } catch { /* UI refresh is advisory */ }
+  };
   const stdinWarnings = new Set<string>();
   const heavyNotices = new Map<string, string>();
   const heavyTickets = new Map<string, string>();
@@ -160,6 +167,7 @@ export function registerGuards(pi: ExtensionAPI): void {
           }
           heavyNotices.set(event.toolCallId, handle.notice);
           if (handle.ticketId) heavyTickets.set(event.toolCallId, handle.ticketId);
+          if (handle.acquired && handle.ticketId) notifyActivity(ctx, session, "heavy-acquired");
           if (handle.degraded) {
             process.stderr.write(`Workforce heavy degraded: ${handle.notice}\n`);
             if (ctx.hasUI) ctx.ui.notify(handle.notice, "warning");
@@ -225,6 +233,7 @@ export function registerGuards(pi: ExtensionAPI): void {
           }
         }
         const message = registerBackgroundJob(ctx.cwd, ctx.sessionManager.getSessionId(), pid, command, logPath);
+        notifyActivity(ctx, ctx.sessionManager.getSessionId(), "background-registered");
         const detail = isAutoTest
           ? `test command running in background as pid ${pid}${logPath ? `; log: ${logPath}` : ""}; ${message}`
           : logPath ? `tracked background pid ${pid}; log: ${logPath}; ${message}` : message;
@@ -248,5 +257,6 @@ export function registerGuards(pi: ExtensionAPI): void {
     if (!ticket) return;
     heavyTickets.delete(event.toolCallId);
     releaseAdvisory(ctx.cwd, ticket);
+    notifyActivity(ctx, ctx.sessionManager.getSessionId(), "heavy-released");
   });
 }

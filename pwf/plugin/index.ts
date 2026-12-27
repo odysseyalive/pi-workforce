@@ -38,12 +38,19 @@ function assistantText(message: any): string {
 
 export default function workforce(pi: ExtensionAPI): void {
   process.env.PWF_WORKFORCE_EXTENSION = fileURLToPath(import.meta.url);
+  let activityChanged: ((ctx: ExtensionContext, session: string, reason?: string) => void) | undefined;
+  const reportActivityChange = (ctx: any, session: string, reason?: string) => {
+    activityChanged?.(ctx, session, reason);
+  };
   registerNestedStepCap(pi);
-  registerSubagentTool(pi);
-  registerGuards(pi);
+  registerSubagentTool(pi, { onActivityChange: reportActivityChange });
+  registerGuards(pi, { onActivityChange: reportActivityChange });
   if (process.env.PI_WORKFORCE_CHILD || process.env.PI_WORKFORCE_JUROR) return;
 
   const currentIssue = new Map<string, string>();
+  const activeTools = new Map<string, Set<string>>();
+  const sessionContexts = new Map<string, ExtensionContext>();
+  const activityTimers = new Map<string, ReturnType<typeof setInterval>>();
   const toolCounts = new Map<string, number>();
   const toolArgs = new Map<string, any>();
   const channels = new Map<string, ReturnType<typeof emptyChannels>>();
@@ -100,15 +107,58 @@ export default function workforce(pi: ExtensionAPI): void {
     }
   }
 
-  function touchesWorkState(toolName: string, args: any): boolean {
-    const name = String(toolName || "").toLowerCase();
-    if (name === "write" || name === "edit" || name === "patch") return true;
-    if (name === "bash" || name === "shell" || name === "powershell") {
-      const command = typeof args?.command === "string" ? args.command.replace(/\\/g, "/") : "";
-      return command.includes(".pi/workforce/asks") || command.includes(".pi/workforce/issues");
+  function activityRefreshMs(): number {
+    const raw = process.env.PI_WORKFORCE_ACTIVITY_REFRESH_MS;
+    if (raw !== undefined && raw.trim() !== "") {
+      const value = Number(raw);
+      if (Number.isFinite(value) && value > 0) return value;
     }
-    return false;
+    return 2000;
   }
+
+  function hasLiveActivity(session: string): boolean {
+    const tools = activeTools.get(session);
+    if (tools && tools.size > 0) return true;
+    const ctx = sessionContexts.get(session);
+    if (!ctx) return false;
+    try { return activityCounts(ctx.cwd).background > 0; } catch { return false; }
+  }
+
+  function stopActivityTimer(session: string): void {
+    const timer = activityTimers.get(session);
+    if (timer !== undefined) {
+      clearInterval(timer);
+      activityTimers.delete(session);
+    }
+  }
+
+  function ensureActivityTimer(session: string): void {
+    if (activityTimers.has(session)) return;
+    if (!hasLiveActivity(session)) return;
+    const timer = setInterval(() => {
+      const ctx = sessionContexts.get(session);
+      if (!ctx) {
+        stopActivityTimer(session);
+        return;
+      }
+      refreshWorkforceUi(ctx, session, currentIssue.get(session));
+      if (!hasLiveActivity(session)) stopActivityTimer(session);
+    }, activityRefreshMs());
+    if (typeof (timer as any).unref === "function") (timer as any).unref();
+    activityTimers.set(session, timer);
+  }
+
+  function syncActivityTimer(session: string): void {
+    if (hasLiveActivity(session)) ensureActivityTimer(session);
+    else stopActivityTimer(session);
+  }
+
+  activityChanged = (ctx, session) => {
+    if (!ctx || !session) return;
+    sessionContexts.set(session, ctx);
+    refreshWorkforceUi(ctx, session, currentIssue.get(session));
+    syncActivityTimer(session);
+  };
 
   registerQuestionTool(pi, (session) => {
     const loop = loops.get(session);
@@ -118,6 +168,7 @@ export default function workforce(pi: ExtensionAPI): void {
   pi.on("input", async (event, ctx) => {
     if (event.source === "extension") return { action: "continue" };
     const session = sessionId(ctx);
+    sessionContexts.set(session, ctx);
     process.env.PI_WORKFORCE_SESSION_ID = session;
     process.env.PI_WORKFORCE_PROJECT_DIR = ctx.cwd;
     try {
@@ -149,6 +200,7 @@ export default function workforce(pi: ExtensionAPI): void {
 
   pi.on("before_agent_start", async (_event, ctx) => {
     const session = sessionId(ctx);
+    sessionContexts.set(session, ctx);
     process.env.PI_WORKFORCE_SESSION_ID = session;
     process.env.PI_WORKFORCE_PROJECT_DIR = ctx.cwd;
     try {
@@ -180,12 +232,26 @@ export default function workforce(pi: ExtensionAPI): void {
     } catch (error) { degrade(ctx, "before_agent_start", error); }
   });
 
-  pi.on("tool_call", async (event, _ctx) => {
-    if (event.toolCallId) toolArgs.set(event.toolCallId, event.input);
+  pi.on("tool_call", async (event, ctx) => {
+    const session = sessionId(ctx);
+    sessionContexts.set(session, ctx);
+    if (event.toolCallId) {
+      const active = activeTools.get(session) ?? new Set<string>();
+      active.add(event.toolCallId);
+      activeTools.set(session, active);
+      syncActivityTimer(session);
+      toolArgs.set(event.toolCallId, event.input);
+    }
   });
 
   pi.on("tool_execution_end", async (event, ctx) => {
     const session = sessionId(ctx);
+    sessionContexts.set(session, ctx);
+    const active = activeTools.get(session);
+    if (event.toolCallId && active) {
+      active.delete(event.toolCallId);
+      if (active.size === 0) activeTools.delete(session);
+    }
     try {
       toolCounts.set(session, (toolCounts.get(session) ?? 0) + 1);
       const args = toolArgs.get(event.toolCallId) ?? (event as any).args ?? (event as any).input ?? {};
@@ -198,10 +264,9 @@ export default function workforce(pi: ExtensionAPI): void {
         input: args, output: (event as any).result ?? "" });
       ledgerTool(ctx.cwd, session, currentIssue.get(session), event.toolName,
         args, event.isError, toolChannels, counts, event.durationMs);
-      if (touchesWorkState(event.toolName, args)) {
-        refreshWorkforceUi(ctx, session, currentIssue.get(session));
-      }
+      refreshWorkforceUi(ctx, session, currentIssue.get(session));
     } catch (error) { degrade(ctx, "tool_execution_end", error); }
+    syncActivityTimer(session);
   });
 
   pi.on("turn_end", async (event, ctx) => {
@@ -593,6 +658,9 @@ export default function workforce(pi: ExtensionAPI): void {
 
   pi.on("session_shutdown", async (_event, ctx) => {
     const session = sessionId(ctx);
+    stopActivityTimer(session);
+    activeTools.delete(session);
+    sessionContexts.delete(session);
     currentIssue.delete(session);
     toolCounts.delete(session);
     channels.delete(session);

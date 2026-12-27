@@ -1,0 +1,272 @@
+// Live running-count UI refresh: immediate activity triggers and periodic timer.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "typebox") {
+      return { url: "data:text/javascript," + encodeURIComponent(TYPEBOX_STUB), shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+function isolated(t: any) {
+  const keys = new Set<string>([
+    "HOME", "PI_CODING_AGENT_DIR", "PATH",
+    "WORKFORCE_HEAVY_DIR", "WORKFORCE_HEAVY_JOBS",
+    "WORKFORCE_BG_DIR", "WORKFORCE_SUBAGENTS_DIR",
+    "PWF_TEST_STARTS", "PWF_TEST_RELEASE",
+  ]);
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("PI_WORKFORCE_") || key === "PWF_WORKFORCE_EXTENSION") keys.add(key);
+  }
+  const saved = new Map<string, string | undefined>();
+  for (const key of keys) saved.set(key, process.env[key]);
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("PI_WORKFORCE_") || key === "PWF_WORKFORCE_EXTENSION") delete process.env[key];
+  }
+  const root = mkdtempSync(join(tmpdir(), "pwf-live-refresh-"));
+  const home = join(root, "home");
+  const agent = join(root, "agent");
+  const project = join(root, "project");
+  const heavy = join(root, "heavy");
+  const bg = join(root, "bg");
+  const subagents = join(root, "subagents");
+  for (const directory of [home, agent, project, heavy, bg, subagents]) {
+    mkdirSync(directory, { recursive: true });
+  }
+  process.env.HOME = home;
+  process.env.PI_CODING_AGENT_DIR = agent;
+  process.env.WORKFORCE_HEAVY_DIR = heavy;
+  process.env.WORKFORCE_HEAVY_JOBS = "1";
+  process.env.WORKFORCE_BG_DIR = bg;
+  process.env.WORKFORCE_SUBAGENTS_DIR = subagents;
+  process.env.PI_WORKFORCE_GATE = "off";
+  process.env.PI_WORKFORCE_JURY = "off";
+  process.env.PI_WORKFORCE_BG = "off";
+  t.after(() => {
+    for (const [key, value] of saved) restoreEnv(key, value);
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { root, home, agent, project, heavy, bg, subagents };
+}
+
+async function waitFor(check: () => boolean, timeoutMs = 3000, label = "condition"): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+async function createHost(project: string, session: string) {
+  const widgets: Array<{ name: string; value: any }> = [];
+  const statuses: Array<{ name: string; value: any }> = [];
+  const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
+  const tools = new Map<string, any>();
+  const ctx = {
+    cwd: project, hasUI: true, mode: "print",
+    model: { provider: "stub", id: "stub" }, thinkingLevel: "off",
+    sessionManager: { getSessionId: () => session },
+    ui: {
+      notify() {},
+      setWidget(name: string, value: any) { widgets.push({ name, value }); },
+      setStatus(name: string, value: any) { statuses.push({ name, value }); },
+      select: async () => undefined, input: async () => undefined,
+    },
+    abort: async () => {},
+  };
+  const pi = {
+    on(name: string, handler: (event: any, ctx: any) => any) {
+      const list = handlers.get(name) ?? [];
+      list.push(handler);
+      handlers.set(name, list);
+    },
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand(_name: string, _command: any) {},
+    sendUserMessage: async () => {},
+  };
+  const { default: workforce } = await import("../pwf/plugin/index.ts");
+  workforce(pi as any);
+  return {
+    ctx,
+    widgets,
+    statuses,
+    tools,
+    async emit(name: string, event: any) {
+      let result: any;
+      for (const handler of handlers.get(name) ?? []) {
+        const value = await handler(event, ctx);
+        if (value !== undefined) result = value;
+      }
+      return result;
+    },
+  };
+}
+
+function widgetText(host: { widgets: Array<{ value: any }> }): string {
+  const value = host.widgets.at(-1)?.value;
+  return Array.isArray(value) ? value.join("\n") : String(value ?? "");
+}
+
+function statusText(host: { statuses: Array<{ value: any }> }): string {
+  return String(host.statuses.at(-1)?.value ?? "");
+}
+
+test("subagent slot acquire/release refreshes running counts while the child is alive", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  const agents = join(agent, "workforce", "agents");
+  mkdirSync(agents, { recursive: true });
+  writeFileSync(join(agents, "worker.md"),
+    "---\nname: worker\ndescription: live test\ntools: [read]\nspawn: false\nreadonly: true\n---\nWork.\n");
+  const bin = join(project, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  copyFileSync(join(process.cwd(), "pwf", "bin", "wf-agents"), join(bin, "wf-agents"));
+  chmodSync(join(bin, "wf-agents"), 0o755);
+
+  const starts = join(root, "starts.txt");
+  const release = join(root, "release");
+  process.env.PWF_TEST_STARTS = starts;
+  process.env.PWF_TEST_RELEASE = release;
+  const fakeBin = join(root, "bin");
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(join(fakeBin, "pi"), [
+    "#!/bin/sh",
+    "prompt=\"\"",
+    "for arg in \"$@\"; do prompt=\"$arg\"; done",
+    "printf '%s\\n' \"$prompt\" >> \"$PWF_TEST_STARTS\"",
+    "if [ \"$prompt\" = \"hold\" ]; then",
+    "  while [ ! -f \"$PWF_TEST_RELEASE\" ]; do sleep 0.02; done",
+    "fi",
+    "printf '%s\\n' '{\"type\":\"session\",\"id\":\"child-1\"}' '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}'",
+  ].join("\n") + "\n", { mode: 0o755 });
+  process.env.PATH = fakeBin + ":" + (process.env.PATH || "");
+
+  const host = await createHost(project, "ses-live-subagent");
+  await host.emit("input", { source: "user", text: "Please implement live subagent counts" });
+
+  let settled = false;
+  const call = host.tools.get("subagent").execute(
+    "call-hold", { agent: "worker", prompt: "hold", description: "hold test" },
+    undefined, undefined, host.ctx);
+  call.then(() => { settled = true; }, () => { settled = true; });
+  t.after(() => {
+    if (existsSync(root)) writeFileSync(release, "go\n");
+    return call.catch(() => undefined);
+  });
+
+  await waitFor(() => existsSync(starts) && widgetText(host).includes("Running: 1 subagent, 0 scripts")
+    && /· 1 agent ·/.test(statusText(host)), 4000, "1 running subagent in widget/status");
+  assert.equal(settled, false, "child is still running when the live count shows 1");
+  assert.equal(existsSync(release), false);
+
+  writeFileSync(release, "go\n");
+  const result = await call;
+  assert.equal(result.details.status, "completed");
+  assert.match(widgetText(host), /Running: 0 subagents, 0 scripts/);
+  assert.match(statusText(host), /· 0 agents · 0 scripts$/);
+});
+
+test("periodic refresh runs only while a tool/background is active and clears on shutdown", { concurrency: false, timeout: 10000 }, async (t) => {
+  const { project } = isolated(t);
+  process.env.PI_WORKFORCE_ACTIVITY_REFRESH_MS = "40";
+  const host = await createHost(project, "ses-timer");
+  await host.emit("input", { source: "user", text: "Please implement timer refresh" });
+
+  const beforeCall = host.widgets.length;
+  await host.emit("tool_call", {
+    toolCallId: "call-timer", toolName: "read", input: { path: "README.md" },
+  });
+  await waitFor(() => host.widgets.length >= beforeCall + 3, 1500, "periodic widget ticks");
+  assert.ok(host.statuses.length >= beforeCall + 3, "periodic status ticks");
+
+  await host.emit("tool_execution_end", {
+    toolCallId: "call-timer", toolName: "read", isError: false, result: "ok", durationMs: 1,
+  });
+  const widgetsAfterEnd = host.widgets.length;
+  const statusesAfterEnd = host.statuses.length;
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  assert.equal(host.widgets.length, widgetsAfterEnd, "timer stopped after the last tool finished");
+  assert.equal(host.statuses.length, statusesAfterEnd, "no status ticks after the last tool finished");
+
+  await host.emit("tool_call", {
+    toolCallId: "call-before-shutdown", toolName: "read", input: { path: "README.md" },
+  });
+  await waitFor(() => host.widgets.length >= widgetsAfterEnd + 2, 1500, "ticks before shutdown");
+  await host.emit("session_shutdown", {});
+  const widgetsAfterShutdown = host.widgets.length;
+  const statusesAfterShutdown = host.statuses.length;
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  assert.equal(host.widgets.length, widgetsAfterShutdown, "session_shutdown cleared the timer");
+  assert.equal(host.statuses.length, statusesAfterShutdown, "session_shutdown cleared status ticks");
+});
+
+test("heavy acquire/release and background register/end refresh immediately and live", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, project } = isolated(t);
+  delete process.env.PI_WORKFORCE_BG;
+  process.env.PI_WORKFORCE_ACTIVITY_REFRESH_MS = "40";
+  const bin = join(project, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  for (const name of ["wf-heavy", "wf-bg-watch"]) {
+    copyFileSync(join(process.cwd(), "pwf", "bin", name), join(bin, name));
+    chmodSync(join(bin, name), 0o755);
+  }
+  const host = await createHost(project, "ses-heavy-bg");
+  await host.emit("input", { source: "user", text: "Please implement heavy and background refresh" });
+
+  await host.emit("tool_call", {
+    toolCallId: "call-heavy", toolName: "bash",
+    input: { command: "ffmpeg -i in.mp4 out.mp4" },
+  });
+  assert.match(widgetText(host), /Running: 0 subagents, 1 script \(1 heavy, 0 background\)/);
+  assert.match(statusText(host), /· 0 agents · 1 script$/);
+  await host.emit("tool_execution_end", {
+    toolCallId: "call-heavy", toolName: "bash", isError: false, result: "ok", durationMs: 1,
+  });
+  assert.match(widgetText(host), /Running: 0 subagents, 0 scripts \(0 heavy, 0 background\)/);
+  assert.match(statusText(host), /· 0 agents · 0 scripts$/);
+
+  const sleeper = spawn("python3", ["-c", "import time; time.sleep(10)"], { stdio: "ignore" });
+  const exited = new Promise<void>((resolve) => {
+    if (sleeper.exitCode !== null || sleeper.signalCode !== null) resolve();
+    else sleeper.once("exit", () => resolve());
+  });
+  t.after(async () => {
+    if (sleeper.exitCode === null && sleeper.signalCode === null) sleeper.kill("SIGKILL");
+    await exited;
+  });
+  const input: any = { command: "sleep 10 &" };
+  await host.emit("tool_call", { toolCallId: "call-bg", toolName: "bash", input });
+  await host.emit("tool_result", {
+    toolCallId: "call-bg", input,
+    content: [{ type: "text", text: `\nPWF_BG_PID=${sleeper.pid}\n` }],
+  });
+  assert.match(widgetText(host), /Running: 0 subagents, 1 script \(0 heavy, 1 background\)/);
+  assert.match(statusText(host), /· 0 agents · 1 script$/);
+
+  await host.emit("tool_execution_end", {
+    toolCallId: "call-bg", toolName: "bash", isError: false, result: "ok", durationMs: 1,
+  });
+  assert.match(widgetText(host), /Running: 0 subagents, 1 script \(0 heavy, 1 background\)/);
+
+  sleeper.kill("SIGKILL");
+  await exited;
+  await waitFor(() => widgetText(host).includes("Running: 0 subagents, 0 scripts (0 heavy, 0 background)")
+    && /· 0 agents · 0 scripts$/.test(statusText(host)), 2000, "background end refresh");
+  const widgetsAfterEnd = host.widgets.length;
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  assert.equal(host.widgets.length, widgetsAfterEnd, "timer stopped after background ended");
+  await host.emit("session_shutdown", {});
+});
