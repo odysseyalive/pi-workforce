@@ -9,7 +9,7 @@ including its mechanisms. The existing phases prove a Pi implementation and its 
 semantic parity. `plan/opencode-parity.md` is the active deviation tracker; its rows must close
 before the port is called complete.
 
-**Host implementation status: Phases 0–5 exist on Pi 1.10.0 (v1.1.0).** All P00–P10 probes pass, with 36
+**Host implementation status: Phases 0–5 exist on Pi 1.10.0 (v1.2.0).** All P00–P10 probes pass, with 36
 measured PASS facts including `P11.BROWSER`, 0 FAIL, and 2 explicit UNAVAILABLE limits. Evidence includes TypeScript
 unit tests, installer/sidecar/org/legacy/release Python tests, installed-extension E2E proofs
 for Phases 1–3, release assets, payload data/references, and census tooling. See `pwf/platform.md`,
