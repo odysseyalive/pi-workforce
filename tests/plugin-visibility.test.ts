@@ -45,6 +45,21 @@ test("visible work list dedupes equivalent carried rows", () => {
   assert.equal(shown.split("please continue from the handoff").length - 1, 1);
 });
 
+test("the visible work-list row puts status in front of the shortened ask", () => {
+  const shown = renderVisibleList({
+    issue: { id: "i3", sha256: "abc", chars: 3, title: "Three", state: "open", askCount: 1, openCount: 1, updatedAt: "" } as any,
+    asks: {
+      issue: "i3", prompt: "", title: "Three", carried: [], version: 1,
+      items: [{ ask: "a very long ask that should be shortened in the list view rather than filling the whole row with every detail from the original request", status: "working" }],
+    },
+  });
+  const row = shown.split("\n").find((line) => line.startsWith("  working  "));
+  assert.ok(row);
+  assert.match(row!, /^  working  a very long ask/);
+  assert.ok(row!.length < 150);
+  assert.ok(row!.endsWith("..."));
+});
+
 test("widen and grounding lines describe senses visibly", () => {
   assert.equal(describeWiden({ kinds: ["work"], needed: ["touch"], missing: [] }),
     "work claim · needed touch · opened");

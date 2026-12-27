@@ -10,6 +10,12 @@ export interface WorkView {
 }
 interface IssueSummaryWithState extends IssueSummary { state?: string; items?: any[] }
 
+export const SHORT_ASK_MAX = 120;
+export function shortAsk(value: unknown): string {
+  const text = String(value || "").replace(/\s+/g, " ").trim();
+  return text.length > SHORT_ASK_MAX ? text.slice(0, SHORT_ASK_MAX - 3) + "..." : text;
+}
+
 function rowDone(row: any): boolean {
   return ["done", "answered", "dropped"].includes(String(row?.status || ""));
 }
@@ -38,11 +44,11 @@ export function renderWidget(work: WorkView): string[] {
   const rows = shownRows(work);
   for (const item of rows) {
     const marker = item.status === "working" ? ">" : item.status === "blocked" ? "!" : "[ ]";
-    lines.push(`${marker} ${item.ask}${item.reason ? ` — ${item.reason}` : ""}`);
+    lines.push(`${marker} ${item.status}  ${shortAsk(item.ask)}${item.reason ? ` — ${item.reason}` : ""}`);
   }
   for (const row of dedupeRows(work.carried ?? [])) {
     if (["done", "answered", "dropped", "standing", "superseded"].includes(row.status)) continue;
-    lines.push(`[ ] ${row.issue ? `${row.issue}: ` : ""}${row.ask}`);
+    lines.push(`[ ] ${row.status}  ${row.issue ? `${row.issue}: ` : ""}${shortAsk(row.ask)}`);
   }
   if (lines.length === 1) lines.push("No open asks");
   return lines;
@@ -53,9 +59,9 @@ export function renderSystemSection(work: WorkView): string {
   const carried = dedupeRows(work.carried ?? []).filter((item) =>
     !["done", "answered", "dropped", "standing", "superseded"].includes(item.status));
   const rows = shown
-    .map((item) => `- ${item.ask} [${item.status}]`)
+    .map((item) => `- ${item.status}  ${shortAsk(item.ask)}`)
     .concat(carried.map((item) =>
-      `- ${item.issue ? `${item.issue}: ` : ""}${item.ask} [${item.status}]`))
+      `- ${item.status}  ${item.issue ? `${item.issue}: ` : ""}${shortAsk(item.ask)}`))
     .join("\n");
   return [
     `Issue ${work.issue.id} (${work.issue.sha256})`,
@@ -76,10 +82,10 @@ export function renderCommand(work: WorkView | undefined): string[] {
 
 export function renderVisibleList(work: WorkView): string {
   const header = `WORK LIST  ${work.issue.id}  ${work.issue.title || (work.asks.title || "untitled")}  working`;
-  const rows = shownRows(work).map((item) => `  ${item.status}  ${item.ask}`);
+  const rows = shownRows(work).map((item) => `  ${item.status}  ${shortAsk(item.ask)}`);
   const carried = dedupeRows(work.carried ?? []).filter((row) =>
     !["done", "answered", "dropped", "standing", "superseded"].includes(row.status))
-    .map((row) => `  ${row.status}  ${row.issue ? `${row.issue}: ` : ""}${row.ask}`);
+    .map((row) => `  ${row.status}  ${row.issue ? `${row.issue}: ` : ""}${shortAsk(row.ask)}`);
   if (carried.length) rows.push("STILL OPEN FROM EARLIER MESSAGES", ...carried);
   return [header, ...(rows.length ? rows : ["  open  (no rows yet)"])].join("\n");
 }

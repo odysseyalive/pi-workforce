@@ -292,7 +292,8 @@ export const ASKS_RULES =
   "{\"issue\", \"prompt\", \"title\", \"items\", \"carried\"}, and its \"items\" " +
   "start empty. Each separate ask is one item, {\"ask\": <a short plain paraphrase of that ask>, " +
   "\"status\": \"open\"}; break a long or multi-part request into one row per separate thing to " +
-  "do, rather than copying the whole request into one row. Give the issue a short \"title\" of a few words. A finished item is " +
+  "do, rather than copying the whole request into one row. The work list shows each row as " +
+  "its status followed by that shortened paraphrase. Give the issue a short \"title\" of a few words. A finished item is " +
   "\"done\", or \"answered\" when the work was answering it; one the user withdrew " +
   "or sent by mistake is \"dropped\". An open-ended instruction with no finish " +
   "condition is \"standing\". Update the statuses as the work goes, and add an ask " +

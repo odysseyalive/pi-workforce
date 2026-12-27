@@ -108,8 +108,8 @@ never points at a deleted job.
   answered, dropped) leaves it (user direction, 2026-12-13): a disappearing row reads as
   dropped work, and the list is the confirmation of what is in hand.
 - **The row's `status` is the display.** The renderer prints every non-closed row, one per
-  line, with the label the status and any running agent give it; the reply relays that output
-  as it stands. The behaviour lives in the data and the renderer, not in a paragraph a later
+  line, as its status followed by the shortened/paraphrased ask, with any running agent label;
+  the reply relays that output as it stands. The behaviour lives in the data and the renderer, not in a paragraph a later
   session has to remember.
 - A finished row is dropped from the list: once its status is written, the plugin absorbs it
   into the issue record and rewrites the file without it. The record keeps the finished row
