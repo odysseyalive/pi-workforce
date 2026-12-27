@@ -28,9 +28,86 @@ export interface ChildResult {
   spawnId: string;
   childSessionId?: string;
   finalText: string;
+  partialText?: string;
   exitCode: number | null;
   error?: string;
   transcriptPath?: string;
+}
+
+export const STEP_CAP_MARKER = "PWF_STEP_CAP_REACHED";
+export const STEP_CAP_WARNING_TYPE = "workforce-step-cap-warning";
+export const STEP_CAP_REASON = "step cap reached";
+
+export interface ChildOutcome {
+  code: number | null;
+  signal: string | null;
+  error?: string;
+}
+
+export function assistantMessageText(message: any): string {
+  if (!Array.isArray(message?.content)) return "";
+  return message.content.filter((part: any) => part?.type === "text" && typeof part.text === "string")
+    .map((part: any) => part.text).join("\n");
+}
+
+export function stepCapWarning(used: number, cap: number): string {
+  return `STEP BUDGET: you have used ${used} of ${cap} steps. Wrap up now and answer with what is done, ` +
+    `what is left, and what must not be redone before the step cap (${cap}) is reached.`;
+}
+
+export function stepCapWarningTurn(cap: number): number {
+  if (cap < 2) return 0;
+  return Math.max(1, cap - 2);
+}
+
+export function stepCapReason(_cap?: number): string {
+  return STEP_CAP_REASON;
+}
+
+export function parseStepCapReason(stderr: string): string | undefined {
+  const line = stderr.split(/\r?\n/).find((row) => row.includes(STEP_CAP_MARKER));
+  if (!line) return undefined;
+  const detail = line.slice(line.indexOf(STEP_CAP_MARKER) + STEP_CAP_MARKER.length)
+    .replace(/^[:\s]+/, "").trim();
+  return detail || STEP_CAP_REASON;
+}
+
+export function summarizeChildRun(input: {
+  events: any[];
+  stderr: string;
+  outcome: ChildOutcome;
+  aborted?: boolean;
+}): Pick<ChildResult, "status" | "finalText" | "partialText" | "error"> {
+  const assistants = input.events.filter((event) =>
+    event?.type === "message_end" && event.message?.role === "assistant");
+  const lastMessage = assistants.length ? assistants[assistants.length - 1].message : undefined;
+  const lastText = assistantMessageText(lastMessage);
+  const stepCap = parseStepCapReason(input.stderr);
+  const responseFailed = lastMessage?.stopReason === "aborted" || lastMessage?.stopReason === "error";
+  const failed = Boolean(input.outcome.error || input.outcome.signal ||
+    input.outcome.code !== 0 || responseFailed);
+  if (!stepCap && !failed) {
+    return { status: lastText ? "completed" : "UNAVAILABLE", finalText: lastText };
+  }
+  const partialText = assistants.map((event) => assistantMessageText(event.message))
+    .filter((text) => text.trim()).join("\n\n");
+  const error = stepCap ?? input.outcome.error ??
+    (responseFailed ? (lastMessage.errorMessage || `child response ${lastMessage.stopReason}`) : undefined) ??
+    (input.stderr.trim() || undefined);
+  return {
+    status: stepCap || input.aborted ? "aborted" : "failed",
+    finalText: partialText || lastText,
+    partialText: partialText || undefined,
+    error,
+  };
+}
+
+export function formatSubagentOutput(result: ChildResult): string {
+  if (result.status === "completed") return result.finalText;
+  const reason = result.error || (result.status === "UNAVAILABLE" ? "no child output" : result.status);
+  const partial = result.partialText?.trim();
+  const base = `${result.status}: ${reason}`;
+  return partial ? `${base}\n\nPartial child output:\n${partial}` : base;
 }
 
 function invocation(args: string[]): { command: string; args: string[] } {
@@ -81,23 +158,21 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
     try { return [JSON.parse(line)]; } catch { return []; }
   });
   const header = events.find((event) => event.type === "session");
-  const assistants = events.filter((event) => event.type === "message_end" && event.message?.role === "assistant");
-  const finalText = assistants.length ? assistants[assistants.length - 1].message.content
-    .filter((part: any) => part.type === "text").map((part: any) => part.text).join("\n") : "";
+  const summary = summarizeChildRun({ events, stderr, outcome, aborted: request.signal?.aborted });
   const childrenDir = join(paths(request.cwd).root, "children");
   const outputPath = join(childrenDir, `${spawnId}.jsonl`);
   withStateLock(request.cwd, () => {
     writeOwnedText(request.cwd, outputPath, stdout, "pwf/plugin/subagent.ts:runChild");
     writeOwnedText(request.cwd, join(childrenDir, `${spawnId}.stderr`), stderr, "pwf/plugin/subagent.ts:runChild");
   });
-  const failed = outcome.error || outcome.signal || outcome.code !== 0;
   return {
-    status: failed ? (request.signal?.aborted ? "aborted" : "failed") : finalText ? "completed" : "UNAVAILABLE",
+    status: summary.status,
     spawnId,
     childSessionId: header?.id,
-    finalText,
+    finalText: summary.finalText,
+    partialText: summary.partialText,
     exitCode: outcome.code,
-    error: failed ? (outcome.error ?? (stderr.trim() || undefined)) : undefined,
+    error: summary.error,
     transcriptPath: outputPath,
   };
 }
@@ -105,11 +180,34 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
 export function registerNestedStepCap(pi: ExtensionAPI): void {
   if (!process.env.PI_WORKFORCE_CHILD) return;
   const cap = Number(process.env.PI_WORKFORCE_STEPS || 0);
-  if (!cap) return;
+  if (!Number.isInteger(cap) || cap <= 0) return;
+  const warningTurn = stepCapWarningTurn(cap);
   let turns = 0;
-  pi.on("turn_end", async (_event, ctx) => {
+  if (warningTurn === 0) {
+    pi.on("before_agent_start", async (event: any) => {
+      const warning = stepCapWarning(0, cap);
+      const sections = event?.systemPromptOptions?.sections;
+      if (sections) sections["workforce-step-budget"] = warning;
+      else return { systemPrompt: `${event?.systemPrompt ?? ""}\n\n${warning}` };
+    });
+  }
+  pi.on("turn_end", async (event: any, ctx) => {
     turns += 1;
-    if (stepCapReached(turns, cap)) await ctx.abort();
+    if (stepCapReached(turns, cap)) {
+      process.stderr.write(`${STEP_CAP_MARKER}: ${stepCapReason(cap)}\n`);
+      await ctx.abort();
+      return;
+    }
+    if (turns === warningTurn) {
+      return {
+        entries: [...(event?.entries ?? []), {
+          type: "custom_message",
+          customType: STEP_CAP_WARNING_TYPE,
+          content: stepCapWarning(turns, cap),
+          display: false,
+        }],
+      };
+    }
   });
 }
 
@@ -160,7 +258,7 @@ export function registerSubagentTool(pi: ExtensionAPI): void {
         finishSpawn(ctx.cwd, ownerSession, work.issue.id, spawnId,
           result.status === "completed" ? "returned" : "handoff", result.error);
         return {
-          content: [{ type: "text", text: result.finalText || `${result.status}: ${result.error ?? "no child output"}` }],
+          content: [{ type: "text", text: formatSubagentOutput(result) }],
           details: { ...result, limit: slots.limit },
           isError: result.status !== "completed",
         };
