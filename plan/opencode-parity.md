@@ -1,6 +1,6 @@
 # OpenCode Workforce parity tracker
 
-*Status: RECONCILED for the tracked deviations (2026-12-27). A full mechanism census of the remaining OpenCode CLI/tooling is the remaining follow-up.*
+*Status: RECONCILED and census-closed (2026-12-27). All OpenCode 0.6.0 audit mechanisms are ported with adapted tests; bridge/map remain native Pi adaptations; the live e2e-proof-mcp browser proof is recorded as `P11.BROWSER`.*
 
 ## Source of truth
 

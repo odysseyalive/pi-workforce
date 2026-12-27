@@ -29,7 +29,7 @@ Pi Workforce turns that instinct into a company. One command installs ten employ
 
 One command, and the same one updates it later.
 
-Current release: v1.0.0.
+Current release: v1.1.0.
 
 Linux / macOS:
 ```bash

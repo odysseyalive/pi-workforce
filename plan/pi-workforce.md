@@ -4,13 +4,13 @@
 Written 2026-12-26 after reviewing `~/lab/claude-workforce` (1.122.1) and
 `~/lab/opencode-workforce` (0.6.0).*
 
-**Parity status: reconciled 2026-12-27.** The skill/command payload, source classifier/gate/seating/jury runtime, request decomposition, and agent/peer work-list rows are ported and covered by Pi tests (`plan/opencode-parity.md` § Reconciliation closure). Earlier 2026-12-27 rows were corrected by that work; this is a port of `opencode-workforce` 0.6.0,
+**Parity status: reconciled and census-closed 2026-12-27.** The skill/command payload, source classifier/gate/seating/jury runtime, request decomposition, agent/peer work-list rows, and the remaining audit mechanisms are ported and covered by Pi tests (`plan/opencode-parity.md`). The live e2e-proof-mcp browser proof is recorded as `P11.BROWSER`. Earlier 2026-12-27 rows were corrected by that work; this is a port of `opencode-workforce` 0.6.0,
 including its mechanisms. The existing phases prove a Pi implementation and its own tests, not
 semantic parity. `plan/opencode-parity.md` is the active deviation tracker; its rows must close
 before the port is called complete.
 
-**Host implementation status: Phases 0–5 exist on Pi 1.10.0 (v1.0.0).** All P00–P10 probes pass, with 35
-measured PASS facts, 0 FAIL, and 2 explicit UNAVAILABLE limits. Evidence includes TypeScript
+**Host implementation status: Phases 0–5 exist on Pi 1.10.0 (v1.1.0).** All P00–P10 probes pass, with 36
+measured PASS facts including `P11.BROWSER`, 0 FAIL, and 2 explicit UNAVAILABLE limits. Evidence includes TypeScript
 unit tests, installer/sidecar/org/legacy/release Python tests, installed-extension E2E proofs
 for Phases 1–3, release assets, payload data/references, and census tooling. See `pwf/platform.md`,
 `tests/`, `tools/audit_rules.py`, and `changes/phase1a.md` through `phase5.md`.
