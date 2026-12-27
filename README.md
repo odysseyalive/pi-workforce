@@ -167,8 +167,14 @@ Nothing closes on a claim alone. The gate wants a successful tool call of the ri
 
 This is a Pi-native port of Claude Workforce, and some checks are partial rather than hidden.
 
-- Automatic background discovery covers shell commands ending in `&`; other detached jobs use
-  the explicit `wf-bg-watch add|sample|status` sidecar API.
+- Automatic background discovery covers shell commands ending in `&` and script test commands
+  (`pytest`, `python -m pytest`, `npm test`, `npm run test`, `node --test`, `cargo test`,
+  `go test`, `jest`, `vitest`, `bun test`, `deno test`, `rspec`, `make test`, `ctest`, and
+  package-manager test variants). Test commands auto-background with a log path under
+  `WORKFORCE_BG_DIR/logs` (or `$TMPDIR/workforce-bg/logs`) and report `PWF_BG_PID` /
+  `PWF_BG_LOG`; heavy test commands wait for queue/GPU slots inside the background wrapper via
+  `wf-heavy run`, so they never block the parent turn. Other detached jobs use the explicit
+  `wf-bg-watch add|sample|status` sidecar API.
 - Evaluator catalogs and helpers install with the skills; `pwf/plugin/evaluators.ts` remains a
   deterministic helper used by tests. The gate counts successful tool channels. Live browser
   execution uses the configured e2e-proof-mcp tools, and absent proof is reported as UNAVAILABLE.
@@ -184,9 +190,11 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   and can be cancelled by the tool call signal, and an unavailable sidecar degrades loudly to
   the per-process fallback.
 - Heavy shell commands wait in a machine-wide queue (`wf-heavy`) until a slot is acquired, then
-  run; the ticket follows the job's shell pid, or the tracked background job pid for wrapped `&`
-  commands, and is reclaimed when the job ends (dead or recycled pids are pruned by pid and
-  `/proc` start time). Queued jobs never kill, pause, or throttle running jobs or agents, and there
+  run; detection is shell-aware and matches heavy commands only at command positions (ignoring
+  quoted arguments, comments, and heredoc bodies), so commands merely mentioning ffmpeg/blender
+  stay light. The ticket follows the job's shell pid, or the tracked background/wrapper pid for
+  background commands, and is reclaimed when the job ends (dead or recycled pids are pruned by
+  pid and `/proc` start time). Queued jobs never kill, pause, or throttle running jobs or agents, and there
   is no default timeout. Light commands never wait; sampling reads GPU load from DRM sysfs when
   available. GPU-lane commands (clear GPU-heavy commands such as blender, cuda/vulkan/rocm/nvcc,
   torchrun, nvidia-smi, GPU flags, or ffmpeg hwaccel/nvenc/vaapi) are additionally gated by the

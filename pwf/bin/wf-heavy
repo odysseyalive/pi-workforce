@@ -13,6 +13,7 @@ import json
 import math
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import time
 import uuid
@@ -281,6 +282,54 @@ def command_release(args):
     return with_lock(operation)
 
 
+def command_run(args):
+    """Wait for a heavy slot, run one command with output to a log, release, propagate status."""
+    request_id = getattr(args, "request_id", None) or ("run-" + uuid.uuid4().hex[:16])
+    try:
+        poll_seconds = float(os.environ.get("WORKFORCE_HEAVY_POLL_SECONDS", "0.1"))
+    except (TypeError, ValueError):
+        poll_seconds = 0.1
+    if not math.isfinite(poll_seconds) or poll_seconds <= 0:
+        poll_seconds = 0.1
+    acquire_args = argparse.Namespace(
+        session=args.session,
+        digest=args.digest,
+        label=getattr(args, "label", "test"),
+        lane=getattr(args, "lane", "cpu"),
+        pid=os.getpid(),
+        request_id=request_id,
+    )
+
+    def acquire_once(state):
+        prune_dead(state)
+        return perform_acquire(state, acquire_args, request_id)
+
+    ticket_id = None
+    while True:
+        result = with_lock(acquire_once)
+        if result.get("acquired") and result.get("ticket", {}).get("id"):
+            ticket_id = result["ticket"]["id"]
+            break
+        time.sleep(poll_seconds)
+
+    log_path = Path(args.log)
+    if log_path.parent and str(log_path.parent) not in ("", "."):
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+    status = 127
+    try:
+        with log_path.open("ab") as log_handle:
+            status = subprocess.call(["/bin/sh", "-c", args.run_command],
+                                     stdin=subprocess.DEVNULL,
+                                     stdout=log_handle, stderr=log_handle)
+    finally:
+        if ticket_id:
+            release_args = argparse.Namespace(id=ticket_id)
+            command_release(release_args)
+    if status < 0:
+        return 128 - status
+    return status
+
+
 def command_reown(args):
     def operation(state):
         for bucket in ("active", "queue"):
@@ -378,9 +427,19 @@ def main():
     reown = sub.add_parser("reown")
     reown.add_argument("--id", required=True)
     reown.add_argument("--pid", type=int, required=True)
+    run = sub.add_parser("run")
+    run.add_argument("--session", required=True)
+    run.add_argument("--digest", required=True)
+    run.add_argument("--label", default="test")
+    run.add_argument("--lane", choices=["cpu", "gpu"], default="cpu")
+    run.add_argument("--log", required=True)
+    run.add_argument("--request-id")
+    run.add_argument("--command", dest="run_command", required=True)
     sub.add_parser("status")
     sub.add_parser("sample")
     args = parser.parse_args()
+    if args.command == "run":
+        return command_run(args)
     if args.command == "acquire":
         result = command_acquire(args)
     elif args.command == "release":

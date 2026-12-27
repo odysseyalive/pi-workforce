@@ -59,6 +59,9 @@ def cmd_add(args):
                "startTime": start_time(args.pid), "session": args.session,
                "label": args.label, "state": "running", "notified": False,
                "started": now_iso(), "ended": None}
+        log_path = getattr(args, "log", None)
+        if log_path:
+            job["log"] = log_path
         state["jobs"].append(job)
         return {"job": job}
     return with_lock(operation)
@@ -75,9 +78,14 @@ def cmd_sample(_args):
                 job["ended"] = now_iso()
                 if not job.get("notified"):
                     job["notified"] = True
+                    message = "Background job ended: %s" % job.get("label", job["pid"])
+                    if job.get("log"):
+                        message += " (log: %s)" % job["log"]
                     notice = {"id": uuid.uuid4().hex[:12], "timestamp": now_iso(),
                               "job": job["id"], "session": job["session"],
-                              "message": "Background job ended: %s" % job.get("label", job["pid"])}
+                              "message": message}
+                    if job.get("log"):
+                        notice["log"] = job["log"]
                     state["notices"].append(notice)
                     emitted.append(notice)
         if len(state["notices"]) > 200:
@@ -99,6 +107,7 @@ def main():
     add.add_argument("--pid", type=int, required=True)
     add.add_argument("--session", required=True)
     add.add_argument("--label", default="background")
+    add.add_argument("--log")
     sub.add_parser("sample")
     sub.add_parser("status")
     args = parser.parse_args()

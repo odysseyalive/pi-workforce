@@ -1,10 +1,12 @@
 /** Fetch guard, protected-path/directive guard, bash stdin warning, heavy queue. */
 import { basename, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { extractBackgroundPid, isBackgroundCommand, registerBackgroundJob, sampleBackground, wrapBackgroundCommand } from "./background.ts";
+import { createBackgroundLogPath, extractBackgroundLog, extractBackgroundPid, isBackgroundCommand, registerBackgroundJob, sampleBackground, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapHeavyBackgroundCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
-import { heavyLane, heavyRequestId, isHeavyCommand, releaseAdvisory, reownHeavySlot, sidecarPath, waitForHeavySlot, type HeavySlotHandle } from "./heavy.ts";
+import { commandDigest, heavyLane, heavyRequestId, isHeavyCommand, isTestCommand, releaseAdvisory, reownHeavySlot, sidecarPath, waitForHeavySlot, type HeavySlotHandle } from "./heavy.ts";
 import { applyZoneCommand } from "./timezone.ts";
+
+export { isTestCommand };
 
 const PROTECTED_SEGMENTS = new Set([".claude", ".opencode"]);
 const PROTECTED_PATHS = new Set([".pi/workforce/installed.tsv", ".pi/workforce/directives.md"]);
@@ -46,6 +48,8 @@ export function registerGuards(pi: ExtensionAPI): void {
   const heavyTickets = new Map<string, string>();
   const backgroundHeavyTickets = new Set<string>();
   const backgroundCalls = new Set<string>();
+  const autoBackgroundTests = new Set<string>();
+  const autoBackgroundLogs = new Map<string, string>();
 
   pi.on("before_agent_start", async (event, ctx) => {
     if (process.env.PI_WORKFORCE_BG === "off") return;
@@ -81,56 +85,91 @@ export function registerGuards(pi: ExtensionAPI): void {
         return { block: true, reason: "P03_FETCH_GUARD: use e2e-proof-mcp web_fetch for HTTP(S) page fetches, not curl/wget." };
       }
       if (needsStdinWarning(command)) stdinWarnings.add(event.toolCallId);
-      if (process.env.PI_WORKFORCE_HEAVY !== "off" && isHeavyCommand(command)) {
-        const session = ctx.sessionManager.getSessionId();
-        const signal = (ctx as any).signal as AbortSignal | undefined;
-        let handle: HeavySlotHandle;
-        try {
-          handle = await waitForHeavySlot(ctx.cwd, {
-            session, command, pid: process.pid,
-            lane: heavyLane(command),
-            requestId: heavyRequestId(session, event.toolCallId, command),
-            toolCallId: event.toolCallId,
-            signal,
-            onQueued: ({ position, active, limit, notice }) => {
-              const message = notice || `Heavy slot busy (${active}/${limit}); session ${session} queued at position ${position}; waiting for slot.`;
-              if (ctx.hasUI) ctx.ui.notify(`Workforce heavy: ${message}`, "info");
-              else process.stderr.write(`Workforce heavy: ${message}\n`);
-            },
-          });
-        } catch (error) {
-          if (signal?.aborted || (error instanceof Error && error.message === "aborted")) {
-            return { block: true, reason: "P03_HEAVY_ABORTED: cancelled while waiting for a heavy slot" };
-          }
-          const reason = error instanceof Error ? error.message : String(error);
-          handle = {
-            acquired: false, degraded: true, queued: false,
-            notice: `Workforce heavy sidecar degraded (${reason}); continuing without heavy queue.`,
-            release: async () => {},
-          };
-        }
-        heavyNotices.set(event.toolCallId, handle.notice);
-        if (handle.ticketId) heavyTickets.set(event.toolCallId, handle.ticketId);
-        if (handle.degraded) {
-          process.stderr.write(`Workforce heavy degraded: ${handle.notice}\n`);
-          if (ctx.hasUI) ctx.ui.notify(handle.notice, "warning");
-        } else if (handle.acquired && /GPU load unknown/i.test(handle.notice)) {
-          process.stderr.write(`Workforce heavy: ${handle.notice}\n`);
-          if (ctx.hasUI) ctx.ui.notify(`Workforce heavy: ${handle.notice}`, "warning");
-        }
-        const backgroundTracked = process.env.PI_WORKFORCE_BG !== "off" && isBackgroundCommand(command);
-        if (handle.acquired && handle.ticketId && event.toolName === "bash" && !backgroundTracked) {
+      const bgEnabled = process.env.PI_WORKFORCE_BG !== "off";
+      const explicitBackground = isBackgroundCommand(command);
+      if (bgEnabled && event.toolName === "bash" && !explicitBackground && isTestCommand(command)) {
+        const logPath = createBackgroundLogPath("test");
+        const heavyTest = process.env.PI_WORKFORCE_HEAVY !== "off" && isHeavyCommand(command);
+        let wrapped: string | undefined;
+        if (heavyTest) {
           const sidecar = sidecarPath(ctx.cwd);
           if (sidecar) {
-            command = `python3 ${shellQuote(sidecar)} reown --id ${shellQuote(handle.ticketId)} --pid $$ >/dev/null 2>&1 || true; ${command}`;
-            (event.input as any).command = command;
+            const session = ctx.sessionManager.getSessionId();
+            wrapped = wrapHeavyBackgroundCommand({
+              command,
+              sidecar,
+              logPath,
+              session,
+              digest: commandDigest(command),
+              label: "test",
+              lane: heavyLane(command),
+              requestId: heavyRequestId(session, event.toolCallId, command),
+            });
+          } else {
+            const notice = "Workforce heavy sidecar unavailable; continuing without heavy queue.";
+            heavyNotices.set(event.toolCallId, notice);
+            process.stderr.write(`Workforce heavy degraded: ${notice}\n`);
+            if (ctx.hasUI) ctx.ui.notify(notice, "warning");
           }
         }
-      }
-      if (process.env.PI_WORKFORCE_BG !== "off" && isBackgroundCommand(command)) {
-        const wrapped = wrapBackgroundCommand(command);
-        (event.input as any).command = wrapped;
+        if (!wrapped) wrapped = wrapAutoBackgroundCommand(command, logPath);
+        command = wrapped;
+        (event.input as any).command = command;
         backgroundCalls.add(event.toolCallId);
+        autoBackgroundTests.add(event.toolCallId);
+        autoBackgroundLogs.set(event.toolCallId, logPath);
+      } else {
+        if (process.env.PI_WORKFORCE_HEAVY !== "off" && isHeavyCommand(command)) {
+          const session = ctx.sessionManager.getSessionId();
+          const signal = (ctx as any).signal as AbortSignal | undefined;
+          let handle: HeavySlotHandle;
+          try {
+            handle = await waitForHeavySlot(ctx.cwd, {
+              session, command, pid: process.pid,
+              lane: heavyLane(command),
+              requestId: heavyRequestId(session, event.toolCallId, command),
+              toolCallId: event.toolCallId,
+              signal,
+              onQueued: ({ position, active, limit, notice }) => {
+                const message = notice || `Heavy slot busy (${active}/${limit}); session ${session} queued at position ${position}; waiting for slot.`;
+                if (ctx.hasUI) ctx.ui.notify(`Workforce heavy: ${message}`, "info");
+                else process.stderr.write(`Workforce heavy: ${message}\n`);
+              },
+            });
+          } catch (error) {
+            if (signal?.aborted || (error instanceof Error && error.message === "aborted")) {
+              return { block: true, reason: "P03_HEAVY_ABORTED: cancelled while waiting for a heavy slot" };
+            }
+            const reason = error instanceof Error ? error.message : String(error);
+            handle = {
+              acquired: false, degraded: true, queued: false,
+              notice: `Workforce heavy sidecar degraded (${reason}); continuing without heavy queue.`,
+              release: async () => {},
+            };
+          }
+          heavyNotices.set(event.toolCallId, handle.notice);
+          if (handle.ticketId) heavyTickets.set(event.toolCallId, handle.ticketId);
+          if (handle.degraded) {
+            process.stderr.write(`Workforce heavy degraded: ${handle.notice}\n`);
+            if (ctx.hasUI) ctx.ui.notify(handle.notice, "warning");
+          } else if (handle.acquired && /GPU load unknown/i.test(handle.notice)) {
+            process.stderr.write(`Workforce heavy: ${handle.notice}\n`);
+            if (ctx.hasUI) ctx.ui.notify(`Workforce heavy: ${handle.notice}`, "warning");
+          }
+          const backgroundTracked = process.env.PI_WORKFORCE_BG !== "off" && isBackgroundCommand(command);
+          if (handle.acquired && handle.ticketId && event.toolName === "bash" && !backgroundTracked) {
+            const sidecar = sidecarPath(ctx.cwd);
+            if (sidecar) {
+              command = `python3 ${shellQuote(sidecar)} reown --id ${shellQuote(handle.ticketId)} --pid $$ >/dev/null 2>&1 || true; ${command}`;
+              (event.input as any).command = command;
+            }
+          }
+        }
+        if (process.env.PI_WORKFORCE_BG !== "off" && isBackgroundCommand(command)) {
+          const wrapped = wrapBackgroundCommand(command);
+          (event.input as any).command = wrapped;
+          backgroundCalls.add(event.toolCallId);
+        }
       }
     }
   });
@@ -141,7 +180,13 @@ export function registerGuards(pi: ExtensionAPI): void {
       additions.push({ type: "text", text: "[workforce] This bash command reads stdin; pass a heredoc or file instead." });
     }
     if (backgroundCalls.delete(event.toolCallId)) {
-      const pid = extractBackgroundPid(JSON.stringify(event.content ?? []));
+      const resultText = JSON.stringify(event.content ?? []);
+      const pid = extractBackgroundPid(resultText);
+      const autoLog = autoBackgroundLogs.get(event.toolCallId);
+      const logPath = autoLog ?? extractBackgroundLog(resultText);
+      const isAutoTest = autoBackgroundTests.has(event.toolCallId);
+      autoBackgroundLogs.delete(event.toolCallId);
+      autoBackgroundTests.delete(event.toolCallId);
       if (pid) {
         const command = String((event.input as any)?.command ?? "");
         const ticket = heavyTickets.get(event.toolCallId);
@@ -168,8 +213,11 @@ export function registerGuards(pi: ExtensionAPI): void {
             if (ctx.hasUI) ctx.ui.notify(message, "warning");
           }
         }
-        const message = registerBackgroundJob(ctx.cwd, ctx.sessionManager.getSessionId(), pid, command);
-        additions.push({ type: "text", text: `[workforce background] ${message}` });
+        const message = registerBackgroundJob(ctx.cwd, ctx.sessionManager.getSessionId(), pid, command, logPath);
+        const detail = isAutoTest
+          ? `test command running in background as pid ${pid}${logPath ? `; log: ${logPath}` : ""}; ${message}`
+          : logPath ? `tracked background pid ${pid}; log: ${logPath}; ${message}` : message;
+        additions.push({ type: "text", text: `[workforce background] ${detail}` });
       }
     }
     const heavyNotice = heavyNotices.get(event.toolCallId);

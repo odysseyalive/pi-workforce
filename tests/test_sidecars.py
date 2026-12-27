@@ -391,6 +391,49 @@ class SidecarTests(unittest.TestCase):
                          "--session", "s2", "--spawn-id", "sp2"], env)
         self.assertTrue(again["acquired"])
 
+    def test_heavy_run_waits_for_held_slot_logs_output_cleans_ticket_and_propagates_exit(self):
+        holder = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "holder-run",
+                          "--digest", "dh", "--pid", str(os.getpid())], self.env)
+        self.assertTrue(holder["acquired"])
+        log_path = self.root / "logs" / "nested" / "run.log"
+        cmd = [sys.executable, str(HEAVY), "run", "--session", "run-session",
+               "--digest", "dr", "--label", "test", "--lane", "cpu", "--log", str(log_path),
+               "--request-id", "req-run",
+               "--command", "printf 'run-out'; printf 'run-err' >&2; exit 7"]
+        proc = subprocess.Popen(cmd, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            deadline = time.time() + 5
+            saw_queue = False
+            while time.time() < deadline:
+                status = run_cli([sys.executable, str(HEAVY), "status"], self.env)
+                rows = [row for row in status["queue"] if row.get("requestId") == "req-run"]
+                if rows:
+                    saw_queue = True
+                    self.assertEqual(rows[0]["session"], "run-session")
+                    self.assertEqual(rows[0]["pid"], proc.pid)
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.05)
+            self.assertTrue(saw_queue, "run should queue behind the held slot")
+            self.assertIsNone(proc.poll())
+            self.assertFalse(log_path.exists())
+            run_cli([sys.executable, str(HEAVY), "release", "--id", holder["ticket"]["id"]], self.env)
+            stdout, stderr = proc.communicate(timeout=5)
+            self.assertEqual(proc.returncode, 7)
+            self.assertEqual(stdout, b"")
+            self.assertEqual(stderr, b"")
+            output = log_path.read_text(encoding="utf-8")
+            self.assertIn("run-out", output)
+            self.assertIn("run-err", output)
+            status = run_cli([sys.executable, str(HEAVY), "status"], self.env)
+            self.assertEqual(status["active"], [])
+            self.assertEqual(status["queue"], [])
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
     def test_bg_watch_emits_once_when_job_ends(self):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.4)"])
         added = run_cli([sys.executable, str(BG), "add", "--pid", str(child.pid), "--session", "s1", "--label", "fixture"], self.env)
@@ -405,6 +448,27 @@ class SidecarTests(unittest.TestCase):
         self.assertEqual(len(second["notices"]), 0)
         status = run_cli([sys.executable, str(BG), "status"], self.env)
         self.assertEqual(status["jobs"][0]["state"], "done")
+
+
+    def test_bg_watch_add_accepts_optional_log_and_includes_it_in_notice(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.2)"])
+        log_path = str(self.root / "logs" / "bg.log")
+        try:
+            added = run_cli([sys.executable, str(BG), "add", "--pid", str(child.pid),
+                             "--session", "s-log", "--label", "logged", "--log", log_path], self.env)
+            self.assertEqual(added["job"]["log"], log_path)
+            status = run_cli([sys.executable, str(BG), "status"], self.env)
+            self.assertEqual(status["jobs"][0]["log"], log_path)
+            child.wait()
+            time.sleep(0.1)
+            sampled = run_cli([sys.executable, str(BG), "sample"], self.env)
+            self.assertEqual(len(sampled["notices"]), 1)
+            self.assertIn(log_path, sampled["notices"][0]["message"])
+            self.assertEqual(sampled["notices"][0]["log"], log_path)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
 
 
 if __name__ == "__main__":

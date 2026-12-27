@@ -5,20 +5,295 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { agentDir } from "./config.ts";
 
-const HEAVY_PATTERN = /\b(?:ffmpeg|make\s+-j\w*|npm\s+run\s+build|npm\s+test|pnpm\s+build|pnpm\s+test|yarn\s+build|yarn\s+test|pytest|cargo\s+build|cargo\s+test|go\s+test|cmake\s+--build|ninja|blender\s+-b)\b/i;
 const GPU_COMMAND_PATTERN = /\b(?:blender|cuda|vulkan\w*|rocm\w*|nvcc|torchrun|nvidia-smi)\b/i;
 const GPU_TOKEN_PATTERN = /(?:^|[\s"'=:(])(?:--?gpu|gpu)(?:[\s"'=:,)]|$)/i;
 const FFMPEG_GPU_PATTERN = /(?:hwaccel|nvenc|vaapi)/i;
 const DEFAULT_POLL_MS = 100;
 
+const SHELL_PREFIXES = new Set(["sudo", "env", "time", "nice", "command", "nohup"]);
+const PREFIX_VALUE_OPTIONS: Record<string, Set<string>> = {
+  sudo: new Set(["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U",
+    "--user", "--group", "--chdir", "--host", "--prompt", "--role", "--type", "--other-user"]),
+  nice: new Set(["-n", "--adjustment"]),
+  env: new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]),
+  time: new Set(["-f", "--format", "-o", "--output"]),
+};
+
+/** Split a shell command into command-position token lists, ignoring quotes/comments/heredoc bodies. */
+export function parseShellCommands(command: string): string[][] {
+  const segments: string[][] = [];
+  let tokens: string[] = [];
+  let token = "";
+  let hasToken = false;
+  let quote: "'" | '"' | null = null;
+  const heredocs: { delimiter: string; stripTabs: boolean }[] = [];
+  const flushToken = () => {
+    if (hasToken) {
+      tokens.push(token);
+      token = "";
+      hasToken = false;
+    }
+  };
+  const endSegment = () => {
+    flushToken();
+    if (tokens.length) {
+      segments.push(tokens);
+      tokens = [];
+    }
+  };
+  const consumeHeredocs = (start: number): number => {
+    let index = start;
+    for (const heredoc of heredocs) {
+      let found = false;
+      while (index < command.length) {
+        let lineEnd = command.indexOf("\n", index);
+        if (lineEnd < 0) lineEnd = command.length;
+        let line = command.slice(index, lineEnd);
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        const compare = heredoc.stripTabs ? line.replace(/^\t+/, "") : line;
+        index = lineEnd < command.length ? lineEnd + 1 : command.length;
+        if (compare === heredoc.delimiter) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) return command.length;
+    }
+    heredocs.length = 0;
+    return index;
+  };
+  let i = 0;
+  while (i < command.length) {
+    const ch = command[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else token += ch;
+      i++;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') { quote = null; i++; continue; }
+      if (ch === "\\" && i + 1 < command.length && ['"', '$', '`', '\\', '\n'].includes(command[i + 1])) {
+        if (command[i + 1] !== "\n") token += command[i + 1];
+        i += 2;
+        continue;
+      }
+      token += ch;
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      i++;
+      continue;
+    }
+    if (ch === "\\") {
+      if (i + 1 < command.length) {
+        if (command[i + 1] === "\n") { i += 2; continue; }
+        token += command[i + 1];
+        hasToken = true;
+        i += 2;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (ch === " " || ch === "\t" || ch === "\r") {
+      flushToken();
+      i++;
+      continue;
+    }
+    if (ch === "\n") {
+      endSegment();
+      i++;
+      if (heredocs.length) i = consumeHeredocs(i);
+      continue;
+    }
+    if (ch === "#" && !hasToken) {
+      while (i < command.length && command[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === ";") {
+      endSegment();
+      i++;
+      continue;
+    }
+    if (ch === "&") {
+      const prev = i > 0 ? command[i - 1] : "";
+      const next = command[i + 1];
+      if (next === "&") { endSegment(); i += 2; continue; }
+      if (prev === ">" || prev === "<" || next === ">") {
+        token += ch;
+        hasToken = true;
+        i++;
+        continue;
+      }
+      endSegment();
+      i++;
+      continue;
+    }
+    if (ch === "|") {
+      endSegment();
+      if (command[i + 1] === "|" || command[i + 1] === "&") i += 2;
+      else i++;
+      continue;
+    }
+    if (ch === "<" && command[i + 1] === "<" && command[i + 2] !== "<") {
+      flushToken();
+      i += 2;
+      let stripTabs = false;
+      if (command[i] === "-") { stripTabs = true; i++; }
+      while (i < command.length && (command[i] === " " || command[i] === "\t")) i++;
+      let delimiter = "";
+      let sawDelimiter = false;
+      while (i < command.length) {
+        const c = command[i];
+        if (c === "'" || c === '"') {
+          const q = c;
+          i++;
+          sawDelimiter = true;
+          while (i < command.length && command[i] !== q) {
+            delimiter += command[i];
+            i++;
+          }
+          if (i < command.length) i++;
+          continue;
+        }
+        if (c === "\\" && i + 1 < command.length) {
+          delimiter += command[i + 1];
+          i += 2;
+          sawDelimiter = true;
+          continue;
+        }
+        if (/\s/.test(c) || c === ";" || c === "&" || c === "|" || c === "<" || c === ">") break;
+        delimiter += c;
+        sawDelimiter = true;
+        i++;
+      }
+      if (sawDelimiter && delimiter) heredocs.push({ delimiter, stripTabs });
+      continue;
+    }
+    token += ch;
+    hasToken = true;
+    i++;
+  }
+  endSegment();
+  return segments;
+}
+
+function commandName(value: string): string {
+  const cleaned = value.replace(/^[({]+/, "");
+  const slash = cleaned.lastIndexOf("/");
+  return (slash >= 0 ? cleaned.slice(slash + 1) : cleaned).toLowerCase();
+}
+
+function isEnvAssignment(token: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*=/.test(token);
+}
+
+function isRedirectionToken(token: string): boolean {
+  return /^\d*(?:>>?|<<?|<>|>&|<&|&>>?)/.test(token);
+}
+
+function commandStart(tokens: string[]): number {
+  let i = 0;
+  for (;;) {
+    if (i >= tokens.length) return i;
+    const token = tokens[i];
+    if (!token) { i++; continue; }
+    if (isEnvAssignment(token)) { i++; continue; }
+    if (token === "{" || token === "}" || token === "!" || token === "(" || token === ")") {
+      i++;
+      continue;
+    }
+    if (isRedirectionToken(token)) {
+      const redir = token;
+      i++;
+      if (/^\d*(?:>>?|<<?|<>)$/.test(redir) && i < tokens.length) i++;
+      continue;
+    }
+    const name = commandName(token);
+    if (SHELL_PREFIXES.has(name)) {
+      i++;
+      while (i < tokens.length) {
+        const next = tokens[i];
+        if (!next) { i++; continue; }
+        if (isEnvAssignment(next)) { i++; continue; }
+        if (next.startsWith("-")) {
+          const opt = next;
+          i++;
+          const valueOptions = PREFIX_VALUE_OPTIONS[name];
+          if (valueOptions && valueOptions.has(opt) && i < tokens.length) i++;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    return i;
+  }
+}
+
+function heavySegment(tokens: string[]): boolean {
+  const start = commandStart(tokens);
+  if (start >= tokens.length) return false;
+  const name = commandName(tokens[start]);
+  const args = tokens.slice(start + 1).map((token) => token.toLowerCase());
+  if (name === "ffmpeg" || name === "ninja" || name === "pytest") return true;
+  if (name === "blender") {
+    return args.some((arg) => arg === "-b" || arg === "--background" || arg.startsWith("--background="));
+  }
+  if (name === "make") {
+    return args.some((arg) => arg.startsWith("-j") || arg === "--jobs" || arg.startsWith("--jobs="));
+  }
+  if (name === "cmake") return args.includes("--build");
+  if (name === "cargo") return args[0] === "build" || args[0] === "test";
+  if (name === "go") return args[0] === "test";
+  if (name === "npm" || name === "pnpm" || name === "yarn") {
+    if (args[0] === "test" || args[0] === "build") return true;
+    return args[0] === "run" && (args[1] === "test" || args[1] === "build");
+  }
+  if (/^python(?:\d+(?:\.\d+)?)?$/.test(name)) {
+    return args[0] === "-m" && args[1] === "pytest";
+  }
+  return false;
+}
+
+function testSegment(tokens: string[]): boolean {
+  const start = commandStart(tokens);
+  if (start >= tokens.length) return false;
+  const name = commandName(tokens[start]);
+  const args = tokens.slice(start + 1).map((token) => token.toLowerCase());
+  if (["pytest", "jest", "vitest", "rspec", "ctest"].includes(name)) return true;
+  if (/^python(?:\d+(?:\.\d+)?)?$/.test(name)) {
+    return args[0] === "-m" && args[1] === "pytest";
+  }
+  if (name === "node") return args[0] === "--test";
+  if (name === "npm" || name === "pnpm" || name === "yarn") {
+    if (args[0] === "test") return true;
+    return args[0] === "run" && args[1] === "test";
+  }
+  if (name === "cargo" || name === "go" || name === "bun" || name === "deno") {
+    return args[0] === "test";
+  }
+  if (name === "make") return args.includes("test");
+  return false;
+}
+
 export function isHeavyCommand(command: string): boolean {
-  return HEAVY_PATTERN.test(command);
+  return parseShellCommands(command).some((tokens) => heavySegment(tokens));
+}
+
+export function isTestCommand(command: string): boolean {
+  return parseShellCommands(command).some((tokens) => testSegment(tokens));
 }
 
 export function heavyLane(command: string): "cpu" | "gpu" {
-  if (GPU_COMMAND_PATTERN.test(command)) return "gpu";
-  if (GPU_TOKEN_PATTERN.test(command)) return "gpu";
-  if (/\bffmpeg\b/i.test(command) && FFMPEG_GPU_PATTERN.test(command)) return "gpu";
+  const actual = parseShellCommands(command).map((tokens) => tokens.join(" ")).join("\n");
+  if (GPU_COMMAND_PATTERN.test(actual)) return "gpu";
+  if (GPU_TOKEN_PATTERN.test(actual)) return "gpu";
+  if (/\bffmpeg\b/i.test(actual) && FFMPEG_GPU_PATTERN.test(actual)) return "gpu";
   return "cpu";
 }
 

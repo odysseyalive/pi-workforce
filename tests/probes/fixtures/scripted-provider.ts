@@ -129,7 +129,7 @@ function scriptedStream(model: Model<any>, context: TranscriptContext, options?:
         return;
       }
       if (lastText.includes("P3_HEAVY")) {
-        emitTool("bash", { command: "printf HEAVY_RAN > \"$PWF_HEAVY_FILE\"; printf ok # ffmpeg", timeout: 3 });
+        emitTool("bash", { command: "ffmpeg -version >/dev/null 2>&1 || true; printf HEAVY_RAN > \"$PWF_HEAVY_FILE\"; printf ok", timeout: 3 });
         return;
       }
       if (lastText.includes("P3_GUARD_TOOL")) {

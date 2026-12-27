@@ -1,14 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSync, chmodSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAskFile } from "../pwf/plugin/asks.ts";
-import { extractBackgroundPid, isBackgroundCommand, wrapBackgroundCommand } from "../pwf/plugin/background.ts";
+import { extractBackgroundLog, extractBackgroundPid, isBackgroundCommand, wrapBackgroundCommand } from "../pwf/plugin/background.ts";
 import { dispatchBlockReason } from "../pwf/plugin/dispatch.ts";
 import { evaluateBrowserProof, evaluateEvidence, isBrowserProofTool } from "../pwf/plugin/evaluators.ts";
-import { isFetchCommand, isProtectedBashWrite, needsStdinWarning, protectedPathReason, registerGuards } from "../pwf/plugin/guards.ts";
+import { isFetchCommand, isProtectedBashWrite, isTestCommand, needsStdinWarning, protectedPathReason, registerGuards } from "../pwf/plugin/guards.ts";
 import { commandDigest, heavyAdvisory, heavyLane, isHeavyCommand, releaseAdvisory } from "../pwf/plugin/heavy.ts";
 import { readMemory } from "../pwf/plugin/memory.ts";
 import { parsePeerEnvelope, peerFrom, peerWords } from "../pwf/plugin/peer.ts";
@@ -19,19 +19,24 @@ function isolated(t: any): string {
     WORKFORCE_GPU_SYSFS: process.env.WORKFORCE_GPU_SYSFS,
     WORKFORCE_HEAVY_GPU_JOBS: process.env.WORKFORCE_HEAVY_GPU_JOBS,
     WORKFORCE_HEAVY_GPU_PERCENT: process.env.WORKFORCE_HEAVY_GPU_PERCENT,
-    PI_WORKFORCE_HEAVY: process.env.PI_WORKFORCE_HEAVY };
+    WORKFORCE_BG_DIR: process.env.WORKFORCE_BG_DIR,
+    PI_WORKFORCE_HEAVY: process.env.PI_WORKFORCE_HEAVY,
+    PI_WORKFORCE_BG: process.env.PI_WORKFORCE_BG };
   const root = mkdtempSync(join(tmpdir(), "pwf-guard-test-"));
   process.env.HOME = join(root, "home");
   process.env.PI_CODING_AGENT_DIR = join(root, "agent");
   process.env.WORKFORCE_HEAVY_DIR = join(root, "heavy");
   process.env.WORKFORCE_HEAVY_JOBS = "1";
+  process.env.WORKFORCE_BG_DIR = join(root, "bg");
   delete process.env.PI_WORKFORCE_HEAVY;
+  delete process.env.PI_WORKFORCE_BG;
   delete process.env.WORKFORCE_GPU_SYSFS;
   delete process.env.WORKFORCE_HEAVY_GPU_JOBS;
   delete process.env.WORKFORCE_HEAVY_GPU_PERCENT;
   t.after(() => {
     for (const key of ["HOME", "PI_CODING_AGENT_DIR", "WORKFORCE_HEAVY_DIR", "WORKFORCE_HEAVY_JOBS",
-      "WORKFORCE_GPU_SYSFS", "WORKFORCE_HEAVY_GPU_JOBS", "WORKFORCE_HEAVY_GPU_PERCENT", "PI_WORKFORCE_HEAVY"] as const) {
+      "WORKFORCE_GPU_SYSFS", "WORKFORCE_HEAVY_GPU_JOBS", "WORKFORCE_HEAVY_GPU_PERCENT",
+      "WORKFORCE_BG_DIR", "PI_WORKFORCE_HEAVY", "PI_WORKFORCE_BG"] as const) {
       const value = previous[key];
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
@@ -94,11 +99,19 @@ test("heavy prefilter only handles candidate commands and records advisory ticke
   assert.equal(isHeavyCommand("ffmpeg -i in.mp4 out.mp4"), true);
   assert.equal(isHeavyCommand("make -j4"), true);
   assert.equal(isHeavyCommand("pytest"), true);
-  for (const command of ["npm test", "pnpm test", "yarn test", "cargo test", "go test ./...",
-    "cmake --build build", "ninja", "blender -b scene.blend"]) {
+  for (const command of ["npm test", "pnpm test", "yarn test", "npm run test", "npm run build",
+    "cargo test", "cargo build", "go test ./...", "cmake --build build", "ninja", "blender -b scene.blend",
+    "python -m pytest", "python3 -m pytest tests", "make -j 4",
+    "sudo ffmpeg -i in.mp4 out.mp4", "env FOO=1 pytest", "time -p make -j4",
+    "nice -n 10 ninja", "command ffmpeg -version", "nohup blender -b scene.blend",
+    "echo ok && cargo test", "true; go test ./...", "ls | npm test",
+    "ffmpeg -version >/dev/null 2>&1 || true; printf ok"]) {
     assert.equal(isHeavyCommand(command), true, command);
   }
-  for (const command of ["npm install", "go version", "printf ok", "sleep 1"]) {
+  for (const command of ["npm install", "go version", "printf ok", "sleep 1",
+    "grep ffmpeg file", 'echo "blender -b scene"', "VAR='ffmpeg ...' pi --mode json -e x",
+    "printf ok # ffmpeg", "printf ok; # ffmpeg", "echo npm test",
+    "cat <<EOF\nffmpeg -i in.mp4 out.mp4\nEOF", "cat <<'EOF'\nmake -j4\nEOF"]) {
     assert.equal(isHeavyCommand(command), false, command);
   }
   assert.equal(commandDigest("ffmpeg"), commandDigest("ffmpeg"));
@@ -144,6 +157,115 @@ test("heavyLane classifies clear GPU-heavy commands and defaults to cpu", () => 
     "printf gpuinfo",
   ]) {
     assert.equal(heavyLane(command), "cpu", command);
+  }
+});
+
+test("isTestCommand classifies script test commands at command positions only", () => {
+  for (const command of [
+    "pytest", "pytest -q tests", "python -m pytest tests", "python3 -m pytest",
+    "npm test", "npm run test", "pnpm test", "pnpm run test", "yarn test", "yarn run test",
+    "node --test", "node --test tests/*.test.ts", "cargo test", "go test ./...",
+    "jest", "vitest run", "bun test", "deno test", "rspec", "make test", "ctest",
+    "VAR=1 pytest", "sudo pytest", "cd tests && npm test",
+  ]) {
+    assert.equal(isTestCommand(command), true, command);
+  }
+  for (const command of [
+    "grep pytest file", 'echo "npm test"', "printf ok # pytest", "printf ok; # npm test",
+    "VAR='pytest' pi --mode json -e x", "node script.js --test",
+    "cargo build", "make all", "git diff -- test", "printf ok", "sleep 1",
+    "cat <<EOF\npytest\nEOF", 'echo "python -m pytest"',
+  ]) {
+    assert.equal(isTestCommand(command), false, command);
+  }
+});
+
+test("heavy test commands auto-background through wf-heavy run without waiting for a busy slot", { concurrency: false, timeout: 10000 }, async (t) => {
+  const root = isolated(t);
+  const bin = join(root, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  const sidecar = join(bin, "wf-heavy");
+  copyFileSync(join(process.cwd(), "pwf", "bin", "wf-heavy"), sidecar);
+  copyFileSync(join(process.cwd(), "pwf", "bin", "wf-bg-watch"), join(bin, "wf-bg-watch"));
+  chmodSync(sidecar, 0o755);
+  chmodSync(join(bin, "wf-bg-watch"), 0o755);
+  const held = heavyAdvisory(root, "holder", "ffmpeg -i held", process.pid);
+  assert.equal(held.acquired, true);
+  const { handlers, ctx } = guardHarness(root, "session-auto-heavy-test");
+  const input = { command: "pytest -q" };
+  const started = Date.now();
+  const result = await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-auto-heavy-test", input,
+  }, ctx);
+  assert.equal(result, undefined);
+  assert.ok(Date.now() - started < 1000, "tool_call must return before heavy slot is free");
+  assert.match(input.command, /wf-heavy/);
+  assert.match(input.command, / run /);
+  assert.match(input.command, /PWF_BG_PID=/);
+  assert.match(input.command, /PWF_BG_LOG=/);
+  assert.ok(input.command.includes(" --log "));
+  assert.ok(input.command.includes("pytest -q"));
+  const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
+  const state = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(state.active.length, 1);
+  assert.equal(state.active[0].id, held.ticketId);
+  assert.equal(state.queue.length, 0);
+  const logMatch = /--log '([^']+)'/.exec(input.command);
+  assert.ok(logMatch);
+  const logPath = logMatch![1];
+  assert.equal(existsSync(logPath), true);
+  const toolResult = await handlers.get("tool_result")!({
+    toolCallId: "call-auto-heavy-test", input,
+    content: [{ type: "text", text: `\nPWF_BG_PID=${process.pid}\nPWF_BG_LOG=${logPath}\n` }],
+  }, ctx);
+  const notice = JSON.stringify(toolResult ?? {});
+  assert.match(notice, /\[workforce background\]/);
+  assert.match(notice, /test command running in background/i);
+  assert.ok(notice.includes(`pid ${process.pid}`));
+  assert.ok(notice.includes(logPath));
+  const bgState = JSON.parse(readFileSync(join(process.env.WORKFORCE_BG_DIR!, "state.json"), "utf8"));
+  assert.equal(bgState.jobs.length, 1);
+  assert.equal(bgState.jobs[0].log, logPath);
+  await handlers.get("tool_execution_end")!({ toolCallId: "call-auto-heavy-test" }, ctx);
+  releaseAdvisory(root, held.ticketId!);
+});
+
+test("non-heavy test commands auto-background with a log and no wf-heavy run", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  const { handlers, ctx } = guardHarness(root, "session-auto-light-test");
+  const input = { command: "node --test tests/*.test.ts" };
+  const result = await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-auto-node-test", input,
+  }, ctx);
+  assert.equal(result, undefined);
+  assert.match(input.command, /PWF_BG_PID=/);
+  assert.match(input.command, /PWF_BG_LOG=/);
+  assert.ok(!input.command.includes("wf-heavy"));
+  assert.ok(!input.command.includes(" run "));
+  const logMatch = /\) > '([^']+)' 2>&1/.exec(input.command);
+  assert.ok(logMatch);
+  const logPath = logMatch![1];
+  assert.equal(existsSync(logPath), true);
+  const toolResult = await handlers.get("tool_result")!({
+    toolCallId: "call-auto-node-test", input,
+    content: [{ type: "text", text: `\nPWF_BG_PID=${process.pid}\nPWF_BG_LOG=${logPath}\n` }],
+  }, ctx);
+  const notice = JSON.stringify(toolResult ?? {});
+  assert.match(notice, /\[workforce background\]/);
+  assert.match(notice, /test command running in background/i);
+  assert.ok(notice.includes(logPath));
+});
+
+test("light commands are unchanged and not auto-backgrounded", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  const { handlers, ctx } = guardHarness(root, "session-light-unchanged");
+  for (const [index, command] of ["printf ok", "grep pytest README.md", 'echo "npm test"'].entries()) {
+    const input = { command };
+    const result = await handlers.get("tool_call")!({
+      toolName: "bash", toolCallId: `call-light-${index}`, input,
+    }, ctx);
+    assert.equal(result, undefined);
+    assert.equal(input.command, command);
   }
 });
 
@@ -401,6 +523,8 @@ test("background wrapping and evaluators are deterministic", () => {
   assert.ok(wrapped.includes("(sleep 1) & child=$!"));
   assert.equal(extractBackgroundPid("x\nPWF_BG_PID=4242\n"), 4242);
   assert.equal(extractBackgroundPid("none"), undefined);
+  assert.equal(extractBackgroundLog("x\nPWF_BG_LOG=/tmp/run.log\n"), "/tmp/run.log");
+  assert.equal(extractBackgroundLog("none"), undefined);
   assert.equal(evaluateEvidence(["sight"], { sight: { successes: 1 } }).ok, true);
   assert.equal(evaluateEvidence(["sight"], { sight: { successes: 0 } }).ok, false);
   assert.equal(isBrowserProofTool("mcp__e2e_proof_mcp__web_fetch"), true);
