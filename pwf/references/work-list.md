@@ -32,7 +32,9 @@ rows in place, and absorbs whatever the session writes back.
 }
 ```
 
-- `items` is the work: one row per separate ask, in the order it should be worked.
+- `items` is the work: one row per separate ask, in the order it should be worked. A long
+  or multi-part request is broken down into one row per separate thing to do; each row's
+  `ask` is a short plain paraphrase for the list view, not the whole request copied verbatim.
 - `carried` is earlier work the plugin put there, from this session's own issues only; do not
   copy it into `items`, and do not edit a row that belongs to another issue. Another session's
   work is never carried or shown: the user withdrew that in 2026-12-13, because a session
@@ -57,7 +59,8 @@ Read the file, append the rows, and write the whole file back in one tool call:
 4. Do not rewrite from an older copy: another tool call may have written the file since. Read
    immediately before writing.
 
-**One row per entry, never one row for the block.** `continue the handoff`, `work the plan` and
+**One row per entry, never one row for the block — and for a long or multi-part request, one
+row per separate thing to do, with each row paraphrased for the list view.** `continue the handoff`, `work the plan` and
 `resume the job` are not asks: they name no entry, so the list cannot say what is next, nothing
 can be ticked off, and a continuation message has no row to point at. The rows are the source
 file's own entries, in its order. A handoff, a plan and a job folder state those entries as

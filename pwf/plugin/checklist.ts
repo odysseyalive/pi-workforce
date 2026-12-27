@@ -290,8 +290,9 @@ export function carryLine(filePath: string, count: number): string {
 export const ASKS_RULES =
   "Write the asks checklist in a tool call of its own before any other tool call. It holds " +
   "{\"issue\", \"prompt\", \"title\", \"items\", \"carried\"}, and its \"items\" " +
-  "start empty. Each separate ask is one item, {\"ask\": <the ask>, \"status\": " +
-  "\"open\"}. Give the issue a short \"title\" of a few words. A finished item is " +
+  "start empty. Each separate ask is one item, {\"ask\": <a short plain paraphrase of that ask>, " +
+  "\"status\": \"open\"}; break a long or multi-part request into one row per separate thing to " +
+  "do, rather than copying the whole request into one row. Give the issue a short \"title\" of a few words. A finished item is " +
   "\"done\", or \"answered\" when the work was answering it; one the user withdrew " +
   "or sent by mistake is \"dropped\". An open-ended instruction with no finish " +
   "condition is \"standing\". Update the statuses as the work goes, and add an ask " +
@@ -376,8 +377,8 @@ export function wantsChecklist(prompt: string): boolean {
 
 export function briefLine(filePath: string, issueId: string, count = 0): string {
   return "Asks checklist for this message: " + filePath + ". It is recorded as \"" + issueId +
-    "\". When this turn settles it, add {\"ask\": <the ask>, \"status\": \"answered\"} (or " +
-    "\"done\", \"dropped\") to \"items\"; if it asks for work, add one \"open\" item per ask." +
+    "\". When this turn settles it, add {\"ask\": <a short plain paraphrase>, \"status\": \"answered\"} (or " +
+    "\"done\", \"dropped\") to \"items\"; if it asks for work, add one \"open\" paraphrased item per ask." +
     (count ? " \"carried\" holds " + count + " still-open item(s) from earlier messages: mark " +
       "the ones this turn settles." : "");
 }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { absorbCarried, carry } from "../pwf/plugin/checklist.ts";
+import { ASKS_RULES, absorbCarried, briefLine, carry } from "../pwf/plugin/checklist.ts";
 import { openRows } from "../pwf/plugin/worklist-continue.ts";
 import { renderVisibleList } from "../pwf/plugin/worklist.ts";
 import { describe as describeWiden, renderStop } from "../pwf/plugin/widenline.ts";
@@ -21,6 +21,12 @@ test("duplicate carried rows with different whitespace are deduped and both clos
   assert.equal(rows[0].ask, "please continue from the handoff");
   absorbCarried(led, [{ issue: "i1", ask: "please continue from the handoff", status: "done" }]);
   assert.deepEqual(led.issues[0].items.map((item: any) => item.status), ["done", "done"]);
+});
+
+test("long requests decompose and each row is paraphrased for the list view", () => {
+  assert.match(ASKS_RULES, /break a long or multi-part request into one row per separate thing/);
+  assert.match(ASKS_RULES, /short plain paraphrase/);
+  assert.match(briefLine("/p/x.json", "i2", 0), /paraphrase/);
 });
 
 test("tracked carried fallback rows do not owe continuation", () => {
