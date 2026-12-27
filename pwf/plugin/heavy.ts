@@ -331,6 +331,52 @@ export function isTestCommand(command: string): boolean {
   return isTestCommandDepth(command, 0);
 }
 
+const CHILD_PI_MARKERS = new Set(["PI_WORKFORCE_CHILD", "PI_WORKFORCE_JUROR"]);
+
+function childPiMarkerKey(token: string): string | undefined {
+  if (!isEnvAssignment(token)) return undefined;
+  const key = token.slice(0, token.indexOf("="));
+  return CHILD_PI_MARKERS.has(key) ? key : undefined;
+}
+
+function isManualChildPiDepth(command: string, depth: number): boolean {
+  const exportedMarkers = new Set<string>();
+  for (const tokens of parseShellCommands(command)) {
+    const start = commandStart(tokens);
+    if (start >= tokens.length) continue;
+    const name = commandName(tokens[start]);
+    const rawArgs = tokens.slice(start + 1);
+    if (name === "export") {
+      for (const token of rawArgs) {
+        const key = childPiMarkerKey(token);
+        if (key) exportedMarkers.add(key);
+      }
+      continue;
+    }
+    if (name === "unset") {
+      for (const token of rawArgs) {
+        if (CHILD_PI_MARKERS.has(token)) exportedMarkers.delete(token);
+      }
+      continue;
+    }
+    if (SHELL_INTERPRETERS.has(name)) {
+      const code = shellCodeArgument(rawArgs);
+      if (code !== undefined && depth < 3 && isManualChildPiDepth(code, depth + 1)) return true;
+      continue;
+    }
+    if (name === "pi") {
+      if (exportedMarkers.size > 0) return true;
+      if (tokens.slice(0, start).some((token) => Boolean(childPiMarkerKey(token)))) return true;
+    }
+  }
+  return false;
+}
+
+/** A command-position pi launched with a manual workforce child marker (inline, env, or export). */
+export function isManualChildPiCommand(command: string): boolean {
+  return isManualChildPiDepth(command, 0);
+}
+
 export interface ShellInvocation {
   name: string;
   raw: string;

@@ -4,7 +4,7 @@ import { basename, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { backgroundGraceMs, createBackgroundLogPath, extractBackgroundLog, extractBackgroundPid, isBackgroundCommand, isLongScriptCommand, registerBackgroundJob, sampleBackground, stripBackgroundSuffix, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
-import { commandDigest, heavyLane, heavyRequestId, isHeavyCommand, isTestCommand, releaseAdvisory, reownHeavySlot, shellScriptTargets, sidecarPath, waitForHeavySlot, type HeavySlotHandle } from "./heavy.ts";
+import { commandDigest, heavyLane, heavyRequestId, isHeavyCommand, isManualChildPiCommand, isTestCommand, releaseAdvisory, reownHeavySlot, shellScriptTargets, sidecarPath, waitForHeavySlot, type HeavySlotHandle } from "./heavy.ts";
 import { applyZoneCommand } from "./timezone.ts";
 
 export { isTestCommand };
@@ -114,6 +114,13 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       }
       const protectedReason = isProtectedBashWrite(command);
       if (protectedReason) return { block: true, reason: `P03_GUARD_PROTECTED_WRITE: ${protectedReason}` };
+      if (isManualChildPiCommand(command)) {
+        return {
+          block: true,
+          reason: "P03_DISPATCH_GUARD: do not start a child pi by hand with PI_WORKFORCE_CHILD " +
+            "(or PI_WORKFORCE_JUROR) in the environment; dispatch the agent with the subagent tool instead.",
+        };
+      }
       if (isFetchCommand(command) && process.env.PI_WORKFORCE_FETCH_BYPASS !== "1") {
         return { block: true, reason: "P03_FETCH_GUARD: use e2e-proof-mcp web_fetch for HTTP(S) page fetches, not curl/wget." };
       }

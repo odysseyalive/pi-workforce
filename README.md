@@ -226,7 +226,9 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   changes pass. Without a dispatch, a delegation reminder repeats about every 15 bash/read/edit
   calls. Children are never blocked. Delegation guidance is prompt-independent and covers every
   kind of work: code to `coder`, tests to `tester`, prose to `writer`, visuals to `designer`,
-  reading/research to `researcher`, and review to `reviewer`.
+  reading/research to `researcher`, and review to `reviewer`. Bash commands that start a child
+  `pi` by hand with `PI_WORKFORCE_CHILD=` or `PI_WORKFORCE_JUROR=` are blocked and pointed to
+  the `subagent` tool.
 
 ## The Full Theory
 

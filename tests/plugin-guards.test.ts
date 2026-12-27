@@ -91,6 +91,55 @@ function guardHarness(root: string, session: string, hasUI = false) {
   return { handlers, ctx, notifications };
 }
 
+test("manual child pi bash commands are blocked while mentions and ordinary pi commands pass", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  const blocked = [
+    "PI_WORKFORCE_CHILD=coder pi --mode json 'work'",
+    "FOO=1 PI_WORKFORCE_CHILD=coder BAR=2 pi --mode json 'work'",
+    "env PI_WORKFORCE_CHILD=coder pi --mode json 'work'",
+    "export PI_WORKFORCE_CHILD=coder; pi --mode json 'work'",
+    "PI_WORKFORCE_CHILD=coder /usr/bin/pi --mode json 'work'",
+    "PI_WORKFORCE_JUROR=1 pi --mode json 'work'",
+  ];
+  const allowed = [
+    'echo "PI_WORKFORCE_CHILD=coder pi"',
+    "grep PI_WORKFORCE_CHILD= file",
+    "pi --version",
+    "/usr/bin/pi --version",
+    "bash -c 'echo pi'",
+    "printf ok # PI_WORKFORCE_CHILD=coder pi",
+    "cat <<'EOF'\nPI_WORKFORCE_CHILD=coder pi\nEOF",
+  ];
+  const main = guardHarness(root, "session-manual-pi-main");
+  const child = guardHarness(root, "session-manual-pi-child", true);
+  for (const [label, harness] of [["main", main], ["child", child]] as const) {
+    if (label === "child") process.env.PI_WORKFORCE_CHILD = "coder";
+    try {
+      for (const [index, command] of blocked.entries()) {
+        const input = { command };
+        const result = await harness.handlers.get("tool_call")!({
+          toolName: "bash", toolCallId: `call-manual-pi-${label}-${index}`, input,
+        }, harness.ctx);
+        assert.equal(result?.block, true, `${label}: ${command}`);
+        assert.match(result?.reason ?? "", /P03_DISPATCH_GUARD/, command);
+        assert.match(result?.reason ?? "", /PI_WORKFORCE_CHILD/, command);
+        assert.match(result?.reason ?? "", /subagent/, command);
+        assert.equal(input.command, command, "blocked command must not be rewritten");
+      }
+      for (const [index, command] of allowed.entries()) {
+        const input = { command };
+        const result = await harness.handlers.get("tool_call")!({
+          toolName: "bash", toolCallId: `call-pi-allowed-${label}-${index}`, input,
+        }, harness.ctx);
+        assert.equal(result, undefined, `${label}: ${command}`);
+        assert.equal(input.command, command, command);
+      }
+    } finally {
+      if (label === "child") delete process.env.PI_WORKFORCE_CHILD;
+    }
+  }
+});
+
 test("protected paths cover Claude/OpenCode, CLAUDE.md, directives and ownership", () => {
   const root = "/tmp/example-project";
   assert.match(protectedPathReason(root, "CLAUDE.md") ?? "", /forbidden/);
