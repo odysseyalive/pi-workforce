@@ -22,7 +22,9 @@
 
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { agentDir } from "./config.ts";
 
 export const SEAT_ONLY_TRIPS = ["quantified", "relayed", "handback", "image"];
 export const BLIND_DOCKET = ["smell", "intuition"];
@@ -38,9 +40,7 @@ export function loadThresholds() {
   candidates.push(fileURLToPath(new URL("../data/thresholds.json", import.meta.url)));
   candidates.push(fileURLToPath(new URL("../../workforce/data/thresholds.json", import.meta.url)));
   if (process.cwd()) candidates.push(process.cwd() + "/.pi/workforce/data/thresholds.json");
-  if (process.env.PI_CODING_AGENT_DIR) {
-    candidates.push(process.env.PI_CODING_AGENT_DIR + "/workforce/data/thresholds.json");
-  }
+  candidates.push(join(agentDir(), "workforce", "data", "thresholds.json"));
   for (const path of candidates) {
     try {
       if (fs.existsSync(path)) return JSON.parse(fs.readFileSync(path, "utf8"));

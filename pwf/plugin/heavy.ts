@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { agentDir } from "./config.ts";
 
 const HEAVY_PATTERN = /\b(?:ffmpeg|make\s+-j\w*|npm\s+run\s+build|pnpm\s+build|yarn\s+build|pytest|cargo\s+build|cargo\s+test)\b/i;
 
@@ -17,7 +18,7 @@ export function commandDigest(command: string): string {
 export function sidecarPath(cwd: string): string | undefined {
   const candidates = [
     join(cwd, ".pi", "workforce", "bin", "wf-heavy"),
-    join(process.env.PI_CODING_AGENT_DIR ?? "", "workforce", "bin", "wf-heavy"),
+    join(agentDir(), "workforce", "bin", "wf-heavy"),
   ];
   return candidates.find((path) => existsSync(path));
 }

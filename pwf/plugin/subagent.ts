@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
+import { agentDir } from "./config.ts";
 import { finishSpawn, loadLatestWork, startSpawn } from "./issues.ts";
 import { paths, writeOwnedText, withStateLock } from "./state.ts";
 
@@ -138,7 +139,7 @@ export function registerSubagentTool(pi: ExtensionAPI): void {
       const spawnId = `wf-${Date.now()}-${randomBytes(4).toString("hex")}`;
       startSpawn(ctx.cwd, ownerSession, work.issue.id, { id: spawnId, agent: agent.name,
         description: params.description, state: "running", childSession: spawnId });
-      const result = await runChild({ cwd: ctx.cwd, agentDir: process.env.PI_CODING_AGENT_DIR!,
+      const result = await runChild({ cwd: ctx.cwd, agentDir: agentDir(),
         sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
         model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
         agent, prompt: params.canary ? `P2_CANARY ${agent.name}\n${params.prompt}` : params.prompt,

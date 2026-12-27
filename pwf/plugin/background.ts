@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { agentDir } from "./config.ts";
 
 export function isBackgroundCommand(command: string): boolean {
   const trimmed = command.trim();
@@ -22,7 +23,7 @@ export function extractBackgroundPid(text: string): number | undefined {
 export function backgroundSidecar(cwd: string): string | undefined {
   const candidates = [
     join(cwd, ".pi", "workforce", "bin", "wf-bg-watch"),
-    join(process.env.PI_CODING_AGENT_DIR ?? "", "workforce", "bin", "wf-bg-watch"),
+    join(agentDir(), "workforce", "bin", "wf-bg-watch"),
   ];
   return candidates.find((path) => existsSync(path));
 }

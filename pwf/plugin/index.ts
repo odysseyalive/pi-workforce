@@ -10,6 +10,7 @@ import { blueprintAskItems, currentBlueprintSteps } from "./blueprint.ts";
 import { asksLine, itemDone, opensIssue } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
+import { agentDir } from "./config.ts";
 import { blockingSenses, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck } from "./gate.ts";
 import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
@@ -275,7 +276,7 @@ export default function workforce(pi: ExtensionAPI): void {
               const prompt = composePrompt({ ask: { prompt: askText, kinds: issue.kinds,
                 senses: issue.senses }, reply, evidence: evidenceRows, docket });
               const result = await runJuror({ cwd: ctx.cwd,
-                agentDir: process.env.PI_CODING_AGENT_DIR!, sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
+                agentDir: agentDir(), sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
                 model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel, prompt });
               const record = verdictRecord({ sessionID: session, agent: "juror",
                 docket: decision.seats, trips: decision.trips, seats: decision.seats,
@@ -379,7 +380,7 @@ export default function workforce(pi: ExtensionAPI): void {
           const tokens = trimmed.split(/\s+/).slice(1);
           const helper = [
             join(ctx.cwd, ".pi", "workforce", "bin", "workforce_update.py"),
-            join(process.env.PI_CODING_AGENT_DIR ?? "", "workforce", "bin", "workforce_update.py"),
+            join(agentDir(), "workforce", "bin", "workforce_update.py"),
           ].find((path) => existsSync(path));
           if (!helper) throw new Error("update helper unavailable; re-run the one-line installer");
           const output = execFileSync("python3", [helper, ...tokens], {
@@ -397,7 +398,7 @@ export default function workforce(pi: ExtensionAPI): void {
         try {
           const helper = [
             join(ctx.cwd, ".pi", "workforce", "bin", "org_engine.py"),
-            join(process.env.PI_CODING_AGENT_DIR ?? "", "workforce", "bin", "org_engine.py"),
+            join(agentDir(), "workforce", "bin", "org_engine.py"),
           ].find((path) => existsSync(path));
           if (!helper) throw new Error("org engine unavailable; re-run the installer");
           const argv = [helper, ...tokens];
@@ -416,7 +417,7 @@ export default function workforce(pi: ExtensionAPI): void {
           const script = `${first}_engine.py`;
           const helper = [
             join(ctx.cwd, ".pi", "workforce", "bin", script),
-            join(process.env.PI_CODING_AGENT_DIR ?? "", "workforce", "bin", script),
+            join(agentDir(), "workforce", "bin", script),
           ].find((path) => existsSync(path));
           if (!helper) throw new Error(`${first} helper unavailable; re-run the installer`);
           const output = execFileSync("python3", [helper, ...tokens.slice(1)], { cwd: ctx.cwd,
@@ -493,7 +494,7 @@ export default function workforce(pi: ExtensionAPI): void {
         const asksPath = join(paths(ctx.cwd).asks, `${session}.${work.issue.id}.json`);
         const helper = [
           join(ctx.cwd, ".pi", "workforce", "bin", "handoff_engine.py"),
-          join(process.env.PI_CODING_AGENT_DIR ?? "", "workforce", "bin", "handoff_engine.py"),
+          join(agentDir(), "workforce", "bin", "handoff_engine.py"),
         ].find((path) => existsSync(path));
         if (!helper) throw new Error("handoff helper unavailable; re-run the installer");
         const output = execFileSync("python3", [helper, "load", folder, "--asks", asksPath, ...tokens.slice(1)],

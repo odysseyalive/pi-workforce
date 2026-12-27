@@ -1,6 +1,7 @@
 /** Host-package-free agent handbook parsing/discovery and step-cap helpers. */
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { agentDir } from "./config.ts";
 import { readBytesNoFollow } from "./state.ts";
 
 export interface AgentDefinition {
@@ -49,7 +50,7 @@ function agentsIn(dir: string): AgentDefinition[] {
 }
 
 export function discoverAgents(cwd: string): AgentDefinition[] {
-  const user = join(process.env.PI_CODING_AGENT_DIR ?? join(process.env.HOME ?? "", ".pi", "agent"), "workforce", "agents");
+  const user = join(agentDir(), "workforce", "agents");
   const found = [...agentsIn(user), ...agentsIn(join(cwd, ".pi", "agents"))];
   const unique = new Map<string, AgentDefinition>();
   for (const agent of found) unique.set(agent.name, agent);

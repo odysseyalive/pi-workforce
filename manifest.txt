@@ -82,6 +82,7 @@ pwf/plugin/background.ts	0644
 pwf/plugin/blueprint.ts	0644
 pwf/plugin/checklist.ts	0644
 pwf/plugin/classify.ts	0644
+pwf/plugin/config.ts	0644
 pwf/plugin/dispatch.ts	0644
 pwf/plugin/evaluators.ts	0644
 pwf/plugin/gate.ts	0644

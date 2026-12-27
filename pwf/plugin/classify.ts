@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { agentDir } from "./config.ts";
 
 export const SENSES = ["sight", "hearing", "taste", "touch"] as const;
 export type Sense = typeof SENSES[number];
@@ -64,9 +65,7 @@ export function loadTable(): CompiledTable {
   candidates.push(fileURLToPath(new URL("../data/task-kinds.json", import.meta.url)));
   candidates.push(fileURLToPath(new URL("../../workforce/data/task-kinds.json", import.meta.url)));
   if (process.cwd()) candidates.push(join(process.cwd(), ".pi", "workforce", "data", "task-kinds.json"));
-  if (process.env.PI_CODING_AGENT_DIR) {
-    candidates.push(join(process.env.PI_CODING_AGENT_DIR, "workforce", "data", "task-kinds.json"));
-  }
+  candidates.push(join(agentDir(), "workforce", "data", "task-kinds.json"));
   for (const path of candidates) {
     try {
       if (existsSync(path)) {
