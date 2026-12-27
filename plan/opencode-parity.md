@@ -327,3 +327,19 @@ guards the record.
 
 Remaining handoff work: fill the release note's cost/measured sections, verify the full
 suite on the release commit, and cut the release (no push until explicitly authorized).
+
+## Work-list duplicate/continuation and visible senses/jury — 2026-12-27
+
+- Carried rows and absorb matching now normalize whitespace, so the same ask with double/single
+  spaces is deduped and a carried mark closes every matching record. Work-list rendering filters
+  standing/finished carried rows and dedupes by issue + normalized ask.
+- The turn-end work-list loop now includes open carried rows from the current checklist when
+  their home issue is still open and not finished/standing; `tracked` fallback rows do not owe a
+  continuation.
+- Visible transcript lines are emitted for each finished turn: `Stop says: GROUNDING ...` and
+  `Stop says: WIDEN ...` (`widenline.ts`, `stoplines.ts`), and juror verdicts render with
+  verdict, reason, seats and trips (`juryline.ts`). Gate, plan, asks, promise and jury
+  continuations now display as `Stop hook reported a problem` entries instead of being hidden.
+
+Evidence: `tests/plugin-visibility.test.ts`, `tests/plugin-request-loss.test.ts`, Phase 1b/1c/2
+installed E2E, and 152 Node tests passing.

@@ -7,13 +7,13 @@ import { fileURLToPath } from "node:url";
 import { discoverAgents } from "./agents.ts";
 import { openCount } from "./asks.ts";
 import { blueprintAskItems, currentBlueprintSteps } from "./blueprint.ts";
-import { asksLine, opensIssue } from "./checklist.ts";
+import { asksLine, itemDone, opensIssue } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
-import { correctionText, decide as decideGate, evaluateGate, persistGate, planCheck } from "./gate.ts";
+import { blockingSenses, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck } from "./gate.ts";
 import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
-import { absorbAllSessionChecklists, absorbSessionChecklist, appendAskItems, carriedFor, checklistPrompt, createIssue, loadIssue, loadLatestWork, markReminderDue } from "./issues.ts";
+import { absorbAllSessionChecklists, absorbSessionChecklist, appendAskItems, carriedFor, checklistPrompt, createIssue, loadIssue, loadLatestWork, loadSessionIssues, markReminderDue } from "./issues.ts";
 import { composePrompt, continuationReason, runJuror, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerDegraded, ledgerInput, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
@@ -24,6 +24,9 @@ import { claimTrips, gateTrips, loadThresholds, seat, sampleRate } from "./seati
 import { unfinished } from "./stop.ts";
 import { initialLoopState, liveItems, nextLoopStep, type LoopState } from "./worklist-continue.ts";
 import { renderCommand, renderSystemSection, renderVisibleList, renderWidget } from "./worklist.ts";
+import { renderStop as renderWidenStop } from "./widenline.ts";
+import { renderVisible as renderJuryVisible } from "./juryline.ts";
+import { groundingLine } from "./stoplines.ts";
 
 function assistantText(message: any): string {
   if (!Array.isArray(message?.content)) return "";
@@ -183,6 +186,16 @@ export default function workforce(pi: ExtensionAPI): void {
       const gateKinds = issue.kinds.map((kind) => hitForKind(kind)).filter(Boolean) as any[];
       const askForGate = { injected: Boolean(issue.injected),
         kinds: gateKinds.concat(gateTrips(trips)) };
+      const line = asksLine(work.asks.prompt || issue.ask || "", reply);
+      const neededSenses = blockingSenses(askForGate);
+      const missingSenses = neededSenses.filter((sense) => (numericCounts[sense] ?? 0) <= 0);
+      const stopLine = groundingLine(evidenceRows) + "\n" + renderWidenStop({
+        turn: (event as any).turnIndex ?? (event as any).turn ?? null,
+        kinds: issue.kinds, needed: neededSenses, missing: missingSenses,
+        sampled: false, asks: line || null,
+      });
+      event.entries.push({ type: "custom_message", customType: "workforce-stop",
+        content: stopLine, display: true });
       const gateSkipped = skipGateTurn.delete(session);
       const loop = loops.get(session);
       const running = issue.spawns.filter((spawn) => spawn.state === "running").length;
@@ -192,17 +205,16 @@ export default function workforce(pi: ExtensionAPI): void {
         return {
           entries: [...event.entries, { type: "custom_message", customType: "workforce-promise",
             content: "You said you would " + promise + ", and the turn ended. Do it now, or present " +
-              "the user with the choice if the work cannot continue without one.", display: false }],
+              "the user with the choice if the work cannot continue without one.", display: true }],
           continue: true,
         };
       }
-      const line = asksLine(work.asks.prompt || issue.ask || "", reply);
       if (line && !asksSent.has(key)) {
         asksSent.add(key);
         skipGateTurn.add(session);
         return {
           entries: [...event.entries, { type: "custom_message", customType: "workforce-asks",
-            content: line, display: false }], continue: true,
+            content: "Stop hook reported a problem:\n" + line, display: true }], continue: true,
         };
       }
       if (!gateDisabled && !gateSkipped) {
@@ -213,7 +225,7 @@ export default function workforce(pi: ExtensionAPI): void {
             skipGateTurn.add(session);
             return {
               entries: [...event.entries, { type: "custom_message", customType: "workforce-plan-correction",
-                content: bad, display: false }],
+                content: "Stop hook reported a problem:\n" + bad, display: true }],
               continue: true,
             };
           }
@@ -226,7 +238,7 @@ export default function workforce(pi: ExtensionAPI): void {
           skipGateTurn.add(session);
           return {
             entries: [...event.entries, { type: "custom_message", customType: "workforce-gate-correction",
-              content: decision.reason || correctionText(issueId, decision.missing as any), display: false }],
+              content: "Stop hook reported a problem:\n" + (decision.reason || correctionText(issueId, decision.missing as any)), display: true }],
             continue: true,
           };
         }
@@ -262,6 +274,9 @@ export default function workforce(pi: ExtensionAPI): void {
                 exit: result.exit ?? undefined, promptChars: prompt.length });
               const target = join(paths(ctx.cwd).jury, `${session}.${issueId}.jsonl`);
               withStateLock(ctx.cwd, () => appendOwnedJsonl(ctx.cwd, target, record, "pwf/plugin/jury.ts:runJury"));
+              const juryText = renderJuryVisible(record);
+              if (juryText) event.entries.push({ type: "custom_message", customType: "workforce-jury",
+                content: juryText, display: true });
               if (result.verdict) notify(ctx, `Workforce jury ${issueId}: ${result.verdict.ok} — ${result.verdict.reason}`,
                 result.verdict.ok === "yes" ? "info" : "warning");
               if (shouldContinue(result.verdict)) {
@@ -269,7 +284,7 @@ export default function workforce(pi: ExtensionAPI): void {
                 if (rounds + 1 < 3) {
                   return {
                     entries: [...event.entries, { type: "custom_message", customType: "workforce-jury-no",
-                      content: continuationReason(result.verdict!, [], undefined, numericCounts), display: false }],
+                      content: "Stop hook reported a problem:\n" + continuationReason(result.verdict!, [], undefined, numericCounts), display: true }],
                     continue: true,
                   };
                 }
@@ -280,13 +295,30 @@ export default function workforce(pi: ExtensionAPI): void {
           }
         } catch (error) { degrade(ctx, "jury", error); }
       }
-      if (loopDisabled) return;
-      if (!loop) return;
-      const liveAsks = { ...work.asks, items: liveItems(work.asks, issue) } as typeof work.asks;
+      if (loopDisabled || !loop) return { entries: event.entries };
+      const sessionIssues = loadSessionIssues(ctx.cwd, session);
+      const normAsk = (value: unknown) => String(value || "").replace(/\s+/g, " ").trim();
+      const currentRows = liveItems(work.asks, issue);
+      const currentKeys = new Set(currentRows.map((row: any) => normAsk(row.ask)));
+      const carriedOpen = (work.asks.carried ?? []).filter((row: any) => {
+        if (!row || typeof row.ask !== "string" || !row.ask.trim() || row.issue === issueId) return false;
+        const askKey = normAsk(row.ask);
+        if (!askKey || currentKeys.has(askKey)) return false;
+        const status = String(row.status || "open").trim().toLowerCase();
+        if (["done", "answered", "dropped", "standing", "blocked", "superseded", "tracked"].includes(status)) return false;
+        const home = sessionIssues.find((candidate) => candidate.id === row.issue);
+        if (!home || home.state !== "open") return false;
+        const homeItem = (home.items ?? []).find((candidate: any) =>
+          candidate && !candidate.channel && normAsk(candidate.ask) === askKey);
+        if (homeItem && (itemDone(homeItem) ||
+            ["standing", "blocked"].includes(String(homeItem.status || "").trim().toLowerCase()))) return false;
+        return true;
+      });
+      const liveAsks = { ...work.asks, items: currentRows.concat(carriedOpen) } as typeof work.asks;
       const next = nextLoopStep(loop, liveAsks, reply, running);
       if (next.action === "stop") {
         if (next.reason === "cap") notify(ctx, `Workforce ${issueId}: plan/work cap ${loop.cap} reached; choose the next action.`, "warning");
-        return;
+        return { entries: event.entries };
       }
       return {
         entries: [...event.entries, { type: "custom_message", customType: `workforce-${next.reason ?? "loop"}`,

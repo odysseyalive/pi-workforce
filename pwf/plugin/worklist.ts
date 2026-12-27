@@ -13,6 +13,18 @@ interface IssueSummaryWithState extends IssueSummary { state?: string; items?: a
 function rowDone(row: any): boolean {
   return ["done", "answered", "dropped"].includes(String(row?.status || ""));
 }
+function dedupeRows(rows: any[]): any[] {
+  const seen = new Set<string>();
+  const out: any[] = [];
+  for (const row of rows) {
+    const ask = String(row?.ask || "").replace(/\s+/g, " ").trim();
+    const key = String(row?.issue || "") + "\0" + ask;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ...row, ask });
+  }
+  return out;
+}
 function shownRows(work: WorkView): any[] {
   const written = work.asks.items.filter((item) => !item.fallback && !rowDone(item));
   if (written.length) return written;
@@ -28,7 +40,7 @@ export function renderWidget(work: WorkView): string[] {
     const marker = item.status === "working" ? ">" : item.status === "blocked" ? "!" : "[ ]";
     lines.push(`${marker} ${item.ask}${item.reason ? ` — ${item.reason}` : ""}`);
   }
-  for (const row of work.carried ?? []) {
+  for (const row of dedupeRows(work.carried ?? [])) {
     if (["done", "answered", "dropped", "standing", "superseded"].includes(row.status)) continue;
     lines.push(`[ ] ${row.issue ? `${row.issue}: ` : ""}${row.ask}`);
   }
@@ -38,9 +50,11 @@ export function renderWidget(work: WorkView): string[] {
 
 export function renderSystemSection(work: WorkView): string {
   const shown = shownRows(work);
+  const carried = dedupeRows(work.carried ?? []).filter((item) =>
+    !["done", "answered", "dropped", "standing", "superseded"].includes(item.status));
   const rows = shown
     .map((item) => `- ${item.ask} [${item.status}]`)
-    .concat((work.carried ?? []).map((item) =>
+    .concat(carried.map((item) =>
       `- ${item.issue ? `${item.issue}: ` : ""}${item.ask} [${item.status}]`))
     .join("\n");
   return [
@@ -63,7 +77,7 @@ export function renderCommand(work: WorkView | undefined): string[] {
 export function renderVisibleList(work: WorkView): string {
   const header = `WORK LIST  ${work.issue.id}  ${work.issue.title || (work.asks.title || "untitled")}  working`;
   const rows = shownRows(work).map((item) => `  ${item.status}  ${item.ask}`);
-  const carried = (work.carried ?? []).filter((row) =>
+  const carried = dedupeRows(work.carried ?? []).filter((row) =>
     !["done", "answered", "dropped", "standing", "superseded"].includes(row.status))
     .map((row) => `  ${row.status}  ${row.issue ? `${row.issue}: ` : ""}${row.ask}`);
   if (carried.length) rows.push("STILL OPEN FROM EARLIER MESSAGES", ...carried);

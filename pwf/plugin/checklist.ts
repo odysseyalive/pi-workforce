@@ -153,13 +153,19 @@ export function absorbCarried(ledger: ChecklistLedger, rows: ChecklistRow[] | un
     if (row.session && row.session !== ledger.sessionID) continue;
     const issue = (ledger.issues || []).find((item) => item && item.id === row.issue);
     if (!issue || issue.state === "closed") continue;
-    const item = (issue.items || []).find((entry) => !entry.channel &&
-      !(entry.fallback === true && statusWord(row) === TRACKED) && entry.ask === row.ask &&
-      statusWord(entry) !== statusWord(row) && (itemDone(row) || !itemDone(entry)));
-    if (!item) continue;
-    if (item.fallback === true && !itemDone(row)) delete item.fallback;
-    item.status = row.status;
-    stampItem(issue, item, opts.at);
+    let touched = false;
+    for (const item of issue.items || []) {
+      if (!item || item.channel) continue;
+      if (item.fallback === true && statusWord(row) === TRACKED) continue;
+      if (askCut(item.ask) !== askCut(row.ask)) continue;
+      if (statusWord(item) === statusWord(row)) continue;
+      if (!(itemDone(row) || !itemDone(item))) continue;
+      if (item.fallback === true && !itemDone(row)) delete item.fallback;
+      item.status = row.status;
+      stampItem(issue, item, opts.at);
+      touched = true;
+    }
+    if (!touched) continue;
     issue.updated = opts.at || issue.updated;
     changed = true;
   }
@@ -193,11 +199,24 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
     for (const item of (issue.items || [])) {
       if (item.channel) continue;
       if (fileHasWork && item.fallback === true) continue;
+      const existingKey = askCut(item.ask);
+      if (!existingKey) continue;
+      const duplicate = byAsk.get(existingKey);
+      if (duplicate) {
+        if (itemDone(item) && !itemDone(duplicate)) {
+          duplicate.status = item.status;
+          stampItem(issue, duplicate, opts.at);
+          changed = true;
+        }
+        changed = true;
+        continue;
+      }
       all.push(item);
-      byAsk.set(String(item.ask || "").trim(), item);
+      byAsk.set(existingKey, item);
     }
     for (const row of file.items) {
-      const key = String(row.ask || "").trim();
+      const key = askCut(row.ask);
+      if (!key) continue;
       const prior = byAsk.get(key);
       if (prior) {
         const older = issue.state === "closed" && itemDone(prior) && !itemDone(row);
@@ -236,18 +255,24 @@ export function carry(ledger: ChecklistLedger, options: { skip?: string; max?: n
   const limit = Number(options.max) > 0 ? Number(options.max) : MAX_CARRIED;
   const rows: ChecklistRow[] = [];
   const tracked: ChecklistRow[] = [];
+  const seen = new Set<string>();
   const issues = ledger?.issues || [];
   for (let index = issues.length - 1; index >= 0; index -= 1) {
     const issue = issues[index];
     if (!issue || issue.state !== "open" || issue.id === options.skip) continue;
     for (const item of issue.items || []) {
       if (item.channel) continue;
+      const ask = askCut(item.ask);
+      if (!ask) continue;
       if (item.fallback === true) {
-        if (itemDone(item) || !item.ask) continue;
+        if (itemDone(item)) continue;
       } else if (!itemDone(item)) {
         // keep unfinished session rows
       } else continue;
-      (item.fallback === true ? tracked : rows).push({ issue: issue.id, ask: item.ask,
+      const key = issue.id + "\0" + ask;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      (item.fallback === true ? tracked : rows).push({ issue: issue.id, ask,
         status: item.fallback === true ? TRACKED : (statusWord(item) || "open"),
         title: issue.title });
     }

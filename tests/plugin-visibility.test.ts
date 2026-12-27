@@ -1,0 +1,62 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { absorbCarried, carry } from "../pwf/plugin/checklist.ts";
+import { openRows } from "../pwf/plugin/worklist-continue.ts";
+import { renderVisibleList } from "../pwf/plugin/worklist.ts";
+import { describe as describeWiden, renderStop } from "../pwf/plugin/widenline.ts";
+import { parseLast, renderVisible as renderJury } from "../pwf/plugin/juryline.ts";
+import { groundingLine } from "../pwf/plugin/stoplines.ts";
+
+function ledger(issues: any[], sessionID = "s1"): any {
+  return { version: 1, sessionID, issues };
+}
+
+test("duplicate carried rows with different whitespace are deduped and both close", () => {
+  const led = ledger([{ id: "i1", state: "open", items: [
+    { ask: "please continue from the  handoff", status: "open" },
+    { ask: "please continue from the handoff", status: "open" },
+  ] }]);
+  const rows = carry(led);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].ask, "please continue from the handoff");
+  absorbCarried(led, [{ issue: "i1", ask: "please continue from the handoff", status: "done" }]);
+  assert.deepEqual(led.issues[0].items.map((item: any) => item.status), ["done", "done"]);
+});
+
+test("tracked carried fallback rows do not owe continuation", () => {
+  assert.equal(openRows({ items: [{ ask: "please continue", status: "tracked" }] }).length, 0);
+});
+
+test("visible work list dedupes equivalent carried rows", () => {
+  const shown = renderVisibleList({
+    issue: { id: "i2", sha256: "abc", chars: 3, title: "Two", state: "open", askCount: 0, openCount: 0, updatedAt: "" } as any,
+    asks: { issue: "i2", prompt: "", title: "Two", items: [], carried: [], version: 1 },
+    carried: [
+      { issue: "i1", ask: "please continue from the  handoff", status: "open" },
+      { issue: "i1", ask: "please continue from the handoff", status: "open" },
+    ],
+  });
+  assert.equal(shown.split("please continue from the handoff").length - 1, 1);
+});
+
+test("widen and grounding lines describe senses visibly", () => {
+  assert.equal(describeWiden({ kinds: ["work"], needed: ["touch"], missing: [] }),
+    "work claim · needed touch · opened");
+  assert.match(renderStop({ kinds: ["work"], needed: ["touch"], missing: [], sampled: true }),
+    /^Stop says: WIDEN work claim · needed touch · opened · sampled for audit/);
+  assert.match(groundingLine([{ name: "read", input: { path: "a.ts" } },
+    { name: "read", input: { path: "a.ts" } }, { name: "grep", input: { pattern: "x" } }]),
+    /^Stop says: GROUNDING 3 reads · 2 distinct$/);
+  assert.match(groundingLine([]), /GROUNDING 0 reads/);
+});
+
+test("jury lines show verdict and seats/trips", () => {
+  const record = parseLast(JSON.stringify({
+    turn: 3, seats: ["hearing"], trips: ["absence"], sampled: false,
+    verdict: { ok: "no", reason: "the record was never read." },
+  }) + "\n");
+  assert.match(renderJury(record), /did NOT support the reply: the record was never read/);
+  assert.match(renderJury(record), /seats: hearing · trips: absence/);
+  assert.match(renderJury({ turn: 4, verdict: { ok: "yes", reason: "read" } }),
+    /supported the reply: read/);
+});

@@ -24,6 +24,7 @@ export function openRows(issue: WorklistIssue | null | undefined): WorklistRow[]
   const items = issue && Array.isArray(issue.items) ? issue.items : [];
   return items.filter((item) => item && !item.channel && item.fallback !== true &&
     typeof item.ask === "string" && item.ask.trim() && !itemDone(item) &&
+    String(item.status || "").trim().toLowerCase() !== "tracked" &&
     ["standing", "blocked"].indexOf(String(item.status || "").trim().toLowerCase()) === -1);
 }
 
@@ -36,12 +37,17 @@ export function effectiveIssue(issue: WorklistIssue, file?: WorklistIssue | null
   return issue;
 }
 
+function sameAsk(left: unknown, right: unknown): boolean {
+  const norm = (value: unknown) => String(value || "").replace(/\s+/g, " ").trim();
+  return Boolean(norm(left)) && norm(left) === norm(right);
+}
+
 export function liveItems(file: WorklistIssue | null | undefined,
   issue: WorklistIssue | null | undefined): WorklistRow[] {
   const rows = file && Array.isArray(file.items) ? file.items : [];
   const record = issue && Array.isArray(issue.items) ? issue.items : [];
   return rows.map((row) => {
-    const match = record.find((item) => item && item.ask === row.ask);
+    const match = record.find((item) => item && sameAsk(item.ask, row.ask));
     if (!match || !itemDone(match)) return row;
     return { ...row, status: match.status };
   });

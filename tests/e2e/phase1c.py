@@ -77,7 +77,8 @@ def main():
         results = [index for index, row in enumerate(tools.records) if row.get("type") == "message_end"
                    and row.get("message", {}).get("role") == "toolResult"]
         nudges = [index for index, row in enumerate(tools.records) if row.get("type") == "entry_appended"
-                  and row.get("entry", {}).get("type") == "custom_message"]
+                  and row.get("entry", {}).get("type") == "custom_message"
+                  and row.get("entry", {}).get("customType") not in ("workforce-stop", "workforce-jury")]
         checks.append(("tool rounds do not spend the loop cap",
                        tools_code == 0 and len(results) == 3 and bool(nudges) and nudges[0] > results[-1]))
         checks.append(("an unanswered cap choice is sent once, then the loop stops",
