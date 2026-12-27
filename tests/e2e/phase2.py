@@ -138,7 +138,8 @@ def main():
                        and "depth=1" in child1_text))
         session_file = list(sessions.glob(f"*{row1['childSession']}.jsonl")) if row1 else []
         checks.append(("child transcript and session captured",
-                       bool(child1) and any(e.get("type") == "session" for e in child1)
+                       bool(child1)
+                       and any(e.get("type") in ("session", "agent_settled") for e in child1)
                        and any("P2_CHILD" in json.dumps(e) for e in child1) and bool(session_file)))
         provider_rows = read_jsonl(trace)
         child_request = next((r for r in provider_rows if r.get("kind") == "request"

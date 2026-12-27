@@ -74,19 +74,43 @@ function installFakePi(root: string): void {
   const bin = join(root, "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "pi"), [
-    "#!/bin/sh",
-    "prompt=\"\"",
-    "for arg in \"$@\"; do prompt=\"$arg\"; done",
-    "if [ -n \"$PWF_TEST_ARGV\" ]; then printf '%s\\n' \"$*\" >> \"$PWF_TEST_ARGV\"; fi",
-    "if [ -n \"$PWF_TEST_STARTS\" ]; then printf '%s\\n' \"$prompt\" >> \"$PWF_TEST_STARTS\"; fi",
-    "if [ -n \"$PWF_TEST_PID_DIR\" ]; then printf '%s' \"$$\" > \"$PWF_TEST_PID_DIR/$$.pid\"; fi",
-    "if [ \"$prompt\" = \"hold\" ]; then",
-    "  while [ ! -f \"$PWF_TEST_RELEASE\" ]; do sleep 0.02; done",
-    "fi",
-    "if [ \"$prompt\" = \"sleep\" ]; then sleep 0.35; fi",
-    "printf '%s\\n' '{\"type\":\"session\",\"id\":\"child-bg\"}'",
-    "printf '%s\\n' \"{\\\"type\\\":\\\"message_end\\\",\\\"message\\\":{\\\"role\\\":\\\"assistant\\\",\\\"content\\\":[{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"BG_OUTPUT:$prompt\\\"}]}}\"",
-    "printf '%s\\n' '{\"type\":\"agent_settled\",\"aborted\":false}'",
+    "#!/usr/bin/env node",
+    'const fs = require("node:fs");',
+    "const args = process.argv.slice(2);",
+    "if (process.env.PWF_TEST_ARGV) fs.appendFileSync(process.env.PWF_TEST_ARGV, args.join(' ') + '\\n');",
+    "const modeAt = args.indexOf('--mode');",
+    "const mode = modeAt >= 0 ? args[modeAt + 1] : 'json';",
+    "const emit = (value) => process.stdout.write(JSON.stringify(value) + '\\n');",
+    "const run = async (prompt) => {",
+    "  if (process.env.PWF_TEST_STARTS) fs.appendFileSync(process.env.PWF_TEST_STARTS, prompt + '\\n');",
+    "  if (process.env.PWF_TEST_PID_DIR) fs.writeFileSync(process.env.PWF_TEST_PID_DIR + '/' + process.pid + '.pid', String(process.pid));",
+    "  if (prompt === 'hold') {",
+    "    while (!fs.existsSync(process.env.PWF_TEST_RELEASE)) await new Promise((resolve) => setTimeout(resolve, 20));",
+    "  }",
+    "  if (prompt === 'sleep') await new Promise((resolve) => setTimeout(resolve, 350));",
+    "  emit({ type: 'session', id: 'child-bg' });",
+    "  emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'BG_OUTPUT:' + prompt }] } });",
+    "  emit({ type: 'agent_settled', aborted: false });",
+    "  if (mode === 'rpc') { process.stdin.pause(); process.stdin.destroy(); }",
+    "};",
+    "if (mode === 'rpc') {",
+    "  let buffer = '';",
+    "  let started = false;",
+    "  process.stdin.setEncoding('utf8');",
+    "  process.stdin.on('data', (chunk) => {",
+    "    buffer += chunk;",
+    "    let index;",
+    "    while ((index = buffer.indexOf('\\n')) >= 0) {",
+    "      const line = buffer.slice(0, index);",
+    "      buffer = buffer.slice(index + 1);",
+    "      if (!line.trim()) continue;",
+    "      let record; try { record = JSON.parse(line); } catch { continue; }",
+    "      if (record.type === 'prompt' && !started) { started = true; run(String(record.message ?? '')); }",
+    "    }",
+    "  });",
+    "} else {",
+    "  run(args[args.length - 1] || '');",
+    "}",
   ].join("\n") + "\n", { mode: 0o755 });
   process.env.PATH = bin + ":" + (process.env.PATH || "");
 }
@@ -300,12 +324,14 @@ function readdirCount(dir: string): number {
   return readdirNames(dir).length;
 }
 
-test("turn_end with a running spawn row ends quietly and refreshes the UI", { concurrency: false, timeout: 10000 }, async (t) => {
+test("stale running spawn row still runs normal turn_end promise/gate/loop handling", { concurrency: false, timeout: 10000 }, async (t) => {
   const { agent, project } = isolated(t);
   installAgent(agent, "worker");
+  process.env.PI_WORKFORCE_GATE = "off";
+  process.env.PI_WORKFORCE_JURY = "off";
   const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
   const widgets: Array<{ name: string; value: any }> = [];
-  const session = "session-quiet";
+  const session = "session-stale";
   const ctx: any = {
     cwd: project, hasUI: true, mode: "rpc",
     model: { provider: "stub", id: "stub" }, thinkingLevel: "off",
@@ -339,26 +365,104 @@ test("turn_end with a running spawn row ends quietly and refreshes the UI", { co
     return result;
   };
 
-  await emit("input", { source: "user", text: "Implement the quiet turn feature" });
+  await emit("input", { source: "user", text: "Implement the stale turn feature" });
   const work = loadLatestWork(project, session)!;
   const asksPath = join(project, ".pi", "workforce", "asks", `${session}.${work.issue.id}.json`);
   const asks = JSON.parse(readFileSync(asksPath, "utf8"));
-  asks.items = [{ ask: "Wire the quiet turn", status: "open" }];
+  asks.items = [{ ask: "Wire the stale turn", status: "open" }];
   writeFileSync(asksPath, JSON.stringify(asks, null, 2) + "\n");
   absorbSessionChecklist(project, session, work.issue.id);
   writeQueueFile(project, session, work.issue.id);
-  startSpawn(project, session, work.issue.id, { id: "bg-running", agent: "worker",
-    description: "still running", state: "running", childSession: "bg-running" });
+  startSpawn(project, session, work.issue.id, { id: "bg-stale", agent: "worker",
+    description: "from a dead session", state: "running", childSession: "bg-stale" });
 
   const widgetsBefore = widgets.length;
   const event: any = {
-    message: { role: "assistant", content: [{ type: "text", text: "I'll do it now." }] },
+    message: { role: "assistant", content: [{ type: "text", text: "Working on it." }] },
     entries: [], toolResults: [],
   };
   const result = await emit("turn_end", event);
   assert.ok(widgets.length > widgetsBefore, "turn_end refreshed the UI");
-  assert.notEqual(result?.continue, true);
+  assert.equal(result?.continue, true, "a stale disk row must not suppress normal turn_end continuation");
   const entries = result?.entries ?? event.entries;
   const custom = (entries as any[]).filter((entry) => entry?.type === "custom_message");
-  assert.deepEqual(custom, [], "no promise, gate, jury, or work-list continuation while a child runs");
+  assert.ok(custom.some((entry) => entry.customType === "workforce-loop"),
+    "normal work-list loop continuation runs when no live agent exists");
+});
+
+test("turn_end with a live background agent ends quietly and refreshes the UI", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "worker");
+  installFakePi(root);
+  const release = join(root, "release");
+  const starts = join(root, "starts.txt");
+  process.env.PWF_TEST_RELEASE = release;
+  process.env.PWF_TEST_STARTS = starts;
+  const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
+  const tools = new Map<string, any>();
+  const messages: any[] = [];
+  const widgets: Array<{ name: string; value: any }> = [];
+  const session = "session-quiet";
+  const ctx: any = {
+    cwd: project, hasUI: true, mode: "rpc",
+    model: { provider: "stub", id: "stub" }, thinkingLevel: "off",
+    sessionManager: { getSessionId: () => session },
+    ui: {
+      notify() {},
+      setWidget(name: string, value: any) { widgets.push({ name, value }); },
+      setStatus() {},
+      select: async () => undefined, input: async () => undefined,
+    },
+    abort: async () => {},
+  };
+  const pi: any = {
+    on(name: string, handler: (event: any, ctx: any) => any) {
+      const list = handlers.get(name) ?? [];
+      list.push(handler);
+      handlers.set(name, list);
+    },
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand() {},
+    sendUserMessage: async () => {},
+    sendMessage(message: any) { messages.push(message); },
+  };
+  const { default: workforce } = await import("../pwf/plugin/index.ts");
+  workforce(pi);
+  const emit = async (name: string, event: any) => {
+    let result: any;
+    for (const handler of handlers.get(name) ?? []) {
+      const value = await handler(event, ctx);
+      if (value !== undefined) result = value;
+    }
+    return result;
+  };
+
+  try {
+    await emit("input", { source: "user", text: "Implement the quiet turn feature" });
+    const started = await tools.get("subagent").execute("call-quiet",
+      { agent: "worker", prompt: "hold", description: "live quiet child" },
+      undefined, undefined, ctx);
+    assert.equal(started.details.status, "running");
+    await waitFor(() => existsSync(starts) && readFileSync(starts, "utf8").includes("hold\n"), 4000, "live child started");
+    await waitFor(() => widgets.some((entry) => String(entry.value).includes("live quiet child")), 4000, "live child row");
+
+    const widgetsBefore = widgets.length;
+    const event: any = {
+      message: { role: "assistant", content: [{ type: "text", text: "I'll do it now." }] },
+      entries: [], toolResults: [],
+    };
+    const result = await emit("turn_end", event);
+    assert.ok(widgets.length > widgetsBefore, "turn_end refreshed the UI");
+    assert.notEqual(result?.continue, true);
+    const entries = result?.entries ?? event.entries;
+    const custom = (entries as any[]).filter((entry) => entry?.type === "custom_message");
+    assert.deepEqual(custom, [], "no promise, gate, jury, or work-list continuation while a child runs");
+
+    writeFileSync(release, "go\n");
+    await waitFor(() => messages.length === 1, 6000, "live background result delivered");
+    assert.equal(messages[0].details.status, "completed");
+  } finally {
+    writeFileSync(release, "go\n");
+    for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
+  }
 });

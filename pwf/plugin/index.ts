@@ -350,7 +350,9 @@ export default function workforce(pi: ExtensionAPI): void {
       const issue = loadIssue(ctx.cwd, session, issueId);
       // Pi fires turn_end after every model response; only a finished reply is judged.
       if (Array.isArray((event as any).toolResults) && (event as any).toolResults.length > 0) return;
-      const running = issue.spawns.filter((spawn) => spawn.state === "running").length;
+      // Count only agents alive in this process; stale on-disk spawn rows from a crashed
+      // session must not silence promise/gate/loop handling forever.
+      const running = (liveAgents.get(session) ?? []).length;
       if (running > 0) {
         // A background child is still working; its result will wake the session when it ends.
         refreshWorkforceUi(ctx, session, issueId);

@@ -22,6 +22,7 @@ export interface ChildRequest {
   thinking: string;
   agent: AgentDefinition;
   prompt: string;
+  mode?: "json" | "rpc";
   spawnId?: string;
   parentSession?: string;
   signal?: AbortSignal;
@@ -287,7 +288,8 @@ function writeAll(fd: number, bytes: Buffer): void {
 export async function runChild(request: ChildRequest): Promise<ChildResult> {
   const spawnId = request.spawnId ?? `wf-${Date.now()}-${randomBytes(4).toString("hex")}`;
   const childSessionId = spawnId;
-  const args = ["--mode", "json", "--agent-dir", request.agentDir, "--session-id", childSessionId,
+  const mode = request.mode ?? "json";
+  const args = ["--mode", mode, "--agent-dir", request.agentDir, "--session-id", childSessionId,
     "--no-skills", "--no-prompt-templates"];
   if (request.agent.readonly) args.push("--no-context-files");
   args.push("--no-mcp", "--offline",
@@ -299,7 +301,7 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
   if (process.env.PWF_PROVIDER_EXTENSION) {
     args.push("--no-extensions", "-e", process.env.PWF_PROVIDER_EXTENSION, "-e", process.env.PWF_WORKFORCE_EXTENSION!);
   }
-  args.push(request.prompt);
+  if (mode === "json") args.push(request.prompt);
   const childDepth = String(Number(process.env.PI_WORKFORCE_DEPTH ?? "0") + 1);
   const env = {
     ...process.env,
@@ -312,9 +314,23 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
   let stderr = "";
   const events: any[] = [];
   let header: any;
+  let closeRpcStdin: (() => void) | undefined;
+  let writeRpcStdin: ((line: string) => void) | undefined;
+  let settled = false;
   const parser = new JsonlLineParser((event) => {
     if (event?.type === "session" && header === undefined) header = event;
     if (event?.type === "message_end" && event.message?.role === "assistant") events.push(event);
+    if (mode === "rpc") {
+      if (event?.type === "extension_ui_request") {
+        const method = event.method;
+        if (method === "select" || method === "confirm" || method === "input" || method === "editor") {
+          writeRpcStdin?.(JSON.stringify({ type: "extension_ui_response", id: event.id, cancelled: true }) + "\n");
+        }
+      } else if (event?.type === "agent_settled" && !settled) {
+        settled = true;
+        closeRpcStdin?.();
+      }
+    }
     if (request.onEvent) {
       try { request.onEvent(event); } catch { /* progress reporting is advisory */ }
     }
@@ -325,8 +341,24 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
   try {
     stdoutFd = openSync(tempStdout, "wx", 0o600);
     const outcome = await new Promise<{ code: number | null; signal: string | null; error?: string }>((resolveOutcome) => {
-      const child = spawn("pi", invocation(args).args, { cwd: request.cwd, env, shell: false, stdio: ["ignore", "pipe", "pipe"] });
-      const abort = () => child.kill("SIGTERM");
+      const child = spawn("pi", invocation(args).args, { cwd: request.cwd, env, shell: false,
+        stdio: [mode === "rpc" ? "pipe" : "ignore", "pipe", "pipe"] });
+      const stdin = child.stdin;
+      const closeStdin = () => {
+        if (!stdin || stdin.destroyed) return;
+        try { stdin.end(); } catch { /* child may already be gone */ }
+      };
+      const writeStdin = (line: string) => {
+        if (!stdin || stdin.destroyed) return;
+        try { stdin.write(line); } catch { /* child may already be gone */ }
+      };
+      closeRpcStdin = closeStdin;
+      writeRpcStdin = writeStdin;
+      if (stdin) stdin.on("error", () => { /* EPIPE after the child exits is not fatal */ });
+      const abort = () => {
+        if (mode === "rpc") closeStdin();
+        try { child.kill("SIGTERM"); } catch { /* abort is best effort */ }
+      };
       if (request.signal) {
         if (request.signal.aborted) abort();
         else request.signal.addEventListener("abort", abort, { once: true });
@@ -337,11 +369,17 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
         parser.push(chunk);
       });
       child.stderr.on("data", (chunk) => { if (stderr.length < 65536) stderr += chunk.toString(); });
-      child.on("error", (error) => resolveOutcome({ code: null, signal: null, error: error.message }));
+      child.on("error", (error) => {
+        request.signal?.removeEventListener("abort", abort);
+        resolveOutcome({ code: null, signal: null, error: error.message });
+      });
       child.on("close", (code, signal) => {
         request.signal?.removeEventListener("abort", abort);
         resolveOutcome({ code, signal });
       });
+      if (mode === "rpc" && !request.signal?.aborted) {
+        writeStdin(JSON.stringify({ type: "prompt", message: request.prompt }) + "\n");
+      }
     });
     parser.end();
     if (stdoutFd !== undefined) {
@@ -358,7 +396,7 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
     return {
       status: summary.status,
       spawnId,
-      childSessionId: header?.id,
+      childSessionId: header?.id ?? spawnId,
       finalText: summary.finalText,
       partialText: summary.partialText,
       partialNote: summary.partialNote,
@@ -767,7 +805,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           cwd: ctx.cwd, agentDir: agentDir(),
           sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
           model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
-          agent, prompt, spawnId, parentSession: ownerSession, signal: controller.signal,
+          agent, prompt, mode: "rpc", spawnId, parentSession: ownerSession, signal: controller.signal,
         };
         const entry: BackgroundAgentEntry = {
           spawnId, agent: agent.name, controller,
