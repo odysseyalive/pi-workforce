@@ -127,6 +127,8 @@ export default function workforce(pi: ExtensionAPI): void {
   const asksSent = new Set<string>();
   const skipGateTurn = new Set<string>();
   const juryRounds = new Map<string, number>();
+  const juryRowKeys = new Map<string, string>();
+  const juryNotices = new Map<string, { issueId: string; rowAsk?: string; message: string }>();
   const guardStates = new Map<string, WorkItemGuardState>();
   const currentItemHints = new Map<string, string>();
   const seenAnswers = new Map<string, Map<string, string | null>>();
@@ -158,6 +160,64 @@ export default function workforce(pi: ExtensionAPI): void {
   function notify(ctx: ExtensionContext, message: string, kind: "info" | "warning" = "info"): void {
     if (ctx.hasUI) ctx.ui.notify(message, kind);
     else process.stderr.write(message + "\n");
+  }
+
+  function sameRowAsk(left: unknown, right: unknown): boolean {
+    const norm = (value: unknown) => String(value ?? "").replace(/\s+/g, " ").trim();
+    const a = norm(left);
+    return Boolean(a) && a === norm(right);
+  }
+
+  function juryNoticeStillOpen(cwd: string, session: string,
+    notice: { issueId: string; rowAsk?: string }): boolean {
+    try {
+      const issue = loadIssue(cwd, session, notice.issueId);
+      if (!issue || issue.state !== "open" || issueIsAnswered(issue)) return false;
+      if (!notice.rowAsk) return true;
+      const items = Array.isArray(issue.items) ? issue.items : [];
+      const row = items.find((item: any) => item && !item.channel &&
+        sameRowAsk(item.ask, notice.rowAsk));
+      if (row) return !itemDone(row);
+      const asks = loadAskFile(cwd, session, notice.issueId);
+      const askRow = (Array.isArray(asks?.items) ? asks.items : []).find((item: any) =>
+        item && !item.channel && sameRowAsk(item.ask, notice.rowAsk));
+      if (askRow) return !itemDone(askRow);
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  function clearJuryNotice(ctx: ExtensionContext, session: string): void {
+    const notice = juryNotices.get(session);
+    if (!notice) return;
+    juryNotices.delete(session);
+    juryRowKeys.delete(session);
+    juryRounds.set(session, 0);
+    if (ctx.hasUI) {
+      ctx.ui.setStatus("workforce-jury", undefined);
+      if (ctx.mode !== "tui") {
+        notify(ctx, `Workforce jury ${notice.issueId}: cap notice cleared.`, "info");
+      }
+    }
+  }
+
+  function activeJuryNotice(ctx: ExtensionContext, session: string): string | undefined {
+    const notice = juryNotices.get(session);
+    if (!notice) return undefined;
+    if (juryNoticeStillOpen(ctx.cwd, session, notice)) return notice.message;
+    clearJuryNotice(ctx, session);
+    return undefined;
+  }
+
+  function setJuryCapNotice(ctx: ExtensionContext, session: string, issueId: string,
+    message: string, rowAsk?: string): void {
+    juryNotices.set(session, { issueId, ...(rowAsk ? { rowAsk } : {}), message });
+    if (ctx.hasUI) ctx.ui.setStatus("workforce-jury", message);
+    // Pi's TUI appends a warning notify as a permanent chat line; the cap notice lives in
+    // the refreshed widget/status carrier there so closing the ask removes it. Other hosts
+    // still get the one-shot notification, with a matching clear when the notice goes.
+    if (ctx.mode !== "tui") notify(ctx, message, "warning");
   }
 
   function observeTurnAnswers(cwd: string, session: string, reply: string): Map<string, string> {
@@ -200,13 +260,16 @@ export default function workforce(pi: ExtensionAPI): void {
 
   function refreshWorkforceUi(ctx: ExtensionContext, session: string, issueId?: string) {
     try {
+      const notice = activeJuryNotice(ctx, session);
       const view = buildWorkView(ctx.cwd, session, issueId);
       if (ctx.hasUI) {
         if (!view) {
           ctx.ui.setWidget("workforce", undefined);
           ctx.ui.setStatus("workforce", undefined);
         } else {
-          ctx.ui.setWidget("workforce", renderWidget(view));
+          const lines = renderWidget(view);
+          if (notice) lines.push(notice);
+          ctx.ui.setWidget("workforce", lines);
           ctx.ui.setStatus("workforce", renderStatusLine(view.issue.id, openCountFor(view.issue, view.asks), view.activity));
         }
       }
@@ -326,6 +389,7 @@ export default function workforce(pi: ExtensionAPI): void {
         evidence.set(session, []);
         changedTree.set(session, false);
         juryRounds.set(session, 0);
+        juryRowKeys.delete(session);
         ledgerInput(ctx.cwd, session, event.source, event.text, work.issue.id);
         refreshWorkforceUi(ctx, session, previous.issue.id);
         return { action: "continue" };
@@ -342,6 +406,8 @@ export default function workforce(pi: ExtensionAPI): void {
       evidence.set(session, []);
       changedTree.set(session, false);
       juryRounds.set(session, 0);
+      juryRowKeys.delete(session);
+      clearJuryNotice(ctx, session);
       asksSent.delete(session);
       const loop = initialLoopState(work.issue.id,
         Number(process.env.PI_WORKFORCE_LOOP_CAP ?? 25));
@@ -545,10 +611,11 @@ export default function workforce(pi: ExtensionAPI): void {
       const numericCounts: Record<string, number> = Object.fromEntries(
         SENSES.map((sense) => [sense, sessionChannels[sense]?.successes ?? 0]));
       const evidenceRows = evidence.get(session) ?? [];
-      const tryJury = async (targetWork: { issue: any; asks: any }, targetId: string): Promise<{ continue: boolean; entries: any[] }> => {
+      const tryJury = async (targetWork: { issue: any; asks: any }, targetId: string,
+        rowOptions: { rowAsk?: string; rowStatus?: string } = {}): Promise<{ continue: boolean; entries: any[] }> => {
         if (juryDisabled) return { continue: false, entries: event.entries };
         const targetIssue = targetWork.issue;
-        if (issueIsAnswered(targetIssue) &&
+        if (!rowOptions.rowAsk && issueIsAnswered(targetIssue) &&
             (!targetIssue.answerDigest || targetIssue.answerDigest !== replyDigest(reply))) {
           return { continue: false, entries: event.entries };
         }
@@ -564,16 +631,35 @@ export default function workforce(pi: ExtensionAPI): void {
             blind, audit, changedTree: Boolean(changedTree.get(session)),
           });
           if (!decision.seats.length) return { continue: false, entries: event.entries };
+          const targetKey = rowOptions.rowAsk ? `${targetId}\u0000${rowOptions.rowAsk}` : targetId;
+          if (juryRowKeys.get(session) !== targetKey) {
+            juryRowKeys.set(session, targetKey);
+            juryRounds.set(session, 0);
+          }
           const rounds = juryRounds.get(session) ?? 0;
           if (rounds >= 3) {
-            notify(ctx, `Workforce jury ${targetId}: cap 3 reached; ask remains open.`, "warning");
+            const message = `Workforce jury ${targetId}: cap 3 reached; ask remains open.`;
+            setJuryCapNotice(ctx, session, targetId, message, rowOptions.rowAsk);
+            refreshWorkforceUi(ctx, session, issueId);
             return { continue: false, entries: event.entries };
           }
-          const targetItems = Array.isArray(targetWork.asks?.items) ? targetWork.asks.items : [];
-          const asksList = targetItems.filter((item: any) => item && !item.fallback && !item.channel)
+          const allItems = Array.isArray(targetWork.asks?.items) ? targetWork.asks.items : [];
+          const recordItems = Array.isArray(targetIssue.items) ? targetIssue.items : [];
+          let targetItems = allItems;
+          if (rowOptions.rowAsk) {
+            const match = recordItems.find((item: any) => item && !item.channel &&
+              sameRowAsk(item.ask, rowOptions.rowAsk))
+              ?? allItems.find((item: any) => item && !item.channel &&
+                sameRowAsk(item.ask, rowOptions.rowAsk));
+            targetItems = match ? [match] : [{ ask: rowOptions.rowAsk,
+              status: rowOptions.rowStatus || "open" }];
+          }
+          const asksList = targetItems.filter((item: any) =>
+            item && !item.channel && (rowOptions.rowAsk || !item.fallback))
             .map((item: any) => ({ ask: item.ask, status: item.status }));
-          const docket = { senses: decision.seats, asks: asksList.length > 1 ? asksList : [] };
-          const askText = targetWork.asks?.prompt || targetIssue.ask || "";
+          const docket = { senses: decision.seats,
+            asks: rowOptions.rowAsk ? asksList : (asksList.length > 1 ? asksList : []) };
+          const askText = rowOptions.rowAsk || targetWork.asks?.prompt || targetIssue.ask || "";
           const prompt = composePrompt({ ask: { prompt: askText, kinds: targetIssue.kinds,
             senses: targetIssue.senses }, reply, evidence: evidenceRows, docket });
           const result = await runJuror({ cwd: ctx.cwd,
@@ -606,6 +692,7 @@ export default function workforce(pi: ExtensionAPI): void {
         } catch (error) { degrade(ctx, "jury", error); }
         return { continue: false, entries: event.entries };
       };
+      const loop = loops.get(session);
       let sideWork: { issue: any; asks: any } | undefined;
       if (answeredSide && lastSideId) {
         try {
@@ -622,7 +709,6 @@ export default function workforce(pi: ExtensionAPI): void {
       const liveSnapshots = liveAgents.get(session) ?? [];
       const running = liveSnapshots.length;
       const liveSpawnIds = new Set(liveSnapshots.map((agent) => agent.spawnId));
-      const loop = loops.get(session);
       if (running > 0) {
         const liveRows = queueForSession(ctx.cwd, session, issueId, { liveSpawnIds }).rows;
         const liveWrote = Boolean((issue.items ?? []).some((item: any) =>
@@ -710,8 +796,31 @@ export default function workforce(pi: ExtensionAPI): void {
             };
           }
         }
-        if (!juryDisabled) {
-          const outcome = await tryJury({ issue, asks: work.asks }, issueId);
+        const planTurn = Boolean(loop && loop.phase === "plan" && loop.planned);
+        if (!juryDisabled && !planTurn) {
+          let targetWork = { issue, asks: work.asks };
+          let targetId = issueId;
+          let rowOptions: { rowAsk?: string; rowStatus?: string } = {};
+          if (loop && loop.phase === "work" && loop.worked) {
+            const parts = String(loop.worked.key).split("\n");
+            if (parts.length >= 3) {
+              const rowSession = parts[0] || session;
+              const rowIssueId = parts[1] || issueId;
+              const rowAsk = parts.slice(2).join("\n");
+              if (rowIssueId && rowIssueId !== issueId) {
+                try {
+                  targetWork = { issue: loadIssue(ctx.cwd, rowSession, rowIssueId),
+                    asks: loadAskFile(ctx.cwd, rowSession, rowIssueId) };
+                  targetId = rowIssueId;
+                } catch (error) { degrade(ctx, "jury_row", error); }
+              }
+              const items = Array.isArray(targetWork.issue?.items) ? targetWork.issue.items : [];
+              const row = items.find((item: any) => item && !item.channel &&
+                sameRowAsk(item.ask, rowAsk));
+              rowOptions = { rowAsk, rowStatus: row?.status || "open" };
+            }
+          }
+          const outcome = await tryJury(targetWork, targetId, rowOptions);
           if (outcome.continue) return { entries: outcome.entries, continue: true };
         }
       }
@@ -982,9 +1091,12 @@ export default function workforce(pi: ExtensionAPI): void {
     loops.delete(session);
     guardStates.delete(session);
     currentItemHints.delete(session);
+    juryRowKeys.delete(session);
+    juryNotices.delete(session);
     if (ctx.hasUI) {
       ctx.ui.setWidget("workforce", undefined);
       ctx.ui.setStatus("workforce", undefined);
+      ctx.ui.setStatus("workforce-jury", undefined);
     }
   });
 }
