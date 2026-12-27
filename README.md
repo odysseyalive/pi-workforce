@@ -186,9 +186,10 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   observed in the compatibility run.
 - Concurrent subagents are capped machine-wide across all Pi processes (default 4,
   `PI_WORKFORCE_SUBAGENTS` or `WORKFORCE_SUBAGENTS=1..64`) through the `wf-agents` sidecar;
-  dead holders are recovered by pid and `/proc` start time, extra spawns wait for a free slot
-  and can be cancelled by the tool call signal, and an unavailable sidecar degrades loudly to
-  the per-process fallback.
+  dead holders are recovered by pid and `/proc` start time, extra top-level spawns wait for a
+  free slot and can be cancelled by the tool call signal, and an unavailable sidecar degrades
+  loudly to the per-process fallback. Nested children use the per-process cap so they never
+  wait on a machine slot held by their own ancestor.
 - Heavy shell commands wait in a machine-wide queue (`wf-heavy`) until a slot is acquired, then
   run; detection is shell-aware and matches heavy commands only at command positions (ignoring
   quoted arguments, comments, and heredoc bodies), so commands merely mentioning ffmpeg/blender

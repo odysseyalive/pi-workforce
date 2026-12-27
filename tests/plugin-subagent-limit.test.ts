@@ -131,6 +131,98 @@ test("subagent tool queues a spawn past the concurrency cap", { concurrency: fal
   }
 });
 
+
+test("nested child spawns do not wait on machine slots held by an ancestor", { concurrency: false, timeout: 10000 }, async (t) => {
+  const saved = {
+    HOME: process.env.HOME,
+    PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
+    PATH: process.env.PATH,
+    LIMIT: process.env.PI_WORKFORCE_SUBAGENTS,
+    WORKFORCE_LIMIT: process.env.WORKFORCE_SUBAGENTS,
+    SUBAGENTS_DIR: process.env.WORKFORCE_SUBAGENTS_DIR,
+    CHILD: process.env.PI_WORKFORCE_CHILD,
+    DEPTH: process.env.PI_WORKFORCE_DEPTH,
+    PARENT: process.env.PI_WORKFORCE_PARENT,
+  };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pwf-subagent-nested-"));
+  const project = path.join(root, "project");
+  const agent = path.join(root, "agent");
+  const subagentsDir = path.join(root, "subagents");
+  fs.mkdirSync(project, { recursive: true });
+  t.after(() => {
+    restoreEnv("HOME", saved.HOME);
+    restoreEnv("PI_CODING_AGENT_DIR", saved.PI_CODING_AGENT_DIR);
+    restoreEnv("PATH", saved.PATH);
+    restoreEnv("PI_WORKFORCE_SUBAGENTS", saved.LIMIT);
+    restoreEnv("WORKFORCE_SUBAGENTS", saved.WORKFORCE_LIMIT);
+    restoreEnv("WORKFORCE_SUBAGENTS_DIR", saved.SUBAGENTS_DIR);
+    restoreEnv("PI_WORKFORCE_CHILD", saved.CHILD);
+    restoreEnv("PI_WORKFORCE_DEPTH", saved.DEPTH);
+    restoreEnv("PI_WORKFORCE_PARENT", saved.PARENT);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  process.env.HOME = path.join(root, "home");
+  process.env.PI_CODING_AGENT_DIR = agent;
+  process.env.PI_WORKFORCE_SUBAGENTS = "1";
+  delete process.env.WORKFORCE_SUBAGENTS;
+  process.env.WORKFORCE_SUBAGENTS_DIR = subagentsDir;
+  process.env.PI_WORKFORCE_CHILD = "lead";
+  process.env.PI_WORKFORCE_DEPTH = "1";
+  delete process.env.PI_WORKFORCE_PARENT;
+
+  const agents = path.join(agent, "workforce", "agents");
+  fs.mkdirSync(agents, { recursive: true });
+  fs.writeFileSync(path.join(agents, "lead.md"),
+    "---\nname: lead\ndescription: nested lead\ntools: [read, subagent]\nspawn: true\nreadonly: false\n---\nLead.\n");
+  fs.writeFileSync(path.join(agents, "worker.md"),
+    "---\nname: worker\ndescription: nested worker\ntools: [read]\nspawn: false\nreadonly: true\n---\nWork.\n");
+  const sidecarDest = path.join(project, ".pi", "workforce", "bin", "wf-agents");
+  fs.mkdirSync(path.dirname(sidecarDest), { recursive: true });
+  fs.copyFileSync(path.resolve(import.meta.dirname, "..", "pwf", "bin", "wf-agents"), sidecarDest);
+  fs.chmodSync(sidecarDest, 0o755);
+  fs.mkdirSync(subagentsDir, { recursive: true });
+  const procStat = fs.readFileSync(`/proc/${process.pid}/stat`, "utf8");
+  const close = procStat.lastIndexOf(")");
+  const startTime = Number(procStat.slice(close + 2).trim().split(/\s+/)[19]);
+  fs.writeFileSync(path.join(subagentsDir, "state.json"), JSON.stringify({
+    version: 1,
+    active: [{ id: "ancestor-slot", pid: process.pid, startTime, session: "session-one", spawnId: "ancestor" }],
+  }));
+
+  const bin = path.join(root, "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "pi"), [
+    "#!/bin/sh",
+    "printf '%s\n' '{\"type\":\"session\",\"id\":\"child-nested\"}' '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"nested-ok\"}]}}'",
+  ].join("\n") + "\n", { mode: 0o755 });
+  process.env.PATH = bin + ":" + (process.env.PATH || "");
+
+  createIssue(project, "session-one", "Nested spawn under full machine cap");
+  const tools = new Map<string, any>();
+  const pi = {
+    on() {},
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand() {},
+    sendUserMessage: async () => {},
+  };
+  const { registerSubagentTool } = await import("../pwf/plugin/subagent.ts");
+  registerSubagentTool(pi as any);
+  const ctx = {
+    cwd: project,
+    sessionManager: { getSessionId: () => "session-one" },
+    model: { provider: "stub", id: "stub" },
+    thinkingLevel: "off",
+  };
+  const started = Date.now();
+  const result = await tools.get("subagent").execute("call-nested",
+    { agent: "worker", prompt: "go", description: "nested under full cap" }, undefined, undefined, ctx);
+  assert.equal(result.details.status, "completed");
+  assert.ok(Date.now() - started < 1000, "nested spawn must not wait on ancestor's machine slot");
+  const state = JSON.parse(fs.readFileSync(path.join(subagentsDir, "state.json"), "utf8"));
+  assert.equal(state.active.length, 1);
+  assert.equal(state.active[0].id, "ancestor-slot");
+});
+
 test("subagent tool waits and releases through the machine-wide sidecar", { concurrency: false, timeout: 10000 }, async (t) => {
   const saved = {
     HOME: process.env.HOME,

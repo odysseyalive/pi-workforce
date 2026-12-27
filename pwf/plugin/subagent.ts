@@ -329,7 +329,11 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       let release: (() => void | Promise<void>) | undefined;
       let limit = slots.limit;
       try {
-        if (sidecar) {
+        if (depth > 0) {
+          // A nested child must not wait on a machine slot its own ancestor holds.
+          release = await slots.acquire(signal);
+          limit = slots.limit;
+        } else if (sidecar) {
           try {
             const handle = await waitForAgentSlot(ctx.cwd, sidecar, {
               pid: process.pid, session: ownerSession, spawnId, signal,
