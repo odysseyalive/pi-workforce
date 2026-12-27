@@ -6,7 +6,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createIssue } from "../pwf/plugin/issues.ts";
-import { renderStatusLine, renderSystemSection, renderWidget } from "../pwf/plugin/worklist.ts";
+import { renderAgentLines, renderStatusLine, renderSystemSection, renderWidget } from "../pwf/plugin/worklist.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 registerHooks({
@@ -388,4 +388,93 @@ test("bash latest-tool labels strip leading cd and env setup prefixes and keep t
   ] } }), "bash node --test");
   const long = label("cd /repo && " + "a".repeat(40) + " " + "b".repeat(40));
   assert.equal(long, "bash " + ("a".repeat(40) + " " + "b".repeat(40)).slice(0, 57) + "...");
+});
+
+function visibleLineWidth(line: string): number {
+  const plain = line.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[@-_]/g, "");
+  let width = 0;
+  for (const char of Array.from(plain)) {
+    const cp = char.codePointAt(0)!;
+    if (cp < 32 || (cp >= 0x7f && cp < 0xa0)) continue;
+    if (cp >= 0x300 && cp <= 0x36f) continue;
+    if ((cp >= 0x200b && cp <= 0x200f) || (cp >= 0xfe00 && cp <= 0xfe0f)) continue;
+    const wide = cp >= 0x1100 && (
+      cp <= 0x115f || (cp >= 0x2e80 && cp <= 0xa4cf) || (cp >= 0xac00 && cp <= 0xd7a3) ||
+      (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xff00 && cp <= 0xff60) ||
+      (cp >= 0x1f300 && cp <= 0x1faff) || (cp >= 0x20000 && cp <= 0x3fffd)
+    );
+    width += wide ? 2 : 1;
+  }
+  return width;
+}
+
+test("live agent rows are cut to the terminal width including long name, task, and latest tool call", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  const work = createIssue(project, "session-agent-width", "Bound live agent rows");
+  const now = Date.now();
+  const longName = "agent-" + "n".repeat(80);
+  const longTask = "task " + "t".repeat(220);
+  const longTool = "bash " + "x".repeat(120) + " TOOL_TAIL_SENTINEL";
+  const agents = [
+    { spawnId: "a1", agent: longName, task: longTask, state: "running" as const,
+      startedAt: now - 12_000, latestTool: longTool, elapsedSeconds: 12 },
+    { spawnId: "a2", agent: "coder", task: "short task", state: "running" as const,
+      startedAt: now - 3_000, latestTool: "\x1b[32m" + longTool + "\x1b[0m", elapsedSeconds: 3 },
+  ];
+  for (const width of [60, 80]) {
+    const rows = renderAgentLines(agents, width);
+    assert.equal(rows.length, 2);
+    for (const row of rows) {
+      assert.ok(visibleLineWidth(row) <= width, `row fits width ${width}: ${JSON.stringify(row)}`);
+      assert.match(row, /^  agent  /);
+      if (width >= 80) assert.ok(row.includes("running"), "state stays in the leading prefix");
+      assert.ok(row.includes("..."), "truncated tail carries an ellipsis");
+      assert.equal(row.includes("TOOL_TAIL_SENTINEL"), false, "long tool call tail is cut");
+    }
+    const view = { ...work, agents, activity: { runningSubagents: 2, runningScripts: 0, heavy: 0, background: 0 } };
+    for (const lines of [renderWidget(view, width), renderWidget({ ...view, queueRows: [] }, width)]) {
+      const agentRows = lines.filter((line) => /^  agent  /.test(line));
+      assert.equal(agentRows.length, 2);
+      for (const row of agentRows) {
+        assert.ok(visibleLineWidth(row) <= width);
+        assert.equal(row.includes("TOOL_TAIL_SENTINEL"), false);
+      }
+      assert.ok(lines.some((line) => line.startsWith("Running: 2 subagents")));
+    }
+    for (const section of [renderSystemSection(view, width), renderSystemSection({ ...view, queueRows: [] }, width)]) {
+      const agentRows = section.split("\n").filter((line) => /^  agent  /.test(line));
+      assert.equal(agentRows.length, 2);
+      for (const row of agentRows) {
+        assert.ok(visibleLineWidth(row) <= width);
+        assert.equal(row.includes("TOOL_TAIL_SENTINEL"), false);
+      }
+      assert.match(section, /agent\s+.*running/);
+    }
+  }
+  const columns = Number((process.stdout as any)?.columns);
+  const expectedDefault = Number.isFinite(columns) && columns > 0 ? Math.floor(columns) : 120;
+  for (const row of renderAgentLines(agents)) {
+    assert.ok(visibleLineWidth(row) <= expectedDefault,
+      `default row fits ${expectedDefault}: ${JSON.stringify(row)}`);
+  }
+});
+
+test("agent row cutting is ANSI-aware and wide-character-aware", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  const work = createIssue(project, "session-agent-wide", "Wide live rows");
+  const agents = [
+    { spawnId: "w1", agent: "coder", task: "task", state: "running" as const,
+      elapsedSeconds: 1, latestTool: "\x1b[36m" + "工具调用".repeat(20) + "\x1b[0m" },
+  ];
+  for (const width of [60, 80]) {
+    const row = renderAgentLines(agents, width)[0];
+    assert.ok(visibleLineWidth(row) <= width, `wide row fits ${width}: ${JSON.stringify(row)}`);
+    assert.ok(row.includes("\x1b["), "keeps ANSI escape sequences intact");
+    assert.ok(row.includes("\x1b[0m"), "resets styling after cutting");
+    const widgetRow = renderWidget({ ...work, agents }, width).find((line) => /^  agent  /.test(line));
+    assert.ok(widgetRow && visibleLineWidth(widgetRow) <= width);
+    const sectionRow = renderSystemSection({ ...work, agents }, width).split("\n")
+      .find((line) => /^  agent  /.test(line));
+    assert.ok(sectionRow && visibleLineWidth(sectionRow) <= width);
+  }
 });
