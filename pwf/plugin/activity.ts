@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { agentSlotsSidecar } from "./agent-slots.ts";
 import { loadAllSessionLedgers } from "./issues.ts";
 
 export interface ActivityCounts {
@@ -63,7 +64,32 @@ function backgroundAlive(job: any): boolean {
   return Number.isFinite(expected) && current === expected;
 }
 
+function subagentsDirectory(): string {
+  return process.env.WORKFORCE_SUBAGENTS_DIR || join(tmpdir(), "workforce-subagents");
+}
+
+function machineRunningSubagents(cwd: string): number | undefined {
+  if (!agentSlotsSidecar(cwd)) return undefined;
+  try {
+    const state = readState(join(subagentsDirectory(), "state.json"));
+    if (!state || !Array.isArray(state.active)) return 0;
+    return state.active.filter((slot: any) => {
+      if (!slot || typeof slot !== "object") return false;
+      const pid = pidNumber(slot.pid);
+      if (pid === undefined || !pidAlive(pid)) return false;
+      if (slot.startTime === undefined || slot.startTime === null) return true;
+      const current = processStartTime(pid);
+      if (current === undefined) return false;
+      return Number(slot.startTime) === current;
+    }).length;
+  } catch {
+    return 0;
+  }
+}
+
 function runningSubagents(cwd: string): number {
+  const machine = machineRunningSubagents(cwd);
+  if (machine !== undefined) return machine;
   try {
     let count = 0;
     for (const ledger of loadAllSessionLedgers(cwd).values()) {

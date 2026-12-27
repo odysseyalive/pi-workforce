@@ -20,6 +20,7 @@ function isolated(t: any): { root: string; project: string; heavy: string; bg: s
     PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
     WORKFORCE_HEAVY_DIR: process.env.WORKFORCE_HEAVY_DIR,
     WORKFORCE_BG_DIR: process.env.WORKFORCE_BG_DIR,
+    WORKFORCE_SUBAGENTS_DIR: process.env.WORKFORCE_SUBAGENTS_DIR,
   };
   const root = mkdtempSync(join(tmpdir(), "pwf-activity-test-"));
   const project = join(root, "project");
@@ -35,6 +36,7 @@ function isolated(t: any): { root: string; project: string; heavy: string; bg: s
     restoreEnv("PI_CODING_AGENT_DIR", saved.PI_CODING_AGENT_DIR);
     restoreEnv("WORKFORCE_HEAVY_DIR", saved.WORKFORCE_HEAVY_DIR);
     restoreEnv("WORKFORCE_BG_DIR", saved.WORKFORCE_BG_DIR);
+    restoreEnv("WORKFORCE_SUBAGENTS_DIR", saved.WORKFORCE_SUBAGENTS_DIR);
     rmSync(root, { recursive: true, force: true });
   });
   return { root, project, heavy, bg };
@@ -121,6 +123,31 @@ test("heavy active tickets and background running jobs count live processes only
     heavy: 2,
     background: 2,
   });
+});
+
+test("running subagents come from machine-wide wf-agents slots when the sidecar is present", { concurrency: false }, (t) => {
+  const { root, project } = isolated(t);
+  const dir = join(root, "subagents");
+  process.env.WORKFORCE_SUBAGENTS_DIR = dir;
+  const started = processStartTime(process.pid);
+  const bin = join(project, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "wf-agents"), "#!/bin/sh\n");
+  const work = createIssue(project, "session-one", "Machine slots");
+  startSpawn(project, "session-one", work.issue.id, { id: "spawn-project", agent: "worker",
+    description: "project row", state: "running", childSession: "spawn-project" });
+  writeState(dir, {
+    version: 1,
+    active: [
+      { id: "live", pid: process.pid, startTime: started, state: "active" },
+      { id: "no-start", pid: process.pid, state: "active" },
+      { id: "reused", pid: process.pid, startTime: started + 1, state: "active" },
+      { id: "dead", pid: DEAD_PID, startTime: 1, state: "active" },
+    ],
+  });
+  assert.equal(activityCounts(project).runningSubagents, 2);
+  rmSync(join(dir, "state.json"));
+  assert.equal(activityCounts(project).runningSubagents, 0);
 });
 
 test("render and status lines show running subagent and script counts", { concurrency: false }, (t) => {
