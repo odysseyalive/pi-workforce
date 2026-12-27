@@ -206,6 +206,82 @@ function processAlive(pid: number): boolean {
   }
 }
 
+function createLockFile(lock: string, token: string): boolean {
+  try {
+    writeFileSync(lock, token + "\n", { flag: "wx", mode: 0o600 });
+    return true;
+  } catch (error: any) {
+    if (error?.code === "EEXIST") return false;
+    throw error;
+  }
+}
+
+function readLockOwner(lock: string, label: string): string | undefined {
+  let owner = "";
+  try {
+    owner = readBytesNoFollow(lock).toString("utf8").trim();
+  } catch (error: any) {
+    if (error?.code === "ENOENT") return undefined;
+    throw new Error(`workforce ${label} lock is unreadable; no state changed: ${lock}`);
+  }
+  if (!/^\d+\.[0-9a-f]+$/.test(owner)) {
+    throw new Error(`workforce ${label} lock is malformed; no state changed: ${lock}`);
+  }
+  return owner;
+}
+
+function releaseLockFile(lock: string, token: string, label: string): void {
+  try {
+    if (readBytesNoFollow(lock).toString("utf8").trim() === token) unlinkSync(lock);
+  } catch (error) {
+    // Preserve the operation result, but never hide a stale-lock risk.
+    const prefix = label === "writer" ? "Workforce lock" : `Workforce ${label} lock`;
+    process.stderr.write(`${prefix} cleanup degraded: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+}
+
+function staleRecoveryLockPath(lock: string, staleOwner: string): string {
+  return `${lock}.recover.${sha256(staleOwner).slice(0, 16)}`;
+}
+
+const MAX_RECOVERY_DEPTH = 8;
+
+/**
+ * Acquire a lock file without waiting. A dead owner's lock is reclaimed while
+ * holding a recovery lock keyed by the stale token, so concurrent reclaimers
+ * re-read and unlink under serialization instead of deleting a fresh lock.
+ */
+function acquireLockFile(lock: string, label: string, token: string, depth = 0): void {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    if (createLockFile(lock, token)) return;
+    const owner = readLockOwner(lock, label);
+    if (owner === undefined) continue;
+    const pid = Number(owner.split(".")[0]);
+    if (processAlive(pid)) {
+      throw new Error(`workforce ${label} active (pid ${pid}); no state changed`);
+    }
+    if (depth >= MAX_RECOVERY_DEPTH) {
+      throw new Error(`workforce ${label} lock recovery depth exceeded; no state changed: ${lock}`);
+    }
+    const recovery = staleRecoveryLockPath(lock, owner);
+    const recoveryToken = `${process.pid}.${randomBytes(6).toString("hex")}`;
+    acquireLockFile(recovery, label === "writer" ? "writer recovery" : `${label} recovery`, recoveryToken, depth + 1);
+    try {
+      const current = readLockOwner(lock, label);
+      if (current === owner && !processAlive(Number(current.split(".")[0]))) {
+        try {
+          unlinkSync(lock);
+        } catch (error: any) {
+          if (error?.code !== "ENOENT") throw error;
+        }
+      }
+    } finally {
+      releaseLockFile(recovery, recoveryToken, label === "writer" ? "writer recovery" : `${label} recovery`);
+    }
+  }
+  throw new Error(`workforce ${label} lock busy; no state changed: ${lock}`);
+}
+
 /**
  * Serialize writers without waiting. A dead owner's lock is reclaimed; a live
  * owner produces a loud busy error rather than blocking a light command.
@@ -215,40 +291,11 @@ export function withStateLock<T>(cwd: string, operation: () => T): T {
   mkdirSync(root, { recursive: true });
   const lock = join(root, "writer.lock");
   const token = `${process.pid}.${randomBytes(6).toString("hex")}`;
-  const acquire = () => {
-    try {
-      writeFileSync(lock, token + "\n", { flag: "wx", mode: 0o600 });
-      return true;
-    } catch (error: any) {
-      if (error?.code !== "EEXIST") throw error;
-      let owner = "";
-      try {
-        owner = readBytesNoFollow(lock).toString("utf8").trim();
-      } catch {
-        throw new Error(`workforce writer lock is unreadable; no state changed: ${lock}`);
-      }
-      if (!/^\d+\.[0-9a-f]+$/.test(owner)) {
-        throw new Error(`workforce writer lock is malformed; no state changed: ${lock}`);
-      }
-      const pid = Number(owner.split(".")[0]);
-      if (!processAlive(pid)) {
-        unlinkSync(lock);
-        return false;
-      }
-      throw new Error(`workforce writer active (pid ${pid}); no state changed`);
-    }
-  };
-  let acquired = acquire();
-  if (!acquired) acquired = acquire();
+  acquireLockFile(lock, "writer", token);
   try {
     return operation();
   } finally {
-    try {
-      if (readBytesNoFollow(lock).toString("utf8").trim() === token) unlinkSync(lock);
-    } catch (error) {
-      // Preserve the operation result, but never hide a stale-lock risk.
-      process.stderr.write(`Workforce lock cleanup degraded: ${error instanceof Error ? error.message : String(error)}\n`);
-    }
+    releaseLockFile(lock, token, "writer");
   }
 }
 

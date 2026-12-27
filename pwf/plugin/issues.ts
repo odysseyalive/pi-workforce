@@ -106,6 +106,30 @@ export interface SessionLedger {
   issues: IssueRecord[];
 }
 
+function closedWithUnfinishedRow(data: any): boolean {
+  return Boolean(data && data.state !== "open" && !fromAgent(data) && Array.isArray(data.items) &&
+    data.items.some((item: any) => item && !item.channel && item.ask && !itemDone(item)));
+}
+
+/** Persist a reopened issue under the writer lock, re-reading the current file so a
+ * concurrent writer is not overwritten. Returns the current row when available. */
+function persistReopenedIssue(cwd: string, target: string): IssueRecord | undefined {
+  try {
+    return withStateLock(cwd, () => {
+      if (!existsSync(target)) return undefined;
+      const current = readJsonFile<IssueRecord>(target);
+      if (!closedWithUnfinishedRow(current)) return current;
+      current.state = "open";
+      delete current.closed_at;
+      assertOwnedWritable(cwd, target);
+      writeOwnedJson(cwd, target, current, "pwf/plugin/issues.ts:reopenClosed");
+      return current;
+    });
+  } catch {
+    return undefined;
+  }
+}
+
 /** Read every session's per-issue files (not just index summaries) and reopen closed issues
  * that still carry a user's unfinished row. */
 export function loadAllSessionLedgers(cwd: string, includeSession?: string): Map<string, SessionLedger> {
@@ -124,22 +148,19 @@ export function loadAllSessionLedgers(cwd: string, includeSession?: string): Map
     if (seen.has(key)) continue;
     seen.add(key);
     let reopened = false;
-    if (data.state !== "open" && !fromAgent(data) && Array.isArray(data.items) &&
-        data.items.some((item: any) => item && !item.channel && item.ask && !itemDone(item))) {
+    if (closedWithUnfinishedRow(data)) {
       data.state = "open";
       delete data.closed_at;
       reopened = true;
     }
+    if (reopened) {
+      const target = join(directory, `${session}.${safeId(String(data.id))}.json`);
+      const current = persistReopenedIssue(cwd, target);
+      if (current) data = current;
+    }
     const list = groups.get(session) || [];
     list.push(data as IssueRecord);
     groups.set(session, list);
-    if (reopened) {
-      try {
-        const target = join(directory, `${session}.${safeId(String(data.id))}.json`);
-        assertOwnedWritable(cwd, target);
-        writeOwnedJson(cwd, target, data, "pwf/plugin/issues.ts:reopenClosed");
-      } catch { /* keep the reopened row in memory; a read does not fail a turn */ }
-    }
   }
   if (includeSession) {
     const sid = safeId(includeSession);
@@ -171,8 +192,7 @@ export function loadOneSessionLedger(cwd: string, sessionId: string): SessionLed
     try {
       const data = readJsonFile<IssueRecord>(join(directory, name));
       if (data && data.id) {
-        if (data.state !== "open" && !fromAgent(data) && Array.isArray(data.items) &&
-            data.items.some((item: any) => item && !item.channel && item.ask && !itemDone(item))) {
+        if (closedWithUnfinishedRow(data)) {
           data.state = "open"; delete data.closed_at;
         }
         issues.push(data);
@@ -595,7 +615,8 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
 /** Mutate one row in its home issue file, keyed by session/issue/ask. */
 export function updateQueueItem(cwd: string, currentSession: string, row: any, change: (item: any) => void): boolean {
   const session = safeId(row.session || currentSession);
-  const target = join(paths(cwd).issues, `${session}.${safeId(row.issue)}.json`);
+  const issueId = safeId(row.issue);
+  const target = join(paths(cwd).issues, `${session}.${issueId}.json`);
   if (!existsSync(target)) return false;
   return withStateLock(cwd, () => {
     const issue = readJsonFile<IssueRecord>(target);
@@ -605,8 +626,22 @@ export function updateQueueItem(cwd: string, currentSession: string, row: any, c
     if (!item) return false;
     change(item);
     if (!row.session || row.session === currentSession) issue.updatedAt = utcNow();
+    const p = paths(cwd);
+    let index: IssueIndex | undefined;
+    if (existsSync(p.index)) {
+      const currentIndex = readJsonFile<IssueIndex>(p.index);
+      const summary = currentIndex.sessions[session]?.issues.find((entry) => entry.id === issueId);
+      if (summary) {
+        Object.assign(summary, summaryOf(issue, {
+          version: STATE_VERSION, issue: issueId, prompt: "", title: issue.title, items: [], carried: [],
+        } as AskFile));
+        index = currentIndex;
+      }
+    }
     assertOwnedWritable(cwd, target);
+    if (index) assertOwnedWritable(cwd, p.index);
     writeOwnedJson(cwd, target, issue, "pwf/plugin/issues.ts:updateQueueItem");
+    if (index) writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:updateQueueItem");
     return true;
   });
 }

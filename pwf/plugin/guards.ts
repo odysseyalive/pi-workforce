@@ -9,14 +9,23 @@ import { applyZoneCommand } from "./timezone.ts";
 export { isTestCommand };
 
 const PROTECTED_SEGMENTS = new Set([".claude", ".opencode"]);
-const PROTECTED_PATHS = new Set([".pi/workforce/installed.tsv", ".pi/workforce/directives.md"]);
+const PROTECTED_PATHS = new Set([
+  ".pi/workforce/installed.tsv",
+  ".pi/workforce/directives.md",
+  ".pi/workforce/issues/index.json",
+  ".pi/workforce/owners",
+  ".pi/workforce/owners/issues__index.json.json",
+]);
+const PROTECTED_PREFIXES = [".pi/workforce/owners/"];
 
 export function protectedPathReason(cwd: string, target: string): string | undefined {
   const absolute = resolve(cwd, target);
   const rel = relative(resolve(cwd), absolute).replace(/\\/g, "/");
   if (basename(absolute) === "CLAUDE.md") return "CLAUDE.md is forbidden";
   if (rel.split("/").some((part) => PROTECTED_SEGMENTS.has(part))) return ".claude/.opencode are forbidden";
-  if (PROTECTED_PATHS.has(rel)) return "protected Workforce directive/ownership file";
+  if (PROTECTED_PATHS.has(rel) || PROTECTED_PREFIXES.some((prefix) => rel.startsWith(prefix))) {
+    return "protected Workforce directive/ownership file";
+  }
   return undefined;
 }
 
@@ -30,6 +39,8 @@ export function isProtectedBashWrite(command: string): string | undefined {
   if (/(?:^|[\s/])\.claude(?:[/\s]|$)|(?:^|[\s/])\.opencode(?:[/\s]|$)/.test(command)) return "protected .claude/.opencode path";
   if (/\bCLAUDE\.md\b/.test(command)) return "CLAUDE.md is forbidden";
   if (/\.pi\/workforce\/installed\.tsv|\.pi\/workforce\/directives\.md/.test(command)) return "protected Workforce file";
+  if (/\.pi\/workforce\/issues\/index\.json(?![A-Za-z0-9._-])/.test(command)) return "protected Workforce issue index/ownership file";
+  if (/\.pi\/workforce\/owners(?![A-Za-z0-9._-])/.test(command)) return "protected Workforce issue index/ownership file";
   return undefined;
 }
 

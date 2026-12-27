@@ -74,7 +74,13 @@ test("protected paths cover Claude/OpenCode, CLAUDE.md, directives and ownership
   assert.match(protectedPathReason(root, ".opencode/plugin.ts") ?? "", /opencode/);
   assert.match(protectedPathReason(root, ".pi/workforce/installed.tsv") ?? "", /protected/);
   assert.match(protectedPathReason(root, ".pi/workforce/directives.md") ?? "", /protected/);
+  assert.match(protectedPathReason(root, ".pi/workforce/issues/index.json") ?? "", /protected/);
+  assert.match(protectedPathReason(root, "/tmp/example-project/.pi/workforce/issues/index.json") ?? "", /protected/);
+  assert.match(protectedPathReason(root, ".pi/workforce/owners") ?? "", /protected/);
+  assert.match(protectedPathReason(root, ".pi/workforce/owners/issues__index.json.json") ?? "", /protected/);
+  assert.match(protectedPathReason(root, ".pi/workforce/owners/asks__s1.i1.json.json") ?? "", /protected/);
   assert.equal(protectedPathReason(root, ".pi/workforce/issues/session.i1.json"), undefined);
+  assert.equal(protectedPathReason(root, ".pi/workforce/asks/session.i1.json"), undefined);
   assert.equal(protectedPathReason(root, "src/index.ts"), undefined);
 });
 
@@ -87,11 +93,44 @@ test("fetch and bash protected-write guards are narrow and explicit", () => {
   assert.match(isProtectedBashWrite("touch .claude/x") ?? "", /protected/);
   assert.match(isProtectedBashWrite("rm .opencode/x") ?? "", /protected/);
   assert.match(isProtectedBashWrite("echo x > .pi/workforce/installed.tsv") ?? "", /protected/);
+  assert.match(isProtectedBashWrite("echo '{}' > .pi/workforce/issues/index.json") ?? "", /protected/);
+  assert.match(isProtectedBashWrite("rm .pi/workforce/owners/issues__index.json.json") ?? "", /protected/);
+  assert.match(isProtectedBashWrite("touch .pi/workforce/owners/asks__s1.i1.json.json") ?? "", /protected/);
   assert.equal(isProtectedBashWrite("printf ok > out.txt"), undefined);
+  assert.equal(isProtectedBashWrite("echo x > .pi/workforce/asks/session.i1.json"), undefined);
+  assert.equal(isProtectedBashWrite("cat .pi/workforce/issues/index.json"), undefined);
   assert.equal(needsStdinWarning("cat"), true);
   assert.equal(needsStdinWarning("read x; echo $x"), true);
   assert.equal(needsStdinWarning("cat file.txt"), false);
   assert.equal(needsStdinWarning("printf ok"), false);
+});
+
+test("write/edit/bash tool calls block protected issue index and owners but allow asks", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  const { handlers, ctx } = guardHarness(root, "session-guard");
+  for (const [index, [toolName, path]] of [
+    ["write", ".pi/workforce/issues/index.json"],
+    ["edit", ".pi/workforce/issues/index.json"],
+    ["write", ".pi/workforce/owners/issues__index.json.json"],
+    ["edit", ".pi/workforce/owners/asks__s1.i1.json.json"],
+  ].entries()) {
+    const result = await handlers.get("tool_call")!({
+      toolName, toolCallId: `call-protected-${index}`, input: { path, oldText: "a", newText: "b" },
+    }, ctx);
+    assert.equal(result?.block, true, `${toolName} ${path}`);
+    assert.match(result?.reason ?? "", /protected/i);
+  }
+  const bash = await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-protected-bash",
+    input: { command: "printf x > .pi/workforce/issues/index.json" },
+  }, ctx);
+  assert.equal(bash?.block, true);
+  assert.match(bash?.reason ?? "", /protected/i);
+  const asks = await handlers.get("tool_call")!({
+    toolName: "write", toolCallId: "call-asks-write",
+    input: { path: ".pi/workforce/asks/session-guard.i1.json", content: "{}" },
+  }, ctx);
+  assert.equal(asks, undefined);
 });
 
 test("heavy prefilter only handles candidate commands and records advisory tickets", { concurrency: false }, (t) => {

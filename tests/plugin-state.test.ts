@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAskFile, transitionAsk } from "../pwf/plugin/asks.ts";
-import { createIssue, loadAskFile } from "../pwf/plugin/issues.ts";
+import { createIssue, loadAllSessionLedgers, loadAskFile, updateQueueItem } from "../pwf/plugin/issues.ts";
 import { emptyChannels, ledgerInput, ledgerTurnEnd } from "../pwf/plugin/ledger.ts";
-import { paths, readJsonFile, sha256, writeOwnedJson } from "../pwf/plugin/state.ts";
+import { assertOwnedWritable, paths, readJsonFile, sha256, withStateLock, writeOwnedJson } from "../pwf/plugin/state.ts";
 
 function isolated(t: any): string {
   const previous = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
@@ -20,6 +21,36 @@ function isolated(t: any): string {
     rmSync(root, { recursive: true, force: true });
   });
   return root;
+}
+
+
+function deadPid(): number {
+  const result = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+  assert.equal(typeof result.pid, "number");
+  return result.pid!;
+}
+
+async function waitForFile(path: string, timeoutMs = 5000): Promise<void> {
+  const start = Date.now();
+  while (!existsSync(path)) {
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${path}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+function spawnNode(script: string, args: string[], t: any) {
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script, ...args],
+    { stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.on("error", reject);
+    child.on("exit", (code) => resolve(code));
+  });
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  });
+  return { child, exited, stderr: () => stderr };
 }
 
 test("the checklist opens empty and the issue keeps a fallback pointer", { concurrency: false }, () => {
@@ -101,4 +132,152 @@ test("a live writer fails loudly without waiting", { concurrency: false }, (t) =
   writeFileSync(lock, "malformed\n");
   assert.throws(() => createIssue(root, "session-one", "No stale guessing"), /malformed/);
   assert.equal(readFileSync(lock, "utf8"), "malformed\n");
+});
+
+test("stale writer and stale recovery locks are reclaimed safely", { concurrency: false }, (t) => {
+  const root = isolated(t);
+  const dead = deadPid();
+  const stateRoot = paths(root).root;
+  mkdirSync(stateRoot, { recursive: true });
+  const staleOwner = `${dead}.deadbeef`;
+  const lock = join(stateRoot, "writer.lock");
+  const recovery = join(stateRoot, `writer.lock.recover.${sha256(staleOwner).slice(0, 16)}`);
+  writeFileSync(lock, staleOwner + "\n");
+  writeFileSync(recovery, `${dead}.badc0de\n`);
+  const result = withStateLock(root, () => {
+    assert.match(readFileSync(lock, "utf8"), new RegExp(`^${process.pid}\\.`));
+    return "reclaimed";
+  });
+  assert.equal(result, "reclaimed");
+  assert.equal(existsSync(lock), false);
+  assert.equal(existsSync(recovery), false);
+});
+
+test("concurrent writers do not both enter after a stale lock", { concurrency: false, timeout: 15000 }, async (t) => {
+  const root = isolated(t);
+  const stateRoot = paths(root).root;
+  mkdirSync(stateRoot, { recursive: true });
+  const lock = join(stateRoot, "writer.lock");
+  writeFileSync(lock, `${deadPid()}.deadbeef\n`);
+  const ready = join(root, "ready");
+  const go = join(root, "go");
+  const events = join(root, "events.log");
+  mkdirSync(ready);
+  const stateUrl = new URL("../pwf/plugin/state.ts", import.meta.url).href;
+  const script = String.raw`
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { withStateLock } from ${JSON.stringify(stateUrl)};
+const id = process.argv[1];
+const root = process.argv[2];
+writeFileSync(root + "/ready/" + id, "");
+while (!existsSync(root + "/go")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+try {
+  withStateLock(root, () => {
+    appendFileSync(root + "/events.log", "enter " + id + "\n");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    appendFileSync(root + "/events.log", "exit " + id + "\n");
+  });
+} catch (error) {
+  appendFileSync(root + "/events.log", "busy " + id + " " +
+    String(error && error.message || error).replace(/\n/g, " ") + "\n");
+}
+`;
+  const count = 8;
+  const children = Array.from({ length: count }, (_, index) =>
+    spawnNode(script, [String(index), root], t));
+  try {
+    for (let index = 0; index < count; index += 1) await waitForFile(join(ready, String(index)));
+    writeFileSync(go, "go");
+    const codes = await Promise.all(children.map((child) => child.exited));
+    for (let index = 0; index < count; index += 1) {
+      assert.equal(codes[index], 0, children[index].stderr());
+    }
+  } finally {
+    writeFileSync(go, "go");
+  }
+  const lines = readFileSync(events, "utf8").trim().split("\n").filter(Boolean);
+  let active = 0;
+  let maxActive = 0;
+  let enters = 0;
+  for (const line of lines) {
+    if (line.startsWith("enter ")) {
+      enters += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+    } else if (line.startsWith("exit ")) {
+      active -= 1;
+    }
+  }
+  assert.equal(maxActive, 1, lines.join("\n"));
+  assert.ok(enters >= 1);
+  assert.equal(existsSync(lock), false);
+});
+
+test("a closed unfinished issue reopens under lock and reads do not corrupt a writer", { concurrency: false, timeout: 15000 }, async (t) => {
+  const root = isolated(t);
+  const work = createIssue(root, "s1", "please track this unfinished request");
+  const closed = readJsonFile<any>(work.issuePath);
+  closed.state = "closed";
+  closed.closed_at = "2026-01-01T00:00:00.000Z";
+  writeOwnedJson(root, work.issuePath, closed, "test:close");
+  const lock = join(paths(root).root, "writer.lock");
+  writeFileSync(lock, `${process.pid}.c0ffee\n`);
+  const whileBusy = loadAllSessionLedgers(root).get("s1")?.issues.find((row) => row.id === work.issue.id);
+  assert.equal(whileBusy?.state, "open");
+  assert.equal(readJsonFile<any>(work.issuePath).state, "closed");
+  assert.doesNotThrow(() => assertOwnedWritable(root, work.issuePath));
+  rmSync(lock);
+
+  const ready = join(root, "writer-ready");
+  const stateUrl = new URL("../pwf/plugin/state.ts", import.meta.url).href;
+  const writerScript = String.raw`
+import { writeFileSync } from "node:fs";
+import { readJsonFile, withStateLock, writeOwnedJson } from ${JSON.stringify(stateUrl)};
+const root = process.argv[1];
+const target = process.argv[2];
+const ready = process.argv[3];
+withStateLock(root, () => {
+  writeFileSync(ready, "ready");
+  const issue = readJsonFile(target);
+  issue.title = "writer title";
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+  writeOwnedJson(root, target, issue, "test:writer");
+});
+`;
+  const writer = spawnNode(writerScript, [root, work.issuePath, ready], t);
+  await waitForFile(ready);
+  const during = loadAllSessionLedgers(root).get("s1")?.issues.find((row) => row.id === work.issue.id);
+  assert.equal(during?.state, "open");
+  assert.equal(during?.title, "");
+  assert.equal(await writer.exited, 0, writer.stderr());
+  assert.equal(readJsonFile<any>(work.issuePath).title, "writer title");
+  assert.equal(readJsonFile<any>(work.issuePath).state, "closed");
+  assert.doesNotThrow(() => assertOwnedWritable(root, work.issuePath));
+
+  const persisted = loadAllSessionLedgers(root).get("s1")?.issues.find((row) => row.id === work.issue.id);
+  assert.equal(persisted?.state, "open");
+  assert.equal(persisted?.title, "writer title");
+  const disk = readJsonFile<any>(work.issuePath);
+  assert.equal(disk.state, "open");
+  assert.equal(disk.closed_at, undefined);
+  assert.equal(disk.title, "writer title");
+  assert.doesNotThrow(() => assertOwnedWritable(root, work.issuePath));
+  assert.equal(updateQueueItem(root, "s1", { session: "s1", issue: work.issue.id, ask: work.issue.ask },
+    (item: any) => { item.asked = true; }), true);
+  assert.doesNotThrow(() => assertOwnedWritable(root, work.issuePath));
+});
+
+test("updateQueueItem keeps the issue index summary in sync under lock", { concurrency: false }, (t) => {
+  const root = isolated(t);
+  const work = createIssue(root, "s1", "yes");
+  const before = readJsonFile<any>(paths(root).index).sessions.s1.issues.find((row: any) => row.id === work.issue.id);
+  assert.equal(before.openCount, 1);
+  const changed = updateQueueItem(root, "s1", { session: "s1", issue: work.issue.id, ask: work.issue.ask },
+    (item: any) => { item.status = "done"; });
+  assert.equal(changed, true);
+  const after = readJsonFile<any>(paths(root).index).sessions.s1.issues.find((row: any) => row.id === work.issue.id);
+  assert.equal(after.openCount, 0);
+  assert.equal(after.state, "open");
+  assert.equal(after.updatedAt, readJsonFile<any>(work.issuePath).updatedAt);
+  assert.doesNotThrow(() => assertOwnedWritable(root, paths(root).index));
 });
