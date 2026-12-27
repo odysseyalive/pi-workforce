@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   absorbCarried, briefLine, carry, headLine, opensIssue, reminderLine, wantsChecklist,
 } from "../pwf/plugin/checklist.ts";
 import {
-  checklistPrompt, consumeReminder, createIssue, loadIssue, markReminderDue,
+  absorbAllSessionChecklists, absorbSessionChecklist, carriedFor, checklistPrompt,
+  consumeReminder, createIssue, loadIssue, markReminderDue,
 } from "../pwf/plugin/issues.ts";
 
 function isolated(t: any): string {
@@ -129,4 +130,51 @@ test("a short message's checklist prompt is brief, and the unmarked reminder rid
   assert.match(prompt, /No status was written for i1:/);
   const again = checklistPrompt(root, "s1", work.issue.id);
   assert.doesNotMatch(again, /No status was written/);
+});
+
+test("a carried mark closes an earlier fallback-only request through the asks file", { concurrency: false }, (t) => {
+  const root = isolated(t);
+  const first = createIssue(root, "s1", "also the carts leave no tracks in the snow");
+  const second = createIssue(root, "s1", "yes");
+  const data = JSON.parse(readFileSync(second.asksPath, "utf8"));
+  assert.ok(data.carried.some((row: any) => row.issue === first.issue.id));
+  data.carried = data.carried.map((row: any) => row.issue === first.issue.id
+    ? { ...row, status: "done" } : row);
+  data.titles = { [first.issue.id]: "Carts in snow" };
+  writeFileSync(second.asksPath, JSON.stringify(data, null, 2) + "\n");
+  absorbAllSessionChecklists(root, "s1");
+  const closed = loadIssue(root, "s1", first.issue.id);
+  assert.equal(closed.state, "closed");
+  assert.equal(closed.items[0].status, "done");
+  assert.equal(closed.title, "Carts in snow");
+  assert.equal(carriedFor(root, "s1", "i3").some((row) => row.issue === first.issue.id), false);
+});
+
+test("a carried mark closes an earlier session-written row through the asks file", { concurrency: false }, (t) => {
+  const root = isolated(t);
+  const first = createIssue(root, "s1", "write the first part and leave the second for later");
+  const firstFile = JSON.parse(readFileSync(first.asksPath, "utf8"));
+  firstFile.items = [{ ask: "write the first part", status: "open" }];
+  writeFileSync(first.asksPath, JSON.stringify(firstFile, null, 2) + "\n");
+  absorbSessionChecklist(root, "s1", first.issue.id);
+  const second = createIssue(root, "s1", "please track this follow up request in the work list");
+  const data = JSON.parse(readFileSync(second.asksPath, "utf8"));
+  data.carried = data.carried.map((row: any) => row.issue === first.issue.id
+    ? { ...row, status: "done" } : row);
+  writeFileSync(second.asksPath, JSON.stringify(data, null, 2) + "\n");
+  absorbAllSessionChecklists(root, "s1");
+  const closed = loadIssue(root, "s1", first.issue.id);
+  assert.equal(closed.state, "closed");
+  assert.equal(closed.items[0].status, "done");
+});
+
+test("an answered short message with its own row closes i2", { concurrency: false }, (t) => {
+  const root = isolated(t);
+  createIssue(root, "s1", "also the carts leave no tracks in the snow");
+  const second = createIssue(root, "s1", "yes");
+  const data = JSON.parse(readFileSync(second.asksPath, "utf8"));
+  data.items = [{ ask: "yes", status: "answered" }];
+  writeFileSync(second.asksPath, JSON.stringify(data, null, 2) + "\n");
+  absorbAllSessionChecklists(root, "s1");
+  assert.equal(loadIssue(root, "s1", "i2").state, "closed");
 });

@@ -49,6 +49,7 @@ export interface IssueRecord extends IssueSummary {
   child?: boolean;
   brief?: boolean;
   reminder?: string;
+  closed_at?: string | null;
   repeats?: number;
   injected?: boolean;
   kinds: TaskKind[];
@@ -374,6 +375,18 @@ export function consumeReminder(cwd: string, sessionId: string): string {
   });
 }
 
+function closeIfFinished(issue: IssueRecord, at?: string | null): boolean {
+  if (!issue || issue.state === "closed") return false;
+  const items = issue.items ?? [];
+  if (!items.length) return false;
+  if ((issue.spawns ?? []).some((spawn) => spawn && spawn.state === "running")) return false;
+  if (items.some((item) => !itemDone(item))) return false;
+  issue.state = "closed";
+  issue.closed_at = issue.closed_at || at || null;
+  issue.updatedAt = at || issue.updatedAt;
+  return true;
+}
+
 /** Absorb forward checklist marks written by the session, prune finished rows, sync issue/index. */
 export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: string): number {
   return withStateLock(cwd, () => {
@@ -383,9 +396,15 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
     if (!existsSync(asksPath)) return 0;
     const raw = readChecklist(readBytesNoFollow(asksPath).toString("utf8"));
     if (!raw) return 0;
-    const issue = loadIssue(cwd, session, id);
-    const ledger: any = { sessionID: session, issues: [issue] };
-    const changed = absorbFile(ledger, id, raw, { at: utcNow() });
+    const issues = loadSessionIssues(cwd, session);
+    let issue = issues.find((row) => row && row.id === id);
+    if (!issue) { issue = loadIssue(cwd, session, id); issues.push(issue); }
+    const before = new Map(issues.map((row) => [row.id, JSON.stringify(row)]));
+    const ledger: any = { sessionID: session, issues };
+    const at = utcNow();
+    const changed = absorbFile(ledger, id, raw, { at });
+    let closed = 0;
+    for (const row of issues) if (closeIfFinished(row, at)) closed += 1;
     const pruned = pruneFile(raw);
     if (pruned !== raw) {
       writeOwnedJsonAdopting(cwd, asksPath, {
@@ -393,15 +412,21 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
         items: pruned.items, carried: pruned.carried, titles: pruned.titles,
       }, "pwf/plugin/issues.ts:absorbSessionChecklist");
     }
-    if (!changed) return 0;
+    const changedIssues = issues.filter((row) => before.get(row.id) !== JSON.stringify(row));
+    if (!changed && !closed && !changedIssues.length) return 0;
     const p = paths(cwd);
     const index = readJsonFile<IssueIndex>(p.index);
-    const summary = index.sessions[session]?.issues.find((row) => row.id === id);
-    if (summary) Object.assign(summary, summaryOf(issue, loadAskFile(cwd, session, id)));
-    const issuePath = join(p.issues, `${session}.${id}.json`);
-    assertOwnedWritable(cwd, issuePath);
     assertOwnedWritable(cwd, p.index);
-    writeOwnedJson(cwd, issuePath, issue, "pwf/plugin/issues.ts:absorbSessionChecklist");
+    for (const row of changedIssues) {
+      const asks = loadAskFile(cwd, session, row.id);
+      const issuePath = join(p.issues, `${session}.${safeId(row.id)}.json`);
+      assertOwnedWritable(cwd, issuePath);
+      writeOwnedJson(cwd, issuePath, row, "pwf/plugin/issues.ts:absorbSessionChecklist");
+      const summary = index.sessions[session]?.issues.find((item) => item.id === row.id);
+      if (summary) Object.assign(summary, summaryOf(row, asks ?? {
+        version: STATE_VERSION, issue: row.id, prompt: "", title: row.title, items: [], carried: [],
+      }));
+    }
     writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:absorbSessionChecklist");
     return 1;
   });
