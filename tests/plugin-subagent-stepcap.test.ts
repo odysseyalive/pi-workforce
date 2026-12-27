@@ -104,6 +104,48 @@ test("a one-step cap warns at run start in the system section and aborts turn on
   assert.match(marker, /step cap reached/);
 });
 
+
+test("a child answering on its final allowed step is completed with a partial note", { concurrency: false }, async (t) => {
+  const { handlers, aborts } = withStepCapEnv(t, 1);
+  const turnEnd = handlers.get("turn_end")![0];
+  let marker = "";
+  const originalWrite = process.stderr.write;
+  process.stderr.write = ((chunk: any) => { marker += String(chunk); return true; }) as any;
+  t.after(() => { process.stderr.write = originalWrite; });
+  const finalMessage = {
+    role: "assistant", stopReason: "stop",
+    content: [{ type: "text", text: "FINAL_AT_CAP" }],
+  };
+  await turnEnd({ entries: [], message: finalMessage, toolResults: [] }, { abort: async () => { aborts.push(1); } });
+  assert.equal(aborts.length, 0, "a final answer at the cap must not abort");
+  assert.match(marker, /PWF_STEP_CAP_COMPLETED/);
+
+  const completed = subagent.summarizeChildRun({
+    events: [{ type: "message_end", message: finalMessage }],
+    stderr: `${subagent.STEP_CAP_COMPLETED_MARKER}: completed on the last allowed step (cap 1)\n`,
+    outcome: { code: 0, signal: null },
+  });
+  assert.equal(completed.status, "completed");
+  assert.equal(completed.finalText, "FINAL_AT_CAP");
+  assert.match(completed.partialNote ?? "", /last allowed step/);
+  assert.equal(completed.error, undefined);
+  const output = subagent.formatSubagentOutput({
+    status: "completed", spawnId: "x", finalText: "FINAL_AT_CAP", exitCode: 0,
+    partialNote: completed.partialNote,
+  });
+  assert.match(output, /FINAL_AT_CAP/);
+  assert.match(output, /Partial note:/);
+
+  // An old-style cap marker alongside a real final answer is also completed, not aborted.
+  const legacy = subagent.summarizeChildRun({
+    events: [{ type: "message_end", message: finalMessage }],
+    stderr: `${subagent.STEP_CAP_MARKER}: step cap reached\n`,
+    outcome: { code: 0, signal: null },
+  });
+  assert.equal(legacy.status, "completed");
+  assert.match(legacy.partialNote ?? "", /step cap reached/);
+});
+
 test("completed children keep their final answer, while aborted/capped children keep partial text", () => {
   const events = [
     { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "EARLIER_WORK" }] } },

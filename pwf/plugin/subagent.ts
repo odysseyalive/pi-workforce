@@ -33,12 +33,14 @@ export interface ChildResult {
   childSessionId?: string;
   finalText: string;
   partialText?: string;
+  partialNote?: string;
   exitCode: number | null;
   error?: string;
   transcriptPath?: string;
 }
 
 export const STEP_CAP_MARKER = "PWF_STEP_CAP_REACHED";
+export const STEP_CAP_COMPLETED_MARKER = "PWF_STEP_CAP_COMPLETED";
 export const STEP_CAP_WARNING_TYPE = "workforce-step-cap-warning";
 export const STEP_CAP_REASON = "step cap reached";
 
@@ -68,12 +70,28 @@ export function stepCapReason(_cap?: number): string {
   return STEP_CAP_REASON;
 }
 
-export function parseStepCapReason(stderr: string): string | undefined {
-  const line = stderr.split(/\r?\n/).find((row) => row.includes(STEP_CAP_MARKER));
+function markerDetail(stderr: string, marker: string): string | undefined {
+  const line = stderr.split(/\r?\n/).find((row) => row.includes(marker));
   if (!line) return undefined;
-  const detail = line.slice(line.indexOf(STEP_CAP_MARKER) + STEP_CAP_MARKER.length)
-    .replace(/^[:\s]+/, "").trim();
-  return detail || STEP_CAP_REASON;
+  return line.slice(line.indexOf(marker) + marker.length).replace(/^[:\s]+/, "").trim() || undefined;
+}
+
+export function parseStepCapReason(stderr: string): string | undefined {
+  const detail = markerDetail(stderr, STEP_CAP_MARKER);
+  if (detail) return detail;
+  return stderr.split(/\r?\n/).some((row) => row.includes(STEP_CAP_MARKER)) ? STEP_CAP_REASON : undefined;
+}
+
+export function parseStepCapCompleted(stderr: string): string | undefined {
+  return markerDetail(stderr, STEP_CAP_COMPLETED_MARKER);
+}
+
+export function isFinalAssistantAnswer(message: any): boolean {
+  if (!message || message.role !== "assistant") return false;
+  const content = Array.isArray(message.content) ? message.content : [];
+  if (content.some((part: any) => part && (part.type === "toolCall" || part.type === "tool_use"))) return false;
+  if (message.stopReason === "toolUse" || message.stopReason === "aborted" || message.stopReason === "error") return false;
+  return assistantMessageText(message).trim().length > 0;
 }
 
 export function summarizeChildRun(input: {
@@ -81,17 +99,35 @@ export function summarizeChildRun(input: {
   stderr: string;
   outcome: ChildOutcome;
   aborted?: boolean;
-}): Pick<ChildResult, "status" | "finalText" | "partialText" | "error"> {
+}): Pick<ChildResult, "status" | "finalText" | "partialText" | "partialNote" | "error"> {
   const assistants = input.events.filter((event) =>
     event?.type === "message_end" && event.message?.role === "assistant");
   const lastMessage = assistants.length ? assistants[assistants.length - 1].message : undefined;
   const lastText = assistantMessageText(lastMessage);
   const stepCap = parseStepCapReason(input.stderr);
+  const stepCapCompleted = parseStepCapCompleted(input.stderr);
+  const answeredAtCap = Boolean(stepCapCompleted || stepCap) && isFinalAssistantAnswer(lastMessage);
   const responseFailed = lastMessage?.stopReason === "aborted" || lastMessage?.stopReason === "error";
   const failed = Boolean(input.outcome.error || input.outcome.signal ||
     input.outcome.code !== 0 || responseFailed);
-  if (!stepCap && !failed) {
-    return { status: lastText ? "completed" : "UNAVAILABLE", finalText: lastText };
+  if (answeredAtCap) {
+    const partialText = assistants.map((event) => assistantMessageText(event.message))
+      .filter((text) => text.trim()).join("\n\n");
+    return {
+      status: "completed",
+      finalText: lastText || partialText,
+      partialText: partialText && partialText !== lastText ? partialText : undefined,
+      partialNote: stepCapCompleted || "step cap reached; returned the final answer on the last allowed step (partial if scope remained)",
+      error: undefined,
+    };
+  }
+  if (!stepCap && !failed && !stepCapCompleted) {
+    const partialNote = stepCapCompleted;
+    return {
+      status: lastText ? "completed" : "UNAVAILABLE",
+      finalText: lastText,
+      ...(partialNote ? { partialNote } : {}),
+    };
   }
   const partialText = assistants.map((event) => assistantMessageText(event.message))
     .filter((text) => text.trim()).join("\n\n");
@@ -107,7 +143,10 @@ export function summarizeChildRun(input: {
 }
 
 export function formatSubagentOutput(result: ChildResult): string {
-  if (result.status === "completed") return result.finalText;
+  if (result.status === "completed") {
+    const note = result.partialNote?.trim();
+    return note ? `${result.finalText}\n\nPartial note: ${note}` : result.finalText;
+  }
   const reason = result.error || (result.status === "UNAVAILABLE" ? "no child output" : result.status);
   const partial = result.partialText?.trim();
   const base = `${result.status}: ${reason}`;
@@ -245,6 +284,7 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
       childSessionId: header?.id,
       finalText: summary.finalText,
       partialText: summary.partialText,
+      partialNote: summary.partialNote,
       exitCode: outcome.code,
       error: summary.error,
       transcriptPath: outputPath,
@@ -274,6 +314,10 @@ export function registerNestedStepCap(pi: ExtensionAPI): void {
   pi.on("turn_end", async (event: any, ctx) => {
     turns += 1;
     if (stepCapReached(turns, cap)) {
+      if (isFinalAssistantAnswer(event?.message)) {
+        process.stderr.write(`${STEP_CAP_COMPLETED_MARKER}: completed on the last allowed step (cap ${cap})\n`);
+        return;
+      }
       process.stderr.write(`${STEP_CAP_MARKER}: ${stepCapReason(cap)}\n`);
       await ctx.abort();
       return;
