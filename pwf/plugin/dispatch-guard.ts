@@ -41,24 +41,327 @@ function staticRedirect(text: string): boolean {
   return false;
 }
 
+/** Shared sed/perl in-place detection (used by the first-edit guard and protected-path guard). */
+export function hasInPlaceEdit(code: string): boolean {
+  return IN_PLACE.test(code);
+}
+
+/** Shared interpreter write detection for inline scripts and heredoc bodies. */
+export function interpreterWrites(code: string): boolean {
+  return WRITES.test(code);
+}
+
+/**
+ * File operands modified by an in-place sed/perl invocation, or undefined when the invocation
+ * is not an in-place edit. Reuses the first-edit guard's in-place switch pattern.
+ */
+export function inPlaceEditTargets(name: string, args: string[]): string[] | undefined {
+  const base = String(name || "").toLowerCase();
+  if (base !== "sed" && base !== "perl") return undefined;
+  if (!hasInPlaceEdit(`${base} ${args.join(" ")}`)) return undefined;
+  let explicitScript = false;
+  let endOptions = false;
+  const operands: string[] = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!endOptions && arg === "--") { endOptions = true; continue; }
+    if (!endOptions && arg.startsWith("--")) {
+      if (arg === "--expression" || arg === "--file") {
+        explicitScript = true;
+        if (index + 1 < args.length) index++;
+        continue;
+      }
+      if (arg.startsWith("--expression=") || arg.startsWith("--file=")) {
+        explicitScript = true;
+        continue;
+      }
+      continue;
+    }
+    if (!endOptions && arg.startsWith("-") && arg !== "-") {
+      if (arg === "-e" || arg === "-f") {
+        explicitScript = true;
+        if (index + 1 < args.length) index++;
+        continue;
+      }
+      if (arg.startsWith("-e") || arg.startsWith("-f")) {
+        explicitScript = true;
+        continue;
+      }
+      continue;
+    }
+    operands.push(arg);
+  }
+  // Without -e/-f the first operand is the sed/perl program, not a file target.
+  if (!explicitScript) operands.shift();
+  return operands;
+}
+
+function splitTopLevelArgs(raw: string): string[] {
+  const args: string[] = [];
+  let current = "";
+  let depth = 0;
+  let quote: string | null = null;
+  let triple = false;
+  let escape = false;
+  for (let index = 0; index < raw.length; index++) {
+    const ch = raw[index];
+    if (quote) {
+      current += ch;
+      if (escape) { escape = false; continue; }
+      if (ch === "\\") { escape = true; continue; }
+      if (triple) {
+        if (raw.slice(index, index + 3) === quote.repeat(3)) {
+          current += raw.slice(index + 1, index + 3);
+          index += 2;
+          quote = null;
+          triple = false;
+        }
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      if (raw.slice(index, index + 3) === ch.repeat(3)) {
+        current += raw.slice(index + 1, index + 3);
+        index += 2;
+        triple = true;
+      }
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") { depth++; current += ch; continue; }
+    if (ch === ")" || ch === "]" || ch === "}") { depth--; current += ch; continue; }
+    if (ch === "," && depth === 0) { args.push(current); current = ""; continue; }
+    current += ch;
+  }
+  if (current.trim() || args.length) args.push(current);
+  return args;
+}
+
+function callParenContent(text: string, openIndex: number): { raw: string; end: number } | undefined {
+  let depth = 0;
+  let quote: string | null = null;
+  let triple = false;
+  let escape = false;
+  for (let index = openIndex; index < text.length; index++) {
+    const ch = text[index];
+    if (quote) {
+      if (escape) { escape = false; continue; }
+      if (ch === "\\") { escape = true; continue; }
+      if (triple) {
+        if (text.slice(index, index + 3) === quote.repeat(3)) {
+          index += 2;
+          quote = null;
+          triple = false;
+        }
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      if (text.slice(index, index + 3) === ch.repeat(3)) { triple = true; index += 2; }
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") { depth++; continue; }
+    if (ch === ")" || ch === "]" || ch === "}") {
+      depth--;
+      if (depth === 0) {
+        if (ch !== ")") return undefined;
+        return { raw: text.slice(openIndex + 1, index), end: index };
+      }
+    }
+  }
+  return undefined;
+}
+
+function pythonString(expr: string): string | undefined {
+  const trimmed = String(expr || "").trim();
+  const match = /^([A-Za-z]*)(['"])([\s\S]*)\2$/.exec(trimmed);
+  if (!match) return undefined;
+  const prefix = match[1].toLowerCase();
+  if (!/^[rub]*$/.test(prefix)) return undefined;
+  let value = match[3];
+  if (!prefix.includes("r")) value = value.replace(/\\(['"\\])/g, "$1");
+  return value;
+}
+
+function pythonPathExpression(expr: string): string | undefined {
+  const direct = pythonString(expr);
+  if (direct !== undefined) return direct;
+  const trimmed = String(expr || "").trim();
+  const match = /^(?:pathlib\s*\.\s*)?Path\s*\(/.exec(trimmed);
+  if (!match) return undefined;
+  const openIndex = match[0].lastIndexOf("(");
+  const call = callParenContent(trimmed, openIndex);
+  if (!call) return undefined;
+  const args = splitTopLevelArgs(call.raw);
+  return pythonPathExpression(args[0] ?? "");
+}
+
+function pythonWriteMode(expr: string | undefined): boolean {
+  if (expr === undefined) return false;
+  const mode = pythonString(expr);
+  if (mode === undefined) return false;
+  return /[wax+]/.test(mode.toLowerCase());
+}
+
+function pythonCallParts(rawArgs: string[]): { positionals: string[]; keywords: Map<string, string> } {
+  const positionals: string[] = [];
+  const keywords = new Map<string, string>();
+  for (const rawArg of rawArgs) {
+    const trimmed = rawArg.trim();
+    if (!trimmed) continue;
+    const keyword = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([\s\S]+)$/.exec(trimmed);
+    if (keyword) {
+      keywords.set(keyword[1], keyword[2]);
+      continue;
+    }
+    positionals.push(trimmed);
+  }
+  return { positionals, keywords };
+}
+
+function maskPythonCode(text: string): string {
+  const chars = text.split("");
+  let index = 0;
+  while (index < text.length) {
+    const ch = text[index];
+    if (ch === "#") {
+      while (index < text.length && text[index] !== "\n") {
+        chars[index] = " ";
+        index++;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      const triple = text.slice(index, index + 3) === quote.repeat(3);
+      const width = triple ? 3 : 1;
+      for (let skip = 0; skip < width; skip++) chars[index + skip] = " ";
+      index += width;
+      let escaped = false;
+      while (index < text.length) {
+        const current = text[index];
+        if (escaped) {
+          chars[index] = " ";
+          escaped = false;
+          index++;
+          continue;
+        }
+        if (current === "\\") {
+          chars[index] = " ";
+          escaped = true;
+          index++;
+          continue;
+        }
+        if (triple) {
+          if (text.slice(index, index + 3) === quote.repeat(3)) {
+            chars[index] = " ";
+            chars[index + 1] = " ";
+            chars[index + 2] = " ";
+            index += 3;
+            break;
+          }
+        } else if (current === quote) {
+          chars[index] = " ";
+          index++;
+          break;
+        } else if (current === "\n") {
+          break;
+        }
+        chars[index] = " ";
+        index++;
+      }
+      continue;
+    }
+    index++;
+  }
+  return chars.join("");
+}
+
+/** Statically named paths a Python snippet opens or creates for writing. */
+export function pythonWriteTargets(code: string): string[] {
+  const source = String(code || "");
+  const text = maskPythonCode(source);
+  const targets: string[] = [];
+  const add = (path: string | undefined) => { if (path) targets.push(path); };
+
+  const openPattern = /(?<![\w.])(?:(?:io|codecs)\.)?open\s*\(/g;
+  for (let match = openPattern.exec(text); match; match = openPattern.exec(text)) {
+    const openIndex = match.index + match[0].lastIndexOf("(");
+    const call = callParenContent(source, openIndex);
+    if (!call) continue;
+    openPattern.lastIndex = Math.max(openPattern.lastIndex, call.end + 1);
+    const { positionals, keywords } = pythonCallParts(splitTopLevelArgs(call.raw));
+    const fileExpr = positionals[0] ?? keywords.get("file");
+    const modeExpr = keywords.get("mode") ?? positionals[1];
+    if (pythonWriteMode(modeExpr)) add(pythonPathExpression(fileExpr ?? ""));
+  }
+
+  const pathPattern = /(?<![\w.])(?:pathlib\s*\.\s*)?Path\s*\(/g;
+  for (let match = pathPattern.exec(text); match; match = pathPattern.exec(text)) {
+    const openIndex = match.index + match[0].lastIndexOf("(");
+    const call = callParenContent(source, openIndex);
+    if (!call) continue;
+    pathPattern.lastIndex = Math.max(pathPattern.lastIndex, call.end + 1);
+    const args = splitTopLevelArgs(call.raw);
+    const path = pythonPathExpression(args[0] ?? "");
+    if (!path) continue;
+    let restIndex = call.end + 1;
+    while (restIndex < text.length && /\s/.test(text[restIndex])) restIndex++;
+    if (text[restIndex] !== ".") continue;
+    const methodMatch = /^\.\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(text.slice(restIndex));
+    if (!methodMatch) continue;
+    const method = methodMatch[1];
+    const methodOpen = restIndex + methodMatch[0].lastIndexOf("(");
+    const methodCall = callParenContent(source, methodOpen);
+    if (!methodCall) continue;
+    if (method === "write_text" || method === "write_bytes" || method === "touch") {
+      add(path);
+    } else if (method === "open") {
+      const { positionals, keywords } = pythonCallParts(splitTopLevelArgs(methodCall.raw));
+      const modeExpr = keywords.get("mode") ?? positionals[0];
+      if (pythonWriteMode(modeExpr)) add(path);
+    }
+  }
+
+  const osOpenPattern = /(?<![\w.])os\s*\.\s*open\s*\(/g;
+  for (let match = osOpenPattern.exec(text); match; match = osOpenPattern.exec(text)) {
+    const openIndex = match.index + match[0].lastIndexOf("(");
+    const call = callParenContent(source, openIndex);
+    if (!call) continue;
+    osOpenPattern.lastIndex = Math.max(osOpenPattern.lastIndex, call.end + 1);
+    const { positionals, keywords } = pythonCallParts(splitTopLevelArgs(call.raw));
+    const path = pythonPathExpression(positionals[0] ?? keywords.get("path") ?? "");
+    const flags = keywords.get("flags") ?? positionals[1] ?? "";
+    if (path && /\bO_(?:WRONLY|RDWR|CREAT|TRUNC|APPEND)\b/.test(flags)) add(path);
+  }
+
+  return targets;
+}
+
 export function bash_changes_files(command: string): boolean {
   const text = String(command || "");
   const heredocs = matches(HEREDOC, text);
   const bodies = heredocs.map((m) => m[3] ?? "");
   const rawCode = text.replace(HEREDOC, "\n");
   const code = unquote(rawCode, "''");
-  if (IN_PLACE.test(code)) return true;
+  if (hasInPlaceEdit(code)) return true;
   for (const m of heredocs) {
     const start = m.index ?? 0;
     const lineStart = text.lastIndexOf("\n", start - 1) + 1;
     const lineEnd = text.indexOf("\n", start);
     const head = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd);
     const beforeHeredoc = head.slice(0, head.indexOf("<<"));
-    if (INTERPRETER.test(beforeHeredoc) && WRITES.test(m[3] ?? "")) return true;
+    if (INTERPRETER.test(beforeHeredoc) && interpreterWrites(m[3] ?? "")) return true;
     if (staticRedirect(head)) return true;
   }
   if (staticRedirect(rawCode)) return true;
-  return Boolean(!bodies.length && INLINE_SCRIPT.test(text) && WRITES.test(text));
+  return Boolean(!bodies.length && INLINE_SCRIPT.test(text) && interpreterWrites(text));
 }
 
 // ── where a change is never stopped ────────────────────────────────────────────────────

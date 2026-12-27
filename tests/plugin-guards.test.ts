@@ -500,6 +500,62 @@ test("read-only python commands pass the protected write guard while redirected 
   assert.match(blocked?.reason ?? "", /P03_GUARD_PROTECTED_WRITE/);
 });
 
+test("protected bash writes resolve cd-relative targets and cover extra write mechanisms", () => {
+  const readOnly = [
+    "ls .pi/workforce/owners 2>/dev/null",
+    "cat CLAUDE.md > /tmp/x",
+    "grep a .claude/settings.json 2>&1 | head",
+    "python3 -c \"print(open('.claude/x').read())\"",
+    "python3 -c \"print(\\\"open('.claude/x','w')\\\")\"",
+    "find .claude -name '*.md' >/dev/null",
+    "cp .claude/a.md /tmp/a.md",
+    "echo hi > notes.txt; cat .claude/x",
+    "sed -n 's/a/b/p' .claude/settings.json",
+    "python3 -c 'import pathlib; print(pathlib.Path(\".claude/settings.json\").read_text())'",
+  ];
+  for (const command of readOnly) {
+    assert.equal(isProtectedBashWrite(command), undefined, command);
+  }
+  const blocked = [
+    "echo x > .claude/settings.json",
+    "echo x >> CLAUDE.md",
+    "rm -rf .claude",
+    "cp a.md .claude/a.md",
+    "mv x .pi/workforce/owners/y",
+    "tee .opencode/x < a",
+    "sed -i s/a/b/ .claude/settings.json",
+    "cd .claude && echo x > settings.json",
+    "cd .claude; echo x > settings.json",
+    "echo ok && cd .claude && sed -i s/a/b/ settings.json",
+    "cd .claude && truncate -s0 settings.json",
+    "cd .claude && dd if=a of=settings.json",
+    "cd .claude && install a settings.json",
+    "cd .claude && ln -sf a settings.json",
+    "cd .claude && python3 -c \"open('settings.json','w').write('a')\"",
+    "python3 -c \"open('.claude/x','w').write('a')\"",
+    "python3 - <<'PY'\nopen('.claude/x','w').write('a')\nPY",
+    "python3 -c \"from pathlib import Path; Path('.claude/x').write_text('a')\"",
+    "echo x > \"$PWD/.claude/x\"",
+    "echo x > ./.claude/x",
+    "rm .pi/workforce/issues/index.json",
+    "mkdir -p .claude/new",
+    "touch CLAUDE.md",
+    "echo x 2>/dev/null > .claude/x",
+    "cat a | tee -a CLAUDE.md",
+    "mv .claude /tmp/gone",
+    "truncate -s0 CLAUDE.md",
+    "dd if=a of=.claude/x",
+    "install a .claude/x",
+    "ln -sf a .claude/x",
+    "echo x > '.claude/x'",
+    "bash -c 'echo x > .claude/x'",
+    "bash -c 'cd .claude && echo x > settings.json'",
+  ];
+  for (const command of blocked) {
+    assert.match(isProtectedBashWrite(command) ?? "", /protected|CLAUDE/, command);
+  }
+});
+
 test("heavy prefilter only handles candidate commands and records advisory tickets", { concurrency: false }, (t) => {
   const root = isolated(t);
   assert.equal(isHeavyCommand("ffmpeg -i in.mp4 out.mp4"), true);

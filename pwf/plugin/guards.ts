@@ -1,9 +1,10 @@
 /** Fetch guard, protected-path/directive guard, bash stdin warning, heavy queue. */
 import { readFileSync, statSync } from "node:fs";
-import { basename, relative, resolve } from "node:path";
+import { basename, posix, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { backgroundGraceMs, backgroundNotifyMs, createBackgroundLogPath, extractBackgroundLog, extractBackgroundPid, formatBackgroundNotice, isBackgroundCommand, isLongScriptCommand, registerBackgroundJob, sampleBackgroundState, stripBackgroundSuffix, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand, wrapHeavyDetachedQueueCommand, wrapHeavyForegroundCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
+import { inPlaceEditTargets, pythonWriteTargets } from "./dispatch-guard.ts";
 import { commandDigest, commandInvocations, heavyLane, heavyRequestId, isHeavyBypassCommand, isHeavyCommand, isManualChildPiCommand, isTestCommand, shellScriptTargets, sidecarPath } from "./heavy.ts";
 import { applyZoneCommand } from "./timezone.ts";
 
@@ -34,7 +35,8 @@ export function isFetchCommand(command: string): boolean {
   return /\b(?:curl|wget)\b[^\n]*(?:https?:\/\/)/i.test(command);
 }
 
-const BASH_WRITE_COMMANDS = new Set(["tee", "touch", "mkdir", "rm", "cp", "mv"]);
+const BASH_WRITE_COMMANDS = new Set(["tee", "touch", "mkdir", "rm", "cp", "mv", "truncate", "dd", "install", "ln"]);
+const PYTHON_INTERPRETER = /^python(?:\d+(?:\.\d+)*)?$/;
 const BASH_REDIRECTION = /^(\d*)(<<<|<<-|<<|<&|<>|&>>|&>|>>|>\||>&|>|<)(.*)$/;
 const BASH_SHELL_PREFIXES = new Set(["sudo", "env", "time", "nice", "command", "nohup"]);
 const BASH_PREFIX_VALUE_OPTIONS: Record<string, Set<string>> = {
@@ -67,8 +69,13 @@ interface GuardShellToken {
 }
 
 /** Shell-aware tokens with the leading unquoted character count, so quoted `>` stays data. */
-function parseGuardShellCommands(command: string): GuardShellToken[][] {
-  const segments: GuardShellToken[][] = [];
+interface GuardShellSegment {
+  tokens: GuardShellToken[];
+  heredocs: string[];
+}
+
+function parseGuardShellCommands(command: string): GuardShellSegment[] {
+  const segments: GuardShellSegment[] = [];
   let tokens: GuardShellToken[] = [];
   let token = "";
   let unquotedPrefix = 0;
@@ -98,14 +105,15 @@ function parseGuardShellCommands(command: string): GuardShellToken[][] {
   const endSegment = () => {
     flushToken();
     if (tokens.length) {
-      segments.push(tokens);
+      segments.push({ tokens, heredocs: [] });
       tokens = [];
     }
   };
-  const consumeHeredocs = (start: number): number => {
+  const consumeHeredocs = (start: number, bodies: string[]): number => {
     let index = start;
     for (const heredoc of heredocs) {
       let found = false;
+      const lines: string[] = [];
       while (index < command.length) {
         let lineEnd = command.indexOf("\n", index);
         if (lineEnd < 0) lineEnd = command.length;
@@ -117,8 +125,13 @@ function parseGuardShellCommands(command: string): GuardShellToken[][] {
           found = true;
           break;
         }
+        lines.push(line);
       }
-      if (!found) return command.length;
+      bodies.push(lines.join("\n"));
+      if (!found) {
+        heredocs.length = 0;
+        return command.length;
+      }
     }
     heredocs.length = 0;
     return index;
@@ -168,7 +181,12 @@ function parseGuardShellCommands(command: string): GuardShellToken[][] {
     if (ch === "\n") {
       endSegment();
       index++;
-      if (heredocs.length) index = consumeHeredocs(index);
+      if (heredocs.length) {
+        const bodies: string[] = [];
+        index = consumeHeredocs(index, bodies);
+        const last = segments[segments.length - 1];
+        if (last) last.heredocs.push(...bodies);
+      }
       continue;
     }
     if (ch === "#" && !hasToken) {
@@ -372,6 +390,26 @@ function bashWriteTargets(name: string, args: string[]): string[] {
   if (name === "rm" || name === "tee") {
     return bashCommandOperands(args, new Set()).operands;
   }
+  if (name === "truncate") {
+    return bashCommandOperands(args, new Set(["-s", "--size", "-r", "--reference"])).operands;
+  }
+  if (name === "dd") {
+    return args.filter((arg) => arg.startsWith("of=")).map((arg) => arg.slice(3));
+  }
+  if (name === "install" || name === "ln") {
+    const createsDirectories = name === "install" &&
+      args.some((arg) => arg === "--directory" || /^-[A-Za-z]*d[A-Za-z]*$/.test(arg));
+    const { operands, targetDir } = bashCommandOperands(
+      args,
+      name === "install"
+        ? new Set(["-m", "--mode", "-o", "--owner", "-g", "--group", "-S", "--suffix", "-Z"])
+        : new Set(["-S", "--suffix", "-Z"]),
+      new Set(["-t", "--target-directory"]),
+    );
+    if (createsDirectories) return targetDir === undefined ? operands : [targetDir, ...operands];
+    if (targetDir !== undefined) return [targetDir];
+    return operands.length >= 2 ? [operands[operands.length - 1]] : [];
+  }
   if (name === "cp" || name === "mv") {
     const { operands, targetDir } = bashCommandOperands(
       args,
@@ -387,11 +425,51 @@ function bashWriteTargets(name: string, args: string[]): string[] {
   return [];
 }
 
-function isProtectedBashWriteDepth(command: string, depth: number): string | undefined {
-  for (const tokens of parseGuardShellCommands(command)) {
+function normalizeShellPath(value: string): string {
+  return posix.normalize(value.replace(/\\/g, "/"));
+}
+
+function resolveBashTarget(target: string, cwd: string): string {
+  const cleaned = target.replace(/^['"]|['"]$/g, "");
+  if (!cleaned) return cleaned;
+  if (cleaned.startsWith("/") || cleaned.startsWith("~") || /^[A-Za-z]:[\\/]/.test(cleaned)) {
+    return normalizeShellPath(cleaned);
+  }
+  const base = cwd && cwd !== "." ? cwd.replace(/\\/g, "/").replace(/\/+$/, "") : "";
+  return normalizeShellPath(base ? `${base}/${cleaned}` : cleaned);
+}
+
+function resolveShellDir(cwd: string, target: string): string {
+  const cleaned = target.replace(/^['"]|['"]$/g, "");
+  if (!cleaned) return cwd;
+  if (cleaned.startsWith("/") || cleaned.startsWith("~") || /^[A-Za-z]:[\\/]/.test(cleaned)) {
+    return normalizeShellPath(cleaned);
+  }
+  const base = cwd && cwd !== "." ? cwd.replace(/\\/g, "/").replace(/\/+$/, "") : "";
+  return normalizeShellPath(base ? `${base}/${cleaned}` : cleaned);
+}
+
+function pythonInlineCodeArgument(args: string[]): string | undefined {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!arg || arg === "--") return undefined;
+    if (arg === "-c") return args[index + 1];
+    if (arg.startsWith("-c") && arg.length > 2) return arg.slice(2);
+    if (arg === "-m" || arg.startsWith("-m")) return undefined;
+    if (arg === "-W" || arg === "-X" || arg === "--check-hash-based-pycs") { index++; continue; }
+    if (arg.startsWith("-")) continue;
+    return undefined;
+  }
+  return undefined;
+}
+
+function isProtectedBashWriteDepth(command: string, depth: number, initialCwd = ""): string | undefined {
+  let cwd = initialCwd;
+  for (const segment of parseGuardShellCommands(command)) {
+    const tokens = segment.tokens;
     const scan = scanBashRedirections(tokens);
     for (const target of scan.targets) {
-      const reason = bashProtectedTargetReason(target);
+      const reason = bashProtectedTargetReason(resolveBashTarget(target, cwd));
       if (reason) return reason;
     }
     const words = tokens.filter((_token, index) => !scan.consumed.has(index)).map((token) => token.value);
@@ -399,11 +477,49 @@ function isProtectedBashWriteDepth(command: string, depth: number): string | und
     if (start >= words.length) continue;
     const name = bashCommandName(words[start]);
     const args = words.slice(start + 1);
+    if (name === "cd" || name === "pushd") {
+      let target: string | undefined;
+      let afterDash = false;
+      for (const arg of args) {
+        if (!afterDash && arg === "--") { afterDash = true; continue; }
+        if (!afterDash && arg.startsWith("-") && arg !== "-") continue;
+        target = arg;
+        break;
+      }
+      if (target && target !== "-") cwd = resolveShellDir(cwd, target);
+      continue;
+    }
     if (SHELL_INTERPRETERS.has(name)) {
       if (depth < 3) {
         const code = shellCodeArgument(args);
         if (code !== undefined) {
-          const reason = isProtectedBashWriteDepth(code, depth + 1);
+          const reason = isProtectedBashWriteDepth(code, depth + 1, cwd);
+          if (reason) return reason;
+        }
+      }
+      continue;
+    }
+    if (PYTHON_INTERPRETER.test(name)) {
+      const code = pythonInlineCodeArgument(args);
+      if (code !== undefined) {
+        for (const target of pythonWriteTargets(code)) {
+          const reason = bashProtectedTargetReason(resolveBashTarget(target, cwd));
+          if (reason) return reason;
+        }
+      }
+      for (const body of segment.heredocs) {
+        for (const target of pythonWriteTargets(body)) {
+          const reason = bashProtectedTargetReason(resolveBashTarget(target, cwd));
+          if (reason) return reason;
+        }
+      }
+      continue;
+    }
+    if (name === "sed" || name === "perl") {
+      const targets = inPlaceEditTargets(name, args);
+      if (targets) {
+        for (const target of targets) {
+          const reason = bashProtectedTargetReason(resolveBashTarget(target, cwd));
           if (reason) return reason;
         }
       }
@@ -411,7 +527,7 @@ function isProtectedBashWriteDepth(command: string, depth: number): string | und
     }
     if (!BASH_WRITE_COMMANDS.has(name)) continue;
     for (const target of bashWriteTargets(name, args)) {
-      const reason = bashProtectedTargetReason(target);
+      const reason = bashProtectedTargetReason(resolveBashTarget(target, cwd));
       if (reason) return reason;
     }
   }
