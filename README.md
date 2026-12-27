@@ -209,6 +209,9 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   reads home Claude/OpenCode configuration and never creates `CLAUDE.md`.
 - The one-model policy is structural: no agent, skill, command, or audit question names a model
   or thinking level; children inherit the Pi session's selection.
+- Review, bug-check, research, and explain asks add a per-turn delegation line naming the
+  `reviewer` or `researcher` subagent, plus one soft nudge after about five read/search calls
+  with no subagent; it never blocks and never fires inside a child.
 
 ## The Full Theory
 

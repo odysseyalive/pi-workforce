@@ -12,6 +12,7 @@ import { asksLine, itemDone, opensIssue } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
 import { agentDir } from "./config.ts";
+import { delegationHint, delegationNudge, type DelegationHint } from "./delegation.ts";
 import { blockingSenses, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck } from "./gate.ts";
 import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
@@ -61,6 +62,10 @@ export default function workforce(pi: ExtensionAPI): void {
   const skipGateTurn = new Set<string>();
   const juryRounds = new Map<string, number>();
   const loops = new Map<string, LoopState>();
+  const delegationHints = new Map<string, DelegationHint | undefined>();
+  const readSearchCounts = new Map<string, number>();
+  const delegatedTurns = new Map<string, boolean>();
+  const nudgedTurns = new Set<string>();
   const gateDisabled = process.env.PI_WORKFORCE_GATE === "off" || process.env.OWF_GATE === "off";
   const juryDisabled = process.env.PI_WORKFORCE_JURY === "off" || process.env.OWF_JURY === "off";
   const loopDisabled = process.env.PI_WORKFORCE_LOOP === "off";
@@ -188,6 +193,10 @@ export default function workforce(pi: ExtensionAPI): void {
         Number(process.env.PI_WORKFORCE_LOOP_CAP ?? 25));
       loop.prompt = event.text;
       loops.set(session, loop);
+      delegationHints.set(session, delegationHint(event.text));
+      readSearchCounts.set(session, 0);
+      delegatedTurns.set(session, false);
+      nudgedTurns.delete(session);
       if (admitted) {
         try { writeQueueFile(ctx.cwd, session, work.issue.id); }
         catch (error) { degrade(ctx, "queue_file", error); }
@@ -222,6 +231,12 @@ export default function workforce(pi: ExtensionAPI): void {
             .map((agent) => `- ${agent.name} (${agent.readonly ? "readonly" : "write"}, spawn=${agent.spawn}): ${agent.description}`)
             .join("\n");
       }
+      const hint = delegationHints.get(session) ??
+        delegationHint(loops.get(session)?.prompt || work.asks.prompt || work.issue.ask || "");
+      delegationHints.set(session, hint);
+      if (hint && agents.some((agent) => agent.name === hint.agent)) {
+        _event.systemPromptOptions.sections["workforce-delegation"] = hint.line;
+      }
       const jobs = discoverJobs(ctx.cwd);
       if (jobs.note) _event.systemPromptOptions.sections["workforce-jobs"] = jobs.note;
       const memory = readMemory(ctx.cwd);
@@ -242,6 +257,33 @@ export default function workforce(pi: ExtensionAPI): void {
       syncActivityTimer(session);
       toolArgs.set(event.toolCallId, event.input);
     }
+  });
+
+  const READ_SEARCH_TOOLS = new Set([
+    "read", "grep", "find", "glob", "ls", "list", "search",
+    "web_search", "websearch", "web_fetch", "webfetch",
+  ]);
+
+  pi.on("tool_result", async (event, ctx) => {
+    const session = sessionId(ctx);
+    try {
+      const name = String(event.toolName || "").toLowerCase();
+      if (name === "subagent") {
+        delegatedTurns.set(session, true);
+        return;
+      }
+      const readSearch = READ_SEARCH_TOOLS.has(name) ||
+        (name.startsWith("mcp__e2e_proof_mcp__") && /web_fetch|web_search|browser/.test(name));
+      if (!readSearch) return;
+      const hint = delegationHints.get(session);
+      if (!hint) return;
+      const count = (readSearchCounts.get(session) ?? 0) + 1;
+      readSearchCounts.set(session, count);
+      if (count >= 5 && !delegatedTurns.get(session) && !nudgedTurns.has(session)) {
+        nudgedTurns.add(session);
+        return { content: [...(event.content ?? []), { type: "text", text: delegationNudge(hint, count) }] };
+      }
+    } catch { /* delegation nudge is advisory; never fail a tool result */ }
   });
 
   pi.on("tool_execution_end", async (event, ctx) => {
@@ -665,6 +707,10 @@ export default function workforce(pi: ExtensionAPI): void {
     toolCounts.delete(session);
     channels.delete(session);
     loops.delete(session);
+    delegationHints.delete(session);
+    readSearchCounts.delete(session);
+    delegatedTurns.delete(session);
+    nudgedTurns.delete(session);
     if (ctx.hasUI) {
       ctx.ui.setWidget("workforce", undefined);
       ctx.ui.setStatus("workforce", undefined);
