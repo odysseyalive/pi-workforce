@@ -8,7 +8,7 @@ import { activityCounts } from "./activity.ts";
 import { discoverAgents } from "./agents.ts";
 import { openCount } from "./asks.ts";
 import { blueprintAskItems, currentBlueprintSteps } from "./blueprint.ts";
-import { asksLine, itemDone, opensIssue } from "./checklist.ts";
+import { asksLine, itemDone, opensIssue, sideQuestion } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
 import { agentDir } from "./config.ts";
@@ -16,7 +16,7 @@ import { delegationReminder, file_change, inChildSession, isCountedTool, isSubag
 import { blockingSenses, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck } from "./gate.ts";
 import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
-import { absorbAllSessionChecklists, absorbSessionChecklist, appendAskItems, carriedFor, checklistPrompt, createIssue, loadIssue, loadLatestWork, loadSessionIssues, markReminderDue, queueForSession, updateQueueItem, writeQueueFile } from "./issues.ts";
+import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedFor, checklistPrompt, createIssue, issueHasOpenWork, loadIssue, loadLatestWork, loadSessionIssues, markReminderDue, queueForSession, resolveCurrentWork, updateQueueItem, writeQueueFile } from "./issues.ts";
 import { composePrompt, continuationReason, runJuror, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerDegraded, ledgerInput, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
@@ -49,6 +49,7 @@ export default function workforce(pi: ExtensionAPI): void {
   };
   const liveAgents = new Map<string, LiveAgentSnapshot[]>();
   const currentIssue = new Map<string, string>();
+  const sideIssues = new Map<string, Set<string>>();
   const loops = new Map<string, LoopState>();
   registerNestedStepCap(pi);
   const subagentRuntime = registerSubagentTool(pi, {
@@ -137,9 +138,9 @@ export default function workforce(pi: ExtensionAPI): void {
   }
 
   function buildWorkView(cwd: string, session: string, issueId?: string) {
-    const work = loadLatestWork(cwd, session);
+    const work = resolveCurrentWork(cwd, session, issueId ?? currentIssue.get(session));
     if (!work) return undefined;
-    const id = issueId ?? work.issue.id;
+    const id = work.issue.id;
     const agents = liveAgents.get(session) ?? [];
     const liveSpawnIds = new Set(agents.map((agent) => agent.spawnId));
     const queue = queueForSession(cwd, session, id, { liveSpawnIds });
@@ -245,9 +246,39 @@ export default function workforce(pi: ExtensionAPI): void {
     try {
       absorbAllSessionChecklists(ctx.cwd, session);
       const admitted = opensIssue(event.text);
-      const work = admitted ? createIssue(ctx.cwd, session, event.text)
-        : loadLatestWork(ctx.cwd, session);
+      const previous = admitted
+        ? resolveCurrentWork(ctx.cwd, session, currentIssue.get(session))
+        : undefined;
+      const side = Boolean(admitted && previous && issueHasOpenWork(previous.issue) &&
+        sideQuestion(event.text));
+      const work = admitted
+        ? createIssue(ctx.cwd, session, event.text, side ? { carry: false } : {})
+        : (resolveCurrentWork(ctx.cwd, session, currentIssue.get(session))
+          ?? loadLatestWork(ctx.cwd, session));
       if (!work) return { action: "continue" };
+      if (side && previous) {
+        // A side question is recorded and answered, but it does not become the current work
+        // issue or reset the loop that is still working the earlier rows.
+        const pending = sideIssues.get(session) ?? new Set<string>();
+        pending.add(work.issue.id);
+        sideIssues.set(session, pending);
+        currentIssue.set(session, previous.issue.id);
+        currentItemHints.set(session, previous.issue.ask || previous.asks.prompt || "");
+        if (!loops.has(session)) {
+          const loop = initialLoopState(previous.issue.id,
+            Number(process.env.PI_WORKFORCE_LOOP_CAP ?? 25));
+          loop.prompt = previous.asks.prompt || previous.issue.ask || "";
+          loops.set(session, loop);
+        }
+        toolCounts.set(session, 0);
+        channels.set(session, emptyChannels());
+        evidence.set(session, []);
+        changedTree.set(session, false);
+        juryRounds.set(session, 0);
+        ledgerInput(ctx.cwd, session, event.source, event.text, work.issue.id);
+        refreshWorkforceUi(ctx, session, previous.issue.id);
+        return { action: "continue" };
+      }
       currentIssue.set(session, work.issue.id);
       currentItemHints.set(session, work.issue.ask || work.asks.prompt || "");
       toolCounts.set(session, 0);
@@ -276,7 +307,7 @@ export default function workforce(pi: ExtensionAPI): void {
     process.env.PI_WORKFORCE_SESSION_ID = session;
     process.env.PI_WORKFORCE_PROJECT_DIR = ctx.cwd;
     try {
-      const view = refreshWorkforceUi(ctx, session);
+      const view = refreshWorkforceUi(ctx, session, currentIssue.get(session));
       if (!view) return;
       const work = view;
       currentIssue.set(session, work.issue.id);
@@ -369,6 +400,11 @@ export default function workforce(pi: ExtensionAPI): void {
         input: args, output: (event as any).result ?? "" });
       ledgerTool(ctx.cwd, session, currentIssue.get(session), event.toolName,
         args, event.isError, toolChannels, counts, event.durationMs);
+      const writtenPath = String((args as any)?.path ?? (args as any)?.file_path ?? "");
+      if (!event.isError && isWriteTool(event.toolName) && /[\\/]\.pi[\\/]workforce[\\/]asks[\\/]/.test(writtenPath)) {
+        try { absorbAllSessionChecklists(ctx.cwd, session); }
+        catch (error) { degrade(ctx, "tool_checklist", error); }
+      }
       refreshWorkforceUi(ctx, session, currentIssue.get(session));
     } catch (error) { degrade(ctx, "tool_execution_end", error); }
     syncActivityTimer(session);
@@ -376,19 +412,39 @@ export default function workforce(pi: ExtensionAPI): void {
 
   pi.on("turn_end", async (event, ctx) => {
     const session = sessionId(ctx);
-    const issueId = currentIssue.get(session);
+    let issueId = currentIssue.get(session);
     const reply = assistantText(event.message);
     try {
       const sessionChannels = channels.get(session) ?? emptyChannels();
+      if (!issueId) {
+        const resolved = resolveCurrentWork(ctx.cwd, session);
+        issueId = resolved?.issue.id;
+        if (issueId) currentIssue.set(session, issueId);
+      }
       ledgerTurnEnd(ctx.cwd, session, issueId, reply, toolCounts.get(session) ?? 0, sessionChannels);
       if (!issueId) return;
-      absorbSessionChecklist(ctx.cwd, session, issueId);
+      absorbAllSessionChecklists(ctx.cwd, session);
+      const active = resolveCurrentWork(ctx.cwd, session, issueId);
+      if (!active) return;
+      issueId = active.issue.id;
+      currentIssue.set(session, issueId);
+      const work = active;
+      const issue = work.issue;
       refreshWorkforceUi(ctx, session, issueId);
-      const work = loadLatestWork(ctx.cwd, session);
-      if (!work || work.issue.id !== issueId) return;
-      const issue = loadIssue(ctx.cwd, session, issueId);
       // Pi fires turn_end after every model response; only a finished reply is judged.
       if (Array.isArray((event as any).toolResults) && (event as any).toolResults.length > 0) return;
+      let answeredSide = false;
+      const pendingSide = sideIssues.get(session);
+      if (pendingSide && pendingSide.size) {
+        for (const sideId of [...pendingSide]) {
+          try {
+            if (answerSideIssue(ctx.cwd, session, sideId, reply)) answeredSide = true;
+          } catch (error) { degrade(ctx, "side_question", error); }
+          pendingSide.delete(sideId);
+        }
+        if (!pendingSide.size) sideIssues.delete(session);
+        if (answeredSide) refreshWorkforceUi(ctx, session, issueId);
+      }
       // Count only agents alive in this process; stale on-disk spawn rows from a crashed
       // session must not silence promise/gate/loop handling forever.
       const liveSnapshots = liveAgents.get(session) ?? [];
@@ -414,128 +470,130 @@ export default function workforce(pi: ExtensionAPI): void {
           return { entries: event.entries };
         }
       }
-      markReminderDue(ctx.cwd, session, issueId);
-      const key = `${session}.${issueId}`;
-      const numericCounts: Record<string, number> = Object.fromEntries(
-        SENSES.map((sense) => [sense, sessionChannels[sense]?.successes ?? 0]));
-      const evidenceRows = evidence.get(session) ?? [];
-      const claim = claimTrips({ reply, evidence: evidenceRows, injected: Boolean(issue.injected),
-        testimony: issue.injected ? (work.asks.prompt || issue.ask || "") : "" });
-      const trips = claim.trips;
-      const gateKinds = issue.kinds.map((kind) => hitForKind(kind)).filter(Boolean) as any[];
-      const askForGate = { injected: Boolean(issue.injected),
-        kinds: gateKinds.concat(gateTrips(trips)) };
-      const line = asksLine(work.asks.prompt || issue.ask || "", reply);
-      const neededSenses = blockingSenses(askForGate);
-      const missingSenses = neededSenses.filter((sense) => (numericCounts[sense] ?? 0) <= 0);
-      const stopLine = groundingLine(evidenceRows) + "\n" + renderWidenStop({
-        turn: (event as any).turnIndex ?? (event as any).turn ?? null,
-        kinds: issue.kinds, needed: neededSenses, missing: missingSenses,
-        sampled: false, asks: line || null,
-      });
-      event.entries.push({ type: "custom_message", customType: "workforce-stop",
-        content: stopLine, display: true });
-      const gateSkipped = skipGateTurn.delete(session);
-      const promise = unfinished(reply, { running });
-      if (promise) {
-        refreshWorkforceUi(ctx, session, issueId);
-        skipGateTurn.add(session);
-        return {
-          entries: [...event.entries, { type: "custom_message", customType: "workforce-promise",
-            content: "You said you would " + promise + ", and the turn ended. Do it now, or present " +
-              "the user with the choice if the work cannot continue without one.", display: true }],
-          continue: true,
-        };
-      }
-      if (line && !asksSent.has(key)) {
-        asksSent.add(key);
-        skipGateTurn.add(session);
-        refreshWorkforceUi(ctx, session, issueId);
-        return {
-          entries: [...event.entries, { type: "custom_message", customType: "workforce-asks",
-            content: "Stop hook reported a problem:\n" + line, display: true }], continue: true,
-        };
-      }
-      if (!gateDisabled && !gateSkipped) {
-        // The plan turn names its row and intended action before work starts.
-        if (loop && loop.phase === "plan" && loop.planned && reply.trim()) {
-          const bad = planCheck(reply, loop.planned);
-          if (bad) {
+      if (!answeredSide) {
+        markReminderDue(ctx.cwd, session, issueId);
+        const key = `${session}.${issueId}`;
+        const numericCounts: Record<string, number> = Object.fromEntries(
+          SENSES.map((sense) => [sense, sessionChannels[sense]?.successes ?? 0]));
+        const evidenceRows = evidence.get(session) ?? [];
+        const claim = claimTrips({ reply, evidence: evidenceRows, injected: Boolean(issue.injected),
+          testimony: issue.injected ? (work.asks.prompt || issue.ask || "") : "" });
+        const trips = claim.trips;
+        const gateKinds = issue.kinds.map((kind) => hitForKind(kind)).filter(Boolean) as any[];
+        const askForGate = { injected: Boolean(issue.injected),
+          kinds: gateKinds.concat(gateTrips(trips)) };
+        const line = asksLine(work.asks.prompt || issue.ask || "", reply);
+        const neededSenses = blockingSenses(askForGate);
+        const missingSenses = neededSenses.filter((sense) => (numericCounts[sense] ?? 0) <= 0);
+        const stopLine = groundingLine(evidenceRows) + "\n" + renderWidenStop({
+          turn: (event as any).turnIndex ?? (event as any).turn ?? null,
+          kinds: issue.kinds, needed: neededSenses, missing: missingSenses,
+          sampled: false, asks: line || null,
+        });
+        event.entries.push({ type: "custom_message", customType: "workforce-stop",
+          content: stopLine, display: true });
+        const gateSkipped = skipGateTurn.delete(session);
+        const promise = unfinished(reply, { running });
+        if (promise) {
+          refreshWorkforceUi(ctx, session, issueId);
+          skipGateTurn.add(session);
+          return {
+            entries: [...event.entries, { type: "custom_message", customType: "workforce-promise",
+              content: "You said you would " + promise + ", and the turn ended. Do it now, or present " +
+                "the user with the choice if the work cannot continue without one.", display: true }],
+            continue: true,
+          };
+        }
+        if (line && !asksSent.has(key)) {
+          asksSent.add(key);
+          skipGateTurn.add(session);
+          refreshWorkforceUi(ctx, session, issueId);
+          return {
+            entries: [...event.entries, { type: "custom_message", customType: "workforce-asks",
+              content: "Stop hook reported a problem:\n" + line, display: true }], continue: true,
+          };
+        }
+        if (!gateDisabled && !gateSkipped) {
+          // The plan turn names its row and intended action before work starts.
+          if (loop && loop.phase === "plan" && loop.planned && reply.trim()) {
+            const bad = planCheck(reply, loop.planned);
+            if (bad) {
+              skipGateTurn.add(session);
+              refreshWorkforceUi(ctx, session, issueId);
+              return {
+                entries: [...event.entries, { type: "custom_message", customType: "workforce-plan-correction",
+                  content: "Stop hook reported a problem:\n" + bad, display: true }],
+                continue: true,
+              };
+            }
+          }
+          const decision = decideGate({ ask: askForGate, counts: numericCounts, continuation: false, enabled: true });
+          if (decision.block) {
+            const input = { required: issue.senses as any, counts: sessionChannels, reply,
+              corrected: false, openCount: openCount(work.asks) };
+            persistGate(ctx.cwd, session, issueId, "continue", input, decision.missing as any);
             skipGateTurn.add(session);
             refreshWorkforceUi(ctx, session, issueId);
             return {
-              entries: [...event.entries, { type: "custom_message", customType: "workforce-plan-correction",
-                content: "Stop hook reported a problem:\n" + bad, display: true }],
+              entries: [...event.entries, { type: "custom_message", customType: "workforce-gate-correction",
+                content: "Stop hook reported a problem:\n" + (decision.reason || correctionText(issueId, decision.missing as any)), display: true }],
               continue: true,
             };
           }
         }
-        const decision = decideGate({ ask: askForGate, counts: numericCounts, continuation: false, enabled: true });
-        if (decision.block) {
-          const input = { required: issue.senses as any, counts: sessionChannels, reply,
-            corrected: false, openCount: openCount(work.asks) };
-          persistGate(ctx.cwd, session, issueId, "continue", input, decision.missing as any);
-          skipGateTurn.add(session);
-          refreshWorkforceUi(ctx, session, issueId);
-          return {
-            entries: [...event.entries, { type: "custom_message", customType: "workforce-gate-correction",
-              content: "Stop hook reported a problem:\n" + (decision.reason || correctionText(issueId, decision.missing as any)), display: true }],
-            continue: true,
-          };
-        }
-      }
-      if (!juryDisabled) {
-        try {
-          const thresholds = loadThresholds();
-          const blind = sampleRate("OWF_BLIND_SAMPLE", thresholds?.samples?.blind ?? 20);
-          const audit = sampleRate("OWF_AUDIT_SAMPLE", thresholds?.samples?.audit ?? 5);
-          const decision = seat({
-            ask: { injected: Boolean(issue.injected), senses: issue.senses, kinds: gateKinds },
-            reply, testimony: issue.injected ? (work.asks.prompt || "") : "",
-            injected: Boolean(issue.injected), evidence: evidenceRows,
-            blind, audit, changedTree: Boolean(changedTree.get(session)),
-          });
-          if (decision.seats.length) {
-            const rounds = juryRounds.get(session) ?? 0;
-            if (rounds >= 3) {
-              notify(ctx, `Workforce jury ${issueId}: cap 3 reached; ask remains open.`, "warning");
-            } else {
-              const asksList = work.asks.items.filter((item) => !item.fallback && !item.channel)
-                .map((item) => ({ ask: item.ask, status: item.status }));
-              const docket = { senses: decision.seats, asks: asksList.length > 1 ? asksList : [] };
-              const askText = work.asks.prompt || issue.ask || "";
-              const prompt = composePrompt({ ask: { prompt: askText, kinds: issue.kinds,
-                senses: issue.senses }, reply, evidence: evidenceRows, docket });
-              const result = await runJuror({ cwd: ctx.cwd,
-                agentDir: agentDir(), sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
-                model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel, prompt });
-              const record = verdictRecord({ sessionID: session, agent: "juror",
-                docket: decision.seats, trips: decision.trips, seats: decision.seats,
-                sampled: decision.sampled, verdict: result.verdict, diagnostic: result.diagnostic,
-                exit: result.exit ?? undefined, promptChars: prompt.length });
-              const target = join(paths(ctx.cwd).jury, `${session}.${issueId}.jsonl`);
-              withStateLock(ctx.cwd, () => appendOwnedJsonl(ctx.cwd, target, record, "pwf/plugin/jury.ts:runJury"));
-              const juryText = renderJuryVisible(record);
-              if (juryText) event.entries.push({ type: "custom_message", customType: "workforce-jury",
-                content: juryText, display: true });
-              if (result.verdict) notify(ctx, `Workforce jury ${issueId}: ${result.verdict.ok} — ${result.verdict.reason}`,
-                result.verdict.ok === "yes" ? "info" : "warning");
-              if (shouldContinue(result.verdict)) {
-                juryRounds.set(session, rounds + 1);
-                if (rounds + 1 < 3) {
-                  refreshWorkforceUi(ctx, session, issueId);
-                  return {
-                    entries: [...event.entries, { type: "custom_message", customType: "workforce-jury-no",
-                      content: "Stop hook reported a problem:\n" + continuationReason(result.verdict!, [], undefined, numericCounts), display: true }],
-                    continue: true,
-                  };
-                }
+        if (!juryDisabled) {
+          try {
+            const thresholds = loadThresholds();
+            const blind = sampleRate("OWF_BLIND_SAMPLE", thresholds?.samples?.blind ?? 20);
+            const audit = sampleRate("OWF_AUDIT_SAMPLE", thresholds?.samples?.audit ?? 5);
+            const decision = seat({
+              ask: { injected: Boolean(issue.injected), senses: issue.senses, kinds: gateKinds },
+              reply, testimony: issue.injected ? (work.asks.prompt || "") : "",
+              injected: Boolean(issue.injected), evidence: evidenceRows,
+              blind, audit, changedTree: Boolean(changedTree.get(session)),
+            });
+            if (decision.seats.length) {
+              const rounds = juryRounds.get(session) ?? 0;
+              if (rounds >= 3) {
+                notify(ctx, `Workforce jury ${issueId}: cap 3 reached; ask remains open.`, "warning");
               } else {
-                juryRounds.set(session, 0);
+                const asksList = work.asks.items.filter((item) => !item.fallback && !item.channel)
+                  .map((item) => ({ ask: item.ask, status: item.status }));
+                const docket = { senses: decision.seats, asks: asksList.length > 1 ? asksList : [] };
+                const askText = work.asks.prompt || issue.ask || "";
+                const prompt = composePrompt({ ask: { prompt: askText, kinds: issue.kinds,
+                  senses: issue.senses }, reply, evidence: evidenceRows, docket });
+                const result = await runJuror({ cwd: ctx.cwd,
+                  agentDir: agentDir(), sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
+                  model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel, prompt });
+                const record = verdictRecord({ sessionID: session, agent: "juror",
+                  docket: decision.seats, trips: decision.trips, seats: decision.seats,
+                  sampled: decision.sampled, verdict: result.verdict, diagnostic: result.diagnostic,
+                  exit: result.exit ?? undefined, promptChars: prompt.length });
+                const target = join(paths(ctx.cwd).jury, `${session}.${issueId}.jsonl`);
+                withStateLock(ctx.cwd, () => appendOwnedJsonl(ctx.cwd, target, record, "pwf/plugin/jury.ts:runJury"));
+                const juryText = renderJuryVisible(record);
+                if (juryText) event.entries.push({ type: "custom_message", customType: "workforce-jury",
+                  content: juryText, display: true });
+                if (result.verdict) notify(ctx, `Workforce jury ${issueId}: ${result.verdict.ok} — ${result.verdict.reason}`,
+                  result.verdict.ok === "yes" ? "info" : "warning");
+                if (shouldContinue(result.verdict)) {
+                  juryRounds.set(session, rounds + 1);
+                  if (rounds + 1 < 3) {
+                    refreshWorkforceUi(ctx, session, issueId);
+                    return {
+                      entries: [...event.entries, { type: "custom_message", customType: "workforce-jury-no",
+                        content: "Stop hook reported a problem:\n" + continuationReason(result.verdict!, [], undefined, numericCounts), display: true }],
+                      continue: true,
+                    };
+                  }
+                } else {
+                  juryRounds.set(session, 0);
+                }
               }
             }
-          }
-        } catch (error) { degrade(ctx, "jury", error); }
+          } catch (error) { degrade(ctx, "jury", error); }
+        }
       }
       if (loopDisabled || !loop) {
         refreshWorkforceUi(ctx, session, issueId);
@@ -544,7 +602,9 @@ export default function workforce(pi: ExtensionAPI): void {
       const queueNow = queueForSession(ctx.cwd, session, issueId, { liveSpawnIds });
       const rows = queueNow.rows;
       const passed = loop.passed ?? (loop.passed = []);
-      if (loop.worked) {
+      if (loop.worked && answeredSide) {
+        refreshWorkforceUi(ctx, session, issueId);
+      } else if (loop.worked) {
         const moved = signature(rows) !== loop.worked.before;
         loop.still = moved || running ? 0 : (loop.still || 0) + 1;
         const workRow = rows.find((entry: any) => rowKey(entry) === loop.worked!.key);
@@ -793,6 +853,7 @@ export default function workforce(pi: ExtensionAPI): void {
     liveAgents.delete(session);
     sessionContexts.delete(session);
     currentIssue.delete(session);
+    sideIssues.delete(session);
     toolCounts.delete(session);
     channels.delete(session);
     loops.delete(session);

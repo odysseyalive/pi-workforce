@@ -375,6 +375,21 @@ export function opensIssue(prompt: string): boolean {
   return Boolean(text.trim()) && !INJECTED.test(text);
 }
 
+const SIDE_WORK_START = /^(?:please\s+|also\s+|and\s+)*(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:also\s+)?)?(?:add|implement|fix|build|create|write|edit|change|update|delete|remove|rename|refactor|run|test|debug|investigate|review|find|make|install|commit|continue|resume|pick\s+up|carry\s+on|keep\s+going|go\s+on|work\s+on|do|start|finish|check|read)\b/i;
+
+/** A side question is a question/answer detour, not a new work request. */
+export function sideQuestion(prompt: string): boolean {
+  const text = String(prompt || "").trim();
+  if (!text) return false;
+  if (/^\s*\[agent-msg\s/i.test(text) || /^\s*\//.test(text)) return false;
+  if (TRACK_REQUEST.test(text) || PICK_UP_REQUEST.test(text)) return false;
+  const asks = /\?/.test(text) ||
+    /^(?:what|who|where|when|why|how|which|is|are|was|were|do|does|did|can|could|would|should|will|have|has)\b/i.test(text) ||
+    /[:;,-]\s*(?:what|who|where|when|why|how|which|is|are|was|were|do|does|did|can|could|would|should|will)\b/i.test(text);
+  if (!asks) return false;
+  return !SIDE_WORK_START.test(text);
+}
+
 export function wantsChecklist(prompt: string): boolean {
   const text = String(prompt || "");
   return Boolean(/^\s*\[agent-msg\s+from=([^\s\]]+)/i.test(text)) ||

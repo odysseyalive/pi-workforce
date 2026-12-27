@@ -273,7 +273,7 @@ export function carriedFor(cwd: string, sessionId: string, skipId?: string): Ask
 }
 
 export function createIssue(cwd: string, sessionId: string, prompt: string,
-  options: { peer?: PeerInfo; brief?: boolean } = {}): CreatedWork {
+  options: { peer?: PeerInfo; brief?: boolean; carry?: boolean } = {}): CreatedWork {
   return withStateLock(cwd, () => {
     const p = paths(cwd);
     const session = safeId(sessionId);
@@ -314,7 +314,7 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
     }
     const previousNumbers = sessionIndex.issues.map((issue) => Number(/^i(\d+)$/.exec(issue.id)?.[1] ?? 0));
     const id = `i${Math.max(0, ...previousNumbers) + 1}`;
-    const carried = carriedFor(cwd, session, id);
+    const carried = options.carry === false ? [] : carriedFor(cwd, session, id);
     const asks = createAskFile(id, words, carried);
     const ask = oneLine(words);
     const issue: IssueRecord = {
@@ -348,6 +348,73 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
     index.sessions[session] = sessionIndex;
     writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:createIssue");
     return { issue, asks, issuePath, asksPath };
+  });
+}
+
+/** True when an open issue still has session-written/fallback rows or a running agent. */
+export function issueHasOpenWork(issue: any): boolean {
+  if (!issue || issue.state !== "open") return false;
+  const items = Array.isArray(issue.items) ? issue.items : [];
+  if (items.some((item: any) => item && !item.channel && item.ask && !itemDone(item))) return true;
+  return (Array.isArray(issue.spawns) ? issue.spawns : []).some((spawn: any) =>
+    spawn && spawn.state === "running");
+}
+
+/** The active work issue: the preferred open issue when it still has work, else the newest
+ * open issue with written/fallback work, preferring session-written rows over fallback only. */
+export function resolveCurrentWork(cwd: string, sessionId: string, preferredId?: string | null): { issue: IssueRecord; asks: AskFile } | undefined {
+  let preferred: IssueRecord | undefined;
+  if (preferredId) {
+    try { preferred = loadIssue(cwd, sessionId, preferredId); } catch { preferred = undefined; }
+  }
+  const withAsks = (issue: IssueRecord) => ({ issue, asks: loadAskFile(cwd, sessionId, issue.id) });
+  if (preferred) return withAsks(preferred);
+  const ledger = loadOneSessionLedger(cwd, sessionId);
+  if (ledger) {
+    const open = ledger.issues.filter((issue) => issue && issue.state === "open");
+    const written = open.filter((issue) => (issue.items ?? []).some((item: any) =>
+      item && !item.channel && item.fallback !== true && item.ask && !itemDone(item)));
+    const workable = open.filter((issue) => issueHasOpenWork(issue));
+    const pick = written[written.length - 1] ?? workable[workable.length - 1] ?? open[open.length - 1];
+    if (pick) return withAsks(pick);
+  }
+  return undefined;
+}
+
+/** Mark a side-question issue answered and closed once its reply has arrived. */
+export function answerSideIssue(cwd: string, sessionId: string, issueId: string, proof = ""): boolean {
+  return withStateLock(cwd, () => {
+    const session = safeId(sessionId);
+    const id = safeId(issueId);
+    const target = join(paths(cwd).issues, `${session}.${id}.json`);
+    if (!existsSync(target)) return false;
+    const issue = readJsonFile<IssueRecord>(target);
+    if (!issue || !issue.id || issue.state === "closed") return false;
+    let changed = false;
+    const reply = askCut(proof);
+    for (const item of issue.items ?? []) {
+      if (!item || item.channel || !item.ask || itemDone(item)) continue;
+      item.status = "answered";
+      if (reply) item.proof = reply;
+      changed = true;
+    }
+    if (!changed) return false;
+    issue.state = "closed";
+    issue.closed_at = issue.closed_at || utcNow();
+    issue.updatedAt = utcNow();
+    let asks: AskFile | undefined;
+    try { asks = loadAskFile(cwd, session, id); } catch { asks = undefined; }
+    const p = paths(cwd);
+    const index = existsSync(p.index) ? readJsonFile<IssueIndex>(p.index) : undefined;
+    const summary = index?.sessions[session]?.issues.find((row) => row.id === id);
+    if (summary) Object.assign(summary, summaryOf(issue, asks ?? {
+      version: STATE_VERSION, issue: id, prompt: "", title: issue.title, items: [], carried: [],
+    } as AskFile));
+    assertOwnedWritable(cwd, target);
+    if (summary && index) assertOwnedWritable(cwd, p.index);
+    writeOwnedJson(cwd, target, issue, "pwf/plugin/issues.ts:answerSideIssue");
+    if (summary && index) writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:answerSideIssue");
+    return true;
   });
 }
 
