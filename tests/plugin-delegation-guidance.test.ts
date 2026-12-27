@@ -131,6 +131,8 @@ function assertDelegationGuidance(text: string): void {
   assert.match(text, /do not poll/i);
   assert.match(text, /polling/i);
   assert.match(text, /sleep/i);
+  assert.match(text, /time\.sleep/);
+  assert.match(text, /python3 -c[^)]*time\.sleep/i);
   assert.match(text, /pgrep/i);
   assert.match(text, /session files?/i);
   assert.match(text, /result arrives by itself/i);
@@ -141,6 +143,8 @@ test("delegation guidance tells main not to poll background agents", { concurren
   const { DELEGATION_GUIDANCE } = await import("../pwf/plugin/subagent.ts");
   assert.match(DELEGATION_GUIDANCE, /do not check on (?:it|a background subagent)/i);
   assert.match(DELEGATION_GUIDANCE, /no polling, sleep, pgrep, or reading/i);
+  assert.match(DELEGATION_GUIDANCE, /Python time\.sleep/i);
+  assert.match(DELEGATION_GUIDANCE, /python3 -c 'import time; time\.sleep\(\.\.\.\)'/i);
   assert.match(DELEGATION_GUIDANCE, /session files?/i);
   assert.match(DELEGATION_GUIDANCE, /result arrives by itself/i);
   assert.match(DELEGATION_GUIDANCE, /other work or end your turn/i);
@@ -156,6 +160,8 @@ test("background agent guidance checks the result once after arrival without pol
   const { BACKGROUND_AGENT_GUIDANCE } = await import("../pwf/plugin/subagent.ts");
   assert.match(BACKGROUND_AGENT_GUIDANCE, /do not check on this subagent while it is still running/i);
   assert.match(BACKGROUND_AGENT_GUIDANCE, /no polling, sleep, pgrep, or reading its session files/i);
+  assert.match(BACKGROUND_AGENT_GUIDANCE, /Python time\.sleep/i);
+  assert.match(BACKGROUND_AGENT_GUIDANCE, /python3 -c 'import time; time\.sleep\(\.\.\.\)'/i);
   assert.match(BACKGROUND_AGENT_GUIDANCE, /result arrives by itself/i);
   assert.match(BACKGROUND_AGENT_GUIDANCE, /check its result once, after it has arrived/i);
   assert.match(BACKGROUND_AGENT_GUIDANCE, /while it is still running[^.\n]*do not repeat its checks/i);

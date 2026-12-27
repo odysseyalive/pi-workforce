@@ -433,7 +433,8 @@ export function latestToolFromEvent(event: any): string | undefined {
 
 export const BACKGROUND_AGENT_GUIDANCE =
   "Do not check on this subagent while it is still running (no polling, sleep, pgrep, or reading its " +
-  "session files): its result arrives by itself. Check its result once, after it has arrived; while it " +
+  "session files, including Python time.sleep or python3 -c 'import time; time.sleep(...)' in place " +
+  "of sleep): its result arrives by itself. Check its result once, after it has arrived; while it " +
   "is still running, do not repeat its checks and do not poll. Do other work or end your turn.";
 
 export const DELEGATION_GUIDANCE =
@@ -444,7 +445,8 @@ export const DELEGATION_GUIDANCE =
   "subagents. Give each subagent a scoped brief with the paths and context it needs. When delegating " +
   "several independent tasks, send all subagent calls in one message so they run in parallel. " +
   "After dispatching a background subagent, do not check on it while it is still running (no polling, " +
-  "sleep, pgrep, or reading session files): its result arrives by itself. Check a subagent result once, " +
+  "sleep, pgrep, or reading session files, including Python time.sleep or python3 -c 'import time; " +
+  "time.sleep(...)' in place of sleep): its result arrives by itself. Check a subagent result once, " +
   "after it has arrived; while it is still running, do not repeat its checks and do not poll. Do other " +
   "work or end your turn.";
 
