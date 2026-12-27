@@ -241,11 +241,12 @@ export const BACKGROUND_AGENT_GUIDANCE =
   "its result arrives by itself. Do other work or end your turn.";
 
 export const DELEGATION_GUIDANCE =
-  "Every kind of work goes to a subagent instead of being done in the main session: delegate code to " +
-  "coder, tests to tester, prose to writer, visuals to designer, reading and research to researcher, and " +
-  "review to reviewer. The main session plans, hands off, checks results, and answers, keeping only " +
-  "conclusions from the subagents. Give each subagent a scoped brief with the paths and context it needs. " +
-  "When delegating several independent tasks, send all subagent calls in one message so they run in parallel. " +
+  "Delegate work instead of doing it in the main session: delegate code to coder, tests to tester, " +
+  "prose to writer, visuals to designer, reading and research to researcher, and review to reviewer. " +
+  "Looking at one to three named files stays in the main session; code work is still delegated to coder. " +
+  "The main session plans, hands off, checks results, and answers, keeping only conclusions from the " +
+  "subagents. Give each subagent a scoped brief with the paths and context it needs. When delegating " +
+  "several independent tasks, send all subagent calls in one message so they run in parallel. " +
   "After dispatching a background subagent, do not check on it (no polling, sleep, pgrep, or reading " +
   "session files): its result arrives by itself. Do other work or end your turn.";
 

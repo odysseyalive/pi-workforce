@@ -116,6 +116,8 @@ function assertDelegationGuidance(text: string): void {
   assert.match(text, /\bresearcher\b/i);
   assert.match(text, /\breviewer\b/i);
   assert.match(text, /main session/i);
+  assert.match(text, /looking at one to three named files stays in the main session/i);
+  assert.match(text, /code work is still delegated/i);
   assert.match(text, /plans/i);
   assert.match(text, /hands off/i);
   assert.match(text, /checks/i);
@@ -139,6 +141,9 @@ test("delegation guidance tells main not to poll background agents", { concurren
   assert.match(DELEGATION_GUIDANCE, /session files?/i);
   assert.match(DELEGATION_GUIDANCE, /result arrives by itself/i);
   assert.match(DELEGATION_GUIDANCE, /other work or end your turn/i);
+  assert.match(DELEGATION_GUIDANCE, /looking at one to three named files stays in the main session/i);
+  assert.match(DELEGATION_GUIDANCE, /code[^.\n]*\bcoder\b/i);
+  assert.match(DELEGATION_GUIDANCE, /code work is still delegated/i);
 });
 
 test("subagent tool description says when to delegate and to batch independent calls", { concurrency: false }, async (t) => {
