@@ -6,10 +6,20 @@ import { join } from "node:path";
 import { agentDir } from "./config.ts";
 
 const HEAVY_PATTERN = /\b(?:ffmpeg|make\s+-j\w*|npm\s+run\s+build|npm\s+test|pnpm\s+build|pnpm\s+test|yarn\s+build|yarn\s+test|pytest|cargo\s+build|cargo\s+test|go\s+test|cmake\s+--build|ninja|blender\s+-b)\b/i;
+const GPU_COMMAND_PATTERN = /\b(?:blender|cuda|vulkan\w*|rocm\w*|nvcc|torchrun|nvidia-smi)\b/i;
+const GPU_TOKEN_PATTERN = /(?:^|[\s"'=:(])(?:--?gpu|gpu)(?:[\s"'=:,)]|$)/i;
+const FFMPEG_GPU_PATTERN = /(?:hwaccel|nvenc|vaapi)/i;
 const DEFAULT_POLL_MS = 100;
 
 export function isHeavyCommand(command: string): boolean {
   return HEAVY_PATTERN.test(command);
+}
+
+export function heavyLane(command: string): "cpu" | "gpu" {
+  if (GPU_COMMAND_PATTERN.test(command)) return "gpu";
+  if (GPU_TOKEN_PATTERN.test(command)) return "gpu";
+  if (/\bffmpeg\b/i.test(command) && FFMPEG_GPU_PATTERN.test(command)) return "gpu";
+  return "cpu";
 }
 
 export function commandDigest(command: string): string {
@@ -52,6 +62,11 @@ export interface HeavyAcquireResponse {
   limit?: number;
   promoted?: boolean;
   reused?: boolean;
+  gpuPercent?: number | null;
+  gpuSource?: string;
+  gpuActive?: number;
+  gpuLimit?: number;
+  gpuThreshold?: number;
 }
 
 export interface HeavyAdvisory {
@@ -73,7 +88,7 @@ export function heavyAdvisory(cwd: string, session: string, command: string, pid
   const sidecar = sidecarPath(cwd);
   if (!sidecar) return { notice: "Workforce heavy sidecar unavailable; continuing without heavy queue.", degraded: true };
   const args = [sidecar, "acquire", "--session", session, "--digest", commandDigest(command),
-    "--label", "shell-heavy", "--pid", String(pid)];
+    "--label", "shell-heavy", "--lane", heavyLane(command), "--pid", String(pid)];
   if (requestId) args.push("--request-id", requestId);
   try {
     const output = execFileSync("python3", args, { cwd, env: process.env, encoding: "utf8", timeout: 1500 });
@@ -121,9 +136,9 @@ function acquireArgs(request: HeavyAcquireRequest): string[] {
     "--session", request.session,
     "--digest", commandDigest(request.command),
     "--label", request.label ?? "shell-heavy",
+    "--lane", request.lane ?? heavyLane(request.command),
     "--pid", String(request.pid),
   ];
-  if (request.lane) args.push("--lane", request.lane);
   if (request.requestId) args.push("--request-id", request.requestId);
   return args;
 }
@@ -190,6 +205,8 @@ export interface HeavySlotHandle {
   queued: boolean;
   ticketId?: string;
   notice: string;
+  gpuPercent?: number | null;
+  gpuSource?: string;
   release: () => Promise<void>;
 }
 
@@ -236,7 +253,7 @@ export async function waitForHeavySlot(
           released = true;
           await releaseHeavySlot(cwd, sidecar, ticketId);
         };
-        return { acquired: true, queued, ticketId, notice, release };
+        return { acquired: true, queued, ticketId, notice, gpuPercent: result.gpuPercent, gpuSource: result.gpuSource, release };
       }
       const position = result.position ?? 1;
       const active = result.active ?? 0;

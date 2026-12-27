@@ -188,13 +188,13 @@ class SidecarTests(unittest.TestCase):
         self.assertTrue(again["acquired"])
         run_cli([sys.executable, str(HEAVY), "release", "--id", again["ticket"]["id"]], self.env)
 
-    def test_heavy_sampler_reports_proc_and_unavailable_gpu_fallback(self):
+    def test_heavy_sampler_reports_proc_and_unknown_gpu_fallback(self):
         missing = self.root / "missing-drm"
         sample = run_cli([sys.executable, str(HEAVY), "sample"], {**self.env, "WORKFORCE_GPU_SYSFS": str(missing)})
         self.assertTrue(sample["available"])
         self.assertIn("loadavg", sample)
         self.assertIsNone(sample["gpuPercent"])
-        self.assertEqual(sample["gpuSource"], "unavailable")
+        self.assertEqual(sample["gpuSource"], "unknown")
         self.assertIn("gpuCounterMax", sample)
 
         malformed = self.root / "malformed-drm"
@@ -205,7 +205,7 @@ class SidecarTests(unittest.TestCase):
         (malformed / "card3" / "device").mkdir(parents=True)
         sample = run_cli([sys.executable, str(HEAVY), "sample"], {**self.env, "WORKFORCE_GPU_SYSFS": str(malformed)})
         self.assertIsNone(sample["gpuPercent"])
-        self.assertEqual(sample["gpuSource"], "unavailable")
+        self.assertEqual(sample["gpuSource"], "unknown")
 
     def test_heavy_sampler_reads_multi_card_max_and_clamps_gpu_percent(self):
         drm = self.root / "drm"
@@ -230,6 +230,96 @@ class SidecarTests(unittest.TestCase):
         sample = run_cli([sys.executable, str(HEAVY), "sample"], {**self.env, "WORKFORCE_GPU_SYSFS": str(clamped)})
         self.assertEqual(sample["gpuPercent"], 0)
         self.assertEqual(sample["gpuSource"], "drm-sysfs")
+
+    def test_heavy_gpu_lane_waits_for_gpu_busy_while_cpu_lane_runs(self):
+        drm = self.root / "busy-drm"
+        device = drm / "card0" / "device"
+        device.mkdir(parents=True)
+        busy = device / "gpu_busy_percent"
+        busy.write_text("95\n", encoding="utf-8")
+        env = dict(self.env, WORKFORCE_GPU_SYSFS=str(drm), WORKFORCE_HEAVY_JOBS="2")
+        blocked = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "gpu1", "--digest", "dg",
+                           "--lane", "gpu", "--pid", str(os.getpid()), "--request-id", "req-gpu"], env)
+        self.assertFalse(blocked["acquired"])
+        self.assertEqual(blocked["gpuPercent"], 95)
+        self.assertEqual(blocked["gpuSource"], "drm-sysfs")
+        self.assertEqual(blocked["notice"]["kind"], "escalate_heavy")
+        self.assertIn("GPU busy", blocked["notice"]["message"])
+        self.assertIn("95%", blocked["notice"]["message"])
+        self.assertIn("waiting for GPU load below 80%", blocked["notice"]["message"])
+        cpu = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "cpu1", "--digest", "dc",
+                       "--lane", "cpu", "--pid", str(os.getpid())], env)
+        self.assertTrue(cpu["acquired"])
+        self.assertEqual(cpu["gpuPercent"], 95)
+        self.assertEqual(cpu["gpuSource"], "drm-sysfs")
+        self.assertEqual(cpu["ticket"]["lane"], "cpu")
+        busy.write_text("20\n", encoding="utf-8")
+        promoted = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "gpu1", "--digest", "dg",
+                            "--lane", "gpu", "--pid", str(os.getpid()), "--request-id", "req-gpu"], env)
+        self.assertTrue(promoted["acquired"])
+        self.assertTrue(promoted.get("promoted"))
+        self.assertEqual(promoted["ticket"]["id"], blocked["ticket"]["id"])
+        self.assertEqual(promoted["ticket"]["lane"], "gpu")
+        self.assertEqual(promoted["gpuPercent"], 20)
+        self.assertEqual(promoted["gpuSource"], "drm-sysfs")
+        self.assertIn("Heavy slot acquired", promoted["notice"]["message"])
+
+    def test_heavy_gpu_lane_jobs_limit_while_cpu_lane_runs_beside(self):
+        drm = self.root / "low-drm"
+        device = drm / "card0" / "device"
+        device.mkdir(parents=True)
+        (device / "gpu_busy_percent").write_text("10\n", encoding="utf-8")
+        env = dict(self.env, WORKFORCE_GPU_SYSFS=str(drm), WORKFORCE_HEAVY_JOBS="3",
+                   WORKFORCE_HEAVY_GPU_JOBS="1")
+        first = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "g1", "--digest", "d1",
+                         "--lane", "gpu", "--pid", str(os.getpid()), "--request-id", "req-g1"], env)
+        self.assertTrue(first["acquired"])
+        self.assertEqual(first["ticket"]["lane"], "gpu")
+        second = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "g2", "--digest", "d2",
+                          "--lane", "gpu", "--pid", str(os.getpid()), "--request-id", "req-g2"], env)
+        self.assertFalse(second["acquired"])
+        self.assertEqual(second["gpuActive"], 1)
+        self.assertEqual(second["gpuLimit"], 1)
+        self.assertIn("GPU lane busy (1/1 active)", second["notice"]["message"])
+        cpu = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "c1", "--digest", "d3",
+                       "--lane", "cpu", "--pid", str(os.getpid())], env)
+        self.assertTrue(cpu["acquired"])
+        self.assertEqual(cpu["active"], 2)
+        status = run_cli([sys.executable, str(HEAVY), "status"], env)
+        self.assertEqual(status["gpuPercent"], 10)
+        self.assertEqual(status["gpuSource"], "drm-sysfs")
+        self.assertEqual(status["gpuActive"], 1)
+        self.assertEqual(status["gpuLimit"], 1)
+        self.assertEqual(len(status["active"]), 2)
+        released = run_cli([sys.executable, str(HEAVY), "release", "--id", first["ticket"]["id"]], env)
+        self.assertTrue(released["released"])
+        promoted = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "g2", "--digest", "d2",
+                            "--lane", "gpu", "--pid", str(os.getpid()), "--request-id", "req-g2"], env)
+        self.assertTrue(promoted["acquired"])
+        self.assertTrue(promoted.get("promoted"))
+        self.assertEqual(promoted["ticket"]["lane"], "gpu")
+        clamped = run_cli([sys.executable, str(HEAVY), "status"],
+                          dict(env, WORKFORCE_HEAVY_GPU_JOBS="999"))
+        self.assertEqual(clamped["gpuLimit"], 64)
+        floored = run_cli([sys.executable, str(HEAVY), "status"],
+                          dict(env, WORKFORCE_HEAVY_GPU_JOBS="0"))
+        self.assertEqual(floored["gpuLimit"], 1)
+
+    def test_heavy_gpu_lane_unknown_reading_proceeds_with_notice(self):
+        missing = self.root / "missing-drm"
+        env = dict(self.env, WORKFORCE_GPU_SYSFS=str(missing))
+        acquired = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "gu", "--digest", "du",
+                            "--lane", "gpu", "--pid", str(os.getpid())], env)
+        self.assertTrue(acquired["acquired"])
+        self.assertIsNone(acquired["gpuPercent"])
+        self.assertEqual(acquired["gpuSource"], "unknown")
+        self.assertEqual(acquired["ticket"]["lane"], "gpu")
+        self.assertIn("Heavy slot acquired", acquired["notice"]["message"])
+        self.assertIn("GPU load unknown", acquired["notice"]["message"])
+        status = run_cli([sys.executable, str(HEAVY), "status"], env)
+        self.assertIsNone(status["gpuPercent"])
+        self.assertEqual(status["gpuSource"], "unknown")
+        self.assertEqual(status["gpuActive"], 1)
 
     def test_agents_acquire_limit_release_and_limit_env(self):
         env = dict(self.env, PI_WORKFORCE_SUBAGENTS="1", WORKFORCE_SUBAGENTS="8")

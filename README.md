@@ -188,7 +188,14 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   commands, and is reclaimed when the job ends (dead or recycled pids are pruned by pid and
   `/proc` start time). Queued jobs never kill, pause, or throttle running jobs or agents, and there
   is no default timeout. Light commands never wait; sampling reads GPU load from DRM sysfs when
-  available.
+  available. GPU-lane commands (clear GPU-heavy commands such as blender, cuda/vulkan/rocm/nvcc,
+  torchrun, nvidia-smi, GPU flags, or ffmpeg hwaccel/nvenc/vaapi) are additionally gated by the
+  live `gpu_busy_percent` reading: a GPU-lane acquire waits while busy is at or above
+  `WORKFORCE_HEAVY_GPU_PERCENT` (default 80) or active GPU-lane tickets reach
+  `WORKFORCE_HEAVY_GPU_JOBS` (default 1, clamped 1..64), while the global
+  `WORKFORCE_HEAVY_JOBS` limit still applies; CPU-lane jobs ignore GPU busy and the GPU-lane
+  count. When no DRM busy reading exists, `gpuSource` is `unknown` with `gpuPercent` null and
+  GPU-lane jobs proceed with a loud unknown-load notice rather than blocking.
 - The optional legacy bridge reads only a project's `.claude/` in dry-run/apply mode; it never
   reads home Claude/OpenCode configuration and never creates `CLAUDE.md`.
 - The one-model policy is structural: no agent, skill, command, or audit question names a model

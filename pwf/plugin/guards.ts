@@ -3,7 +3,7 @@ import { basename, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { extractBackgroundPid, isBackgroundCommand, registerBackgroundJob, sampleBackground, wrapBackgroundCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
-import { heavyRequestId, isHeavyCommand, releaseAdvisory, reownHeavySlot, sidecarPath, waitForHeavySlot, type HeavySlotHandle } from "./heavy.ts";
+import { heavyLane, heavyRequestId, isHeavyCommand, releaseAdvisory, reownHeavySlot, sidecarPath, waitForHeavySlot, type HeavySlotHandle } from "./heavy.ts";
 import { applyZoneCommand } from "./timezone.ts";
 
 const PROTECTED_SEGMENTS = new Set([".claude", ".opencode"]);
@@ -88,11 +88,12 @@ export function registerGuards(pi: ExtensionAPI): void {
         try {
           handle = await waitForHeavySlot(ctx.cwd, {
             session, command, pid: process.pid,
+            lane: heavyLane(command),
             requestId: heavyRequestId(session, event.toolCallId, command),
             toolCallId: event.toolCallId,
             signal,
-            onQueued: ({ position, active, limit }) => {
-              const message = `Heavy slot busy (${active}/${limit}); session ${session} queued at position ${position}; waiting for slot.`;
+            onQueued: ({ position, active, limit, notice }) => {
+              const message = notice || `Heavy slot busy (${active}/${limit}); session ${session} queued at position ${position}; waiting for slot.`;
               if (ctx.hasUI) ctx.ui.notify(`Workforce heavy: ${message}`, "info");
               else process.stderr.write(`Workforce heavy: ${message}\n`);
             },
@@ -113,6 +114,9 @@ export function registerGuards(pi: ExtensionAPI): void {
         if (handle.degraded) {
           process.stderr.write(`Workforce heavy degraded: ${handle.notice}\n`);
           if (ctx.hasUI) ctx.ui.notify(handle.notice, "warning");
+        } else if (handle.acquired && /GPU load unknown/i.test(handle.notice)) {
+          process.stderr.write(`Workforce heavy: ${handle.notice}\n`);
+          if (ctx.hasUI) ctx.ui.notify(`Workforce heavy: ${handle.notice}`, "warning");
         }
         const backgroundTracked = process.env.PI_WORKFORCE_BG !== "off" && isBackgroundCommand(command);
         if (handle.acquired && handle.ticketId && event.toolName === "bash" && !backgroundTracked) {

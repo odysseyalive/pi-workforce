@@ -9,13 +9,16 @@ import { extractBackgroundPid, isBackgroundCommand, wrapBackgroundCommand } from
 import { dispatchBlockReason } from "../pwf/plugin/dispatch.ts";
 import { evaluateBrowserProof, evaluateEvidence, isBrowserProofTool } from "../pwf/plugin/evaluators.ts";
 import { isFetchCommand, isProtectedBashWrite, needsStdinWarning, protectedPathReason, registerGuards } from "../pwf/plugin/guards.ts";
-import { commandDigest, heavyAdvisory, isHeavyCommand, releaseAdvisory } from "../pwf/plugin/heavy.ts";
+import { commandDigest, heavyAdvisory, heavyLane, isHeavyCommand, releaseAdvisory } from "../pwf/plugin/heavy.ts";
 import { readMemory } from "../pwf/plugin/memory.ts";
 import { parsePeerEnvelope, peerFrom, peerWords } from "../pwf/plugin/peer.ts";
 
 function isolated(t: any): string {
   const previous = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
     WORKFORCE_HEAVY_DIR: process.env.WORKFORCE_HEAVY_DIR, WORKFORCE_HEAVY_JOBS: process.env.WORKFORCE_HEAVY_JOBS,
+    WORKFORCE_GPU_SYSFS: process.env.WORKFORCE_GPU_SYSFS,
+    WORKFORCE_HEAVY_GPU_JOBS: process.env.WORKFORCE_HEAVY_GPU_JOBS,
+    WORKFORCE_HEAVY_GPU_PERCENT: process.env.WORKFORCE_HEAVY_GPU_PERCENT,
     PI_WORKFORCE_HEAVY: process.env.PI_WORKFORCE_HEAVY };
   const root = mkdtempSync(join(tmpdir(), "pwf-guard-test-"));
   process.env.HOME = join(root, "home");
@@ -23,8 +26,12 @@ function isolated(t: any): string {
   process.env.WORKFORCE_HEAVY_DIR = join(root, "heavy");
   process.env.WORKFORCE_HEAVY_JOBS = "1";
   delete process.env.PI_WORKFORCE_HEAVY;
+  delete process.env.WORKFORCE_GPU_SYSFS;
+  delete process.env.WORKFORCE_HEAVY_GPU_JOBS;
+  delete process.env.WORKFORCE_HEAVY_GPU_PERCENT;
   t.after(() => {
-    for (const key of ["HOME", "PI_CODING_AGENT_DIR", "WORKFORCE_HEAVY_DIR", "WORKFORCE_HEAVY_JOBS", "PI_WORKFORCE_HEAVY"] as const) {
+    for (const key of ["HOME", "PI_CODING_AGENT_DIR", "WORKFORCE_HEAVY_DIR", "WORKFORCE_HEAVY_JOBS",
+      "WORKFORCE_GPU_SYSFS", "WORKFORCE_HEAVY_GPU_JOBS", "WORKFORCE_HEAVY_GPU_PERCENT", "PI_WORKFORCE_HEAVY"] as const) {
       const value = previous[key];
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
@@ -107,6 +114,114 @@ test("heavy prefilter only handles candidate commands and records advisory ticke
   releaseAdvisory(root, advisory.ticketId!);
   const after = JSON.parse(readFileSync(join(process.env.WORKFORCE_HEAVY_DIR!, "state.json"), "utf8"));
   assert.equal(after.active.length, 0);
+});
+
+test("heavyLane classifies clear GPU-heavy commands and defaults to cpu", () => {
+  for (const command of [
+    "blender -b scene.blend -f 1",
+    "nvcc kernel.cu -o kernel",
+    "torchrun --nproc_per_node=2 train.py",
+    "nvidia-smi",
+    "python train.py --gpu 0",
+    "python train.py -gpu",
+    "python train.py gpu",
+    "ffmpeg -hwaccel cuda -i in.mp4 out.mp4",
+    "ffmpeg -c:v h264_nvenc -i in.mp4 out.mp4",
+    "ffmpeg -vaapi_device /dev/dri/renderD128 -i in.mp4 out.mp4",
+    "python -c 'import cuda'",
+    "vulkaninfo --summary",
+    "rocm-smi",
+  ]) {
+    assert.equal(heavyLane(command), "gpu", command);
+  }
+  for (const command of [
+    "ffmpeg -i in.mp4 out.mp4",
+    "pytest",
+    "make -j4",
+    "cargo build",
+    "npm test",
+    "python train.py",
+    "printf gpuinfo",
+  ]) {
+    assert.equal(heavyLane(command), "cpu", command);
+  }
+});
+
+test("gpu lane waits on the real busy reading then acquires when it drops", { concurrency: false, timeout: 10000 }, async (t) => {
+  const root = isolated(t);
+  const bin = join(root, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  const sidecar = join(bin, "wf-heavy");
+  copyFileSync(join(process.cwd(), "pwf", "bin", "wf-heavy"), sidecar);
+  chmodSync(sidecar, 0o755);
+  const drm = join(root, "drm");
+  const device = join(drm, "card0", "device");
+  mkdirSync(device, { recursive: true });
+  const busyFile = join(device, "gpu_busy_percent");
+  writeFileSync(busyFile, "95\n");
+  process.env.WORKFORCE_GPU_SYSFS = drm;
+  const { handlers, ctx, notifications } = guardHarness(root, "session-gpu-wait", true);
+  const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
+  const state = () => {
+    try {
+      return JSON.parse(readFileSync(statePath, "utf8"));
+    } catch {
+      return { active: [], queue: [] };
+    }
+  };
+  let settled = false;
+  const call = handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-gpu-wait", input: { command: "blender -b scene.blend -f 1" },
+  }, ctx);
+  call.then(() => { settled = true; }, () => { settled = true; });
+  await waitFor(() => state().queue.length === 1
+    && notifications.some((message) => /GPU busy/i.test(message)));
+  assert.equal(settled, false);
+  const queuedId = state().queue[0].id;
+  assert.equal(state().queue[0].lane, "gpu");
+  assert.equal(state().active.length, 0);
+  writeFileSync(busyFile, "10\n");
+  const result = await call;
+  assert.equal(result, undefined);
+  const acquired = state();
+  assert.equal(acquired.queue.length, 0);
+  assert.equal(acquired.active.length, 1);
+  assert.equal(acquired.active[0].id, queuedId);
+  assert.equal(acquired.active[0].lane, "gpu");
+  const toolResult = await handlers.get("tool_result")!({ toolCallId: "call-gpu-wait", content: [] }, ctx);
+  const notice = JSON.stringify(toolResult ?? {});
+  assert.match(notice, /GPU busy/i);
+  assert.match(notice, /Heavy slot acquired/i);
+  await handlers.get("tool_execution_end")!({ toolCallId: "call-gpu-wait" }, ctx);
+  assert.deepEqual(state().active, []);
+  assert.deepEqual(state().queue, []);
+});
+
+test("gpu lane proceeds with an unknown GPU reading and a loud note", { concurrency: false, timeout: 10000 }, async (t) => {
+  const root = isolated(t);
+  const bin = join(root, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  const sidecar = join(bin, "wf-heavy");
+  copyFileSync(join(process.cwd(), "pwf", "bin", "wf-heavy"), sidecar);
+  chmodSync(sidecar, 0o755);
+  process.env.WORKFORCE_GPU_SYSFS = join(root, "missing-drm");
+  const { handlers, ctx } = guardHarness(root, "session-gpu-unknown", true);
+  const result = await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-gpu-unknown", input: { command: "blender -b scene.blend -f 1" },
+  }, ctx);
+  assert.equal(result, undefined);
+  const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
+  const state = () => JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(state().active.length, 1);
+  assert.equal(state().active[0].lane, "gpu");
+  assert.equal(state().queue.length, 0);
+  const toolResult = await handlers.get("tool_result")!({ toolCallId: "call-gpu-unknown", content: [] }, ctx);
+  const notice = JSON.stringify(toolResult ?? {});
+  assert.match(notice, /GPU load unknown/i);
+  assert.match(notice, /Heavy slot acquired/i);
+  await handlers.get("tool_execution_end")!({ toolCallId: "call-gpu-unknown" }, ctx);
+  assert.deepEqual(state().active, []);
+  assert.deepEqual(state().queue, []);
 });
 
 test("async heavy wait blocks until the held slot releases, then acquires and releases", { concurrency: false, timeout: 10000 }, async (t) => {

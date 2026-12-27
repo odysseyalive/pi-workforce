@@ -59,6 +59,83 @@ def limit():
     return max(1, min(64, value))
 
 
+def gpu_limit():
+    try:
+        value = int(os.environ.get("WORKFORCE_HEAVY_GPU_JOBS", "1"))
+    except ValueError:
+        value = 1
+    return max(1, min(64, value))
+
+
+def gpu_threshold():
+    try:
+        value = float(os.environ.get("WORKFORCE_HEAVY_GPU_PERCENT", "80"))
+    except (TypeError, ValueError):
+        value = 80.0
+    if not math.isfinite(value):
+        value = 80.0
+    return max(0.0, min(100.0, value))
+
+
+def format_percent(value):
+    if value is None:
+        return "unknown"
+    numeric = float(value)
+    if numeric.is_integer():
+        return str(int(numeric))
+    return str(numeric)
+
+
+def lane_is_gpu(args):
+    return getattr(args, "lane", "cpu") == "gpu"
+
+
+def active_gpu_count(state):
+    return sum(1 for ticket in state["active"] if ticket.get("lane") == "gpu")
+
+
+def gpu_unknown(args, gpu_percent, gpu_source):
+    return lane_is_gpu(args) and (gpu_percent is None or gpu_source == "unknown")
+
+
+def acquired_message(args, ticket_id, gpu_percent, gpu_source):
+    message = "Heavy slot acquired for session %s (%s)" % (args.session, ticket_id)
+    if gpu_unknown(args, gpu_percent, gpu_source):
+        message += "; GPU load unknown (gpuSource %s); continuing without GPU gate" % gpu_source
+    return message
+
+
+def admission_block(state, args, gpu_percent):
+    active = len(state["active"])
+    if active >= limit():
+        return "heavy_slot", "Heavy slot busy (%d/%d)" % (active, limit()), "waiting for slot"
+    if lane_is_gpu(args):
+        threshold = gpu_threshold()
+        if gpu_percent is not None and gpu_percent >= threshold:
+            return ("gpu_busy",
+                    "GPU busy (%s%% >= %s%%)" % (format_percent(gpu_percent), format_percent(threshold)),
+                    "waiting for GPU load below %s%%" % format_percent(threshold))
+        gpu_active = active_gpu_count(state)
+        gpu_cap = gpu_limit()
+        if gpu_active >= gpu_cap:
+            return ("gpu_lane", "GPU lane busy (%d/%d active)" % (gpu_active, gpu_cap),
+                    "waiting for GPU lane slot")
+    return None
+
+
+def queued_message(args, block, position):
+    reason = block[1]
+    wait = block[2]
+    return "%s; session %s queued at position %d (%s)" % (reason, args.session, position, wait)
+
+
+def response_base(state, gpu_percent, gpu_source):
+    return {"active": len(state["active"]), "limit": limit(),
+            "gpuPercent": gpu_percent, "gpuSource": gpu_source,
+            "gpuActive": active_gpu_count(state), "gpuLimit": gpu_limit(),
+            "gpuThreshold": gpu_threshold()}
+
+
 def pid_alive(pid):
     try:
         os.kill(int(pid), 0)
@@ -123,72 +200,71 @@ def new_ticket(args, state_name, request_id=None):
     return ticket
 
 
-def acquire_queued(state, args, request_id):
-    """Reuse one queue row per request id and promote it when capacity frees."""
-    for ticket in state["active"]:
-        if ticket.get("requestId") == request_id:
-            notice = add_notice(state, "heavy_acquired",
-                "Heavy slot acquired for session %s (%s)" % (args.session, ticket["id"]))
-            return {"acquired": True, "ticket": ticket, "notice": notice,
-                    "active": len(state["active"]), "limit": limit(), "reused": True}
-    for index, ticket in enumerate(state["queue"]):
-        if ticket.get("requestId") != request_id:
-            continue
-        if len(state["active"]) < limit():
-            state["queue"].pop(index)
-            ticket["state"] = "active"
-            ticket["started"] = now_iso()
-            if args.pid is not None:
-                ticket["pid"] = args.pid
-                ticket["startTime"] = start_time(args.pid)
-            state["active"].append(ticket)
-            notice = add_notice(state, "heavy_acquired",
-                "Heavy slot acquired for session %s (%s)" % (args.session, ticket["id"]))
-            return {"acquired": True, "ticket": ticket, "notice": notice,
-                    "active": len(state["active"]), "limit": limit(), "promoted": True}
-        position = index + 1
-        notice = add_notice(state, "escalate_heavy",
-            "Heavy slot busy (%d/%d); session %s queued at position %d (waiting for slot)" % (
-                len(state["active"]), limit(), args.session, position))
-        return {"acquired": False, "ticket": ticket, "position": position, "notice": notice,
-                "active": len(state["active"]), "limit": limit()}
-    if len(state["active"]) < limit():
+def perform_acquire(state, args, request_id):
+    gpu_percent, gpu_source = sample_gpu_percent()
+    base = response_base(state, gpu_percent, gpu_source)
+    if request_id:
+        for ticket in state["active"]:
+            if ticket.get("requestId") == request_id:
+                notice = add_notice(state, "heavy_acquired",
+                    acquired_message(args, ticket["id"], gpu_percent, gpu_source))
+                result = dict(base)
+                result.update({"acquired": True, "ticket": ticket, "notice": notice, "reused": True})
+                return result
+        for index, ticket in enumerate(state["queue"]):
+            if ticket.get("requestId") != request_id:
+                continue
+            block = admission_block(state, args, gpu_percent)
+            if block is None:
+                state["queue"].pop(index)
+                ticket["state"] = "active"
+                ticket["started"] = now_iso()
+                if args.pid is not None:
+                    ticket["pid"] = args.pid
+                    ticket["startTime"] = start_time(args.pid)
+                state["active"].append(ticket)
+                notice = add_notice(state, "heavy_acquired",
+                    acquired_message(args, ticket["id"], gpu_percent, gpu_source))
+                result = dict(base)
+                result.update({"acquired": True, "ticket": ticket, "notice": notice,
+                               "promoted": True, "active": len(state["active"]),
+                               "gpuActive": active_gpu_count(state)})
+                return result
+            position = index + 1
+            message = queued_message(args, block, position)
+            notice = add_notice(state, "escalate_heavy", message)
+            result = dict(base)
+            result.update({"acquired": False, "ticket": ticket, "position": position, "notice": notice})
+            return result
+    block = admission_block(state, args, gpu_percent)
+    if block is None:
         ticket = new_ticket(args, "active", request_id)
         state["active"].append(ticket)
         notice = add_notice(state, "heavy_acquired",
-            "Heavy slot acquired for session %s (%s)" % (args.session, ticket["id"]))
-        return {"acquired": True, "ticket": ticket, "notice": notice,
-                "active": len(state["active"]), "limit": limit()}
+            acquired_message(args, ticket["id"], gpu_percent, gpu_source))
+        result = dict(base)
+        result.update({"acquired": True, "ticket": ticket, "notice": notice,
+                       "active": len(state["active"]), "gpuActive": active_gpu_count(state)})
+        return result
     ticket = new_ticket(args, "queued", request_id)
     state["queue"].append(ticket)
     position = len(state["queue"])
-    notice = add_notice(state, "escalate_heavy",
-        "Heavy slot busy (%d/%d); session %s queued at position %d (waiting for slot)" % (
-            len(state["active"]), limit(), args.session, position))
-    return {"acquired": False, "ticket": ticket, "position": position, "notice": notice,
-            "active": len(state["active"]), "limit": limit()}
+    message = queued_message(args, block, position)
+    notice = add_notice(state, "escalate_heavy", message)
+    result = dict(base)
+    result.update({"acquired": False, "ticket": ticket, "position": position, "notice": notice})
+    return result
+
+
+def acquire_queued(state, args, request_id):
+    """Reuse one queue row per request id and promote it when capacity frees."""
+    return perform_acquire(state, args, request_id)
 
 
 def command_acquire(args):
     def operation(state):
         prune_dead(state)
-        request_id = getattr(args, "request_id", None)
-        if request_id:
-            return acquire_queued(state, args, request_id)
-        if len(state["active"]) < limit():
-            ticket = new_ticket(args, "active")
-            state["active"].append(ticket)
-            notice = add_notice(state, "heavy_acquired", "Heavy slot acquired for session %s (%s)" % (args.session, ticket["id"]))
-            return {"acquired": True, "ticket": ticket, "notice": notice,
-                    "active": len(state["active"]), "limit": limit()}
-        ticket = new_ticket(args, "queued")
-        state["queue"].append(ticket)
-        position = len(state["queue"])
-        notice = add_notice(state, "escalate_heavy",
-            "Heavy slot busy (%d/%d); session %s queued at position %d (waiting for slot)" % (
-                len(state["active"]), limit(), args.session, position))
-        return {"acquired": False, "ticket": ticket, "position": position, "notice": notice,
-                "active": len(state["active"]), "limit": limit()}
+        return perform_acquire(state, args, getattr(args, "request_id", None))
     return with_lock(operation)
 
 
@@ -237,7 +313,7 @@ def sample_gpu_percent():
         except Exception:
             continue
     if not values:
-        return None, "unavailable"
+        return None, "unknown"
     best = max(values)
     percent = int(best) if best.is_integer() else best
     return percent, "drm-sysfs"
@@ -316,8 +392,12 @@ def main():
     elif args.command == "status":
         def inspect(state):
             prune_dead(state)
+            gpu_percent, gpu_source = sample_gpu_percent()
             return {"active": state["active"], "queue": state["queue"],
-                    "notices": state["notices"][-20:], "limit": limit()}
+                    "notices": state["notices"][-20:], "limit": limit(),
+                    "gpuPercent": gpu_percent, "gpuSource": gpu_source,
+                    "gpuActive": active_gpu_count(state), "gpuLimit": gpu_limit(),
+                    "gpuThreshold": gpu_threshold()}
         result = with_lock(inspect)
     else:
         parser.print_help()
