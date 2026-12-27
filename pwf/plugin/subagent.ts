@@ -172,6 +172,13 @@ function oneLine(value: unknown): string {
   return String(value ?? "").replace(/\s+/g, " ").trim();
 }
 
+function firstNonEmptyText(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
 function parseArgs(value: unknown): Record<string, any> {
   if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, any>;
   if (typeof value === "string" && value.trim()) {
@@ -326,11 +333,28 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
   let header: any;
   let closeRpcStdin: (() => void) | undefined;
   let writeRpcStdin: ((line: string) => void) | undefined;
+  let endRpcRun: (() => void) | undefined;
+  let promptFailure: string | undefined;
   let settled = false;
+  const promptRequestId = `prompt-${spawnId}`;
   const parser = new JsonlLineParser((event) => {
     if (event?.type === "session" && header === undefined) header = event;
     if (event?.type === "message_end" && event.message?.role === "assistant") events.push(event);
     if (mode === "rpc") {
+      if (event?.type === "response" && promptFailure === undefined &&
+        (event.id === promptRequestId || (event.id === undefined && event.command === "prompt"))) {
+        if (event.success === false) {
+          promptFailure = firstNonEmptyText(event.error, event.message, event.data?.error, event.data?.message) ??
+            "prompt refused by pi";
+          endRpcRun?.();
+        } else if (event.data?.disposition === "handled") {
+          const detail = firstNonEmptyText(event.message, event.data?.message);
+          promptFailure = detail
+            ? `prompt handled without starting a run: ${detail}`
+            : "prompt handled without starting a run";
+          endRpcRun?.();
+        }
+      }
       if (event?.type === "extension_ui_request") {
         const method = event.method;
         if (method === "select" || method === "confirm" || method === "input" || method === "editor") {
@@ -367,6 +391,20 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
       };
       closeRpcStdin = closeStdin;
       writeRpcStdin = writeStdin;
+      let promptTermination: ReturnType<typeof setTimeout> | undefined;
+      const finishPromptEarly = () => {
+        closeStdin();
+        if (promptTermination !== undefined) return;
+        try { child.kill("SIGTERM"); } catch { /* terminate is best effort */ }
+        promptTermination = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            try { child.kill("SIGKILL"); } catch { /* child may already be gone */ }
+          }
+        }, 1000);
+      };
+      endRpcRun = finishPromptEarly;
+      child.once("close", () => { if (promptTermination !== undefined) clearTimeout(promptTermination); });
+      child.once("error", () => { if (promptTermination !== undefined) clearTimeout(promptTermination); });
       if (stdin) stdin.on("error", () => { /* EPIPE after the child exits is not fatal */ });
       const abort = () => {
         if (mode === "rpc") closeStdin();
@@ -391,7 +429,7 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
         resolveOutcome({ code, signal });
       });
       if (mode === "rpc" && !request.signal?.aborted) {
-        writeStdin(JSON.stringify({ type: "prompt", message: request.prompt }) + "\n");
+        writeStdin(JSON.stringify({ type: "prompt", id: promptRequestId, message: request.prompt }) + "\n");
       }
     });
     parser.end();
@@ -399,7 +437,8 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
       closeSync(stdoutFd);
       stdoutFd = undefined;
     }
-    const summary = summarizeChildRun({ events, stderr, outcome, aborted: request.signal?.aborted });
+    const effectiveOutcome = promptFailure !== undefined ? { ...outcome, error: promptFailure } : outcome;
+    const summary = summarizeChildRun({ events, stderr, outcome: effectiveOutcome, aborted: request.signal?.aborted });
     const childrenDir = join(paths(request.cwd).root, "children");
     const outputPath = join(childrenDir, `${spawnId}.jsonl`);
     withStateLock(request.cwd, () => {

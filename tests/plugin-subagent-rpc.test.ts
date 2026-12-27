@@ -95,6 +95,7 @@ test("runChild rpc sends prompt on stdin, cancels dialogs, settles at agent_sett
     "    if (record.type === 'prompt' && !prompted) {",
     "      prompted = true;",
     "      fs.writeFileSync(process.env.PWF_PROMPT_FILE, JSON.stringify(record));",
+    "      emit({ type: 'response', id: record.id, command: 'prompt', success: true, data: { disposition: 'started' } });",
     "      emit({ type: 'extension_ui_request', id: 'dlg-1', method: 'select', title: 'Pick', options: ['A', 'B'] });",
     "    } else if (record.type === 'extension_ui_response') {",
     "      fs.writeFileSync(process.env.PWF_UI_FILE, JSON.stringify(record));",
@@ -176,4 +177,70 @@ test("runChild rpc abort closes stdin and sends SIGTERM", { concurrency: false, 
   assert.equal(result.status, "aborted");
   assert.equal(existsSync(stdinEndFile), true, "abort closed stdin");
   assert.equal(existsSync(sigtermFile), true, "abort sent SIGTERM");
+});
+
+test("runChild rpc ends immediately when the prompt is refused instead of waiting for agent_settled", { concurrency: false, timeout: 6000 }, async (t) => {
+  const { project, agent, bin } = isolated(t);
+  writeFileSync(join(bin, "pi"), [
+    "#!/usr/bin/env node",
+    'const emit = (value) => process.stdout.write(JSON.stringify(value) + "\\n");',
+    "let buffer = '';",
+    "process.stdin.setEncoding('utf8');",
+    "process.stdin.on('data', (chunk) => {",
+    "  buffer += chunk;",
+    "  let index;",
+    "  while ((index = buffer.indexOf('\\n')) >= 0) {",
+    "    const line = buffer.slice(0, index);",
+    "    buffer = buffer.slice(index + 1);",
+    "    if (!line.trim()) continue;",
+    "    let record; try { record = JSON.parse(line); } catch { continue; }",
+    "    if (record.type === 'prompt') {",
+    "      emit({ type: 'response', id: record.id, command: 'prompt', success: false, error: 'provider unavailable' });",
+    "    }",
+    "  }",
+    "});",
+    "process.on('SIGTERM', () => {});",
+    "setInterval(() => {}, 1000);",
+  ].join("\n") + "\n", { mode: 0o755 });
+  const started = Date.now();
+  const result = await runChild({
+    cwd: project, agentDir: agent, model: "stub/model", thinking: "off",
+    agent: WORKER, prompt: "refused task", mode: "rpc", spawnId: "spawn-rpc-refused",
+  });
+  assert.equal(result.status, "failed");
+  assert.match(result.error ?? "", /provider unavailable/);
+  assert.ok(Date.now() - started < 3000, "refused prompt must not hang until agent_settled");
+});
+
+test("runChild rpc ends immediately on a handled prompt disposition and returns the note", { concurrency: false, timeout: 6000 }, async (t) => {
+  const { project, agent, bin } = isolated(t);
+  writeFileSync(join(bin, "pi"), [
+    "#!/usr/bin/env node",
+    'const emit = (value) => process.stdout.write(JSON.stringify(value) + "\\n");',
+    "let buffer = '';",
+    "process.stdin.setEncoding('utf8');",
+    "process.stdin.on('data', (chunk) => {",
+    "  buffer += chunk;",
+    "  let index;",
+    "  while ((index = buffer.indexOf('\\n')) >= 0) {",
+    "    const line = buffer.slice(0, index);",
+    "    buffer = buffer.slice(index + 1);",
+    "    if (!line.trim()) continue;",
+    "    let record; try { record = JSON.parse(line); } catch { continue; }",
+    "    if (record.type === 'prompt') {",
+    "      emit({ type: 'response', id: record.id, command: 'prompt', success: true, data: { disposition: 'handled' } });",
+    "    }",
+    "  }",
+    "});",
+    "setInterval(() => {}, 1000);",
+  ].join("\n") + "\n", { mode: 0o755 });
+  const started = Date.now();
+  const result = await runChild({
+    cwd: project, agentDir: agent, model: "stub/model", thinking: "off",
+    agent: WORKER, prompt: "handled task", mode: "rpc", spawnId: "spawn-rpc-handled",
+  });
+  assert.equal(result.status, "failed");
+  assert.match(result.error ?? "", /handled/i);
+  assert.match(result.error ?? "", /no run|without starting/i);
+  assert.ok(Date.now() - started < 3000, "handled prompt must not wait for agent_settled");
 });
