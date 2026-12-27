@@ -22,7 +22,7 @@ import { emptyChannels, ledgerDegraded, ledgerInput, ledgerTool, ledgerTurnEnd, 
 import { readMemory } from "./memory.ts";
 import { registerQuestionTool } from "./question.ts";
 import { DELEGATION_GUIDANCE, registerNestedStepCap, registerSubagentTool, type LiveAgentSnapshot } from "./subagent.ts";
-import { appendOwnedJsonl, paths, readBytesNoFollow, withStateLock } from "./state.ts";
+import { appendOwnedJsonl, paths, readBytesNoFollow, safeId, withStateLock } from "./state.ts";
 import { claimTrips, gateTrips, loadThresholds, seat, sampleRate } from "./seating.ts";
 import { unfinished } from "./stop.ts";
 import { initialLoopState, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
@@ -71,6 +71,7 @@ export default function workforce(pi: ExtensionAPI): void {
   const liveAgents = new Map<string, LiveAgentSnapshot[]>();
   const currentIssue = new Map<string, string>();
   const sideIssues = new Map<string, Set<string>>();
+  const checklistSynced = new Set<string>();
   const loops = new Map<string, LoopState>();
   registerNestedStepCap(pi);
   const subagentRuntime = registerSubagentTool(pi, {
@@ -159,8 +160,9 @@ export default function workforce(pi: ExtensionAPI): void {
     else process.stderr.write(message + "\n");
   }
 
-  function observeTurnAnswers(cwd: string, session: string, reply: string): void {
+  function observeTurnAnswers(cwd: string, session: string, reply: string): Map<string, string> {
     const seen = seenAnswers.get(session) ?? new Map<string, string | null>();
+    const recorded = new Map<string, string>();
     let issues: any[] = [];
     try { issues = loadSessionIssues(cwd, session); } catch { issues = []; }
     for (const issue of issues) {
@@ -172,6 +174,7 @@ export default function workforce(pi: ExtensionAPI): void {
             if (recordAnswerReply(cwd, session, issue.id, reply)) {
               issue.answerReply = String(reply ?? "").trim();
               issue.answerDigest = replyDigest(reply);
+              recorded.set(issue.id, issue.answerDigest);
             }
           } catch (error) { degrade(ctx, "answer_reply", error); }
         }
@@ -181,6 +184,7 @@ export default function workforce(pi: ExtensionAPI): void {
       }
     }
     seenAnswers.set(session, seen);
+    return recorded;
   }
 
   function buildWorkView(cwd: string, session: string, issueId?: string) {
@@ -290,6 +294,7 @@ export default function workforce(pi: ExtensionAPI): void {
     process.env.PI_WORKFORCE_SESSION_ID = session;
     process.env.PI_WORKFORCE_PROJECT_DIR = ctx.cwd;
     try {
+      checklistSynced.delete(session);
       absorbAllSessionChecklists(ctx.cwd, session);
       const admitted = opensIssue(event.text);
       const previous = admitted
@@ -453,8 +458,17 @@ export default function workforce(pi: ExtensionAPI): void {
         args, event.isError, toolChannels, counts, event.durationMs);
       const writtenPath = String((args as any)?.path ?? (args as any)?.file_path ?? "");
       if (!event.isError && isWriteTool(event.toolName) && /[\\/]\.pi[\\/]workforce[\\/]asks[\\/]/.test(writtenPath)) {
-        try { absorbAllSessionChecklists(ctx.cwd, session); }
-        catch (error) { degrade(ctx, "tool_checklist", error); }
+        try {
+          const fileName = writtenPath.replace(/\\/g, "/").split("/").pop() || "";
+          const prefix = safeId(session) + ".";
+          const targetId = fileName.startsWith(prefix) && fileName.endsWith(".json")
+            ? fileName.slice(prefix.length, -5) : "";
+          if (/^i[0-9]+$/.test(targetId)) absorbSessionChecklist(ctx.cwd, session, targetId);
+          else absorbAllSessionChecklists(ctx.cwd, session);
+          checklistSynced.add(session);
+        } catch (error) { degrade(ctx, "tool_checklist", error); }
+      } else if (isWriteTool(event.toolName) || ["bash", "shell"].includes(String(event.toolName || "").toLowerCase())) {
+        checklistSynced.delete(session);
       }
       if (!event.isError && ["bash", "shell"].includes(String(event.toolName || "").toLowerCase())) {
         const command = String((args as any)?.command ?? (args as any)?.cmd ?? "");
@@ -490,7 +504,8 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       ledgerTurnEnd(ctx.cwd, session, issueId, reply, toolCounts.get(session) ?? 0, sessionChannels);
       if (!issueId) return;
-      absorbAllSessionChecklists(ctx.cwd, session);
+      if (!checklistSynced.has(session)) absorbAllSessionChecklists(ctx.cwd, session);
+      checklistSynced.delete(session);
       const active = resolveCurrentWork(ctx.cwd, session, issueId);
       if (!active) return;
       issueId = active.issue.id;
@@ -516,11 +531,16 @@ export default function workforce(pi: ExtensionAPI): void {
         if (!pendingSide.size) sideIssues.delete(session);
         if (answeredSide) refreshWorkforceUi(ctx, session, issueId);
       }
-      observeTurnAnswers(ctx.cwd, session, reply);
-      const refreshed = resolveCurrentWork(ctx.cwd, session, issueId);
-      if (refreshed) {
-        work = refreshed;
-        issue = work.issue;
+      const recordedAnswers = observeTurnAnswers(ctx.cwd, session, reply);
+      if (answeredSide && lastSideId && lastSideId === issueId) {
+        const refreshed = resolveCurrentWork(ctx.cwd, session, issueId);
+        if (refreshed) {
+          work = refreshed;
+          issue = work.issue;
+        }
+      } else if (issue && recordedAnswers.has(issue.id)) {
+        issue.answerDigest = recordedAnswers.get(issue.id);
+        if (!issue.answerReply) issue.answerReply = String(reply ?? "").trim();
       }
       const numericCounts: Record<string, number> = Object.fromEntries(
         SENSES.map((sense) => [sense, sessionChannels[sense]?.successes ?? 0]));
@@ -718,18 +738,13 @@ export default function workforce(pi: ExtensionAPI): void {
           }); } catch (error) { degrade(ctx, "queue_item", error); }
         }
         loop.worked = null;
-        refreshWorkforceUi(ctx, session, issueId);
       }
       if (loop.choiceSent) {
         refreshWorkforceUi(ctx, session, issueId);
         return { entries: event.entries };
       }
-      try { writeQueueFile(ctx.cwd, session, issueId); }
-      catch (error) { degrade(ctx, "queue_file", error); }
-      refreshWorkforceUi(ctx, session, issueId);
       const asksFile = join(paths(ctx.cwd).asks, `${session}.${issueId}.json`);
-      const current = loadIssue(ctx.cwd, session, issueId);
-      const wrote = Boolean(current && (current.items ?? []).some((item: any) =>
+      const wrote = Boolean(issue && (issue.items ?? []).some((item: any) =>
         item && !item.channel && item.fallback !== true));
       const queueWork = workable(rows, {
         current: issueId, prompt: loop.prompt || "", passed,
@@ -737,6 +752,7 @@ export default function workforce(pi: ExtensionAPI): void {
       });
       const waiting = rows.filter((row: any) => row.rank === WAITING && row.status !== "standing")
         .map((row: any) => row.ask);
+      const closedWithNoWork = issue.state === "closed" && !queueWork.length;
       const wl = shouldContinueQueue({
         rows: queueWork, left: rows.length,
         shown: (row: any) => rows.indexOf(row) < HEAD,
@@ -748,6 +764,12 @@ export default function workforce(pi: ExtensionAPI): void {
             ask: row.ask, status: "done", proof: "<commit, file or run>" }) + ")",
         reply, running, done: loop.count, cap: loop.cap, enabled: true, planned: loop.planned,
       });
+      if (closedWithNoWork) {
+        loop.planned = "";
+        return { entries: event.entries };
+      }
+      try { writeQueueFile(ctx.cwd, session, issueId); }
+      catch (error) { degrade(ctx, "queue_file", error); }
       if (!wl.continue) {
         loop.planned = "";
         refreshWorkforceUi(ctx, session, issueId);
