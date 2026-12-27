@@ -5,4 +5,4 @@ description: Inspect and continue Pi Workforce tracked work. Use when the user a
 
 # Workforce
 
-Use `/workforce` to inspect the current session's persisted issue. Keep separate asks in separate rows. Do not claim work is complete without a ledger, gate, or jury evidence reference. A reply's prose is not evidence.
+Use `/workforce` to inspect the current session's persisted issue. Keep separate asks in separate rows. In the asks file, write status "done" and an optional one-line "proof"; the plugin attaches evidence itself; never edit owner or issue files. A reply's prose is not evidence.

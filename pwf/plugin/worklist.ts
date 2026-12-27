@@ -121,7 +121,7 @@ export function renderSystemSection(work: WorkView): string {
     return [
       `Issue ${work.issue.id} (${work.issue.sha256})`,
       "Track these asks without closing them on reply prose alone.",
-      "done/answered requires a ledger, gate, or jury evidence reference.",
+      "To finish a row, write status \"done\" and an optional one-line \"proof\"; the plugin attaches evidence itself; never edit owner or issue files.",
       renderVisibleList(work),
       ...(work.activity ? [renderActivityLine(work.activity)] : []),
       ...renderAgentLines(work.agents),
@@ -138,7 +138,7 @@ export function renderSystemSection(work: WorkView): string {
   return [
     `Issue ${work.issue.id} (${work.issue.sha256})`,
     "Track these asks without closing them on reply prose alone.",
-    "done/answered requires a ledger, gate, or jury evidence reference.",
+    "To finish a row, write status \"done\" and an optional one-line \"proof\"; the plugin attaches evidence itself; never edit owner or issue files.",
     rows || "- No asks",
     ...(work.activity ? [renderActivityLine(work.activity)] : []),
     ...renderAgentLines(work.agents),

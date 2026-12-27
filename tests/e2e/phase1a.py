@@ -223,7 +223,7 @@ def main():
             "Inspect fixture" in record.get("message", "") for record in resumed.records)))
         provider = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines() if line]
         system_prompts = [record.get("systemPrompt", "") for record in provider if record.get("kind") == "request"]
-        checks.append(("model receives work-list section", any("Inspect fixture" in prompt and "done/answered requires" in prompt
+        checks.append(("model receives work-list section", any("Inspect fixture" in prompt and "plugin attaches evidence itself" in prompt
                                                                 for prompt in system_prompts)))
 
         shutil.copy2(str(trace), str(EVIDENCE / "provider-trace.jsonl"))

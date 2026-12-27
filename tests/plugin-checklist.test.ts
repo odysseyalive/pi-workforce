@@ -1,12 +1,14 @@
 // Adapted from opencode-workforce/tests/asks.test.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   ASKS_RULES, absorbCarried, absorbFile, absorbTitles, askCut, bareID, carry, carryFile,
   carryLine, closePointer, foreignCarried, headLine, itemDone, itemKey, lateMarks, openFile,
   opensIssue, pathFor, pruneFile, readFile, restoreCarried, stampItem, statusWord,
   untitledIssues,
 } from "../pwf/plugin/checklist.ts";
+import { renderSystemSection } from "../pwf/plugin/worklist.ts";
 
 function ledger(issues: any[], sessionID = "ses_1"): any {
   return { version: 1, sessionID, issues };
@@ -113,6 +115,7 @@ test("headLine, carryFile, ASKS_RULES, and paths match source shape", () => {
   const bare = headLine("/p/asks/ses_1.i2.json", {});
   assert.match(bare, /^Asks checklist for this message: \/p\/asks\/ses_1\.i2\.json\./);
   assert.equal(bare.includes(ASKS_RULES), true);
+  assert.match(ASKS_RULES, /write status "done" and an optional one-line "proof"; the plugin attaches evidence itself; never edit owner or issue files/);
   const full = headLine("/p/x.json", { carried: [{ ask: "a" }, { ask: "b" }], untitled: ["i4", "i5"] });
   assert.match(full, /"carried" holds 2 still-open/);
   assert.match(full, /No title yet on i4, i5/);
@@ -161,6 +164,27 @@ test("every typed message opens an issue; injected text and a no-reply notice op
   assert.equal(opensIssue("This session is being continued from a previous conversation"), false);
   assert.equal(opensIssue("[agent-msg from=dev 17:27Z] (no reply) dev finished the turn your message started and didn't reply."), false);
   assert.equal(opensIssue("[agent-msg from=dev 17:27Z] the (no reply) case needs a test"), true);
+});
+
+test("model-facing close instructions name who writes status, proof, and evidence", () => {
+  const wording = /write status "done" and an optional one-line "proof"; the plugin attaches evidence itself; never edit owner or issue files/;
+  const evidence = readFileSync(new URL("../pwf/skills/evidence/SKILL.md", import.meta.url), "utf8");
+  const workforce = readFileSync(new URL("../pwf/skills/workforce/SKILL.md", import.meta.url), "utf8");
+  assert.match(evidence, wording);
+  assert.match(workforce, wording);
+  assert.equal((evidence.match(/never edit owner or issue files/g) || []).length, 1);
+  assert.equal((ASKS_RULES.match(/never edit owner or issue files/g) || []).length, 1);
+  assert.equal(evidence.includes("requires a ledger, gate, or jury evidence reference"), false);
+  assert.equal(workforce.includes("without a ledger, gate, or jury evidence reference"), false);
+  const work: any = {
+    issue: { id: "i1", sha256: "abc", title: "T", state: "open", askCount: 0, openCount: 0, updatedAt: "" },
+    asks: { version: 1, issue: "i1", prompt: "", title: "T", items: [], carried: [] },
+  };
+  for (const view of [work, { ...work, queueRows: [] }]) {
+    const section = renderSystemSection(view);
+    assert.match(section, wording);
+    assert.equal(section.includes("done/answered requires a ledger, gate, or jury evidence reference"), false);
+  }
 });
 
 test("lateMarks lands finished file rows and carried marks", () => {

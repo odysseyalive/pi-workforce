@@ -302,9 +302,10 @@ export const ASKS_RULES =
   "start empty. Each separate ask is one item, {\"ask\": <a short plain paraphrase of that ask>, " +
   "\"status\": \"open\"}; break a long or multi-part request into one row per separate thing to " +
   "do, rather than copying the whole request into one row. The work list shows each row as " +
-  "its status followed by that shortened paraphrase. Give the issue a short \"title\" of a few words. A finished item is " +
-  "\"done\", or \"answered\" when the work was answering it; one the user withdrew " +
-  "or sent by mistake is \"dropped\". An open-ended instruction with no finish " +
+  "its status followed by that shortened paraphrase. Give the issue a short \"title\" of a few words. " +
+  "To finish a row, write status \"done\" and an optional one-line \"proof\"; the plugin attaches " +
+  "evidence itself; never edit owner or issue files. Use \"answered\" when the work was answering " +
+  "it; one the user withdrew or sent by mistake is \"dropped\". An open-ended instruction with no finish " +
   "condition is \"standing\". Update the statuses as the work goes, and add an ask " +
   "found along the way. A subagent that holds only some rows has a line " +
   "\"Issue: <issue id> items 2, 3\" of its own in its prompt, counted from 1 in the " +

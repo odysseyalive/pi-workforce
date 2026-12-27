@@ -5,4 +5,4 @@ description: Verify Pi Workforce completion using measured channels and records.
 
 # Evidence
 
-`done` and `answered` require a ledger, gate, or jury evidence reference. Successful tools—not attempts—supply sight, touch, hearing, and taste evidence. Missing signals degrade loudly and must not cause blocking. Check `pwf/platform.md` before relying on an enforcement fact.
+To close a row, write status "done" and an optional one-line "proof"; the plugin attaches evidence itself; never edit owner or issue files. Use "answered" when the work was answering a question. Successful tools—not attempts—supply sight, touch, hearing, and taste evidence. Missing signals degrade loudly and must not cause blocking. Check `pwf/platform.md` before relying on an enforcement fact.
