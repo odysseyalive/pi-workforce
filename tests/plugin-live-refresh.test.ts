@@ -283,3 +283,56 @@ test("heavy acquire/release and background register/end refresh immediately and 
   assert.equal(host.widgets.length, widgetsAfterEnd, "timer stopped after background ended");
   await host.emit("session_shutdown", {});
 });
+
+test("index widget shows a live agent row and timer updates elapsed while running", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  const agents = join(agent, "workforce", "agents");
+  mkdirSync(agents, { recursive: true });
+  writeFileSync(join(agents, "worker.md"),
+    "---\nname: worker\ndescription: live agent row test\ntools: [read]\nspawn: false\nreadonly: true\n---\nWork.\n");
+  process.env.PI_WORKFORCE_ACTIVITY_REFRESH_MS = "40";
+  const release = join(root, "release");
+  process.env.PWF_TEST_RELEASE = release;
+  const fakeBin = join(root, "bin");
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(join(fakeBin, "pi"), [
+    "#!/usr/bin/env node",
+    'const fs = require("node:fs");',
+    "const emit = (value) => process.stdout.write(JSON.stringify(value) + '\\n');",
+    "emit({ type: 'session', id: 'child-live-row' });",
+    "emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: { path: 'src/app.ts' } });",
+    "const wait = () => {",
+    "  if (fs.existsSync(process.env.PWF_TEST_RELEASE)) {",
+    "    emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ROW_DONE' }] } });",
+    "    emit({ type: 'agent_settled', aborted: false });",
+    "  } else setTimeout(wait, 20);",
+    "};",
+    "wait();",
+  ].join("\n") + "\n", { mode: 0o755 });
+  process.env.PATH = fakeBin + ":" + (process.env.PATH || "");
+
+  const host = await createHost(project, "ses-live-agent-row");
+  await host.emit("input", { source: "user", text: "Please implement live agent rows" });
+  const result = await host.tools.get("subagent").execute("call-live-row",
+    { agent: "worker", prompt: "hold row", description: "hold row task" },
+    undefined, undefined, host.ctx);
+  assert.equal(result.details.status, "running");
+
+  await waitFor(() => {
+    const text = widgetText(host);
+    return /agent\s+worker\s+running\s+\d+s/.test(text)
+      && text.includes("task: hold row task")
+      && text.includes("last: read src/app.ts");
+  }, 4000, "live agent row in widget");
+  const beforeTicks = host.widgets.length;
+  await waitFor(() => host.widgets.length >= beforeTicks + 2, 1500, "timer ticks while agent runs");
+  await waitFor(() => /agent\s+worker\s+running\s+[1-9]\d*s/.test(widgetText(host)),
+    4000, "timer updates elapsed seconds on the live agent row");
+
+  writeFileSync(release, "go\n");
+  await waitFor(() => !widgetText(host).includes("agent  worker"), 4000, "live agent row removed on finish");
+  const afterFinish = host.widgets.length;
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  assert.equal(host.widgets.length, afterFinish, "timer stops after the live agent finishes");
+  await host.emit("session_shutdown", {});
+});

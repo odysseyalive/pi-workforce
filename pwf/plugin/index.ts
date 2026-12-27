@@ -21,7 +21,7 @@ import { composePrompt, continuationReason, runJuror, shouldContinue, verdictRec
 import { emptyChannels, ledgerDegraded, ledgerInput, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
 import { registerQuestionTool } from "./question.ts";
-import { DELEGATION_GUIDANCE, registerNestedStepCap, registerSubagentTool } from "./subagent.ts";
+import { DELEGATION_GUIDANCE, registerNestedStepCap, registerSubagentTool, type LiveAgentSnapshot } from "./subagent.ts";
 import { appendOwnedJsonl, paths, readBytesNoFollow, withStateLock } from "./state.ts";
 import { claimTrips, gateTrips, loadThresholds, seat, sampleRate } from "./seating.ts";
 import { unfinished } from "./stop.ts";
@@ -43,14 +43,19 @@ export default function workforce(pi: ExtensionAPI): void {
   const reportActivityChange = (ctx: any, session: string, reason?: string) => {
     activityChanged?.(ctx, session, reason);
   };
+  let agentsChanged: ((ctx: ExtensionContext, session: string, agents: LiveAgentSnapshot[]) => void) | undefined;
+  const reportAgentsChange = (ctx: any, session: string, agents: LiveAgentSnapshot[]) => {
+    agentsChanged?.(ctx, session, agents);
+  };
   registerNestedStepCap(pi);
-  registerSubagentTool(pi, { onActivityChange: reportActivityChange });
+  registerSubagentTool(pi, { onActivityChange: reportActivityChange, onAgentsChange: reportAgentsChange });
   registerGuards(pi, { onActivityChange: reportActivityChange });
   if (process.env.PI_WORKFORCE_CHILD || process.env.PI_WORKFORCE_JUROR) return;
 
   const currentIssue = new Map<string, string>();
   const activeTools = new Map<string, Set<string>>();
   const sessionContexts = new Map<string, ExtensionContext>();
+  const liveAgents = new Map<string, LiveAgentSnapshot[]>();
   const activityTimers = new Map<string, ReturnType<typeof setInterval>>();
   const toolCounts = new Map<string, number>();
   const toolArgs = new Map<string, any>();
@@ -100,7 +105,8 @@ export default function workforce(pi: ExtensionAPI): void {
     const id = issueId ?? work.issue.id;
     const queue = queueForSession(cwd, session, id);
     const activity = activityCounts(cwd);
-    return { ...work, carried: carriedFor(cwd, session, id), queueRows: queue.rows, activity };
+    const agents = liveAgents.get(session) ?? [];
+    return { ...work, carried: carriedFor(cwd, session, id), queueRows: queue.rows, activity, agents };
   }
 
   function refreshWorkforceUi(ctx: ExtensionContext, session: string, issueId?: string) {
@@ -134,6 +140,8 @@ export default function workforce(pi: ExtensionAPI): void {
   function hasLiveActivity(session: string): boolean {
     const tools = activeTools.get(session);
     if (tools && tools.size > 0) return true;
+    const agents = liveAgents.get(session);
+    if (agents && agents.length > 0) return true;
     const ctx = sessionContexts.get(session);
     if (!ctx) return false;
     try { return activityCounts(ctx.cwd).background > 0; } catch { return false; }
@@ -171,6 +179,15 @@ export default function workforce(pi: ExtensionAPI): void {
   activityChanged = (ctx, session) => {
     if (!ctx || !session) return;
     sessionContexts.set(session, ctx);
+    refreshWorkforceUi(ctx, session, currentIssue.get(session));
+    syncActivityTimer(session);
+  };
+
+  agentsChanged = (ctx, session, agents) => {
+    if (!ctx || !session) return;
+    sessionContexts.set(session, ctx);
+    if (agents && agents.length) liveAgents.set(session, agents);
+    else liveAgents.delete(session);
     refreshWorkforceUi(ctx, session, currentIssue.get(session));
     syncActivityTimer(session);
   };
@@ -714,6 +731,7 @@ export default function workforce(pi: ExtensionAPI): void {
     const session = sessionId(ctx);
     stopActivityTimer(session);
     activeTools.delete(session);
+    liveAgents.delete(session);
     sessionContexts.delete(session);
     currentIssue.delete(session);
     toolCounts.delete(session);

@@ -3,6 +3,7 @@ import type { ActivityCounts } from "./activity.ts";
 import { type AskFile, openCount } from "./asks.ts";
 import type { IssueSummary } from "./issues.ts";
 import { headLines, type QueueRow } from "./queue.ts";
+import type { LiveAgentSnapshot } from "./subagent.ts";
 
 export interface CarriedRow { issue?: string | null; ask: string; status: string }
 export interface WorkView {
@@ -11,6 +12,7 @@ export interface WorkView {
   carried?: CarriedRow[];
   queueRows?: QueueRow[];
   activity?: ActivityCounts;
+  agents?: LiveAgentSnapshot[];
 }
 interface IssueSummaryWithState extends IssueSummary { state?: string; items?: any[] }
 
@@ -18,6 +20,32 @@ export const SHORT_ASK_MAX = 120;
 
 function countLabel(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
+}
+
+function clipText(value: unknown, max: number): string {
+  const text = String(value ?? "").replace(/\s+/g, " ").trim();
+  return text.length > max ? text.slice(0, max - 3) + "..." : text;
+}
+
+function agentElapsedSeconds(agent: any): number {
+  const startedAt = Number(agent?.startedAt);
+  if (Number.isFinite(startedAt) && startedAt > 0) {
+    return Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  }
+  const elapsed = Number(agent?.elapsedSeconds);
+  return Number.isFinite(elapsed) && elapsed > 0 ? Math.floor(elapsed) : 0;
+}
+
+export function renderAgentLines(agents?: Array<LiveAgentSnapshot | any>): string[] {
+  if (!Array.isArray(agents) || !agents.length) return [];
+  return agents.map((agent) => {
+    const name = clipText(agent?.agent || "agent", 40) || "agent";
+    const state = agent?.state === "queued" ? "queued" : "running";
+    const elapsed = agentElapsedSeconds(agent);
+    const task = shortAsk(agent?.task || agent?.description || "(no task)");
+    const latest = clipText(agent?.latestTool || "no tool yet", 80) || "no tool yet";
+    return `  agent  ${name}  ${state}  ${elapsed}s  task: ${task}  ·  last: ${latest}`;
+  });
 }
 
 export function renderActivityLine(activity: ActivityCounts): string {
@@ -63,6 +91,8 @@ export function renderWidget(work: WorkView): string[] {
   if (Array.isArray(work.queueRows)) {
     const lines = renderVisibleList(work).split("\n");
     if (work.activity) lines.splice(1, 0, renderActivityLine(work.activity));
+    const agentLines = renderAgentLines(work.agents);
+    if (agentLines.length) lines.splice(work.activity ? 2 : 1, 0, ...agentLines);
     return lines;
   }
   const count = openCount(work.asks);
@@ -78,6 +108,8 @@ export function renderWidget(work: WorkView): string[] {
   }
   if (lines.length === 1) lines.push("No open asks");
   if (work.activity) lines.splice(1, 0, renderActivityLine(work.activity));
+  const agentLines = renderAgentLines(work.agents);
+  if (agentLines.length) lines.splice(work.activity ? 2 : 1, 0, ...agentLines);
   return lines;
 }
 
@@ -89,6 +121,7 @@ export function renderSystemSection(work: WorkView): string {
       "done/answered requires a ledger, gate, or jury evidence reference.",
       renderVisibleList(work),
       ...(work.activity ? [renderActivityLine(work.activity)] : []),
+      ...renderAgentLines(work.agents),
     ].join("\n");
   }
   const shown = shownRows(work);
@@ -105,6 +138,7 @@ export function renderSystemSection(work: WorkView): string {
     "done/answered requires a ledger, gate, or jury evidence reference.",
     rows || "- No asks",
     ...(work.activity ? [renderActivityLine(work.activity)] : []),
+    ...renderAgentLines(work.agents),
   ].join("\n");
 }
 

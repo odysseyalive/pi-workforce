@@ -25,6 +25,7 @@ export interface ChildRequest {
   spawnId?: string;
   parentSession?: string;
   signal?: AbortSignal;
+  onEvent?: (event: any) => void;
 }
 
 export interface ChildResult {
@@ -162,6 +163,67 @@ export function formatSubagentOutput(result: ChildResult): string {
   return partial ? `${base}\n\nPartial child output:\n${partial}` : base;
 }
 
+function oneLine(value: unknown): string {
+  return String(value ?? "").replace(/\s+/g, " ").trim();
+}
+
+function parseArgs(value: unknown): Record<string, any> {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, any>;
+  if (typeof value === "string" && value.trim()) {
+    try {
+      const parsed = JSON.parse(value);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch { /* plain string arguments */ }
+  }
+  return {};
+}
+
+/** Short preview of a child tool call, e.g. "read src/app.ts" or "bash npm test". */
+export function formatToolActivity(toolName: unknown, rawArgs: unknown): string {
+  const tool = oneLine(toolName) || "tool";
+  const args = parseArgs(rawArgs);
+  const lower = tool.toLowerCase();
+  let target: unknown;
+  if (lower === "bash" || lower === "shell") target = args.command ?? args.cmd;
+  else if (args.path !== undefined) target = args.path;
+  else if (args.file_path !== undefined) target = args.file_path;
+  else if (args.filePath !== undefined) target = args.filePath;
+  else if (args.file !== undefined) target = args.file;
+  else if (args.pattern !== undefined) target = args.pattern;
+  else if (args.query !== undefined) target = args.query;
+  else if (args.url !== undefined) target = args.url;
+  else if (args.command !== undefined) target = args.command;
+  else if (args.cmd !== undefined) target = args.cmd;
+  else target = Object.values(args).find((value) => typeof value === "string");
+  const detail = oneLine(target);
+  if (!detail) return tool;
+  const preview = detail.length > 60 ? detail.slice(0, 57) + "..." : detail;
+  return `${tool} ${preview}`;
+}
+
+/** Extract the latest tool call from a child Pi JSON event, if this event starts one. */
+export function latestToolFromEvent(event: any): string | undefined {
+  if (!event || typeof event !== "object") return undefined;
+  if (event.type === "tool_execution_start") {
+    const name = event.toolName ?? event.name ?? event.tool;
+    if (!name) return undefined;
+    return formatToolActivity(name, event.args ?? event.input ?? event.arguments);
+  }
+  if (event.type === "message_end" && event.message?.role === "assistant"
+    && Array.isArray(event.message.content)) {
+    let latest: string | undefined;
+    for (const part of event.message.content) {
+      if (!part || (part.type !== "toolCall" && part.type !== "tool_use")) continue;
+      const name = part.name ?? part.toolName ?? part.function?.name;
+      if (!name) continue;
+      latest = formatToolActivity(name,
+        part.arguments ?? part.input ?? part.args ?? part.function?.arguments);
+    }
+    return latest;
+  }
+  return undefined;
+}
+
 export const DELEGATION_GUIDANCE =
   "Every kind of work goes to a subagent instead of being done in the main session: delegate code to " +
   "coder, tests to tester, prose to writer, visuals to designer, reading and research to researcher, and " +
@@ -253,6 +315,9 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
   const parser = new JsonlLineParser((event) => {
     if (event?.type === "session" && header === undefined) header = event;
     if (event?.type === "message_end" && event.message?.role === "assistant") events.push(event);
+    if (request.onEvent) {
+      try { request.onEvent(event); } catch { /* progress reporting is advisory */ }
+    }
   });
   const tempDir = mkdtempSync(join(tmpdir(), "pwf-child-"));
   const tempStdout = join(tempDir, "stdout.jsonl");
@@ -349,8 +414,20 @@ export function registerNestedStepCap(pi: ExtensionAPI): void {
   });
 }
 
+export interface LiveAgentSnapshot {
+  spawnId: string;
+  agent: string;
+  task: string;
+  description?: string;
+  startedAt: number;
+  state: "queued" | "running";
+  latestTool?: string;
+  elapsedSeconds: number;
+}
+
 export interface SubagentToolOptions {
   onActivityChange?: (ctx: any, session: string, reason: string) => void;
+  onAgentsChange?: (ctx: any, session: string, agents: LiveAgentSnapshot[]) => void;
 }
 
 export const SUBAGENT_RESULT_CUSTOM_TYPE = "workforce-subagent-result";
@@ -362,9 +439,118 @@ interface BackgroundAgentEntry {
   cwd: string;
   ownerSession: string;
   issueId: string;
+  task: string;
+  description?: string;
+  startedAt: number;
+  state: "queued" | "running";
+  latestTool?: string;
   stopReason?: "user" | "shutdown";
   finished: boolean;
   promise: Promise<void>;
+}
+
+interface RenderComponent {
+  render(width: number): string[];
+  invalidate(): void;
+}
+
+function plainComponent(lines: string[]): RenderComponent {
+  return {
+    render: () => lines,
+    invalidate() { /* stateless plain component */ },
+  };
+}
+
+function fg(theme: any, color: string, text: string): string {
+  try { return typeof theme?.fg === "function" ? theme.fg(color, text) : text; } catch { return text; }
+}
+
+function bold(theme: any, text: string): string {
+  try { return typeof theme?.bold === "function" ? theme.bold(text) : text; } catch { return text; }
+}
+
+function previewText(value: unknown, max = 80): string {
+  const text = oneLine(value);
+  return text.length > max ? text.slice(0, max - 3) + "..." : text;
+}
+
+export function renderSubagentCall(args: any, theme?: any, _context?: any): RenderComponent {
+  const agent = oneLine(args?.agent) || "...";
+  const description = previewText(args?.description ?? args?.task ?? "", 100);
+  const prompt = previewText(args?.prompt ?? "", 100);
+  const task = description || prompt || "...";
+  const lines = [
+    `${fg(theme, "toolTitle", bold(theme, "subagent"))} ${fg(theme, "accent", agent)}`,
+    `  task: ${fg(theme, "dim", task)}`,
+  ];
+  if (description && prompt && prompt !== description) {
+    lines.push(`  prompt: ${fg(theme, "dim", prompt)}`);
+  }
+  return plainComponent(lines);
+}
+
+export function renderSubagentResult(result: any, options: any = {}, theme?: any, _context?: any): RenderComponent {
+  const details = result?.details && typeof result.details === "object" ? result.details : {};
+  const content = Array.isArray(result?.content)
+    ? result.content.filter((part: any) => part?.type === "text" && typeof part.text === "string")
+      .map((part: any) => part.text).join("\n").trim()
+    : "";
+  const status = String(details.status ?? (result?.isError ? "failed" : "completed"));
+  const agent = oneLine(details.agent) || "subagent";
+  const spawnId = oneLine(details.spawnId ?? details.id ?? "");
+  const expanded = Boolean(options?.expanded);
+  if (options?.isPartial) {
+    return plainComponent([`${fg(theme, "warning", "…")} subagent ${bold(theme, agent)} running`]);
+  }
+  if (status === "running") {
+    const id = spawnId || "(pending)";
+    const lines = [
+      `${fg(theme, "warning", "⏳")} subagent ${fg(theme, "toolTitle", bold(theme, agent))} running in background ${id}`,
+      `  ${fg(theme, "muted", `/subagent-stop ${id}`)}`,
+    ];
+    if (content) lines.push(`  ${fg(theme, "dim", previewText(content, 120))}`);
+    if (expanded) {
+      lines.push(`  status: ${status}`);
+      lines.push(`  agent: ${agent}`);
+      if (spawnId) lines.push(`  spawnId: ${spawnId}`);
+      if (details.limit !== undefined) lines.push(`  limit: ${details.limit}`);
+    }
+    return plainComponent(lines);
+  }
+  const failed = ["failed", "aborted", "UNAVAILABLE"].includes(status);
+  const icon = status === "completed" ? "✓" : status === "partial" ? "◐" : failed ? "✗" : "•";
+  const header = `${fg(theme, failed ? "error" : "success", icon)} subagent ${fg(theme, "toolTitle", bold(theme, agent))} ` +
+    `${fg(theme, failed ? "error" : "muted", status)}${spawnId ? ` ${fg(theme, "dim", `(${spawnId})`)}` : ""}`;
+  const outputText = (failed
+    ? (content || details.error || details.finalText || "")
+    : (details.finalText || content || details.error || "")).trim() || "(no output)";
+  const outputLines = outputText.split(/\r?\n/);
+  if (!expanded) {
+    const lines = [header];
+    const shown = outputLines.slice(0, failed ? 4 : 3);
+    for (const line of shown) lines.push(`  ${fg(theme, "toolOutput", previewText(line, 200))}`);
+    if (outputLines.length > shown.length) {
+      lines.push(`  ${fg(theme, "muted", `... ${outputLines.length - shown.length} more lines`)}`);
+    }
+    return plainComponent(lines);
+  }
+  const lines = [header];
+  if (details.description) lines.push(`  task: ${details.description}`);
+  if (details.error) lines.push(`  ${fg(theme, "error", `error: ${details.error}`)}`);
+  if (details.partialNote) lines.push(`  note: ${details.partialNote}`);
+  if (details.partialText && details.partialText !== details.finalText) {
+    lines.push("  partial output:");
+    for (const line of String(details.partialText).split(/\r?\n/)) lines.push(`    ${line}`);
+  }
+  lines.push("  output:");
+  for (const line of outputLines) lines.push(`    ${line}`);
+  if (spawnId) lines.push(`  spawnId: ${spawnId}`);
+  if (details.exitCode !== undefined && details.exitCode !== null) lines.push(`  exitCode: ${details.exitCode}`);
+  if (details.limit !== undefined) lines.push(`  limit: ${details.limit}`);
+  if (details.transcriptPath) lines.push(`  transcript: ${details.transcriptPath}`);
+  if (details.background) lines.push("  background: true");
+  if (details.stopped) lines.push("  stopped: true");
+  return plainComponent(lines);
 }
 
 export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOptions = {}): void {
@@ -382,6 +568,26 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     } catch (error) {
       process.stderr.write(`Workforce subagent command notify degraded: ${error instanceof Error ? error.message : String(error)}\n`);
     }
+  };
+
+  const agentSnapshots = (session: string): LiveAgentSnapshot[] => {
+    const now = Date.now();
+    return [...backgroundAgents.values()]
+      .filter((entry) => entry.ownerSession === session)
+      .map((entry) => ({
+        spawnId: entry.spawnId,
+        agent: entry.agent,
+        task: entry.task,
+        description: entry.description,
+        startedAt: entry.startedAt,
+        state: entry.state,
+        latestTool: entry.latestTool,
+        elapsedSeconds: Math.max(0, Math.floor((now - entry.startedAt) / 1000)),
+      }));
+  };
+
+  const notifyAgents = (ctx: any, session: string, _reason: string) => {
+    try { options.onAgentsChange?.(ctx, session, agentSnapshots(session)); } catch { /* UI refresh is advisory */ }
   };
 
   const deliverBackgroundResult = (entry: BackgroundAgentEntry, result: ChildResult, limit: number) => {
@@ -449,13 +655,14 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
             process.stderr.write(`Workforce subagent stop cleanup degraded for ${id}: ${error instanceof Error ? error.message : String(error)}\n`);
           }
         }
+        notifyAgents(ctx, entry.ownerSession, "stop");
         notifyCommand(ctx, `Stopped background subagent ${id}.`);
       },
     });
   }
 
   if (typeof (pi as any).on === "function") {
-    pi.on("session_shutdown", async () => {
+    pi.on("session_shutdown", async (_event: any, ctx: any) => {
       shuttingDown = true;
       const entries = [...backgroundAgents.values()];
       for (const entry of entries) {
@@ -475,6 +682,12 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         }
       }
       backgroundAgents.clear();
+      const sessions = new Set(entries.map((entry) => entry.ownerSession));
+      try {
+        const current = ctx?.sessionManager?.getSessionId?.();
+        if (current) sessions.add(current);
+      } catch { /* ctx may be unavailable during shutdown */ }
+      for (const session of sessions) notifyAgents(ctx, session, "shutdown");
       shuttingDown = false;
     });
   }
@@ -488,6 +701,12 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       agent: Type.String(), prompt: Type.String(), description: Type.String(),
       canary: Type.Optional(Type.Boolean()),
     }),
+    renderCall(args, theme, context) {
+      return renderSubagentCall(args, theme, context);
+    },
+    renderResult(result, options, theme, context) {
+      return renderSubagentResult(result, options, theme, context);
+    },
     async execute(_id, params, signal, _onUpdate, ctx: any) {
       const depth = Number(process.env.PI_WORKFORCE_DEPTH ?? "0");
       if (depth >= 2) return { content: [{ type: "text", text: "SUBAGENT_UNAVAILABLE: depth ceiling 2" }],
@@ -553,6 +772,10 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         const entry: BackgroundAgentEntry = {
           spawnId, agent: agent.name, controller,
           cwd: ctx.cwd, ownerSession, issueId: work.issue.id,
+          task: String(params.description ?? "").trim() || params.prompt,
+          description: params.description,
+          startedAt: Date.now(),
+          state: "queued",
           finished: false, promise: Promise.resolve(),
         };
         backgroundAgents.set(spawnId, entry);
@@ -561,9 +784,11 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
             description: params.description, state: "running", childSession: spawnId });
         } catch (error) {
           backgroundAgents.delete(spawnId);
+          notifyAgents(ctx, ownerSession, "create-failed");
           throw error;
         }
         notifyActivity("subagent-started");
+        notifyAgents(ctx, ownerSession, "queued");
         entry.promise = (async () => {
           let release: (() => void | Promise<void>) | undefined;
           let result: ChildResult | undefined;
@@ -579,8 +804,18 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
               }
             }
             if (!result) {
+              entry.state = "running";
+              notifyAgents(ctx, ownerSession, "running");
               notifyActivity("subagent-acquired");
-              result = await runChild(childRequest);
+              result = await runChild({
+                ...childRequest,
+                onEvent: (event) => {
+                  const latest = latestToolFromEvent(event);
+                  if (!latest || latest === entry.latestTool) return;
+                  entry.latestTool = latest;
+                  notifyAgents(ctx, ownerSession, "tool");
+                },
+              });
             }
           } catch (error) {
             const reason = error instanceof Error ? error.message : String(error);
@@ -606,6 +841,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           notifyActivity("subagent-released");
           entry.finished = true;
           backgroundAgents.delete(spawnId);
+          notifyAgents(ctx, ownerSession, "finished");
           deliverBackgroundResult(entry, result, limit);
         })();
         return {

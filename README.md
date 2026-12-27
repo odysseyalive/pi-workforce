@@ -204,7 +204,9 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
 - In UI sessions (TUI/RPC), top-level `subagent` calls run in the background and return at once
   with the spawn id, even while queued for a slot; when the child ends its result is delivered
   with `pi.sendMessage` (steer + triggerTurn), and turns end quietly while a child runs. Use
-  `/subagent-stop [spawnId]` to list or stop one running agent. No-UI (JSON/print) sessions and
+  `/subagent-stop [spawnId]` to list or stop one running agent. Each live agent gets a widget
+  row with name, task, queued/running state, elapsed time, and its latest tool call, and the
+  `subagent` tool renders its call and result. No-UI (JSON/print) sessions and
   nested children keep blocking calls; `session_shutdown` stops background children.
 - Heavy shell commands wait in a machine-wide queue (`wf-heavy`) until a slot is acquired, then
   run; by default they auto-background through `wf-heavy run` so waiting for a slot never blocks

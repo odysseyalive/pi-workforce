@@ -1,0 +1,281 @@
+// Live agent visibility: snapshots, widget rows, tool call/result rendering.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createIssue } from "../pwf/plugin/issues.ts";
+import { renderStatusLine, renderSystemSection, renderWidget } from "../pwf/plugin/worklist.ts";
+
+const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "typebox") {
+      return { url: "data:text/javascript," + encodeURIComponent(TYPEBOX_STUB), shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+function isolated(t: any) {
+  const keys = new Set<string>([
+    "HOME", "PI_CODING_AGENT_DIR", "PATH",
+    "WORKFORCE_SUBAGENTS_DIR", "PWF_TEST_STARTS", "PWF_TEST_RELEASE",
+  ]);
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("PI_WORKFORCE_") || key === "PWF_WORKFORCE_EXTENSION") keys.add(key);
+  }
+  const saved = new Map<string, string | undefined>();
+  for (const key of keys) saved.set(key, process.env[key]);
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("PI_WORKFORCE_") || key === "PWF_WORKFORCE_EXTENSION") delete process.env[key];
+  }
+  const root = mkdtempSync(join(tmpdir(), "pwf-agents-visibility-"));
+  const home = join(root, "home");
+  const agent = join(root, "agent");
+  const project = join(root, "project");
+  const subagents = join(root, "subagents");
+  for (const directory of [home, agent, project, subagents]) mkdirSync(directory, { recursive: true });
+  process.env.HOME = home;
+  process.env.PI_CODING_AGENT_DIR = agent;
+  process.env.WORKFORCE_SUBAGENTS_DIR = subagents;
+  process.env.PI_WORKFORCE_BG = "off";
+  t.after(() => {
+    for (const [key, value] of saved) restoreEnv(key, value);
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { root, home, agent, project, subagents };
+}
+
+async function waitFor(check: () => boolean, timeoutMs = 5000, label = "condition"): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+function installAgent(agentDir: string, name: string): void {
+  const agents = join(agentDir, "workforce", "agents");
+  mkdirSync(agents, { recursive: true });
+  writeFileSync(join(agents, `${name}.md`),
+    `---\nname: ${name}\ndescription: test ${name}\ntools: [read]\nspawn: false\nreadonly: true\n---\nWork.\n`);
+}
+
+function installSlowPi(root: string): void {
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "pi"), [
+    "#!/usr/bin/env node",
+    'const fs = require("node:fs");',
+    "const args = process.argv.slice(2);",
+    'const prompt = args[args.length - 1] || "";',
+    "const emit = (value) => process.stdout.write(JSON.stringify(value) + '\\n');",
+    "const finish = () => {",
+    "  emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'DONE:' + prompt }] } });",
+    "  emit({ type: 'agent_settled', aborted: false });",
+    "};",
+    "emit({ type: 'session', id: 'child-' + prompt });",
+    "if (prompt === 'hold') {",
+    "  emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: { path: 'src/app.ts' } });",
+    "  const wait = () => {",
+    "    if (!process.env.PWF_TEST_RELEASE || fs.existsSync(process.env.PWF_TEST_RELEASE)) {",
+    "      emit({ type: 'tool_execution_start', toolCallId: 't2', toolName: 'bash', args: { command: 'printf done' } });",
+    "      finish();",
+    "    } else setTimeout(wait, 20);",
+    "  };",
+    "  wait();",
+    "} else if (prompt === 'second') {",
+    "  emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'toolCall', id: 't3', name: 'bash', arguments: { command: 'npm test' } }] } });",
+    "  setTimeout(finish, 350);",
+    "} else {",
+    "  finish();",
+    "}",
+  ].join("\n") + "\n", { mode: 0o755 });
+  process.env.PATH = bin + ":" + (process.env.PATH || "");
+}
+
+function installSlotSidecar(project: string): void {
+  const bin = join(project, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  copyFileSync(join(process.cwd(), "pwf", "bin", "wf-agents"), join(bin, "wf-agents"));
+  chmodSync(join(bin, "wf-agents"), 0o755);
+}
+
+async function createSubagentHost(project: string, session: string) {
+  const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
+  const tools = new Map<string, any>();
+  const snapshots: Array<{ session: string; agents: any[] }> = [];
+  const pi: any = {
+    on(name: string, handler: (event: any, ctx: any) => any) {
+      const list = handlers.get(name) ?? [];
+      list.push(handler);
+      handlers.set(name, list);
+    },
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand() {},
+    sendMessage() {},
+  };
+  const ctx: any = {
+    cwd: project, hasUI: true, mode: "rpc",
+    model: { provider: "stub", id: "model" }, thinkingLevel: "off",
+    sessionManager: { getSessionId: () => session },
+    ui: { notify() {}, setWidget() {}, setStatus() {}, select: async () => undefined, input: async () => undefined },
+    abort: async () => {},
+  };
+  const { registerSubagentTool } = await import("../pwf/plugin/subagent.ts");
+  registerSubagentTool(pi, {
+    onAgentsChange(_ctx: any, changedSession: string, agents: any[]) {
+      snapshots.push({ session: changedSession, agents: agents.map((agent) => ({ ...agent })) });
+    },
+  });
+  return { pi, ctx, tools, snapshots, handlers };
+}
+
+test("live agent snapshots move queued -> running -> finished/removed and update elapsed/latest tool", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "worker");
+  installSlowPi(root);
+  process.env.PI_WORKFORCE_SUBAGENTS = "1";
+  installSlotSidecar(project);
+  const release = join(root, "release");
+  process.env.PWF_TEST_RELEASE = release;
+  createIssue(project, "session-agents", "Show live agents");
+
+  const host = await createSubagentHost(project, "session-agents");
+  const run = (prompt: string, description: string) => host.tools.get("subagent").execute("call-" + prompt,
+    { agent: "worker", prompt, description }, undefined, undefined, host.ctx);
+
+  const first = await run("hold", "hold row");
+  const firstId = first.details.spawnId;
+  assert.equal(first.details.status, "running");
+
+  const hasFirst = (check: (agent: any) => boolean) => host.snapshots.some((entry) =>
+    entry.session === "session-agents" && entry.agents.some((agent) => agent.spawnId === firstId && check(agent)));
+  assert.equal(host.snapshots.some((entry) => entry.agents.some((agent) =>
+    agent.spawnId === firstId && agent.state === "queued" && agent.task === "hold row")), true,
+  "initial snapshot is queued with the task description");
+  await waitFor(() => hasFirst((agent) => agent.state === "running" && agent.latestTool === "read src/app.ts"),
+    4000, "first agent running with read tool");
+
+  const second = await run("second", "second task");
+  const secondId = second.details.spawnId;
+  assert.equal(second.details.status, "running");
+  await waitFor(() => hasFirst((agent) =>
+    agent.state === "running" && host.snapshots.some((entry) =>
+      entry.agents.some((item) => item.spawnId === secondId && item.state === "queued"
+        && item.task === "second task" && item.latestTool === undefined))),
+  4000, "second agent queued behind the first");
+
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  writeFileSync(release, "go\n");
+
+  await waitFor(() => hasFirst((agent) =>
+    agent.state === "running" && agent.latestTool === "bash printf done" && agent.elapsedSeconds >= 1),
+  4000, "first agent tool and elapsed update after release");
+  await waitFor(() => host.snapshots.some((entry) =>
+    entry.agents.some((agent) => agent.spawnId === secondId && agent.state === "running"
+      && agent.latestTool === "bash npm test")),
+  4000, "second agent running with assistant toolCall update");
+  await waitFor(() => host.snapshots.length > 0 && host.snapshots.at(-1)!.agents.length === 0,
+    4000, "finished agents removed from live snapshots");
+  assert.equal(host.snapshots.every((entry) => entry.session === "session-agents"), true);
+});
+
+test("renderWidget renders one row per live agent and keeps activity/status lines", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  const work = createIssue(project, "session-widget", "Render live agents");
+  const now = Date.now();
+  const agents = [
+    { spawnId: "a1", agent: "coder", task: "Implement feature X", state: "running" as const,
+      startedAt: now - 12_000, latestTool: "read src/app.ts", elapsedSeconds: 12 },
+    { spawnId: "a2", agent: "tester", task: "Run the test suite", state: "queued" as const,
+      startedAt: now - 2_000, latestTool: undefined, elapsedSeconds: 2 },
+  ];
+  const activity = { runningSubagents: 2, runningScripts: 1, heavy: 1, background: 0 };
+  const view = { ...work, agents, activity };
+  const lines = renderWidget(view);
+  const text = lines.join("\n");
+  const coder = lines.filter((line) => line.includes("agent  coder"));
+  const tester = lines.filter((line) => line.includes("agent  tester"));
+  assert.equal(coder.length, 1, "one row for coder");
+  assert.equal(tester.length, 1, "one row for tester");
+  assert.match(coder[0], /agent  coder  running  (?:12|13)s  task: Implement feature X  ·  last: read src\/app\.ts/);
+  assert.match(tester[0], /agent  tester  queued  [23]s  task: Run the test suite  ·  last: no tool yet/);
+  assert.ok(lines.includes("Running: 2 subagents, 1 script (1 heavy, 0 background)"));
+  assert.equal(renderStatusLine(work.issue.id, 0, activity), `${work.issue.id}: 0 open · 2 agents · 1 script`);
+
+  const queueLines = renderWidget({ ...view, queueRows: [] });
+  assert.equal(queueLines.filter((line) => line.includes("agent  coder")).length, 1);
+  assert.equal(queueLines.filter((line) => line.includes("agent  tester")).length, 1);
+  const section = renderSystemSection(view);
+  assert.match(section, /agent  coder  running/);
+  assert.match(section, /agent  tester  queued/);
+  assert.match(section, /Running: 2 subagents, 1 script/);
+  assert.match(text, /WORK LIST|Workforce /);
+});
+
+test("subagent renderCall and renderResult show agent/task, background hints, and completed/failed output", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  const host = await createSubagentHost(project, "session-render");
+  const tool = host.tools.get("subagent");
+  assert.equal(typeof tool.renderCall, "function");
+  assert.equal(typeof tool.renderResult, "function");
+  const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+
+  const call = tool.renderCall({ agent: "coder", description: "Fix widget bug", prompt: "Implement the visible agent row" },
+    theme, {});
+  assert.equal(typeof call.render, "function");
+  assert.equal(typeof call.invalidate, "function");
+  const callText = call.render(80).join("\n");
+  assert.match(callText, /subagent coder/);
+  assert.match(callText, /Fix widget bug/);
+  assert.match(callText, /Implement the visible agent row/);
+  call.invalidate();
+
+  const running = tool.renderResult({
+    content: [{ type: "text", text: "Subagent coder started in background as wf-bg-1 (status: running)." }],
+    details: { status: "running", spawnId: "wf-bg-1", id: "wf-bg-1", agent: "coder", background: true, limit: 4 },
+  }, { expanded: false }, theme, {});
+  const runningText = running.render(80).join("\n");
+  assert.match(runningText, /running/i);
+  assert.match(runningText, /wf-bg-1/);
+  assert.match(runningText, /\/subagent-stop wf-bg-1/);
+
+  const completed = tool.renderResult({
+    content: [{ type: "text", text: "Implemented the widget row." }],
+    details: {
+      status: "completed", agent: "coder", spawnId: "wf-done-1", exitCode: 0,
+      finalText: "Implemented the widget row.\nTests pass.", transcriptPath: "/tmp/child.jsonl", limit: 4,
+    },
+  }, { expanded: false }, theme, {});
+  const completedText = completed.render(80).join("\n");
+  assert.match(completedText, /completed/);
+  assert.match(completedText, /Implemented the widget row/);
+  assert.doesNotMatch(completedText, /\/tmp\/child\.jsonl/, "collapsed view stays compact");
+  const expandedText = tool.renderResult({
+    content: [{ type: "text", text: "Implemented the widget row." }],
+    details: {
+      status: "completed", agent: "coder", spawnId: "wf-done-1", exitCode: 0,
+      finalText: "Implemented the widget row.\nTests pass.", transcriptPath: "/tmp/child.jsonl", limit: 4,
+    },
+  }, { expanded: true }, undefined, {}).render(80).join("\n");
+  assert.match(expandedText, /exitCode: 0/);
+  assert.match(expandedText, /\/tmp\/child\.jsonl/);
+  assert.match(expandedText, /Tests pass/);
+
+  const failed = tool.renderResult({
+    content: [{ type: "text", text: "failed: child exited 1" }],
+    details: { status: "failed", agent: "tester", spawnId: "wf-fail-1", error: "child exited 1", exitCode: 1 },
+    isError: true,
+  }, { expanded: false }, theme, {});
+  const failedText = failed.render(80).join("\n");
+  assert.match(failedText, /failed/);
+  assert.match(failedText, /child exited 1/);
+});
