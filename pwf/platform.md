@@ -4,8 +4,8 @@
 
 - **Phase 0 evidence status:** COMPLETE WITH RECORDED LIMITS
 - **Pi version(s):** 1.12.0
-- **Latest probe record:** 2026-12-27T03:56:32.139605+00:00
-- **Fact counts:** 35 PASS, 0 FAIL, 2 UNAVAILABLE
+- **Latest probe record:** 2026-12-27T05:15:47.801483+00:00
+- **Fact counts:** 36 PASS, 0 FAIL, 2 UNAVAILABLE
 - **Method:** real Pi CLI/extension/session/tool processes driven by an offline scripted `streamSimple` provider. This measures host behavior without live-provider credentials; it does not claim provider-specific live-model behavior.
 
 ## Rules for using these facts
@@ -79,6 +79,7 @@ These rows come directly from `result.json` records produced by `tests/probes/ru
 | `P10.RPC_DIALOGS` | **PASS** | RPC select/input dialogs round-trip scripted answers to a custom tool. | `P10/rpc.jsonl; P10/trace.jsonl` |
 | `P10.CUSTOM_DEGRADE` | **PASS** | ctx.ui.custom returns undefined in RPC; the tool records that limit instead of blocking. | `P10/trace.jsonl` |
 | `P10.HEADLESS` | **PASS** | JSON mode has no UI and the question fixture returns an explicit UNAVAILABLE result. | `P10/headless.jsonl; P10/trace.jsonl` |
+| `P11.BROWSER` | **PASS** | e2e-proof-mcp browser_navigate, browser_snapshot, browser_click, browser_evaluate and web_fetch rendered the local fixture; the click changed #status to E2E_PROOF_MCP_BROWSER_OK. | `tests/e2e/evidence/browser-proof/result.json` |
 
 ## DOCUMENTED facts (non-gating)
 

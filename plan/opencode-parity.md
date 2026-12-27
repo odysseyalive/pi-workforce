@@ -306,3 +306,24 @@ Ported the 2026-12-27 OpenCode request-loss changes into the Pi runtime:
 Evidence: `tests/plugin-request-loss.test.ts`, `tests/plugin-checklist.test.ts`,
 `tests/test_handoff_cli.py`; all 143 TypeScript tests and 330 Python tests pass, and the
 installed Phase 1a–1c E2E checks pass after local-checkout update handling was restored.
+
+## Audit census and browser proof closure — 2026-12-27
+
+The remaining OpenCode `owf/audit` mechanisms are ported under `pwf/audit/`:
+`apply`, `canary`, `checksums`, `companion`, `conform`, `hooks`, `org_sync`, and `retire`
+joined the modules listed above; 21 adapted source test modules now cover the audit
+surface (source `test_apply`, `test_canary`, `test_companion`, `test_conform`,
+`test_org_sync` added to the 16 already present). All pass.
+
+The bridge/map mechanisms are dispositioned as native adaptations already present:
+`pwf/bin/legacy_bridge.py` is the read-only Pi bridge and `pwf/bin/wf-map` is the ported
+map helper; the source bridge's `.opencode/` writes are forbidden in Pi (native layout is
+`.pi/`), so its host-writing half is not applicable. The live browser proof exercised
+`mcp__e2e_proof_mcp__browser_navigate`, `browser_snapshot`, `browser_click`,
+`browser_evaluate`, and `web_fetch` against the local fixture, observing the click result
+`E2E_PROOF_MCP_BROWSER_OK`; evidence is `tests/e2e/evidence/browser-proof/result.json`,
+the fact is recorded in `pwf/platform.md` as `P11.BROWSER`, and `tests/test_browser_proof.py`
+guards the record.
+
+Remaining handoff work: fill the release note's cost/measured sections, verify the full
+suite on the release commit, and cut the release (no push until explicitly authorized).

@@ -11,9 +11,11 @@ sys.path.insert(0, str(ROOT / "tools"))
 import port_opencode
 
 MODULES = [
-    "chart.py", "checkrun.py", "census.py", "cli.py", "dead_scripts.py", "design.py",
-    "hire.py", "ledger.py", "lint.py", "org.py", "org_chart.py", "passages.py", "probe.py",
-    "ratchet.py", "release.py", "roster.py", "skill_match.py", "stamp.py", "survey.py", "verdicts.py",
+    "apply.py", "canary.py", "chart.py", "checkrun.py", "census.py", "checksums.py",
+    "cli.py", "companion.py", "conform.py", "dead_scripts.py", "design.py", "hire.py",
+    "hooks.py", "ledger.py", "lint.py", "org.py", "org_chart.py", "org_sync.py",
+    "passages.py", "probe.py", "ratchet.py", "release.py", "retire.py", "roster.py",
+    "skill_match.py", "stamp.py", "survey.py", "verdicts.py",
 ]
 TESTS = [
     "test_checkrun.py", "test_ledger_records.py", "test_passages.py",
@@ -21,6 +23,8 @@ TESTS = [
     "test_release_chain.py", "test_stamp.py", "test_audit_verdicts.py",
     "test_audit_lint.py", "test_audit_hire.py", "test_audit_survey.py",
     "test_audit_design.py", "test_audit_org.py", "test_audit_roster.py",
+    "test_apply.py", "test_canary.py", "test_companion.py", "test_conform.py",
+    "test_org_sync.py",
 ]
 
 
@@ -29,6 +33,9 @@ def rewrite(text):
     text = text.replace("from owf.audit", "from audit")
     text = text.replace("from owf.bridge", "from bridge")
     text = text.replace("import owf.audit", "import audit")
+    text = text.replace('("owf", "references"', '("pwf", "references"')
+    text = text.replace('"owf.audit."', '"audit."')
+    text = text.replace('python3 -m owf.audit.companion', 'python3 -m audit.companion')
     text = re.sub(r"\bOWF_([A-Z_]+)", r"PWF_\1", text)
     text = text.replace("sys.path.insert(0, ROOT)",
                         "sys.path.insert(0, ROOT)\nsys.path.insert(0, os.path.join(ROOT, \"pwf\"))")

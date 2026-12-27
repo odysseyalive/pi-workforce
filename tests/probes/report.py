@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE = ROOT / "tests" / "probes" / "evidence"
+BROWSER_PROOF = ROOT / "tests" / "e2e" / "evidence" / "browser-proof" / "result.json"
 OUTPUT = ROOT / "pwf" / "platform.md"
 PROBE_IDS = ["P00", "P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09", "P10"]
 
@@ -51,6 +52,14 @@ def main():
     versions = sorted({result["piVersion"] for result in results})
     latest = max(result["timestamp"] for result in results)
     facts = [fact for result in results for fact in result["facts"]]
+    if BROWSER_PROOF.exists():
+        browser = json.loads(BROWSER_PROOF.read_text(encoding="utf-8"))
+        facts.append({
+            "id": browser.get("factId", "P11.BROWSER"),
+            "status": browser.get("status", "UNAVAILABLE"),
+            "summary": browser.get("summary", "e2e-proof-mcp browser proof"),
+            "evidence": "tests/e2e/evidence/browser-proof/result.json",
+        })
     counts = {status: sum(1 for fact in facts if fact["status"] == status)
               for status in ["PASS", "FAIL", "UNAVAILABLE"]}
     overall = "FAIL" if any(result["status"] == "FAIL" for result in results) else "COMPLETE WITH RECORDED LIMITS"

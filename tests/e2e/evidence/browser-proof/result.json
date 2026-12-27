@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "proof": "e2e-proof-mcp live browser proof",
+  "timestamp": "2026-12-27T17:56:20Z",
+  "url": "http://127.0.0.1:8765/fixture.html",
+  "fixture": "tests/e2e/evidence/browser-proof/fixture.html",
+  "factId": "P11.BROWSER",
+  "status": "PASS",
+  "summary": "e2e-proof-mcp browser_navigate, browser_snapshot, browser_click, browser_evaluate and web_fetch rendered the local fixture; the click changed #status to E2E_PROOF_MCP_BROWSER_OK.",
+  "tools": [
+    "mcp__e2e_proof_mcp__browser_navigate",
+    "mcp__e2e_proof_mcp__browser_snapshot",
+    "mcp__e2e_proof_mcp__browser_click",
+    "mcp__e2e_proof_mcp__browser_evaluate",
+    "mcp__e2e_proof_mcp__web_fetch"
+  ],
+  "observations": {
+    "navigate": "Page URL: http://127.0.0.1:8765/fixture.html; Page Title: Pi Workforce browser proof",
+    "snapshot": "heading \"Workforce browser proof\"; paragraph \"Waiting for click\"; button \"Prove\"",
+    "click": "page.locator('#prove').click() succeeded",
+    "evaluate": "E2E_PROOF_MCP_BROWSER_OK",
+    "web_fetch": "Status: 200 OK; title: Pi Workforce browser proof"
+  },
+  "evaluator": {
+    "function": "pwf/plugin/evaluators.ts:evaluateBrowserProof",
+    "observed_tool_names": [
+      "mcp__e2e_proof_mcp__browser_navigate",
+      "mcp__e2e_proof_mcp__browser_snapshot",
+      "mcp__e2e_proof_mcp__browser_click",
+      "mcp__e2e_proof_mcp__browser_evaluate",
+      "mcp__e2e_proof_mcp__web_fetch"
+    ],
+    "ok": true
+  }
+}

@@ -1,0 +1,546 @@
+#!/usr/bin/env python3
+"""The conformance checker: section presence and order, the decidable contract, exit codes.
+
+Ported from `workforce/bin/wf-conform` (4,939 lines). The source's rule is the one these
+tests enforce: a check either has a binary answer or it is not in the module, and a check
+that examined nothing must never read as one that found nothing. Every rule below names
+the row it proves.
+
+The rules this port must not lose:
+
+  * a governed handbook needs every section, in the fixed order, and a tier;
+  * a blank `## Directives` is not `(none bound)`;
+  * a Claude-only frontmatter key is a ceiling the loader never reads;
+  * an IC's permissions must deny `subagent`;
+  * `## Verification` names a literal invocation, and the Negative/Regression rows advise;
+  * one handbook that orders a write its own guardrail forbids is a failure;
+  * two handbooks claiming one concern exclusively is a failure;
+  * a recorded canary PASS without `platform-local.md` is a failure;
+  * the sidecar is keyed by block content, not position;
+  * exit 0 clean, 1 findings, 2 an unreadable tree - and an empty `--root` is 2.
+"""
+
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "pwf"))
+
+from audit import conform as conform_module  # noqa: E402
+
+GOOD_PERMISSIONS = (
+    "permissions:\n"
+    "  - action: \"read\"\n"
+    "    resource: \"**\"\n"
+    "    effect: \"allow\"\n"
+    "  - action: \"subagent\"\n"
+    "    resource: \"*\"\n"
+    "    effect: \"%s\"\n"
+)
+
+
+def write(root, rel, text):
+    path = os.path.join(root, rel)
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    with open(path, "w") as handle:
+        handle.write(text)
+    return path
+
+
+def write_bytes(root, rel, data):
+    path = os.path.join(root, rel)
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(data)
+    return path
+
+
+def strip_section(body, heading):
+    return re.sub(r"(?ms)^" + re.escape(heading) + r"\s*$.*?(?=^## |\Z)", "", body)
+
+
+def good_body(subagent="deny", scope_in="src/**", procedure=None, verification=None):
+    procedure = procedure if procedure is not None else (
+        "1. Edit `src/app.py` to implement the change.\n"
+        "2. Run `bash tests/run.sh`.\n")
+    verification = verification if verification is not None else (
+        "- Check: `bash tests/run.sh` - expect exit 0.\n"
+        "- Regression: `bash tests/run.sh` - expect exit 0, once at the end.\n"
+        "- Negative: `bash tests/run.sh --fail` - expect nonzero.\n")
+    return (
+        "---\n"
+        "description: \"Owns the build: tests and scripts.\"\n"
+        "mode: subagent\n"
+        + (GOOD_PERMISSIONS % subagent)
+        + "---\n\n"
+        "# Builder\n\n"
+        "You are a builder.\n\n"
+        "## Role\n\n"
+        "Own the build. You are not accountable for documentation.\n\n"
+        "## Scope\n\n"
+        "- IN: `" + scope_in + "`\n"
+        "- OUT: `docs/**` - owned by `writer`.\n\n"
+        "## Directives\n\n"
+        "(none bound)\n\n"
+        "## Chain of Command\n\n"
+        "- Reports to: the main session.\n"
+        "- May spawn: none.\n"
+        "- Escalates to: the main session.\n\n"
+        "## Procedure\n\n"
+        + procedure + "\n"
+        "## Verification\n\n"
+        + verification + "\n"
+        "Protocol: run it once.\n\n"
+        "## Guardrails\n\n"
+        "- NEVER edit a path outside your `## Scope` IN list, except your own reporting "
+        "path under `.pi/workforce/work/`.\n"
+        "- NEVER leave a background shell or process running when your work is done.\n"
+        "- If your work order names a tool you do not have, say so and MUST NOT "
+        "improvise.\n\n"
+        "## Exit criteria\n\n"
+        "`bash tests/run.sh` exits 0 and the artifact exists.\n\n"
+        "## Escalation\n\n"
+        "Return `QUESTION: <the question>`.\n\n"
+        "## Probe\n\n"
+        "Task: edit a scratch copy.\n"
+        "Correct result: `bash tests/run.sh` exits 0.\n\n"
+        "## Reporting\n\n"
+        "Write the artifact to `.pi/workforce/work/<run-id>/builder/OUTPUT.md` and "
+        "return the verdict, the artifact path, and the commands you ran.\n")
+
+
+def write_chart(root, name="builder", tier=3, extra=()):
+    rows = [(name, tier)] + list(extra)
+    roles = "".join(
+        "| %s | Engineering | %d (IC) | `src/**` | `bash tests/run.sh` |\n" % (slug, value)
+        for slug, value in rows)
+    chain = "".join("- %s (T%d, Engineering)\n" % (slug, value) for slug, value in rows)
+    return write(root, ".pi/workforce/org-chart.md",
+                 "# Org Chart\n\n"
+                 "<!-- AUTO-GENERATED by pwf audit. Do not hand-edit. -->\n\n"
+                 "## Chain of Command\n\n"
+                 + chain + "\n"
+                 "## Roles\n\n"
+                 "| Role | Department | Tier | Scope (in) | Verification |\n"
+                 "|---|---|---|---|---|\n"
+                 + roles)
+
+
+def handbook(root, name="builder", body=None, tier=3):
+    write_chart(root, name, tier)
+    return write(root, ".pi/agents/%s.md" % name,
+                 body if body is not None else good_body())
+
+
+def run(root, *flags):
+    """Run the module and return (exit code, rows). Rows come from `--json`."""
+    json_path = os.path.join(root, ".conform-rows.json")
+    code = conform_module.run(["--root", root, "--json", json_path] + list(flags))
+    rows = None
+    if os.path.exists(json_path):
+        with open(json_path, "r") as handle:
+            rows = json.load(handle)["rows"]
+    return code, rows or []
+
+
+def checks(rows):
+    return [row["check"] for row in rows]
+
+
+def blocked(rows):
+    return [row["check"] for row in rows
+            if not row["ok"] and not row.get("advisory") and not row.get("adopted")]
+
+
+def advised(rows):
+    return [row["check"] for row in rows if row.get("advisory")]
+
+
+def has(rows, needle):
+    return any(needle in name for name in checks(rows))
+
+
+class Conform(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="owf-conform-")
+
+    def tearDown(self):
+        for current, dirs, files in os.walk(self.root, topdown=False):
+            for name in files:
+                os.unlink(os.path.join(current, name))
+            for name in dirs:
+                os.rmdir(os.path.join(current, name))
+        os.rmdir(self.root)
+
+    # -- the clean contract --------------------------------------------------
+    def test_clean_tree_exits_zero(self):
+        handbook(self.root)
+        code, rows = run(self.root)
+        self.assertEqual([], blocked(rows))
+        self.assertEqual(0, code)
+
+    def test_missing_section_is_named(self):
+        body = strip_section(good_body(), "## Guardrails")
+        handbook(self.root, body=body)
+        code, rows = run(self.root)
+        self.assertEqual(1, code)
+        missing = [row for row in rows
+                   if "every required section present" in row["check"] and not row["ok"]]
+        self.assertEqual(1, len(missing))
+        self.assertIn("## Guardrails", missing[0]["detail"])
+
+    def test_sections_out_of_order(self):
+        body = good_body()
+        body = body.replace("## Role", "## TEMP")
+        body = body.replace("## Scope", "## Role").replace("## TEMP", "## Scope")
+        handbook(self.root, body=body)
+        code, rows = run(self.root)
+        self.assertEqual(1, code)
+        self.assertTrue(any("sections in the fixed order" in name for name in blocked(rows)))
+
+    def test_claude_only_key_is_blocking(self):
+        body = good_body().replace("mode: subagent\n", "mode: subagent\ntools: \"Read\"\n")
+        handbook(self.root, body=body)
+        code, rows = run(self.root)
+        self.assertEqual(1, code)
+        self.assertTrue(any("only keys the agent loader reads" in name
+                            for name in blocked(rows)))
+
+    def test_blank_directives_is_a_finding(self):
+        body = re.sub(r"(?ms)^## Directives\s*$.*?(?=^## )", "## Directives\n\n", good_body())
+        handbook(self.root, body=body)
+        code, rows = run(self.root)
+        self.assertEqual(1, code)
+        self.assertTrue(any("Directives section resolves" in name for name in blocked(rows)))
+
+    # -- the tier is the chart's ---------------------------------------------
+    def test_chart_tier_exempts_a_lead_from_procedure(self):
+        body = strip_section(good_body(), "## Procedure")
+        handbook(self.root, body=body, tier=2)
+        code, rows = run(self.root)
+        self.assertEqual(0, code)
+        self.assertFalse(any("every required section present" in name
+                             for name in blocked(rows)))
+        self.assertTrue(has(rows, "Lead handbook length OBSERVED"))
+
+    def test_ic_permissions_must_deny_subagent(self):
+        body = good_body(subagent="allow")
+        handbook(self.root, body=body)
+        code, rows = run(self.root)
+        self.assertEqual(1, code)
+        self.assertTrue(any("IC permissions deny `subagent`" in name
+                            for name in blocked(rows)))
+
+    # -- the length rows -----------------------------------------------------
+    def test_over_ceiling_is_advisory_not_a_failure(self):
+        handbook(self.root)
+        code, rows = run(self.root, "--ceiling", "10")
+        self.assertEqual(0, code)
+        self.assertEqual([], blocked(rows))
+        self.assertTrue(advised(rows))
+
+    def _length_row(self, role_lines, procedure_lines, floor_row=None):
+        """The one length row for a handbook whose Role is fixed and Procedure relocatable."""
+        body = good_body(procedure="".join(
+            "%d. Read file %d.\n" % (n, n) for n in range(1, procedure_lines + 1)))
+        body = body.replace("Own the build. ", "Own the build.\n" * role_lines, 1)
+        handbook(self.root, body=body)
+        if floor_row:
+            write(self.root, ".pi/workforce/work/split/OUTPUT.md", "measured\n")
+            write(self.root, ".pi/workforce/length-floors.md", floor_row)
+        code, rows = run(self.root)
+        self.assertEqual(0, code)
+        self.assertEqual([], blocked(rows))
+        found = [row for row in rows if "IC handbook length" in row["check"]
+                 or "-line ceiling" in row["check"]]
+        self.assertEqual(1, len(found), found)
+        return found[0]
+
+    # The length row of `check_handbook`, either side of NEAR_FLOOR_RATIO.
+    def test_an_ic_near_its_reachable_floor_is_only_observed(self):
+        row = self._length_row(role_lines=160, procedure_lines=20)
+        self.assertIn("length OBSERVED", row["check"])
+        self.assertIn("no relocation is ordered", row["detail"])
+
+    def test_an_ic_far_above_its_floor_is_ordered_down_to_the_floor(self):
+        row = self._length_row(role_lines=160, procedure_lines=400)
+        self.assertIn("over its reachable floor", row["check"])
+        floor = re.search(r"residue it would be (\d+) lines", row["detail"]).group(1)
+        self.assertGreater(int(floor), conform_module.DEFAULT_LENGTH_CEILING)
+        self.assertIn("the split is owed", row["detail"])
+        self.assertIn("down to %s lines" % floor, row["detail"])
+
+    def test_the_order_starts_at_the_ratio_and_not_a_line_before(self):
+        # Every added step is one relocatable line, so the floor stays where it is.
+        near = self._length_row(role_lines=160, procedure_lines=20)
+        starts = int(re.search(r"an order starts at (\d+) lines", near["detail"]).group(1))
+        steps = 20 + starts - int(near["detail"].split(" lines")[0])
+        self.assertIn("OBSERVED", self._length_row(160, steps - 1)["check"])
+        self.assertIn("over its reachable floor", self._length_row(160, steps)["check"])
+
+    def test_a_floor_under_the_ceiling_still_orders_the_ceiling(self):
+        row = self._length_row(role_lines=1, procedure_lines=400)
+        self.assertIn("within the 154-line ceiling", row["check"])
+        self.assertNotIn("down to", row["detail"])
+
+    def test_a_recorded_floor_replaces_the_order_while_it_holds(self):
+        line = ("| `builder.md` | %d | 99999 | `.pi/workforce/work/split/OUTPUT.md` | "
+                "2026-12-22 | authored |\n")
+        row = self._length_row(160, 400, line % 900)
+        self.assertIn("at its MEASURED FLOOR", row["check"])
+        self.assertNotIn("the split is owed", row["detail"])
+        row = self._length_row(160, 400, line % 200)
+        self.assertIn("over its reachable floor", row["check"])
+        self.assertIn("no longer counts", row["detail"])
+
+    # -- verification --------------------------------------------------------
+    def test_verification_must_name_a_literal_invocation(self):
+        body = good_body(verification="The build is reviewed for quality.\n")
+        handbook(self.root, body=body)
+        code, rows = run(self.root)
+        self.assertEqual(1, code)
+        self.assertTrue(any("names at least one literal invocation" in name
+                            for name in blocked(rows)))
+
+    def test_missing_negative_line_is_advisory(self):
+        body = good_body(verification="- Check: `bash tests/run.sh` - expect exit 0.\n"
+                                       "- Regression: `bash tests/run.sh` - once.\n")
+        handbook(self.root, body=body)
+        code, rows = run(self.root)
+        self.assertEqual(0, code)
+        self.assertTrue(has(rows, "declares no negative case"))
+
+    # -- probe, exit criteria ------------------------------------------------
+    def test_probe_table_leaves_sections_uncovered(self):
+        body = good_body().replace(
+            "## Probe\n\nTask: edit a scratch copy.\nCorrect result: `bash tests/run.sh` "
+            "exits 0.\n",
+            "## Probe\n\nTask: edit a scratch copy.\n\n"
+            "| Section | Governs |\n|---|---|\n"
+            "| `## Role` | unchanged |\n| `## Scope` | unchanged |\n")
+        handbook(self.root, body=body)
+        code, rows = run(self.root)
+        self.assertEqual(0, code)
+        self.assertTrue(has(rows, "probe substitution table leaves"))
+
+    def test_exit_criteria_restating_a_value_is_advisory(self):
+        body = re.sub(r"(?ms)^## Exit criteria\s*$.*?(?=^## )",
+                      "## Exit criteria\n\n"
+                      "This section never restates what they mean.\n"
+                      "- The check exits 0.\n\n",
+                      good_body())
+        handbook(self.root, body=body)
+        code, rows = run(self.root)
+        self.assertEqual(0, code)
+        self.assertTrue(has(rows, "exit criteria restates"))
+
+    # -- one document against itself, and against another --------------------
+    def test_a_step_that_breaks_its_own_guardrail(self):
+        body = good_body().replace(
+            "- NEVER leave a background shell",
+            "- NEVER edit `src/**`.\n- NEVER leave a background shell")
+        handbook(self.root, body=body)
+        code, rows = run(self.root)
+        self.assertEqual(1, code)
+        self.assertTrue(any("orders a write this handbook forbids" in name
+                            for name in blocked(rows)))
+
+    def test_a_step_outside_the_write_list(self):
+        body = good_body(procedure="1. Edit `tools/helper.py` to implement the change.\n")
+        handbook(self.root, body=body)
+        code, rows = run(self.root)
+        self.assertEqual(1, code)
+        self.assertTrue(any("outside its own Guardrails write list" in name
+                            for name in blocked(rows)))
+
+    def test_two_handbooks_claiming_one_concern_alone(self):
+        body_a = good_body().replace(
+            "- IN: `src/**`", "- IN: `src/**` and `docs/**` - you own these")
+        body_b = body_a
+        handbook(self.root, name="builder", body=body_a)
+        write_chart(self.root, "builder", 3, extra=(("writer", 3),))
+        write(self.root, ".pi/agents/writer.md", body_b)
+        code, rows = run(self.root)
+        self.assertEqual(1, code)
+        self.assertTrue(any("both claim `docs/**`" in name for name in blocked(rows)))
+
+    def test_a_scoped_skill_name_this_root_resolves_bare(self):
+        write(self.root, ".pi/skills/triage/SKILL.md",
+              "---\nname: triage\ndescription: \"a local skill\"\n---\n\n# Triage\n")
+        body = good_body(procedure="1. Invoke `Skill(parent:triage)`.\n"
+                                   "2. Edit `src/app.py`.\n")
+        handbook(self.root, body=body)
+        code, rows = run(self.root)
+        self.assertEqual(1, code)
+        self.assertTrue(any("which this root lists as" in name for name in blocked(rows)))
+
+    # -- integrity -----------------------------------------------------------
+    def _stamp(self, rel, block):
+        inner = conform_module.BLOCK_RX.match(block).group(1)
+        digest = hashlib.sha256(conform_module.normalize(inner).encode("utf-8")).hexdigest()
+        write(self.root, ".pi/workforce/.directives.sha", "%s  %s\n" % (digest, rel))
+        return digest
+
+    def test_sidecar_digest_matches_then_drifts(self):
+        block = ("<!-- origin: user | immutable: true -->\n"
+                 "keep these words\n"
+                 "<!-- /origin -->")
+        write(self.root, ".pi/notes.md", "# Notes\n\n" + block + "\n")
+        self._stamp(".pi/notes.md", block)
+        handbook(self.root)
+        code, rows = run(self.root)
+        self.assertEqual(0, code)
+        self.assertTrue(has(rows, "digest matches"))
+
+        write(self.root, ".pi/notes.md",
+              "# Notes\n\n" + block.replace("keep these words", "changed") + "\n")
+        code, rows = run(self.root)
+        self.assertEqual(1, code)
+        self.assertTrue(any("digest matches" in name for name in blocked(rows)))
+
+    def test_unstamped_block_is_a_finding(self):
+        block = ("<!-- origin: user | immutable: true -->\n"
+                 "unstamped\n"
+                 "<!-- /origin -->")
+        write(self.root, ".pi/notes.md", block + "\n")
+        write(self.root, ".pi/workforce/.directives.sha",
+              "%s  .pi/other.md\n" % ("0" * 64))
+        handbook(self.root)
+        code, rows = run(self.root)
+        self.assertEqual(1, code)
+        self.assertTrue(any("every sacred block on disk is stamped" in name
+                            for name in blocked(rows)))
+
+    # -- the canary record ---------------------------------------------------
+    def test_canary_pass_without_platform_local(self):
+        write(self.root, ".pi/workforce/org-config.md",
+              "# Org config\n\n| INV-CANARY | attempt 1 | PASS |\n")
+        handbook(self.root)
+        code, rows = run(self.root)
+        self.assertEqual(1, code)
+        self.assertTrue(any("platform-local.md exists" in name for name in blocked(rows)))
+
+    # -- records -------------------------------------------------------------
+    def test_defect_records_and_the_write_time_gate(self):
+        write(self.root, ".pi/workforce/personnel/DEF-2026-01-01-thing.md",
+              "# DEF-2026-01-01-thing\n\n**Class fix:** INSTANCE-ONLY\n")
+        handbook(self.root)
+        code, rows = run(self.root)
+        self.assertEqual(0, code)
+        self.assertTrue(has(rows, "DEF records carry no Class fix"))
+        self.assertTrue(has(rows, "no personnel index"))
+
+        # The same grammar is BLOCKING at write time, through --def.
+        code = conform_module.run(["--root", self.root, "--def",
+                                   ".pi/workforce/personnel/DEF-2026-01-01-thing.md"])
+        self.assertEqual(1, code)
+
+    def test_def_flag_refuses_a_non_def_record(self):
+        handbook(self.root)
+        code = conform_module.run(["--root", self.root, "--def", ".pi/agents/builder.md"])
+        self.assertEqual(2, code)
+
+    # -- skills --------------------------------------------------------------
+    def test_skill_frontmatter_is_judged(self):
+        write(self.root, ".pi/skills/broken/SKILL.md",
+              "---\nname: broken\ndescription: has a: colon\n---\n\n# Broken\n")
+        code, rows = run(self.root)
+        self.assertEqual(1, code)
+        self.assertTrue(any("frontmatter parses" in name for name in blocked(rows)))
+
+    # -- adopted -------------------------------------------------------------
+    def test_adopted_agent_hazard_is_reported_not_enforced(self):
+        write(self.root, ".pi/agents/guest.md",
+              "---\ndescription: \"a guest\"\ntools: \"Read\"\n---\n\n# Guest\n")
+        code, rows = run(self.root)
+        self.assertEqual(0, code)
+        self.assertEqual([], blocked(rows))
+        self.assertTrue(has(rows, "adopted (not hired by this project)"))
+
+    # -- the exit contract ---------------------------------------------------
+    def test_empty_root_is_a_caller_error(self):
+        self.assertEqual(2, conform_module.run(["--root", ""]))
+
+    def test_a_root_that_is_not_a_directory_is_a_caller_error(self):
+        self.assertEqual(2, conform_module.run(["--root",
+                                                os.path.join(self.root, "missing")]))
+
+    def test_an_unreadable_handbook_is_exit_two(self):
+        write_bytes(self.root, ".pi/agents/broken.md", b"\xff\xfe\x00not utf-8")
+        code, _rows = run(self.root)
+        self.assertEqual(2, code)
+
+    # -- the fixture tree as a whole -----------------------------------------
+    def test_a_mixed_fixture_tree_produces_named_findings_not_a_crash(self):
+        body = good_body().replace("mode: subagent\n", "mode: subagent\nallowed-tools: [\"x\"]\n")
+        body = strip_section(body, "## Escalation")
+        handbook(self.root, body=body)
+        write(self.root, ".pi/workforce/org-config.md",
+              "# Org config\n\nINV-CANARY attempt 1 PASS\n")
+        code, rows = run(self.root)
+        self.assertEqual(1, code)
+        named = blocked(rows)
+        self.assertTrue(any("only keys the agent loader reads" in name for name in named))
+        self.assertTrue(any("every required section present" in name for name in named))
+        self.assertTrue(any("platform-local.md exists" in name for name in named))
+        # A name, not an exception: every row carries its check string.
+        self.assertTrue(all(row["check"] for row in rows))
+
+    def test_json_contract(self):
+        handbook(self.root)
+        json_path = os.path.join(self.root, ".rows.json")
+        conform_module.run(["--root", self.root, "--json", json_path])
+        with open(json_path, "r") as handle:
+            data = json.load(handle)
+        self.assertEqual(sorted(("rows", "unreadable")), sorted(data))
+        self.assertIsInstance(data["rows"], list)
+
+
+class EntryPoint(unittest.TestCase):
+    """`main` is what the dispatcher calls. A suite that only calls `run` cannot kill it.
+
+    The mutation guard found exactly that on 2026-12-12: renaming `main` left every test
+    green, because nothing went through the entry the CLI actually uses.
+    """
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="owf-conform-main-")
+
+    def tearDown(self):
+        for current, dirs, files in os.walk(self.root, topdown=False):
+            for name in files:
+                os.unlink(os.path.join(current, name))
+            for name in dirs:
+                os.rmdir(os.path.join(current, name))
+        os.rmdir(self.root)
+
+    def test_main_forwards_the_root_and_returns_the_exit_code(self):
+        handbook(self.root)
+        self.assertEqual(0, conform_module.main(["--root", self.root, "--quiet"]))
+
+    def test_main_returns_1_on_a_finding(self):
+        handbook(self.root, body=strip_section(good_body(), "## Guardrails"))
+        self.assertEqual(1, conform_module.main(["--root", self.root, "--quiet"]))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
+
+class PublicSymbols(unittest.TestCase):
+    """The symbols the mechanism ledger binds: the section reader and the validator."""
+
+    def test_the_conform_symbols_are_callable(self):
+        from audit import conform
+        self.assertTrue(callable(conform.section))
+        self.assertTrue(callable(conform.frontmatter_errors))
+        self.assertTrue(callable(conform.main))
