@@ -2,7 +2,7 @@
 name: reviewer
 description: Review a scoped change or artifact and return concrete defects or approval.
 tools: [read]
-steps: 20
+steps: 40
 spawn: false
 readonly: true
 ---

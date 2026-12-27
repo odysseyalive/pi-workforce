@@ -486,10 +486,10 @@ def check_agents(root):
         if "steps" in data:
             try:
                 steps = int(data["steps"])
-                if steps < 1 or steps > 25:
+                if steps < 1 or steps > 100:
                     raise ValueError
             except ValueError:
-                findings.append("%s: steps must be an integer from 1 to 25" % path.name)
+                findings.append("%s: steps must be an integer from 1 to 100" % path.name)
         for key in ("spawn", "readonly"):
             if key in data and data[key] not in ("true", "false"):
                 findings.append("%s: %s must be true or false" % (path.name, key))

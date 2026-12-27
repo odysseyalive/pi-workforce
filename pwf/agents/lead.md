@@ -2,7 +2,7 @@
 name: lead
 description: Coordinate a bounded task and optionally delegate individual work to scoped workers.
 tools: [read, bash, subagent]
-steps: 20
+steps: 40
 spawn: true
 readonly: false
 ---

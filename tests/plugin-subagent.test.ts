@@ -45,9 +45,12 @@ test("agent handbooks parse tools/steps and reject model or thinking overrides",
       `---\nname: bad\ndescription: x\n${field}\n---\nBody\n`);
     assert.throws(() => parseAgent(bad), /inherit model\/thinking/);
   }
-  const tooMany = handbook(join(root, "agents"), "steps",
-    "---\nname: steps\ndescription: x\nsteps: 26\n---\n");
-  assert.throws(() => parseAgent(tooMany), /steps must be 1..25/);
+  const eighty = handbook(join(root, "agents"), "steps-80",
+    "---\nname: steps\ndescription: x\nsteps: 80\n---\n");
+  assert.equal(parseAgent(eighty).steps, 80);
+  const overMax = handbook(join(root, "agents"), "steps-101",
+    "---\nname: steps\ndescription: x\nsteps: 101\n---\n");
+  assert.throws(() => parseAgent(overMax), /steps must be 1\.\.100/);
   const missing = handbook(join(root, "agents"), "nofm", "plain text");
   assert.throws(() => parseAgent(missing), /frontmatter missing/);
 });
@@ -60,11 +63,16 @@ test("shipped agent handbooks carry raised step caps", () => {
   for (const file of files) {
     const agent = parseAgent(join(dir, file));
     assert.equal(typeof agent.steps, "number", `${file} declares steps`);
-    assert.ok(agent.steps! >= 1 && agent.steps! <= 25, `${file} steps within 1..25`);
+    assert.ok(agent.steps! >= 1 && agent.steps! <= 100, `${file} steps within 1..100`);
     assert.ok(agent.steps! > 8, `${file} steps must be raised above 8`);
     caps.set(agent.name, agent.steps!);
   }
-  assert.ok((caps.get("reviewer") ?? 0) >= 20, "reviewer cap raised to at least 20");
+  assert.equal(caps.get("coder"), 80, "coder cap is 80");
+  assert.equal(caps.get("designer"), 80, "designer cap is 80");
+  assert.equal(caps.get("tester"), 40, "tester cap is 40");
+  assert.equal(caps.get("lead"), 40, "lead cap is 40");
+  assert.equal(caps.get("worker"), 40, "worker cap is 40");
+  assert.equal(caps.get("reviewer"), 40, "reviewer cap is 40");
   assert.ok((caps.get("juror") ?? 0) >= 15, "juror cap raised to at least 15");
   assert.ok((caps.get("researcher") ?? 0) >= 20, "researcher cap raised to at least 20");
 });

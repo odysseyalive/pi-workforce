@@ -197,6 +197,10 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   free slot and can be cancelled by the tool call signal, and an unavailable sidecar degrades
   loudly to the per-process fallback. Nested children use the per-process cap so they never
   wait on a machine slot held by their own ancestor.
+- Shipped step caps are 80 for coder and designer, 40 for lead, worker, tester, and reviewer,
+  and unchanged for the other agents; children warn at about 80% of the cap. Write/test agents
+  (readonly false) load the project's `AGENTS.md`, while read-only agents keep
+  `--no-context-files`.
 - Heavy shell commands wait in a machine-wide queue (`wf-heavy`) until a slot is acquired, then
   run; by default they auto-background through `wf-heavy run` so waiting for a slot never blocks
   the session. Detection is shell-aware and matches heavy commands only at command positions

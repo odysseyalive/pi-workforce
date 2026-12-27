@@ -58,10 +58,12 @@ function turnEvent(text: string): any {
 test("step cap warning scheduling covers ordinary and tiny caps", () => {
   assert.equal(subagent.stepCapWarningTurn(1), 0);
   assert.equal(subagent.stepCapWarningTurn(2), 1);
-  assert.equal(subagent.stepCapWarningTurn(3), 1);
-  assert.equal(subagent.stepCapWarningTurn(5), 3);
-  assert.match(subagent.stepCapWarning(3, 5), /wrap up|answer/i);
-  assert.match(subagent.stepCapWarning(3, 5), /5/);
+  assert.equal(subagent.stepCapWarningTurn(3), 2);
+  assert.equal(subagent.stepCapWarningTurn(5), 4);
+  assert.equal(subagent.stepCapWarningTurn(40), 32);
+  assert.equal(subagent.stepCapWarningTurn(80), 64);
+  assert.match(subagent.stepCapWarning(4, 5), /wrap up|answer/i);
+  assert.match(subagent.stepCapWarning(4, 5), /5/);
 });
 
 test("nested step cap warns before the cap, then aborts with a stderr marker", { concurrency: false }, async (t) => {
@@ -75,8 +77,8 @@ test("nested step cap warns before the cap, then aborts with a stderr marker", {
   let warning: any;
   for (let turn = 1; turn <= 5; turn += 1) {
     const result = await turnEnd(turnEvent(turn < 5 ? `turn-${turn}` : ""), ctx);
-    if (turn === 3) warning = result;
-    if (turn < 3 || turn === 4) assert.equal(result, undefined);
+    if (turn === 4) warning = result;
+    if (turn !== 4) assert.equal(result, undefined);
   }
   assert.ok(warning?.entries?.some((entry: any) =>
     entry.type === "custom_message" &&

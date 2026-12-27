@@ -2,7 +2,7 @@
 name: designer
 description: Design or review interface and layout changes without changing unrelated behavior.
 tools: [read, bash, edit, write]
-steps: 20
+steps: 80
 spawn: false
 readonly: false
 ---

@@ -523,8 +523,8 @@ def cmd_hire(args):
     if path.exists():
         print("agent already exists: %s" % path, file=sys.stderr)
         return 1
-    if args.steps < 1 or args.steps > 25:
-        print("invalid steps: must be 1..25", file=sys.stderr)
+    if args.steps < 1 or args.steps > 100:
+        print("invalid steps: must be 1..100", file=sys.stderr)
         return 1
     tools = ",".join(part.strip() for part in args.tools.split(",") if part.strip())
     lines = ["---", "name: %s" % name, "description: %s" % args.description,

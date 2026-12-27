@@ -64,7 +64,7 @@ export function stepCapWarning(used: number, cap: number): string {
 
 export function stepCapWarningTurn(cap: number): number {
   if (cap < 2) return 0;
-  return Math.max(1, cap - 2);
+  return Math.min(cap - 1, Math.max(1, Math.ceil(cap * 0.8)));
 }
 
 export function stepCapReason(_cap?: number): string {
@@ -226,9 +226,11 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
   const spawnId = request.spawnId ?? `wf-${Date.now()}-${randomBytes(4).toString("hex")}`;
   const childSessionId = spawnId;
   const args = ["--mode", "json", "--agent-dir", request.agentDir, "--session-id", childSessionId,
-    "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-mcp", "--offline",
+    "--no-skills", "--no-prompt-templates"];
+  if (request.agent.readonly) args.push("--no-context-files");
+  args.push("--no-mcp", "--offline",
     "--model", request.model, "--thinking", request.thinking,
-    "--append-system-prompt", request.agent.systemPrompt];
+    "--append-system-prompt", request.agent.systemPrompt);
   if (request.sessionDir) args.push("--session-dir", request.sessionDir);
   if (request.agent.readonly && request.agent.tools.length === 0) args.push("--no-tools");
   else args.push("--tools", request.agent.tools.join(","));

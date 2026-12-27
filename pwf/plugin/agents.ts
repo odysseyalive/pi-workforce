@@ -31,7 +31,7 @@ export function parseAgent(filePath: string): AgentDefinition {
   if (fields.model || fields.thinking || fields.effort) throw new Error("agent handbooks must inherit model/thinking");
   if (!fields.name || !fields.description) throw new Error("agent requires name and description");
   const steps = fields.steps === undefined ? undefined : Number(fields.steps);
-  if (steps !== undefined && (!Number.isInteger(steps) || steps < 1 || steps > 25)) throw new Error("agent steps must be 1..25");
+  if (steps !== undefined && (!Number.isInteger(steps) || steps < 1 || steps > 100)) throw new Error("agent steps must be 1..100");
   return {
     name: fields.name,
     description: fields.description,

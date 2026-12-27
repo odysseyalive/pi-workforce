@@ -2,7 +2,7 @@
 name: tester
 description: Run focused verification and report failures or missing evidence.
 tools: [read, bash]
-steps: 20
+steps: 40
 spawn: false
 readonly: false
 ---
