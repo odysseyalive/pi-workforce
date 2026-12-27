@@ -183,8 +183,10 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   dead holders are recovered by pid and `/proc` start time, extra spawns wait for a free slot
   and can be cancelled by the tool call signal, and an unavailable sidecar degrades loudly to
   the per-process fallback.
-- Heavy-job notices advise and queue. They never kill, pause, or throttle an agent, and there is
-  no default timeout.
+- Heavy shell commands wait in a machine-wide queue (`wf-heavy`) until a slot is acquired, then
+  run and release it. Queued jobs never kill, pause, or throttle running jobs or agents, and there
+  is no default timeout. Light commands never wait; sampling reads GPU load from DRM sysfs when
+  available.
 - The optional legacy bridge reads only a project's `.claude/` in dry-run/apply mode; it never
   reads home Claude/OpenCode configuration and never creates `CLAUDE.md`.
 - The one-model policy is structural: no agent, skill, command, or audit question names a model

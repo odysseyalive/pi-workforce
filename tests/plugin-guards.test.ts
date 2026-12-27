@@ -7,26 +7,51 @@ import { createAskFile } from "../pwf/plugin/asks.ts";
 import { extractBackgroundPid, isBackgroundCommand, wrapBackgroundCommand } from "../pwf/plugin/background.ts";
 import { dispatchBlockReason } from "../pwf/plugin/dispatch.ts";
 import { evaluateBrowserProof, evaluateEvidence, isBrowserProofTool } from "../pwf/plugin/evaluators.ts";
-import { isFetchCommand, isProtectedBashWrite, needsStdinWarning, protectedPathReason } from "../pwf/plugin/guards.ts";
+import { isFetchCommand, isProtectedBashWrite, needsStdinWarning, protectedPathReason, registerGuards } from "../pwf/plugin/guards.ts";
 import { commandDigest, heavyAdvisory, isHeavyCommand, releaseAdvisory } from "../pwf/plugin/heavy.ts";
 import { readMemory } from "../pwf/plugin/memory.ts";
 import { parsePeerEnvelope, peerFrom, peerWords } from "../pwf/plugin/peer.ts";
 
 function isolated(t: any): string {
   const previous = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
-    WORKFORCE_HEAVY_DIR: process.env.WORKFORCE_HEAVY_DIR };
+    WORKFORCE_HEAVY_DIR: process.env.WORKFORCE_HEAVY_DIR, WORKFORCE_HEAVY_JOBS: process.env.WORKFORCE_HEAVY_JOBS,
+    PI_WORKFORCE_HEAVY: process.env.PI_WORKFORCE_HEAVY };
   const root = mkdtempSync(join(tmpdir(), "pwf-guard-test-"));
   process.env.HOME = join(root, "home");
   process.env.PI_CODING_AGENT_DIR = join(root, "agent");
   process.env.WORKFORCE_HEAVY_DIR = join(root, "heavy");
+  process.env.WORKFORCE_HEAVY_JOBS = "1";
+  delete process.env.PI_WORKFORCE_HEAVY;
   t.after(() => {
-    for (const key of ["HOME", "PI_CODING_AGENT_DIR", "WORKFORCE_HEAVY_DIR"] as const) {
+    for (const key of ["HOME", "PI_CODING_AGENT_DIR", "WORKFORCE_HEAVY_DIR", "WORKFORCE_HEAVY_JOBS", "PI_WORKFORCE_HEAVY"] as const) {
       const value = previous[key];
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
     rmSync(root, { recursive: true, force: true });
   });
   return root;
+}
+
+async function waitFor(check: () => boolean, timeoutMs = 3000): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error("timed out waiting for condition");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+function guardHarness(root: string, session: string, hasUI = false) {
+  const handlers = new Map<string, any>();
+  const pi = { on(event: string, handler: any) { handlers.set(event, handler); } };
+  registerGuards(pi as any);
+  const notifications: string[] = [];
+  const ctx = {
+    cwd: root,
+    sessionManager: { getSessionId: () => session },
+    hasUI,
+    ui: { notify(message: string) { notifications.push(message); } },
+  };
+  return { handlers, ctx, notifications };
 }
 
 test("protected paths cover Claude/OpenCode, CLAUDE.md, directives and ownership", () => {
@@ -61,8 +86,13 @@ test("heavy prefilter only handles candidate commands and records advisory ticke
   assert.equal(isHeavyCommand("ffmpeg -i in.mp4 out.mp4"), true);
   assert.equal(isHeavyCommand("make -j4"), true);
   assert.equal(isHeavyCommand("pytest"), true);
-  assert.equal(isHeavyCommand("printf ok"), false);
-  assert.equal(isHeavyCommand("sleep 1"), false);
+  for (const command of ["npm test", "pnpm test", "yarn test", "cargo test", "go test ./...",
+    "cmake --build build", "ninja", "blender -b scene.blend"]) {
+    assert.equal(isHeavyCommand(command), true, command);
+  }
+  for (const command of ["npm install", "go version", "printf ok", "sleep 1"]) {
+    assert.equal(isHeavyCommand(command), false, command);
+  }
   assert.equal(commandDigest("ffmpeg"), commandDigest("ffmpeg"));
   const bin = join(root, ".pi", "workforce", "bin");
   mkdirSync(bin, { recursive: true });
@@ -76,6 +106,67 @@ test("heavy prefilter only handles candidate commands and records advisory ticke
   releaseAdvisory(root, advisory.ticketId!);
   const after = JSON.parse(readFileSync(join(process.env.WORKFORCE_HEAVY_DIR!, "state.json"), "utf8"));
   assert.equal(after.active.length, 0);
+});
+
+test("async heavy wait blocks until the held slot releases, then acquires and releases", { concurrency: false, timeout: 10000 }, async (t) => {
+  const root = isolated(t);
+  const bin = join(root, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  copyFileSync(join(process.cwd(), "pwf", "bin", "wf-heavy"), join(bin, "wf-heavy"));
+  chmodSync(join(bin, "wf-heavy"), 0o755);
+  const held = heavyAdvisory(root, "holder", "ffmpeg -i held", process.pid);
+  assert.equal(held.acquired, true);
+  const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
+  const state = () => JSON.parse(readFileSync(statePath, "utf8"));
+  const { handlers, ctx, notifications } = guardHarness(root, "session-wait", true);
+  let settled = false;
+  const call = handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-heavy", input: { command: "ffmpeg -i wait" },
+  }, ctx);
+  call.then(() => { settled = true; }, () => { settled = true; });
+  await waitFor(() => state().queue.length === 1
+    && notifications.some((message) => /queued|waiting/i.test(message)));
+  assert.equal(settled, false);
+  const queuedId = state().queue[0].id;
+  assert.equal(state().active.length, 1);
+  assert.equal(state().queue[0].requestId !== undefined, true);
+  assert.equal(notifications.some((message) => /queued|waiting/i.test(message)), true);
+  releaseAdvisory(root, held.ticketId!);
+  const result = await call;
+  assert.equal(result, undefined);
+  const acquired = state();
+  assert.equal(acquired.queue.length, 0);
+  assert.equal(acquired.active.length, 1);
+  assert.equal(acquired.active[0].id, queuedId);
+  const toolResult = await handlers.get("tool_result")!({ toolCallId: "call-heavy", content: [] }, ctx);
+  const notice = JSON.stringify(toolResult ?? {});
+  assert.match(notice, /queued|waiting|waited/i);
+  assert.match(notice, /Heavy slot acquired/i);
+  await handlers.get("tool_execution_end")!({ toolCallId: "call-heavy" }, ctx);
+  assert.deepEqual(state().active, []);
+  assert.deepEqual(state().queue, []);
+});
+
+test("async heavy wait degrades without blocking when the sidecar is missing", { concurrency: false, timeout: 5000 }, async (t) => {
+  const root = isolated(t);
+  const { handlers, ctx } = guardHarness(root, "session-missing");
+  const stderrChunks: string[] = [];
+  const originalWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: any, ...args: any[]) => {
+    stderrChunks.push(String(chunk));
+    return originalWrite(chunk, ...args);
+  }) as any;
+  t.after(() => { process.stderr.write = originalWrite; });
+  const started = Date.now();
+  const result = await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-missing", input: { command: "npm test" },
+  }, ctx);
+  assert.equal(result, undefined);
+  assert.ok(Date.now() - started < 1000);
+  const toolResult = await handlers.get("tool_result")!({ toolCallId: "call-missing", content: [] }, ctx);
+  assert.match(JSON.stringify(toolResult ?? {}), /unavailable|degraded/i);
+  assert.match(stderrChunks.join(""), /degraded.*unavailable/i);
+  await handlers.get("tool_execution_end")!({ toolCallId: "call-missing" }, ctx);
 });
 
 test("memory is optional, valid arrays load, and malformed degrades loudly", { concurrency: false }, (t) => {

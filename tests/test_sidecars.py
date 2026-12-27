@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 3 sidecar tests: advisory queue, sampler, background watcher, no killing."""
+"""Phase 3 sidecar tests: heavy queue, load sampler, background watcher, no killing."""
 import json
 import os
 from pathlib import Path
@@ -34,11 +34,12 @@ class SidecarTests(unittest.TestCase):
         self.env["WORKFORCE_SUBAGENTS_DIR"] = str(self.root / "agents")
         self.env.pop("PI_WORKFORCE_SUBAGENTS", None)
         self.env.pop("WORKFORCE_SUBAGENTS", None)
+        self.env.pop("WORKFORCE_GPU_SYSFS", None)
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_heavy_queue_is_advisory_and_never_throttles(self):
+    def test_heavy_queue_queues_and_never_kills_running_jobs(self):
         first = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "s1", "--digest", "d1", "--pid", str(os.getpid())], self.env)
         self.assertTrue(first["acquired"])
         ticket = first["ticket"]["id"]
@@ -46,6 +47,7 @@ class SidecarTests(unittest.TestCase):
         self.assertFalse(second["acquired"])
         self.assertEqual(second["position"], 1)
         self.assertEqual(second["notice"]["kind"], "escalate_heavy")
+        self.assertIn("waiting", second["notice"]["message"])
         status = run_cli([sys.executable, str(HEAVY), "status"], self.env)
         self.assertEqual(status["active"][0]["id"], ticket)
         self.assertEqual(len(status["queue"]), 1)
@@ -63,12 +65,112 @@ class SidecarTests(unittest.TestCase):
             sleeper.kill()
             sleeper.wait()
 
-    def test_heavy_sampler_reports_proc_without_claiming_gpu_percent(self):
-        sample = run_cli([sys.executable, str(HEAVY), "sample"], self.env)
+    def test_heavy_request_id_reuses_queue_row_and_promotes_same_ticket(self):
+        holder = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "holder", "--digest", "dh", "--pid", str(os.getpid())], self.env)
+        self.assertTrue(holder["acquired"])
+        first = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "waiter", "--digest", "dw",
+                         "--pid", str(os.getpid()), "--request-id", "req-wait"], self.env)
+        self.assertFalse(first["acquired"])
+        queued_id = first["ticket"]["id"]
+        self.assertEqual(first["position"], 1)
+        repeated = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "waiter", "--digest", "dw",
+                            "--pid", str(os.getpid()), "--request-id", "req-wait"], self.env)
+        self.assertFalse(repeated["acquired"])
+        self.assertEqual(repeated["ticket"]["id"], queued_id)
+        self.assertEqual(repeated["position"], 1)
+        status = run_cli([sys.executable, str(HEAVY), "status"], self.env)
+        self.assertEqual(len(status["queue"]), 1)
+        self.assertEqual(status["queue"][0]["id"], queued_id)
+        released_holder = run_cli([sys.executable, str(HEAVY), "release", "--id", holder["ticket"]["id"]], self.env)
+        self.assertTrue(released_holder["released"])
+        promoted = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "waiter", "--digest", "dw",
+                            "--pid", str(os.getpid()), "--request-id", "req-wait"], self.env)
+        self.assertTrue(promoted["acquired"])
+        self.assertTrue(promoted.get("promoted"))
+        self.assertEqual(promoted["ticket"]["id"], queued_id)
+        status = run_cli([sys.executable, str(HEAVY), "status"], self.env)
+        self.assertEqual([row["id"] for row in status["active"]], [queued_id])
+        self.assertEqual(status["queue"], [])
+        released = run_cli([sys.executable, str(HEAVY), "release", "--id", queued_id], self.env)
+        self.assertTrue(released["released"])
+        status = run_cli([sys.executable, str(HEAVY), "status"], self.env)
+        self.assertEqual(status["active"], [])
+        self.assertEqual(status["queue"], [])
+
+        holder = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "holder2", "--digest", "dh2", "--pid", str(os.getpid())], self.env)
+        queued = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "waiter2", "--digest", "dw2",
+                          "--pid", str(os.getpid()), "--request-id", "req-wait2"], self.env)
+        self.assertFalse(queued["acquired"])
+        released_queue = run_cli([sys.executable, str(HEAVY), "release", "--id", queued["ticket"]["id"]], self.env)
+        self.assertTrue(released_queue["released"])
+        status = run_cli([sys.executable, str(HEAVY), "status"], self.env)
+        self.assertEqual(status["queue"], [])
+        self.assertEqual([row["id"] for row in status["active"]], [holder["ticket"]["id"]])
+        run_cli([sys.executable, str(HEAVY), "release", "--id", holder["ticket"]["id"]], self.env)
+
+    def test_heavy_prunes_dead_pids_from_active_and_queue(self):
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+        dead_pid = sleeper.pid
+        sleeper.kill()
+        sleeper.wait()
+        live = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "live", "--digest", "dl", "--pid", str(os.getpid())], self.env)
+        self.assertTrue(live["acquired"])
+        queued = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "deadq", "--digest", "dq",
+                          "--pid", str(dead_pid), "--request-id", "req-dead"], self.env)
+        self.assertFalse(queued["acquired"])
+        status = run_cli([sys.executable, str(HEAVY), "status"], self.env)
+        self.assertEqual([row["id"] for row in status["active"]], [live["ticket"]["id"]])
+        self.assertEqual(status["queue"], [])
+        self.assertTrue(any(notice["kind"] == "released_dead" for notice in status["notices"]))
+        run_cli([sys.executable, str(HEAVY), "release", "--id", live["ticket"]["id"]], self.env)
+        dead_active = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "deada", "--digest", "da", "--pid", str(dead_pid)], self.env)
+        self.assertTrue(dead_active["acquired"])
+        status = run_cli([sys.executable, str(HEAVY), "status"], self.env)
+        self.assertEqual(status["active"], [])
+        self.assertEqual(status["queue"], [])
+
+    def test_heavy_sampler_reports_proc_and_unavailable_gpu_fallback(self):
+        missing = self.root / "missing-drm"
+        sample = run_cli([sys.executable, str(HEAVY), "sample"], {**self.env, "WORKFORCE_GPU_SYSFS": str(missing)})
         self.assertTrue(sample["available"])
         self.assertIn("loadavg", sample)
         self.assertIsNone(sample["gpuPercent"])
+        self.assertEqual(sample["gpuSource"], "unavailable")
         self.assertIn("gpuCounterMax", sample)
+
+        malformed = self.root / "malformed-drm"
+        for card, value in (("card0", "not-a-number"), ("card1", "NaN"), ("card2", "")):
+            device = malformed / card / "device"
+            device.mkdir(parents=True)
+            (device / "gpu_busy_percent").write_text(value, encoding="utf-8")
+        (malformed / "card3" / "device").mkdir(parents=True)
+        sample = run_cli([sys.executable, str(HEAVY), "sample"], {**self.env, "WORKFORCE_GPU_SYSFS": str(malformed)})
+        self.assertIsNone(sample["gpuPercent"])
+        self.assertEqual(sample["gpuSource"], "unavailable")
+
+    def test_heavy_sampler_reads_multi_card_max_and_clamps_gpu_percent(self):
+        drm = self.root / "drm"
+        for card, value in (("card0", "35"), ("card1", "87"), ("card2", "100"), ("card3", "4")):
+            device = drm / card / "device"
+            device.mkdir(parents=True)
+            (device / "gpu_busy_percent").write_text(value + "\n", encoding="utf-8")
+        (drm / "card4" / "device").mkdir(parents=True)
+        sample = run_cli([sys.executable, str(HEAVY), "sample"], {**self.env, "WORKFORCE_GPU_SYSFS": str(drm)})
+        self.assertEqual(sample["gpuPercent"], 100)
+        self.assertEqual(sample["gpuSource"], "drm-sysfs")
+        self.assertIn("gpuCounterMax", sample)
+
+        clamped = self.root / "clamped-drm"
+        device = clamped / "card0" / "device"
+        device.mkdir(parents=True)
+        (device / "gpu_busy_percent").write_text("150\n", encoding="utf-8")
+        sample = run_cli([sys.executable, str(HEAVY), "sample"], {**self.env, "WORKFORCE_GPU_SYSFS": str(clamped)})
+        self.assertEqual(sample["gpuPercent"], 100)
+        self.assertEqual(sample["gpuSource"], "drm-sysfs")
+        (device / "gpu_busy_percent").write_text("-5\n", encoding="utf-8")
+        sample = run_cli([sys.executable, str(HEAVY), "sample"], {**self.env, "WORKFORCE_GPU_SYSFS": str(clamped)})
+        self.assertEqual(sample["gpuPercent"], 0)
+        self.assertEqual(sample["gpuSource"], "drm-sysfs")
 
     def test_agents_acquire_limit_release_and_limit_env(self):
         env = dict(self.env, PI_WORKFORCE_SUBAGENTS="1", WORKFORCE_SUBAGENTS="8")

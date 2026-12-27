@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import phase1a as harness
@@ -80,15 +81,48 @@ def main():
             checks.append(("advisory ticket released after command",
                            not heavy_state["active"] and not heavy_state["queue"]))
 
-            seed = sidecar(env, [str(project / ".pi" / "workforce" / "bin" / "wf-heavy"), "acquire",
+            wf_heavy = project / ".pi" / "workforce" / "bin" / "wf-heavy"
+            seed = sidecar(env, [str(wf_heavy), "acquire",
                                  "--session", "seed", "--digest", "seed", "--pid", str(os.getpid())])
             checks.append(("seed occupies heavy slot", seed.get("acquired") is True))
             if heavy_file.exists():
                 heavy_file.unlink()
+            seed_id = seed["ticket"]["id"]
+            release_info = {"released": None, "ran_before_release": None, "saw_queue": False}
+
+            def release_seed_later():
+                deadline = time.time() + 4
+                while time.time() < deadline:
+                    try:
+                        current = json.loads((heavy_dir / "state.json").read_text(encoding="utf-8"))
+                    except Exception:
+                        current = {}
+                    rows = [row for row in current.get("queue", []) if row.get("session") == "phase3"]
+                    if rows:
+                        release_info["saw_queue"] = True
+                        break
+                    time.sleep(0.02)
+                time.sleep(0.3)
+                release_info["ran_before_release"] = heavy_file.exists()
+                sidecar(env, [str(wf_heavy), "release", "--id", seed_id])
+                release_info["released"] = time.time()
+
+            releaser = threading.Thread(target=release_seed_later)
+            releaser.start()
             rpc.prompt("P3_HEAVY")
-            checks.append(("busy heavy queue advises without blocking execution",
-                           heavy_file.exists() and "queued at position 1" in json.dumps(rpc.records)))
-            sidecar(env, [str(project / ".pi" / "workforce" / "bin" / "wf-heavy"), "release", "--id", seed["ticket"]["id"]])
+            releaser.join()
+            records_text = json.dumps(rpc.records)
+            heavy_state = json.loads((heavy_dir / "state.json").read_text(encoding="utf-8"))
+            checks.append(("busy heavy job waits in queue until seed slot release",
+                           release_info["saw_queue"]
+                           and release_info["ran_before_release"] is False
+                           and release_info["released"] is not None
+                           and heavy_file.exists()))
+            checks.append(("heavy wait notice mentions queued/waited and Heavy slot acquired",
+                           ("queued" in records_text or "waiting" in records_text or "waited" in records_text)
+                           and "Heavy slot acquired" in records_text))
+            checks.append(("heavy queue/ticket cleaned after waited command",
+                           not heavy_state["active"] and not heavy_state["queue"]))
 
             rpc.prompt("P3_GUARD_TOOL")
             rpc.prompt("P3_GUARD_WRITE")

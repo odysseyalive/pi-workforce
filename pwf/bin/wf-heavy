@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Advisory machine-wide heavy-job queue and /proc sampler (Python 3.6+).
+"""Machine-wide heavy-job queue and load sampler (Python 3.6+).
 
-This sidecar never kills, pauses, or throttles a process. It records advisory
-tickets/notices so the extension can inform sessions and escalate contention.
+Heavy commands wait for a queue slot; this sidecar never kills, pauses, or
+throttles a running process. Tickets/notices let the extension hold a command
+until its slot is acquired and report queue state.
 """
 from __future__ import print_function
 
 import argparse
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -83,34 +85,88 @@ def add_notice(state, kind, message):
 
 
 def prune_dead(state):
-    kept_active = []
+    for bucket in ("active", "queue"):
+        kept = []
+        for ticket in state[bucket]:
+            pid = ticket.get("pid")
+            if pid and not pid_alive(pid):
+                add_notice(state, "released_dead", "released dead ticket %s" % ticket.get("id"))
+            else:
+                kept.append(ticket)
+        state[bucket] = kept
+
+
+def new_ticket(args, state_name, request_id=None):
+    ticket = {"id": "h-" + uuid.uuid4().hex[:10], "session": args.session,
+              "digest": args.digest, "label": args.label, "lane": args.lane,
+              "pid": args.pid, "started": now_iso(), "state": state_name}
+    if request_id:
+        ticket["requestId"] = request_id
+    return ticket
+
+
+def acquire_queued(state, args, request_id):
+    """Reuse one queue row per request id and promote it when capacity frees."""
     for ticket in state["active"]:
-        pid = ticket.get("pid")
-        if pid and not pid_alive(pid):
-            add_notice(state, "released_dead", "released dead ticket %s" % ticket.get("id"))
-        else:
-            kept_active.append(ticket)
-    state["active"] = kept_active
+        if ticket.get("requestId") == request_id:
+            notice = add_notice(state, "heavy_acquired",
+                "Heavy slot acquired for session %s (%s)" % (args.session, ticket["id"]))
+            return {"acquired": True, "ticket": ticket, "notice": notice,
+                    "active": len(state["active"]), "limit": limit(), "reused": True}
+    for index, ticket in enumerate(state["queue"]):
+        if ticket.get("requestId") != request_id:
+            continue
+        if len(state["active"]) < limit():
+            state["queue"].pop(index)
+            ticket["state"] = "active"
+            ticket["started"] = now_iso()
+            if args.pid is not None:
+                ticket["pid"] = args.pid
+            state["active"].append(ticket)
+            notice = add_notice(state, "heavy_acquired",
+                "Heavy slot acquired for session %s (%s)" % (args.session, ticket["id"]))
+            return {"acquired": True, "ticket": ticket, "notice": notice,
+                    "active": len(state["active"]), "limit": limit(), "promoted": True}
+        position = index + 1
+        notice = add_notice(state, "escalate_heavy",
+            "Heavy slot busy (%d/%d); session %s queued at position %d (waiting for slot)" % (
+                len(state["active"]), limit(), args.session, position))
+        return {"acquired": False, "ticket": ticket, "position": position, "notice": notice,
+                "active": len(state["active"]), "limit": limit()}
+    if len(state["active"]) < limit():
+        ticket = new_ticket(args, "active", request_id)
+        state["active"].append(ticket)
+        notice = add_notice(state, "heavy_acquired",
+            "Heavy slot acquired for session %s (%s)" % (args.session, ticket["id"]))
+        return {"acquired": True, "ticket": ticket, "notice": notice,
+                "active": len(state["active"]), "limit": limit()}
+    ticket = new_ticket(args, "queued", request_id)
+    state["queue"].append(ticket)
+    position = len(state["queue"])
+    notice = add_notice(state, "escalate_heavy",
+        "Heavy slot busy (%d/%d); session %s queued at position %d (waiting for slot)" % (
+            len(state["active"]), limit(), args.session, position))
+    return {"acquired": False, "ticket": ticket, "position": position, "notice": notice,
+            "active": len(state["active"]), "limit": limit()}
 
 
 def command_acquire(args):
     def operation(state):
         prune_dead(state)
+        request_id = getattr(args, "request_id", None)
+        if request_id:
+            return acquire_queued(state, args, request_id)
         if len(state["active"]) < limit():
-            ticket = {"id": "h-" + uuid.uuid4().hex[:10], "session": args.session,
-                      "digest": args.digest, "label": args.label, "lane": args.lane,
-                      "pid": args.pid, "started": now_iso(), "state": "active"}
+            ticket = new_ticket(args, "active")
             state["active"].append(ticket)
             notice = add_notice(state, "heavy_acquired", "Heavy slot acquired for session %s (%s)" % (args.session, ticket["id"]))
             return {"acquired": True, "ticket": ticket, "notice": notice,
                     "active": len(state["active"]), "limit": limit()}
-        ticket = {"id": "h-" + uuid.uuid4().hex[:10], "session": args.session,
-                  "digest": args.digest, "label": args.label, "lane": args.lane,
-                  "pid": args.pid, "started": now_iso(), "state": "queued"}
+        ticket = new_ticket(args, "queued")
         state["queue"].append(ticket)
         position = len(state["queue"])
         notice = add_notice(state, "escalate_heavy",
-            "Heavy slot busy (%d/%d); session %s queued at position %d (advisory only)" % (
+            "Heavy slot busy (%d/%d); session %s queued at position %d (waiting for slot)" % (
                 len(state["active"]), limit(), args.session, position))
         return {"acquired": False, "ticket": ticket, "position": position, "notice": notice,
                 "active": len(state["active"]), "limit": limit()}
@@ -128,6 +184,30 @@ def command_release(args):
                 return {"released": True, "id": args.id}
         return {"released": False, "id": args.id}
     return with_lock(operation)
+
+
+def sample_gpu_percent():
+    root = Path(os.environ.get("WORKFORCE_GPU_SYSFS", "/sys/class/drm"))
+    values = []
+    try:
+        candidates = sorted(root.glob("card*/device/gpu_busy_percent"))
+    except Exception:
+        candidates = []
+    for path in candidates:
+        try:
+            raw = path.read_text(encoding="utf-8", errors="ignore").strip()
+            value = float(raw)
+            if not math.isfinite(value):
+                continue
+            value = max(0.0, min(100.0, value))
+            values.append(value)
+        except Exception:
+            continue
+    if not values:
+        return None, "unavailable"
+    best = max(values)
+    percent = int(best) if best.is_integer() else best
+    return percent, "drm-sysfs"
 
 
 def sample_load():
@@ -167,13 +247,15 @@ def sample_load():
     except Exception:
         pass
     result["gpuCounterMax"] = gpu_max
-    result["gpuPercent"] = None  # fdinfo counters are raw clocks, not a portable busy percentage.
+    gpu_percent, gpu_source = sample_gpu_percent()
+    result["gpuPercent"] = gpu_percent
+    result["gpuSource"] = gpu_source
     result["escalatePercent"] = int(os.environ.get("ESCALATE_PERCENT", "90"))
     return result
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="wf-heavy", description="Advisory heavy-job queue (never kills or throttles)")
+    parser = argparse.ArgumentParser(prog="wf-heavy", description="Machine-wide heavy-job queue (never kills or throttles running jobs)")
     sub = parser.add_subparsers(dest="command")
     acquire = sub.add_parser("acquire")
     acquire.add_argument("--session", required=True)
@@ -181,6 +263,7 @@ def main():
     acquire.add_argument("--label", default="heavy")
     acquire.add_argument("--lane", choices=["cpu", "gpu"], default="cpu")
     acquire.add_argument("--pid", type=int)
+    acquire.add_argument("--request-id")
     release = sub.add_parser("release")
     release.add_argument("--id", required=True)
     sub.add_parser("status")

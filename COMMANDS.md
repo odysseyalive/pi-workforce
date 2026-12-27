@@ -105,9 +105,9 @@ PYTHONDONTWRITEBYTECODE=1 python3 tools/audit_rules.py [--project DIR]
 
 Reports manifest file count, agent/skill validation, measured/documented platform counts, provenance counts, and forbidden layout paths.
 
-## Advisory heavy/background sidecars
+## Heavy queue/background sidecars
 
-The extension invokes installed `.pi/workforce/bin/wf-heavy` for candidate heavy bash commands and wraps commands ending in `&` to register with `wf-bg-watch`, sampling notices on the next run. `wf-heavy acquire|release|status|sample` and `wf-bg-watch add|sample|status` are also directly runnable. They never kill, pause, or throttle jobs. Evaluator helpers `wf-code-eval`, `wf-map`, skill-local `wf-text-scan`/`wf-decompile-id`, and the four evaluator catalogs are installed with the skills.
+The extension invokes installed `.pi/workforce/bin/wf-heavy` for candidate heavy bash commands, waits for a machine-wide slot, and wraps commands ending in `&` to register with `wf-bg-watch`, sampling notices on the next run. `wf-heavy acquire|release|status|sample` (with optional `--request-id`) and `wf-bg-watch add|sample|status` are also directly runnable. They never kill, pause, or throttle running jobs. Evaluator helpers `wf-code-eval`, `wf-map`, skill-local `wf-text-scan`/`wf-decompile-id`, and the four evaluator catalogs are installed with the skills.
 
 ## Test and evidence commands
 

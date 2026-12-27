@@ -5,4 +5,4 @@ description: Understand advisory CPU/GPU heavy-job tickets and notices. Use when
 
 # Heavy queue
 
-`wf-heavy` records advisory tickets and escalates busy slots. It never blocks, pauses, kills, or throttles work, and there is no default timeout. Heavy advice reaches the tool result; light commands do not invoke the queue.
+`wf-heavy` holds heavy commands in a machine-wide queue until a slot is acquired, then releases it when the command ends. It never kills, pauses, or throttles running jobs, and there is no default timeout. Heavy queue notices reach the tool result; light commands do not wait.

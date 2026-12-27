@@ -1,9 +1,9 @@
-/** Fetch guard, protected-path/directive guard, bash stdin warning, heavy advisory. */
+/** Fetch guard, protected-path/directive guard, bash stdin warning, heavy queue. */
 import { basename, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { extractBackgroundPid, isBackgroundCommand, registerBackgroundJob, sampleBackground, wrapBackgroundCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
-import { heavyAdvisory, isHeavyCommand, releaseAdvisory } from "./heavy.ts";
+import { heavyRequestId, isHeavyCommand, releaseAdvisory, waitForHeavySlot, type HeavySlotHandle } from "./heavy.ts";
 import { applyZoneCommand } from "./timezone.ts";
 
 const PROTECTED_SEGMENTS = new Set([".claude", ".opencode"]);
@@ -78,12 +78,36 @@ export function registerGuards(pi: ExtensionAPI): void {
       if (needsStdinWarning(command)) stdinWarnings.add(event.toolCallId);
       if (process.env.PI_WORKFORCE_HEAVY !== "off" && isHeavyCommand(command)) {
         const session = ctx.sessionManager.getSessionId();
-        const advisory = heavyAdvisory(ctx.cwd, session, command, process.pid);
-        heavyNotices.set(event.toolCallId, advisory.notice);
-        if (advisory.ticketId) heavyTickets.set(event.toolCallId, advisory.ticketId);
-        if (advisory.degraded) {
-          process.stderr.write(`Workforce heavy degraded: ${advisory.notice}\n`);
-          if (ctx.hasUI) ctx.ui.notify(advisory.notice, "warning");
+        const signal = (ctx as any).signal as AbortSignal | undefined;
+        let handle: HeavySlotHandle;
+        try {
+          handle = await waitForHeavySlot(ctx.cwd, {
+            session, command, pid: process.pid,
+            requestId: heavyRequestId(session, event.toolCallId, command),
+            toolCallId: event.toolCallId,
+            signal,
+            onQueued: ({ position, active, limit }) => {
+              const message = `Heavy slot busy (${active}/${limit}); session ${session} queued at position ${position}; waiting for slot.`;
+              if (ctx.hasUI) ctx.ui.notify(`Workforce heavy: ${message}`, "info");
+              else process.stderr.write(`Workforce heavy: ${message}\n`);
+            },
+          });
+        } catch (error) {
+          if (signal?.aborted || (error instanceof Error && error.message === "aborted")) {
+            return { block: true, reason: "P03_HEAVY_ABORTED: cancelled while waiting for a heavy slot" };
+          }
+          const reason = error instanceof Error ? error.message : String(error);
+          handle = {
+            acquired: false, degraded: true, queued: false,
+            notice: `Workforce heavy sidecar degraded (${reason}); continuing without heavy queue.`,
+            release: async () => {},
+          };
+        }
+        heavyNotices.set(event.toolCallId, handle.notice);
+        if (handle.ticketId) heavyTickets.set(event.toolCallId, handle.ticketId);
+        if (handle.degraded) {
+          process.stderr.write(`Workforce heavy degraded: ${handle.notice}\n`);
+          if (ctx.hasUI) ctx.ui.notify(handle.notice, "warning");
         }
       }
       if (process.env.PI_WORKFORCE_BG !== "off" && isBackgroundCommand(command)) {
