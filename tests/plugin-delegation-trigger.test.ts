@@ -112,20 +112,27 @@ test("review, bug-check, research and explain asks get a per-turn delegation lin
   assert.equal(explicit["workforce-delegation"], undefined);
 });
 
-test("one soft nudge after five read/search calls with no subagent; reset each turn", { concurrency: false }, async (t) => {
+test("reminder repeats every 15 bash/read/edit calls and a subagent suppresses it", { concurrency: false }, async (t) => {
   const host = await createHost(t);
   await host.start("Review this code for bugs.");
   const call = (toolName: string) => host.emit("tool_result", {
     toolName, toolCallId: "call-" + Math.random(), content: [{ type: "text", text: "ok" }],
   });
-  for (let i = 0; i < 4; i += 1) assert.equal(await call("read"), undefined);
-  const fifth = await call("grep");
-  assert.match(JSON.stringify(fifth), /\[workforce delegation\]/);
-  assert.match(JSON.stringify(fifth), /reviewer/);
-  assert.equal(await call("read"), undefined, "only one nudge per turn");
+  const names = ["read", "bash", "edit"];
+  for (let i = 0; i < 14; i += 1) assert.equal(await call(names[i % names.length]), undefined);
+  const fifteenth = await call("bash");
+  assert.match(JSON.stringify(fifteenth ?? {}), /\[workforce delegation\]/);
+  assert.match(JSON.stringify(fifteenth ?? {}), /15 tool calls/);
+  for (let i = 0; i < 14; i += 1) assert.equal(await call(names[i % names.length]), undefined);
+  const thirtieth = await call("edit");
+  assert.match(JSON.stringify(thirtieth ?? {}), /30 tool calls/);
+
+  await call("subagent");
+  for (let i = 0; i < 20; i += 1) assert.equal(await call("read"), undefined,
+    "a subagent call suppresses reminders for the work item");
 
   await host.start("Explain how the jury works end to end.");
-  await call("subagent");
-  for (let i = 0; i < 6; i += 1) assert.equal(await call("read"), undefined,
-    "a subagent call suppresses the nudge");
+  for (let i = 0; i < 14; i += 1) assert.equal(await call("bash"), undefined);
+  const fresh = await call("read");
+  assert.match(JSON.stringify(fresh ?? {}), /15 tool calls/);
 });

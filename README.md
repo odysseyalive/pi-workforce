@@ -220,9 +220,12 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   reads home Claude/OpenCode configuration and never creates `CLAUDE.md`.
 - The one-model policy is structural: no agent, skill, command, or audit question names a model
   or thinking level; children inherit the Pi session's selection.
-- Review, bug-check, research, and explain asks add a per-turn delegation line naming the
-  `reviewer` or `researcher` subagent, plus one soft nudge after about five read/search calls
-  with no subagent; it never blocks and never fires inside a child.
+- When agents exist, the main session's first file change of each work-list item is blocked
+  once if no subagent was dispatched for it (covering edit/write and bash file writes, with
+  `.pi/workforce/`, scratch, and outside-project paths exempt); the exact retry and later
+  changes pass. Without a dispatch, a delegation reminder repeats about every 15 bash/read/edit
+  calls. Children are never blocked. Review, bug-check, research, and explain asks also add a
+  per-turn delegation line naming the `reviewer` or `researcher` subagent.
 
 ## The Full Theory
 

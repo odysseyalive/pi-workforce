@@ -12,7 +12,8 @@ import { asksLine, itemDone, opensIssue } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
 import { agentDir } from "./config.ts";
-import { delegationHint, delegationNudge, type DelegationHint } from "./delegation.ts";
+import { delegationHint, type DelegationHint } from "./delegation.ts";
+import { delegationReminder, file_change, inChildSession, isCountedTool, isSubagentTool, INLINE_REASON, REMINDER_EVERY, workItemIdentity, type WorkItemGuardState } from "./dispatch-guard.ts";
 import { blockingSenses, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck } from "./gate.ts";
 import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
@@ -63,13 +64,24 @@ export default function workforce(pi: ExtensionAPI): void {
   const juryRounds = new Map<string, number>();
   const loops = new Map<string, LoopState>();
   const delegationHints = new Map<string, DelegationHint | undefined>();
-  const readSearchCounts = new Map<string, number>();
-  const delegatedTurns = new Map<string, boolean>();
-  const nudgedTurns = new Set<string>();
+  const guardStates = new Map<string, WorkItemGuardState>();
+  const currentItemHints = new Map<string, string>();
   const gateDisabled = process.env.PI_WORKFORCE_GATE === "off" || process.env.OWF_GATE === "off";
   const juryDisabled = process.env.PI_WORKFORCE_JURY === "off" || process.env.OWF_JURY === "off";
   const loopDisabled = process.env.PI_WORKFORCE_LOOP === "off";
   const sessionId = (ctx: ExtensionContext) => ctx.sessionManager.getSessionId();
+
+  function currentGuardState(session: string): WorkItemGuardState {
+    const loop = loops.get(session);
+    const itemKey = workItemIdentity(currentIssue.get(session),
+      loop ? { worked: loop.worked, planned: loop.planned } : null,
+      currentItemHints.get(session) || "");
+    const existing = guardStates.get(session);
+    if (existing && existing.itemKey === itemKey) return existing;
+    const state: WorkItemGuardState = { itemKey, blocked: false, dispatched: false, calls: 0 };
+    guardStates.set(session, state);
+    return state;
+  }
 
   function degrade(ctx: ExtensionContext, where: string, error: unknown): void {
     const message = error instanceof Error ? error.message : String(error);
@@ -183,6 +195,7 @@ export default function workforce(pi: ExtensionAPI): void {
         : loadLatestWork(ctx.cwd, session);
       if (!work) return { action: "continue" };
       currentIssue.set(session, work.issue.id);
+      currentItemHints.set(session, work.issue.ask || work.asks.prompt || "");
       toolCounts.set(session, 0);
       channels.set(session, emptyChannels());
       evidence.set(session, []);
@@ -194,9 +207,6 @@ export default function workforce(pi: ExtensionAPI): void {
       loop.prompt = event.text;
       loops.set(session, loop);
       delegationHints.set(session, delegationHint(event.text));
-      readSearchCounts.set(session, 0);
-      delegatedTurns.set(session, false);
-      nudgedTurns.delete(session);
       if (admitted) {
         try { writeQueueFile(ctx.cwd, session, work.issue.id); }
         catch (error) { degrade(ctx, "queue_file", error); }
@@ -257,33 +267,39 @@ export default function workforce(pi: ExtensionAPI): void {
       syncActivityTimer(session);
       toolArgs.set(event.toolCallId, event.input);
     }
+    try {
+      if (inChildSession()) return;
+      const name = String(event.toolName || "");
+      const state = currentGuardState(session);
+      if (isSubagentTool(name)) {
+        state.dispatched = true;
+        return;
+      }
+      if (!file_change(name, event.input, ctx.cwd, ctx.cwd)) return;
+      if (!discoverAgents(ctx.cwd).length) return;
+      if (state.dispatched || state.blocked) return;
+      state.blocked = true;
+      return { block: true, reason: INLINE_REASON };
+    } catch { /* the dispatch guard is fail-open */ }
   });
-
-  const READ_SEARCH_TOOLS = new Set([
-    "read", "grep", "find", "glob", "ls", "list", "search",
-    "web_search", "websearch", "web_fetch", "webfetch",
-  ]);
 
   pi.on("tool_result", async (event, ctx) => {
     const session = sessionId(ctx);
     try {
       const name = String(event.toolName || "").toLowerCase();
-      if (name === "subagent") {
-        delegatedTurns.set(session, true);
+      if (isSubagentTool(name)) {
+        if (!inChildSession()) currentGuardState(session).dispatched = true;
         return;
       }
-      const readSearch = READ_SEARCH_TOOLS.has(name) ||
-        (name.startsWith("mcp__e2e_proof_mcp__") && /web_fetch|web_search|browser/.test(name));
-      if (!readSearch) return;
-      const hint = delegationHints.get(session);
-      if (!hint) return;
-      const count = (readSearchCounts.get(session) ?? 0) + 1;
-      readSearchCounts.set(session, count);
-      if (count >= 5 && !delegatedTurns.get(session) && !nudgedTurns.has(session)) {
-        nudgedTurns.add(session);
-        return { content: [...(event.content ?? []), { type: "text", text: delegationNudge(hint, count) }] };
-      }
-    } catch { /* delegation nudge is advisory; never fail a tool result */ }
+      if (inChildSession()) return;
+      if (!isCountedTool(name)) return;
+      const state = currentGuardState(session);
+      if (state.dispatched) return;
+      state.calls += 1;
+      if (state.calls % REMINDER_EVERY !== 0) return;
+      if (!discoverAgents(ctx.cwd).length) return;
+      return { content: [...(event.content ?? []), { type: "text", text: delegationReminder(state.calls) }] };
+    } catch { /* delegation reminder is advisory; never fail a tool result */ }
   });
 
   pi.on("tool_execution_end", async (event, ctx) => {
@@ -708,9 +724,8 @@ export default function workforce(pi: ExtensionAPI): void {
     channels.delete(session);
     loops.delete(session);
     delegationHints.delete(session);
-    readSearchCounts.delete(session);
-    delegatedTurns.delete(session);
-    nudgedTurns.delete(session);
+    guardStates.delete(session);
+    currentItemHints.delete(session);
     if (ctx.hasUI) {
       ctx.ui.setWidget("workforce", undefined);
       ctx.ui.setStatus("workforce", undefined);

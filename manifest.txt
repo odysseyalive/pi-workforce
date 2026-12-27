@@ -88,6 +88,7 @@ pwf/plugin/classify.ts	0644
 pwf/plugin/config.ts	0644
 pwf/plugin/delegation.ts	0644
 pwf/plugin/dispatch.ts	0644
+pwf/plugin/dispatch-guard.ts	0644
 pwf/plugin/evaluators.ts	0644
 pwf/plugin/gate.ts	0644
 pwf/plugin/guards.ts	0644
