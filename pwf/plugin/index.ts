@@ -20,7 +20,7 @@ import { composePrompt, continuationReason, runJuror, shouldContinue, verdictRec
 import { emptyChannels, ledgerDegraded, ledgerInput, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
 import { registerQuestionTool } from "./question.ts";
-import { registerNestedStepCap, registerSubagentTool } from "./subagent.ts";
+import { DELEGATION_GUIDANCE, registerNestedStepCap, registerSubagentTool } from "./subagent.ts";
 import { appendOwnedJsonl, paths, readBytesNoFollow, withStateLock } from "./state.ts";
 import { claimTrips, gateTrips, loadThresholds, seat, sampleRate } from "./seating.ts";
 import { unfinished } from "./stop.ts";
@@ -134,9 +134,10 @@ export default function workforce(pi: ExtensionAPI): void {
         renderVisibleList(view);
       const agents = discoverAgents(ctx.cwd);
       if (agents.length) {
-        _event.systemPromptOptions.sections["workforce-org"] = agents
-          .map((agent) => `- ${agent.name} (${agent.readonly ? "readonly" : "write"}, spawn=${agent.spawn}): ${agent.description}`)
-          .join("\n");
+        _event.systemPromptOptions.sections["workforce-org"] = DELEGATION_GUIDANCE +
+          "\nAvailable agents:\n" + agents
+            .map((agent) => `- ${agent.name} (${agent.readonly ? "readonly" : "write"}, spawn=${agent.spawn}): ${agent.description}`)
+            .join("\n");
       }
       const jobs = discoverJobs(ctx.cwd);
       if (jobs.note) _event.systemPromptOptions.sections["workforce-jobs"] = jobs.note;

@@ -110,6 +110,12 @@ export function formatSubagentOutput(result: ChildResult): string {
   return partial ? `${base}\n\nPartial child output:\n${partial}` : base;
 }
 
+export const DELEGATION_GUIDANCE =
+  "Delegate broad reading, research, test runs, and reviews to subagents (researcher, tester, reviewer, " +
+  "or another appropriate handbook) instead of doing them in the main session; keep only conclusions in " +
+  "the main session. When delegating several independent tasks, send all subagent calls in one message so " +
+  "they run in parallel.";
+
 function invocation(args: string[]): { command: string; args: string[] } {
   return { command: "pi", args };
 }
@@ -216,7 +222,8 @@ export function registerSubagentTool(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "subagent",
     label: "Subagent",
-    description: "Delegate a task to a handbook-scoped Pi child with inherited model and thinking",
+    description: "Delegate a task to a handbook-scoped Pi child with inherited model and thinking. " +
+      DELEGATION_GUIDANCE,
     parameters: Type.Object({
       agent: Type.String(), prompt: Type.String(), description: Type.String(),
       canary: Type.Optional(Type.Boolean()),
