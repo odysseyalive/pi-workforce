@@ -26,6 +26,9 @@ function isolated(t: any): string {
     PI_WORKFORCE_HEAVY_WAIT_TIMEOUT_MS: process.env.PI_WORKFORCE_HEAVY_WAIT_TIMEOUT_MS,
     PI_WORKFORCE_HEAVY: process.env.PI_WORKFORCE_HEAVY,
     PI_WORKFORCE_BG: process.env.PI_WORKFORCE_BG,
+    PI_WORKFORCE_DEPTH: process.env.PI_WORKFORCE_DEPTH,
+    PI_WORKFORCE_CHILD: process.env.PI_WORKFORCE_CHILD,
+    PI_WORKFORCE_JUROR: process.env.PI_WORKFORCE_JUROR,
     WORKFORCE_BG_GRACE_MS: process.env.WORKFORCE_BG_GRACE_MS,
     WORKFORCE_HEAVY_POLL_SECONDS: process.env.WORKFORCE_HEAVY_POLL_SECONDS };
   const root = mkdtempSync(join(tmpdir(), "pwf-guard-test-"));
@@ -39,6 +42,9 @@ function isolated(t: any): string {
   process.env.WORKFORCE_LOADAVG_FILE = lowLoad;
   delete process.env.PI_WORKFORCE_HEAVY;
   delete process.env.PI_WORKFORCE_BG;
+  delete process.env.PI_WORKFORCE_DEPTH;
+  delete process.env.PI_WORKFORCE_CHILD;
+  delete process.env.PI_WORKFORCE_JUROR;
   delete process.env.WORKFORCE_BG_GRACE_MS;
   delete process.env.WORKFORCE_HEAVY_POLL_SECONDS;
   delete process.env.WORKFORCE_GPU_SYSFS;
@@ -52,7 +58,8 @@ function isolated(t: any): string {
       "WORKFORCE_GPU_SYSFS", "WORKFORCE_HEAVY_GPU_JOBS", "WORKFORCE_HEAVY_GPU_PERCENT",
       "WORKFORCE_BG_DIR", "WORKFORCE_LOADAVG_FILE", "WORKFORCE_HEAVY_CPU_LOAD",
       "WORKFORCE_HEAVY_WAIT_TIMEOUT_MS", "PI_WORKFORCE_HEAVY_WAIT_TIMEOUT_MS",
-      "PI_WORKFORCE_HEAVY", "PI_WORKFORCE_BG", "WORKFORCE_BG_GRACE_MS",
+      "PI_WORKFORCE_HEAVY", "PI_WORKFORCE_BG", "PI_WORKFORCE_DEPTH", "PI_WORKFORCE_CHILD",
+      "PI_WORKFORCE_JUROR", "WORKFORCE_BG_GRACE_MS",
       "WORKFORCE_HEAVY_POLL_SECONDS"] as const) {
       const value = previous[key];
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
@@ -255,7 +262,7 @@ test("heavy test commands auto-background through wf-heavy run without waiting f
   chmodSync(join(bin, "wf-bg-watch"), 0o755);
   const held = heavyAdvisory(root, "holder", "ffmpeg -i held", process.pid);
   assert.equal(held.acquired, true);
-  const { handlers, ctx } = guardHarness(root, "session-auto-heavy-test");
+  const { handlers, ctx } = guardHarness(root, "session-auto-heavy-test", true);
   const input = { command: "pytest -q" };
   const started = Date.now();
   const result = await handlers.get("tool_call")!({
@@ -296,7 +303,7 @@ test("heavy test commands auto-background through wf-heavy run without waiting f
 
 test("non-heavy test commands auto-background with a log and no wf-heavy run", { concurrency: false }, async (t) => {
   const root = isolated(t);
-  const { handlers, ctx } = guardHarness(root, "session-auto-light-test");
+  const { handlers, ctx } = guardHarness(root, "session-auto-light-test", true);
   const input = { command: "node --test tests/*.test.ts" };
   const result = await handlers.get("tool_call")!({
     toolName: "bash", toolCallId: "call-auto-node-test", input,
@@ -339,7 +346,7 @@ test("long non-test script commands auto-background detached with a log, quick s
   const marker = join(root, "slow-marker");
   writeFileSync(join(root, "slow.sh"), '#!/bin/sh\nsleep 1\nprintf SLOW_DONE > "$SLOW_MARKER"\n');
   writeFileSync(join(root, "quick.sh"), '#!/bin/sh\necho QUICK_OK\n');
-  const { handlers, ctx } = guardHarness(root, "session-long-script");
+  const { handlers, ctx } = guardHarness(root, "session-long-script", true);
   const input = { command: "sh slow.sh" };
   const started = Date.now();
   const result = await handlers.get("tool_call")!({
@@ -401,7 +408,7 @@ test("heavy long scripts wait in the heavy queue without blocking the main sessi
   writeFileSync(join(root, "heavy.sh"), '#!/bin/sh\nprintf START > "$HEAVY_MARKER"\nffmpeg -version >/dev/null 2>&1 || true\nprintf DONE >> "$HEAVY_MARKER"\n');
   const held = heavyAdvisory(root, "holder", "ffmpeg -i held", process.pid);
   assert.equal(held.acquired, true);
-  const { handlers, ctx } = guardHarness(root, "session-heavy-script");
+  const { handlers, ctx } = guardHarness(root, "session-heavy-script", true);
   const input = { command: "sh heavy.sh" };
   const started = Date.now();
   const result = await handlers.get("tool_call")!({
@@ -441,6 +448,59 @@ test("heavy long scripts wait in the heavy queue without blocking the main sessi
   releaseAdvisory(root, held.ticketId!);
   await waitFor(() => existsSync(marker) && readFileSync(marker, "utf8") === "STARTDONE", 4000);
   await waitFor(() => state().active.length === 0 && state().queue.length === 0, 3000);
+});
+
+test("children and no-UI modes never auto-background scripts or tests", { concurrency: false, timeout: 10000 }, async (t) => {
+  for (const setup of [
+    { name: "depth", depth: "1", child: undefined, hasUI: true },
+    { name: "child-env", depth: undefined, child: "coder", hasUI: true },
+    { name: "no-ui", depth: undefined, child: undefined, hasUI: false },
+  ]) {
+    const root = isolated(t);
+    if (setup.depth) process.env.PI_WORKFORCE_DEPTH = setup.depth;
+    if (setup.child) process.env.PI_WORKFORCE_CHILD = setup.child;
+    const { handlers, ctx } = guardHarness(root, `session-no-bg-${setup.name}`, setup.hasUI);
+    for (const [index, command] of ["sh slow.sh", "node --test", "sleep 2"].entries()) {
+      const input = { command };
+      const result = await handlers.get("tool_call")!({
+        toolName: "bash", toolCallId: `call-${setup.name}-${index}`, input,
+      }, ctx);
+      assert.equal(result, undefined);
+      assert.equal(input.command, command, `${setup.name} must keep ${command} foreground`);
+    }
+    delete process.env.PI_WORKFORCE_DEPTH;
+    delete process.env.PI_WORKFORCE_CHILD;
+  }
+});
+
+test("children and no-UI modes still wait for a heavy slot in the foreground queue", { concurrency: false, timeout: 10000 }, async (t) => {
+  for (const setup of [
+    { name: "depth", depth: "1", hasUI: true },
+    { name: "no-ui", depth: undefined, hasUI: false },
+  ]) {
+    const root = isolated(t);
+    if (setup.depth) process.env.PI_WORKFORCE_DEPTH = setup.depth;
+    const bin = join(root, ".pi", "workforce", "bin");
+    mkdirSync(bin, { recursive: true });
+    const sidecar = join(bin, "wf-heavy");
+    copyFileSync(join(process.cwd(), "pwf", "bin", "wf-heavy"), sidecar);
+    chmodSync(sidecar, 0o755);
+    const { handlers, ctx } = guardHarness(root, `session-heavy-fg-${setup.name}`, setup.hasUI);
+    const input = { command: "ffmpeg -i in.mp4 out.mp4" };
+    const result = await handlers.get("tool_call")!({
+      toolName: "bash", toolCallId: `call-heavy-fg-${setup.name}`, input,
+    }, ctx);
+    assert.equal(result, undefined);
+    assert.ok(!input.command.includes("PWF_BG_PID"), "heavy foreground wait must not auto-background");
+    assert.ok(!input.command.includes("wf-heavy run"), "heavy foreground wait must not use wf-heavy run");
+    assert.match(input.command, /reown --id/);
+    const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
+    const state = () => JSON.parse(readFileSync(statePath, "utf8"));
+    assert.equal(state().active.length, 1);
+    await handlers.get("tool_execution_end")!({ toolCallId: `call-heavy-fg-${setup.name}` }, ctx);
+    assert.equal(state().active.length, 0);
+    delete process.env.PI_WORKFORCE_DEPTH;
+  }
 });
 
 test("gpu lane waits on the real busy reading then acquires when it drops", { concurrency: false, timeout: 10000 }, async (t) => {
@@ -617,7 +677,7 @@ test("explicit background heavy commands auto-background through wf-heavy run wi
   chmodSync(sidecar, 0o755);
   const held = heavyAdvisory(root, "holder-bg", "ffmpeg -i held", process.pid);
   assert.equal(held.acquired, true);
-  const { handlers, ctx } = guardHarness(root, "session-background");
+  const { handlers, ctx } = guardHarness(root, "session-background", true);
   const input = { command: "ffmpeg -i in.mp4 out.mp4 &" };
   const started = Date.now();
   const result = await handlers.get("tool_call")!({

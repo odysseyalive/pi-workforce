@@ -178,7 +178,9 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   the parent turn. Other script commands run for a short grace window (`WORKFORCE_BG_GRACE_MS`,
   default 500 ms): quick ones return normal output inline, while long ones detach with a log and
   pid. Light commands are unchanged; set `PI_WORKFORCE_BG=off` to disable auto-backgrounding
-  (foreground heavy holds remain available). Other detached jobs use the explicit
+  (foreground heavy holds remain available). Child agents (`PI_WORKFORCE_DEPTH > 0`) and
+  no-UI modes (JSON/print) never auto-background; their bash runs foreground and heavy
+  commands still wait in the heavy queue. Other detached jobs use the explicit
   `wf-bg-watch add|sample|status` sidecar API.
 - Evaluator catalogs and helpers install with the skills; `pwf/plugin/evaluators.ts` remains a
   deterministic helper used by tests. The gate counts successful tool channels. Live browser

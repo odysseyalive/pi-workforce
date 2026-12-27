@@ -119,6 +119,9 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       }
       if (needsStdinWarning(command)) stdinWarnings.add(event.toolCallId);
       const bgEnabled = process.env.PI_WORKFORCE_BG !== "off";
+      const depth = Number(process.env.PI_WORKFORCE_DEPTH ?? "0");
+      const inChild = (Number.isFinite(depth) && depth > 0) || Boolean(process.env.PI_WORKFORCE_CHILD || process.env.PI_WORKFORCE_JUROR);
+      const autoBackgroundAllowed = bgEnabled && !inChild && Boolean(ctx.hasUI);
       const explicitBackground = isBackgroundCommand(command);
       const heavyScriptContent = scriptHeavyContent(ctx.cwd, command);
       const heavyEnabled = process.env.PI_WORKFORCE_HEAVY !== "off";
@@ -126,7 +129,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       const laneSource = heavyScriptContent ? `${command}\n${heavyScriptContent}` : command;
       const testCommand = isTestCommand(command);
       const scriptCandidate = !testCommand && !heavy && isLongScriptCommand(command);
-      const autoBackground = bgEnabled && event.toolName === "bash" && !explicitBackground && (testCommand || heavy || scriptCandidate);
+      const autoBackground = autoBackgroundAllowed && event.toolName === "bash" && !explicitBackground && (testCommand || heavy || scriptCandidate);
       const wrapHeavy = (source: string, label: string, logPath: string): string | undefined => {
         const sidecar = sidecarPath(ctx.cwd);
         if (!sidecar) {
@@ -160,7 +163,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
         backgroundCalls.add(event.toolCallId);
         autoBackgroundLabels.set(event.toolCallId, label);
         autoBackgroundLogs.set(event.toolCallId, logPath);
-      } else if (bgEnabled && event.toolName === "bash" && explicitBackground && heavy) {
+      } else if (autoBackgroundAllowed && event.toolName === "bash" && explicitBackground && heavy) {
         const logPath = createBackgroundLogPath("heavy");
         const wrapped = wrapHeavy(stripBackgroundSuffix(command), "heavy", logPath) ?? wrapAutoBackgroundCommand(stripBackgroundSuffix(command), logPath);
         (event.input as any).command = wrapped;
