@@ -184,7 +184,9 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   and can be cancelled by the tool call signal, and an unavailable sidecar degrades loudly to
   the per-process fallback.
 - Heavy shell commands wait in a machine-wide queue (`wf-heavy`) until a slot is acquired, then
-  run and release it. Queued jobs never kill, pause, or throttle running jobs or agents, and there
+  run; the ticket follows the job's shell pid, or the tracked background job pid for wrapped `&`
+  commands, and is reclaimed when the job ends (dead or recycled pids are pruned by pid and
+  `/proc` start time). Queued jobs never kill, pause, or throttle running jobs or agents, and there
   is no default timeout. Light commands never wait; sampling reads GPU load from DRM sysfs when
   available.
 - The optional legacy bridge reads only a project's `.claude/` in dry-run/apply mode; it never

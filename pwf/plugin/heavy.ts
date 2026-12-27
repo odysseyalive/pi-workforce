@@ -37,6 +37,7 @@ export interface HeavyTicket {
   label: string;
   lane: string;
   pid: number;
+  startTime?: number | null;
   started: string;
   state: string;
   requestId?: string;
@@ -141,6 +142,16 @@ export async function releaseHeavySlot(
   id: string,
 ): Promise<{ released: boolean; id: string }> {
   return runSidecar<{ released: boolean; id: string }>(cwd, sidecar, ["release", "--id", id]);
+}
+
+export async function reownHeavySlot(
+  cwd: string,
+  sidecar: string,
+  id: string,
+  pid: number,
+): Promise<{ reowned: boolean; id: string; ticket?: HeavyTicket }> {
+  return runSidecar<{ reowned: boolean; id: string; ticket?: HeavyTicket }>(
+    cwd, sidecar, ["reown", "--id", id, "--pid", String(pid)]);
 }
 
 export function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {

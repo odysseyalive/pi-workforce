@@ -107,7 +107,7 @@ Reports manifest file count, agent/skill validation, measured/documented platfor
 
 ## Heavy queue/background sidecars
 
-The extension invokes installed `.pi/workforce/bin/wf-heavy` for candidate heavy bash commands, waits for a machine-wide slot, and wraps commands ending in `&` to register with `wf-bg-watch`, sampling notices on the next run. `wf-heavy acquire|release|status|sample` (with optional `--request-id`) and `wf-bg-watch add|sample|status` are also directly runnable. They never kill, pause, or throttle running jobs. Evaluator helpers `wf-code-eval`, `wf-map`, skill-local `wf-text-scan`/`wf-decompile-id`, and the four evaluator catalogs are installed with the skills.
+The extension invokes installed `.pi/workforce/bin/wf-heavy` for candidate heavy bash commands, waits for a machine-wide slot, and wraps commands ending in `&` to register with `wf-bg-watch`, sampling notices on the next run. Tickets follow the job shell pid, or the tracked background job pid for wrapped commands, and are reclaimed when the job ends (pid plus `/proc` start time pruning drops dead or recycled pids). `wf-heavy acquire|reown|release|status|sample` (with optional `--request-id`) and `wf-bg-watch add|sample|status` are also directly runnable. They never kill, pause, or throttle running jobs. Evaluator helpers `wf-code-eval`, `wf-map`, skill-local `wf-text-scan`/`wf-decompile-id`, and the four evaluator catalogs are installed with the skills.
 
 ## Test and evidence commands
 

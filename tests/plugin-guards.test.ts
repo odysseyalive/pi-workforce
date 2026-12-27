@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -167,6 +168,87 @@ test("async heavy wait degrades without blocking when the sidecar is missing", {
   assert.match(JSON.stringify(toolResult ?? {}), /unavailable|degraded/i);
   assert.match(stderrChunks.join(""), /degraded.*unavailable/i);
   await handlers.get("tool_execution_end")!({ toolCallId: "call-missing" }, ctx);
+});
+
+test("foreground heavy call prefixes a shell reown to $$ with quoted sidecar and ticket", { concurrency: false, timeout: 10000 }, async (t) => {
+  const root = isolated(t);
+  const bin = join(root, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  const sidecar = join(bin, "wf-heavy");
+  copyFileSync(join(process.cwd(), "pwf", "bin", "wf-heavy"), sidecar);
+  chmodSync(sidecar, 0o755);
+  const { handlers, ctx } = guardHarness(root, "session-foreground");
+  const input = { command: "ffmpeg -i in.mp4 out.mp4" };
+  const result = await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-fg-heavy", input,
+  }, ctx);
+  assert.equal(result, undefined);
+  const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
+  const state = () => JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(state().active.length, 1);
+  const ticketId = state().active[0].id;
+  assert.equal(input.command,
+    `python3 '${sidecar}' reown --id '${ticketId}' --pid $$ >/dev/null 2>&1 || true; ffmpeg -i in.mp4 out.mp4`);
+  await handlers.get("tool_execution_end")!({ toolCallId: "call-fg-heavy" }, ctx);
+  assert.deepEqual(state().active, []);
+});
+
+test("background heavy call reowns its ticket to the background pid until the job ends", { concurrency: false, timeout: 15000 }, async (t) => {
+  const root = isolated(t);
+  const bin = join(root, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  const sidecar = join(bin, "wf-heavy");
+  copyFileSync(join(process.cwd(), "pwf", "bin", "wf-heavy"), sidecar);
+  chmodSync(sidecar, 0o755);
+  const sleeper = spawn("python3", ["-c", "import time; time.sleep(30)"], { stdio: "ignore" });
+  const exited = () => new Promise<void>((resolve) => {
+    if (sleeper.exitCode !== null || sleeper.signalCode !== null) resolve();
+    else sleeper.once("exit", () => resolve());
+  });
+  try {
+    const { handlers, ctx } = guardHarness(root, "session-background");
+    const input = { command: "ffmpeg -i in.mp4 out.mp4 &" };
+    const result = await handlers.get("tool_call")!({
+      toolName: "bash", toolCallId: "call-bg-heavy", input,
+    }, ctx);
+    assert.equal(result, undefined);
+    assert.equal(input.command, wrapBackgroundCommand("ffmpeg -i in.mp4 out.mp4 &"));
+    assert.ok(!input.command.includes("--pid $$"));
+    const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
+    const state = () => JSON.parse(readFileSync(statePath, "utf8"));
+    const before = state();
+    assert.equal(before.active.length, 1);
+    const ticketId = before.active[0].id;
+    assert.equal(before.active[0].pid, process.pid);
+    const toolResult = await handlers.get("tool_result")!({
+      toolCallId: "call-bg-heavy", input,
+      content: [{ type: "text", text: `\nPWF_BG_PID=${sleeper.pid}\n` }],
+    }, ctx);
+    assert.match(JSON.stringify(toolResult ?? {}), /background/i);
+    const reowned = state();
+    assert.equal(reowned.active.length, 1);
+    assert.equal(reowned.active[0].id, ticketId);
+    assert.equal(reowned.active[0].pid, sleeper.pid);
+    assert.equal(typeof reowned.active[0].startTime, "number");
+    assert.equal(sleeper.exitCode, null);
+    await handlers.get("tool_execution_end")!({ toolCallId: "call-bg-heavy" }, ctx);
+    const stillActive = state();
+    assert.equal(stillActive.active.length, 1);
+    assert.equal(stillActive.active[0].id, ticketId);
+    assert.equal(stillActive.active[0].pid, sleeper.pid);
+    assert.equal(sleeper.exitCode, null);
+    sleeper.kill("SIGKILL");
+    await exited();
+    const statusResult = spawnSync("python3", [sidecar, "status"], { env: process.env, encoding: "utf8" });
+    assert.equal(statusResult.status, 0, statusResult.stderr);
+    const status = JSON.parse(statusResult.stdout.trim().split("\n").pop() || "{}");
+    assert.deepEqual(status.active, []);
+    assert.deepEqual(status.queue, []);
+    assert.ok(status.notices.some((notice: any) => notice.kind === "released_dead"));
+  } finally {
+    if (sleeper.exitCode === null && sleeper.signalCode === null) sleeper.kill("SIGKILL");
+    await exited();
+  }
 });
 
 test("memory is optional, valid arrays load, and malformed degrades loudly", { concurrency: false }, (t) => {

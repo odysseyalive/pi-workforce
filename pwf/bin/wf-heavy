@@ -84,12 +84,29 @@ def add_notice(state, kind, message):
     return record
 
 
+def ticket_dead(ticket):
+    pid = ticket.get("pid")
+    if not pid:
+        return False
+    if not pid_alive(pid):
+        return True
+    recorded = ticket.get("startTime")
+    if recorded is None:
+        return False
+    current = start_time(pid)
+    if current is None:
+        return True
+    try:
+        return int(recorded) != int(current)
+    except (TypeError, ValueError):
+        return True
+
+
 def prune_dead(state):
     for bucket in ("active", "queue"):
         kept = []
         for ticket in state[bucket]:
-            pid = ticket.get("pid")
-            if pid and not pid_alive(pid):
+            if ticket_dead(ticket):
                 add_notice(state, "released_dead", "released dead ticket %s" % ticket.get("id"))
             else:
                 kept.append(ticket)
@@ -99,7 +116,8 @@ def prune_dead(state):
 def new_ticket(args, state_name, request_id=None):
     ticket = {"id": "h-" + uuid.uuid4().hex[:10], "session": args.session,
               "digest": args.digest, "label": args.label, "lane": args.lane,
-              "pid": args.pid, "started": now_iso(), "state": state_name}
+              "pid": args.pid, "startTime": start_time(args.pid),
+              "started": now_iso(), "state": state_name}
     if request_id:
         ticket["requestId"] = request_id
     return ticket
@@ -122,6 +140,7 @@ def acquire_queued(state, args, request_id):
             ticket["started"] = now_iso()
             if args.pid is not None:
                 ticket["pid"] = args.pid
+                ticket["startTime"] = start_time(args.pid)
             state["active"].append(ticket)
             notice = add_notice(state, "heavy_acquired",
                 "Heavy slot acquired for session %s (%s)" % (args.session, ticket["id"]))
@@ -183,6 +202,20 @@ def command_release(args):
                 add_notice(state, "released", "Released advisory ticket %s" % args.id)
                 return {"released": True, "id": args.id}
         return {"released": False, "id": args.id}
+    return with_lock(operation)
+
+
+def command_reown(args):
+    def operation(state):
+        for bucket in ("active", "queue"):
+            for ticket in state[bucket]:
+                if ticket.get("id") != args.id:
+                    continue
+                ticket["pid"] = args.pid
+                ticket["startTime"] = start_time(args.pid)
+                ticket["started"] = now_iso()
+                return {"reowned": True, "id": args.id, "ticket": ticket}
+        return {"reowned": False, "id": args.id}
     return with_lock(operation)
 
 
@@ -266,6 +299,9 @@ def main():
     acquire.add_argument("--request-id")
     release = sub.add_parser("release")
     release.add_argument("--id", required=True)
+    reown = sub.add_parser("reown")
+    reown.add_argument("--id", required=True)
+    reown.add_argument("--pid", type=int, required=True)
     sub.add_parser("status")
     sub.add_parser("sample")
     args = parser.parse_args()
@@ -273,6 +309,8 @@ def main():
         result = command_acquire(args)
     elif args.command == "release":
         result = command_release(args)
+    elif args.command == "reown":
+        result = command_reown(args)
     elif args.command == "sample":
         result = sample_load()
     elif args.command == "status":

@@ -129,6 +129,65 @@ class SidecarTests(unittest.TestCase):
         self.assertEqual(status["active"], [])
         self.assertEqual(status["queue"], [])
 
+    def test_heavy_reown_updates_pid_start_time_and_prunes_new_pid(self):
+        old = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+        new = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+        try:
+            acquired = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "s1",
+                                "--digest", "d1", "--pid", str(old.pid)], self.env)
+            self.assertTrue(acquired["acquired"])
+            ticket = acquired["ticket"]
+            self.assertIn("startTime", ticket)
+            old.kill()
+            old.wait()
+            # Reown must find the ticket even though the old pid is already dead.
+            reowned = run_cli([sys.executable, str(HEAVY), "reown", "--id", ticket["id"],
+                               "--pid", str(new.pid)], self.env)
+            self.assertTrue(reowned["reowned"])
+            self.assertEqual(reowned["id"], ticket["id"])
+            self.assertEqual(reowned["ticket"]["pid"], new.pid)
+            self.assertIsNotNone(reowned["ticket"]["startTime"])
+            status = run_cli([sys.executable, str(HEAVY), "status"], self.env)
+            self.assertEqual([row["id"] for row in status["active"]], [ticket["id"]])
+            self.assertEqual(status["active"][0]["pid"], new.pid)
+            self.assertEqual(status["active"][0]["startTime"], reowned["ticket"]["startTime"])
+            self.assertFalse(any(notice["kind"] == "released_dead" for notice in status["notices"]))
+            self.assertIsNone(new.poll())
+            new.kill()
+            new.wait()
+        finally:
+            for child in (old, new):
+                if child.poll() is None:
+                    child.kill()
+                child.wait()
+        status = run_cli([sys.executable, str(HEAVY), "status"], self.env)
+        self.assertEqual(status["active"], [])
+        self.assertEqual(status["queue"], [])
+        self.assertTrue(any(notice["kind"] == "released_dead" for notice in status["notices"]))
+        again = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "after",
+                         "--digest", "da", "--pid", str(os.getpid())], self.env)
+        self.assertTrue(again["acquired"])
+        run_cli([sys.executable, str(HEAVY), "release", "--id", again["ticket"]["id"]], self.env)
+
+    def test_heavy_prunes_start_time_mismatch(self):
+        held = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "s1",
+                        "--digest", "d1", "--pid", str(os.getpid())], self.env)
+        self.assertTrue(held["acquired"])
+        state_path = self.root / "heavy" / "state.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(state["active"]), 1)
+        self.assertIsNotNone(state["active"][0]["startTime"])
+        state["active"][0]["startTime"] = int(state["active"][0]["startTime"]) + 123456
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        status = run_cli([sys.executable, str(HEAVY), "status"], self.env)
+        self.assertEqual(status["active"], [])
+        self.assertEqual(status["queue"], [])
+        self.assertTrue(any(notice["kind"] == "released_dead" for notice in status["notices"]))
+        again = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "s2",
+                         "--digest", "d2", "--pid", str(os.getpid())], self.env)
+        self.assertTrue(again["acquired"])
+        run_cli([sys.executable, str(HEAVY), "release", "--id", again["ticket"]["id"]], self.env)
+
     def test_heavy_sampler_reports_proc_and_unavailable_gpu_fallback(self):
         missing = self.root / "missing-drm"
         sample = run_cli([sys.executable, str(HEAVY), "sample"], {**self.env, "WORKFORCE_GPU_SYSFS": str(missing)})

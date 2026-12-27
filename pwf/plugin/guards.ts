@@ -3,7 +3,7 @@ import { basename, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { extractBackgroundPid, isBackgroundCommand, registerBackgroundJob, sampleBackground, wrapBackgroundCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
-import { heavyRequestId, isHeavyCommand, releaseAdvisory, waitForHeavySlot, type HeavySlotHandle } from "./heavy.ts";
+import { heavyRequestId, isHeavyCommand, releaseAdvisory, reownHeavySlot, sidecarPath, waitForHeavySlot, type HeavySlotHandle } from "./heavy.ts";
 import { applyZoneCommand } from "./timezone.ts";
 
 const PROTECTED_SEGMENTS = new Set([".claude", ".opencode"]);
@@ -36,10 +36,15 @@ export function needsStdinWarning(command: string): boolean {
   return /(?:^|[;&|]\s*)read\b/.test(trimmed) || /(?:^|[;&|]\s*)cat\s*(?:$|[;&|])/.test(trimmed);
 }
 
+export function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
 export function registerGuards(pi: ExtensionAPI): void {
   const stdinWarnings = new Set<string>();
   const heavyNotices = new Map<string, string>();
   const heavyTickets = new Map<string, string>();
+  const backgroundHeavyTickets = new Set<string>();
   const backgroundCalls = new Set<string>();
 
   pi.on("before_agent_start", async (event, ctx) => {
@@ -109,6 +114,14 @@ export function registerGuards(pi: ExtensionAPI): void {
           process.stderr.write(`Workforce heavy degraded: ${handle.notice}\n`);
           if (ctx.hasUI) ctx.ui.notify(handle.notice, "warning");
         }
+        const backgroundTracked = process.env.PI_WORKFORCE_BG !== "off" && isBackgroundCommand(command);
+        if (handle.acquired && handle.ticketId && event.toolName === "bash" && !backgroundTracked) {
+          const sidecar = sidecarPath(ctx.cwd);
+          if (sidecar) {
+            command = `python3 ${shellQuote(sidecar)} reown --id ${shellQuote(handle.ticketId)} --pid $$ >/dev/null 2>&1 || true; ${command}`;
+            (event.input as any).command = command;
+          }
+        }
       }
       if (process.env.PI_WORKFORCE_BG !== "off" && isBackgroundCommand(command)) {
         const wrapped = wrapBackgroundCommand(command);
@@ -127,6 +140,30 @@ export function registerGuards(pi: ExtensionAPI): void {
       const pid = extractBackgroundPid(JSON.stringify(event.content ?? []));
       if (pid) {
         const command = String((event.input as any)?.command ?? "");
+        const ticket = heavyTickets.get(event.toolCallId);
+        if (ticket) {
+          const sidecar = sidecarPath(ctx.cwd);
+          let reowned = false;
+          let failure = "";
+          if (!sidecar) {
+            failure = "heavy sidecar unavailable";
+          } else {
+            try {
+              const result = await reownHeavySlot(ctx.cwd, sidecar, ticket, pid);
+              reowned = Boolean(result.reowned);
+              if (!reowned) failure = `sidecar reported ticket ${ticket} not found`;
+            } catch (error) {
+              failure = error instanceof Error ? error.message : String(error);
+            }
+          }
+          if (reowned) {
+            backgroundHeavyTickets.add(event.toolCallId);
+          } else {
+            const message = `Workforce heavy reown failed for ticket ${ticket} (pid ${pid}): ${failure}; releasing at tool end.`;
+            process.stderr.write(`${message}\n`);
+            if (ctx.hasUI) ctx.ui.notify(message, "warning");
+          }
+        }
         const message = registerBackgroundJob(ctx.cwd, ctx.sessionManager.getSessionId(), pid, command);
         additions.push({ type: "text", text: `[workforce background] ${message}` });
       }
@@ -140,6 +177,10 @@ export function registerGuards(pi: ExtensionAPI): void {
   });
 
   pi.on("tool_execution_end", async (event, ctx) => {
+    if (backgroundHeavyTickets.delete(event.toolCallId)) {
+      heavyTickets.delete(event.toolCallId);
+      return;
+    }
     const ticket = heavyTickets.get(event.toolCallId);
     if (!ticket) return;
     heavyTickets.delete(event.toolCallId);
