@@ -51,9 +51,10 @@ export function quiet(ledger: QueueLedger | null | undefined, now: number): bool
 }
 
 function agentHolds(issue: QueueIssue, item: any, liveSpawnIds?: Set<string>): boolean {
+  if (!liveSpawnIds || !liveSpawnIds.size) return false;
   return (issue.spawns || []).some((spawn) => {
     if (!spawn || spawn.state !== "running") return false;
-    if (liveSpawnIds && !liveSpawnIds.has(spawn.id)) return false;
+    if (!liveSpawnIds.has(spawn.id)) return false;
     return Array.isArray(spawn.items) && spawn.items.includes(item.ask);
   });
 }

@@ -585,3 +585,263 @@ test("a held row is skipped while its agent runs, another row is worked, and the
     for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
   }
 });
+
+function setRows(project: string, session: string, issueId: string, rows: string[]): void {
+  const asksPath = join(project, ".pi", "workforce", "asks", `${session}.${issueId}.json`);
+  const asks = JSON.parse(readFileSync(asksPath, "utf8"));
+  asks.items = rows.map((ask) => ({ ask, status: "open" }));
+  writeFileSync(asksPath, JSON.stringify(asks, null, 2) + "\n");
+  absorbSessionChecklist(project, session, issueId);
+  writeQueueFile(project, session, issueId);
+}
+
+async function createWorkforceHost(project: string, session: string, hasUI = true) {
+  const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
+  const tools = new Map<string, any>();
+  const messages: any[] = [];
+  const widgets: Array<{ name: string; value: any }> = [];
+  const ctx: any = {
+    cwd: project, hasUI, mode: hasUI ? "rpc" : "print",
+    model: { provider: "stub", id: "stub" }, thinkingLevel: "off",
+    sessionManager: { getSessionId: () => session },
+    ui: {
+      notify() {},
+      setWidget(name: string, value: any) { widgets.push({ name, value }); },
+      setStatus() {},
+      select: async () => undefined, input: async () => undefined,
+    },
+    abort: async () => {},
+  };
+  const pi: any = {
+    on(name: string, handler: (event: any, ctx: any) => any) {
+      const list = handlers.get(name) ?? [];
+      list.push(handler);
+      handlers.set(name, list);
+    },
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand() {},
+    sendUserMessage: async () => {},
+    sendMessage(message: any) { messages.push(message); },
+  };
+  const { default: workforce } = await import("../pwf/plugin/index.ts");
+  workforce(pi);
+  const emit = async (name: string, event: any) => {
+    let result: any;
+    for (const handler of handlers.get(name) ?? []) {
+      const value = await handler(event, ctx);
+      if (value !== undefined) result = value;
+    }
+    return result;
+  };
+  return { ctx, tools, messages, widgets, emit, handlers };
+}
+
+function customEntries(result: any, event: any): any[] {
+  const entries = result?.entries ?? event.entries ?? [];
+  return entries.filter((entry: any) => entry?.type === "custom_message");
+}
+
+test("stale running spawn rows do not hold a row without a live spawn id", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  installAgent(agent, "worker");
+  const session = "session-stale-hold";
+  const work = createIssue(project, session, "Stale hold check");
+  setRows(project, session, work.issue.id, ["Stale held row"]);
+  startSpawn(project, session, work.issue.id, { id: "bg-stale-only", agent: "worker",
+    description: "dead child", state: "running", childSession: "bg-stale-only", items: ["Stale held row"] });
+
+  const diskOnly = queueForSession(project, session, work.issue.id).rows;
+  const stale = diskOnly.find((row) => row.ask === "Stale held row");
+  assert.ok(stale, "row is present");
+  assert.equal(heldByAgent(stale), false, "an on-disk running row with no live id does not hold");
+  const live = queueForSession(project, session, work.issue.id,
+    { liveSpawnIds: new Set(["bg-stale-only"]) }).rows;
+  const held = live.find((row) => row.ask === "Stale held row");
+  assert.ok(held && heldByAgent(held), "the same row is held when its spawn id is live");
+});
+
+test("Issue order on an earlier issue binds the exact item and does not hold unrelated rows", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "worker");
+  installFakePi(root);
+  process.env.PI_WORKFORCE_GATE = "off";
+  process.env.PI_WORKFORCE_JURY = "off";
+  const release = join(root, "release");
+  const starts = join(root, "starts.txt");
+  process.env.PWF_TEST_RELEASE = release;
+  process.env.PWF_TEST_STARTS = starts;
+  const session = "session-order-earlier";
+  const host = await createWorkforceHost(project, session);
+
+  try {
+    const earlier = createIssue(project, session, "Earlier issue");
+    assert.equal(earlier.issue.id, "i1");
+    setRows(project, session, "i1", ["Earlier one", "Earlier two", "Earlier three"]);
+    await host.emit("input", { source: "user", text: "Current issue" });
+    const current = loadLatestWork(project, session)!.issue.id;
+    assert.equal(current, "i2");
+    setRows(project, session, current, ["Current one", "Current two"]);
+
+    const started = await host.tools.get("subagent").execute("call-order-earlier",
+      { agent: "worker", prompt: "hold\nIssue: i1 items 2\n", description: "do earlier item two" },
+      undefined, undefined, host.ctx);
+    const spawnId = started.details.spawnId;
+    assert.equal(started.details.status, "running");
+    await waitFor(() => existsSync(starts) && readFileSync(starts, "utf8").includes("Issue: i1 items 2"),
+      4000, "ordered child started");
+    assert.deepEqual(loadIssue(project, session, "i1").spawns.find((row) => row.id === spawnId)?.items,
+      ["Earlier two"], "spawn lives on the named earlier issue with the exact ordered row");
+    assert.equal(loadIssue(project, session, current).spawns.length, 0,
+      "spawn is not attached to the later issue");
+    const rows = queueForSession(project, session, current, { liveSpawnIds: new Set([spawnId]) }).rows;
+    assert.equal(heldByAgent(rows.find((row) => row.ask === "Earlier two")!), true);
+    for (const ask of ["Earlier one", "Earlier three", "Current one", "Current two"]) {
+      assert.equal(heldByAgent(rows.find((row) => row.ask === ask)!), false, `${ask} is not held`);
+    }
+
+    const event: any = {
+      message: { role: "assistant", content: [{ type: "text", text: "Ready." }] },
+      entries: [], toolResults: [],
+    };
+    const result = await host.emit("turn_end", event);
+    assert.equal(result?.continue, true, "another non-held row keeps the loop working");
+    const loop = customEntries(result, event).find((entry) => entry.customType === "workforce-loop");
+    assert.ok(loop, "work-force loop continuation present");
+    assert.doesNotMatch(loop.content, /PLAN THIS ASK[^\n]*Earlier two/);
+    assert.match(loop.content, /Current one|Earlier one/);
+
+    writeFileSync(release, "go\n");
+    await waitFor(() => host.messages.length === 1, 6000, "ordered child result");
+    assert.equal(loadIssue(project, session, "i1").spawns.find((row) => row.id === spawnId)?.state, "returned");
+    const after = queueForSession(project, session, current, { liveSpawnIds: new Set() }).rows;
+    assert.equal(heldByAgent(after.find((row) => row.ask === "Earlier two")!), false);
+  } finally {
+    writeFileSync(release, "go\n");
+    for (const handler of host.handlers.get("session_shutdown") ?? []) await handler({}, host.ctx);
+  }
+});
+
+test("no order holds the planned row only, skips it while live, and releases it after result", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "worker");
+  installFakePi(root);
+  process.env.PI_WORKFORCE_GATE = "off";
+  process.env.PI_WORKFORCE_JURY = "off";
+  const release = join(root, "release");
+  const starts = join(root, "starts.txt");
+  process.env.PWF_TEST_RELEASE = release;
+  process.env.PWF_TEST_STARTS = starts;
+  const session = "session-no-order";
+  const host = await createWorkforceHost(project, session);
+
+  try {
+    await host.emit("input", { source: "user", text: "Plan two rows" });
+    const issueId = loadLatestWork(project, session)!.issue.id;
+    setRows(project, session, issueId, ["Planned row", "Other row"]);
+    const planEvent: any = {
+      message: { role: "assistant", content: [{ type: "text", text: "Ready." }] },
+      entries: [], toolResults: [],
+    };
+    const planResult = await host.emit("turn_end", planEvent);
+    assert.match(customEntries(planResult, planEvent).find((entry) => entry.customType === "workforce-loop")?.content ?? "",
+      /PLAN THIS ASK AND DO NOT WORK IT YET[^\n]*Planned row/);
+
+    const started = await host.tools.get("subagent").execute("call-no-order",
+      { agent: "worker", prompt: "hold", description: "work the planned row" },
+      undefined, undefined, host.ctx);
+    const spawnId = started.details.spawnId;
+    await waitFor(() => existsSync(starts) && readFileSync(starts, "utf8").includes("hold\n"),
+      4000, "no-order child started");
+    const spawnRow = loadIssue(project, session, issueId).spawns.find((row) => row.id === spawnId);
+    assert.deepEqual(spawnRow?.items, ["Planned row"], "without an order only the current planned row is held");
+
+    const rows = queueForSession(project, session, issueId, { liveSpawnIds: new Set([spawnId]) }).rows;
+    assert.equal(heldByAgent(rows.find((row) => row.ask === "Planned row")!), true);
+    assert.equal(heldByAgent(rows.find((row) => row.ask === "Other row")!), false);
+
+    const liveEvent: any = {
+      message: { role: "assistant", content: [{ type: "text", text: "Working." }] },
+      entries: [], toolResults: [],
+    };
+    const liveResult = await host.emit("turn_end", liveEvent);
+    const liveLoop = customEntries(liveResult, liveEvent).find((entry) => entry.customType === "workforce-loop");
+    assert.ok(liveLoop, "non-held row continues while the held row is skipped");
+    assert.match(liveLoop.content, /Other row/);
+    assert.doesNotMatch(liveLoop.content, /PLAN THIS ASK[^\n]*Planned row/);
+
+    writeFileSync(release, "go\n");
+    await waitFor(() => host.messages.length === 1, 6000, "no-order child result");
+    assert.equal(loadIssue(project, session, issueId).spawns.find((row) => row.id === spawnId)?.state, "returned");
+
+    const after = queueForSession(project, session, issueId, { liveSpawnIds: new Set() }).rows;
+    assert.equal(heldByAgent(after.find((row) => row.ask === "Planned row")!), false);
+    const releasedEvent: any = {
+      message: { role: "assistant", content: [{ type: "text", text: "Ready." }] },
+      entries: [], toolResults: [],
+    };
+    const releasedResult = await host.emit("turn_end", releasedEvent);
+    assert.equal(releasedResult?.continue, true, "released row makes the loop workable again");
+    const releasedLoop = customEntries(releasedResult, releasedEvent)
+      .find((entry) => entry.customType === "workforce-loop");
+    assert.match(releasedLoop?.content ?? "", /PLAN THIS ASK AND DO NOT WORK IT YET[^\n]*Planned row/);
+  } finally {
+    writeFileSync(release, "go\n");
+    for (const handler of host.handlers.get("session_shutdown") ?? []) await handler({}, host.ctx);
+  }
+});
+
+test("sync dispatch holds its row while running and releases it on finish", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "worker");
+  installFakePi(root);
+  process.env.PI_WORKFORCE_GATE = "off";
+  process.env.PI_WORKFORCE_JURY = "off";
+  const release = join(root, "release");
+  const starts = join(root, "starts.txt");
+  process.env.PWF_TEST_RELEASE = release;
+  process.env.PWF_TEST_STARTS = starts;
+  const session = "session-sync-hold";
+  const host = await createWorkforceHost(project, session, false);
+
+  try {
+    await host.emit("input", { source: "user", text: "Sync hold row" });
+    const issueId = loadLatestWork(project, session)!.issue.id;
+    setRows(project, session, issueId, ["Sync held row"]);
+    const pending = host.tools.get("subagent").execute("call-sync-hold",
+      { agent: "worker", prompt: "hold", description: "sync child" },
+      undefined, undefined, host.ctx);
+    await waitFor(() => existsSync(starts) && readFileSync(starts, "utf8").includes("hold\n"),
+      4000, "sync child started");
+    const spawn = loadIssue(project, session, issueId).spawns[0];
+    assert.equal(spawn.state, "running");
+    assert.deepEqual(spawn.items, ["Sync held row"]);
+    const liveRows = queueForSession(project, session, issueId,
+      { liveSpawnIds: new Set([spawn.id]) }).rows;
+    assert.equal(heldByAgent(liveRows.find((row) => row.ask === "Sync held row")!), true);
+
+    const liveEvent: any = {
+      message: { role: "assistant", content: [{ type: "text", text: "Waiting." }] },
+      entries: [], toolResults: [],
+    };
+    const liveResult = await host.emit("turn_end", liveEvent);
+    assert.notEqual(liveResult?.continue, true, "a sync child holding the only row ends the turn quietly");
+    assert.equal(customEntries(liveResult, liveEvent).some((entry) => entry.customType === "workforce-loop"), false);
+
+    writeFileSync(release, "go\n");
+    const result = await pending;
+    assert.equal(result.details.status, "completed");
+    assert.equal(loadIssue(project, session, issueId).spawns[0].state, "returned");
+
+    const afterEvent: any = {
+      message: { role: "assistant", content: [{ type: "text", text: "Ready." }] },
+      entries: [], toolResults: [],
+    };
+    const afterResult = await host.emit("turn_end", afterEvent);
+    assert.equal(afterResult?.continue, true, "released sync row continues the loop");
+    const loop = customEntries(afterResult, afterEvent).find((entry) => entry.customType === "workforce-loop");
+    assert.match(loop?.content ?? "", /PLAN THIS ASK AND DO NOT WORK IT YET[^\n]*Sync held row/);
+  } finally {
+    writeFileSync(release, "go\n");
+    for (const handler of host.handlers.get("session_shutdown") ?? []) await handler({}, host.ctx);
+  }
+});

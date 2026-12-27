@@ -26,7 +26,7 @@ import { appendOwnedJsonl, paths, readBytesNoFollow, withStateLock } from "./sta
 import { claimTrips, gateTrips, loadThresholds, seat, sampleRate } from "./seating.ts";
 import { unfinished } from "./stop.ts";
 import { initialLoopState, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
-import { HEAD, WAITING, fileRows, rowKey, signature, workable } from "./queue.ts";
+import { HEAD, WAITING, fileRows, heldByAgent, rowKey, signature, workable } from "./queue.ts";
 import { renderCommand, renderStatusLine, renderSystemSection, renderVisibleList, renderWidget } from "./worklist.ts";
 import { renderStop as renderWidenStop } from "./widenline.ts";
 import { renderVisible as renderJuryVisible } from "./juryline.ts";
@@ -48,9 +48,42 @@ export default function workforce(pi: ExtensionAPI): void {
     agentsChanged?.(ctx, session, agents);
   };
   const liveAgents = new Map<string, LiveAgentSnapshot[]>();
+  const currentIssue = new Map<string, string>();
+  const loops = new Map<string, LoopState>();
   registerNestedStepCap(pi);
   const subagentRuntime = registerSubagentTool(pi, {
     onActivityChange: reportActivityChange, onAgentsChange: reportAgentsChange,
+    currentWorkRow: (session, cwd) => {
+      const issueId = currentIssue.get(session);
+      if (!issueId) return null;
+      const loop = loops.get(session);
+      const liveSnapshots = liveAgents.get(session) ?? [];
+      const liveSpawnIds = new Set(liveSnapshots.map((agent) => agent.spawnId));
+      let rows: any[];
+      try { rows = queueForSession(cwd, session, issueId, { liveSpawnIds }).rows; }
+      catch { return null; }
+      if (loop?.worked) {
+        const parts = String(loop.worked.key).split("\n");
+        if (parts.length >= 3) {
+          const issue = parts[1];
+          const ask = parts.slice(2).join("\n");
+          const hit = rows.find((row: any) => !row.session && row.issue === issue && row.ask === ask);
+          if (hit) return { issue: hit.issue, ask: hit.ask };
+        }
+      }
+      if (loop?.planned) {
+        const hit = rows.find((row: any) => !row.session && row.issue === issueId && row.ask === loop.planned)
+          ?? rows.find((row: any) => !row.session && row.ask === loop.planned);
+        if (hit) return { issue: hit.issue, ask: hit.ask };
+      }
+      const candidates = workable(rows, {
+        current: issueId, prompt: loop?.prompt || "", passed: loop?.passed ?? [],
+        running: loop ? loop.count > 0 : false, wrote: true,
+      });
+      const pick = candidates.find((row: any) => !row.session && row.issue === issueId)
+        ?? candidates.find((row: any) => !row.session) ?? candidates[0];
+      return pick ? { issue: pick.issue, ask: pick.ask } : null;
+    },
   });
   registerGuards(pi, {
     onActivityChange: reportActivityChange,
@@ -59,7 +92,6 @@ export default function workforce(pi: ExtensionAPI): void {
   });
   if (process.env.PI_WORKFORCE_CHILD || process.env.PI_WORKFORCE_JUROR) return;
 
-  const currentIssue = new Map<string, string>();
   const activeTools = new Map<string, Set<string>>();
   const sessionContexts = new Map<string, ExtensionContext>();
   const activityTimers = new Map<string, ReturnType<typeof setInterval>>();
@@ -72,7 +104,6 @@ export default function workforce(pi: ExtensionAPI): void {
   const asksSent = new Set<string>();
   const skipGateTurn = new Set<string>();
   const juryRounds = new Map<string, number>();
-  const loops = new Map<string, LoopState>();
   const guardStates = new Map<string, WorkItemGuardState>();
   const currentItemHints = new Map<string, string>();
   const gateDisabled = process.env.PI_WORKFORCE_GATE === "off" || process.env.OWF_GATE === "off";
@@ -375,6 +406,10 @@ export default function workforce(pi: ExtensionAPI): void {
         if (!liveWorkable.length) {
           // Every open row is held by a running agent, or no other row is workable.
           // The result arrives by itself and wakes the session when it ends.
+          if (loop?.worked) {
+            const heldRow = liveRows.find((entry: any) => rowKey(entry) === loop.worked!.key);
+            if (!heldRow || heldByAgent(heldRow)) loop.worked = null;
+          }
           refreshWorkforceUi(ctx, session, issueId);
           return { entries: event.entries };
         }
@@ -513,7 +548,9 @@ export default function workforce(pi: ExtensionAPI): void {
         const moved = signature(rows) !== loop.worked.before;
         loop.still = moved || running ? 0 : (loop.still || 0) + 1;
         const workRow = rows.find((entry: any) => rowKey(entry) === loop.worked!.key);
-        if (!moved && workRow && running) passed.push(loop.worked.key);
+        if (!moved && workRow && running) {
+          if (!heldByAgent(workRow)) passed.push(loop.worked.key);
+        }
         else if (!moved && workRow) {
           passed.push(loop.worked.key);
           try { updateQueueItem(ctx.cwd, session, workRow, (item: any) => {

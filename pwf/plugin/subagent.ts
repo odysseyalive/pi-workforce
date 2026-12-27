@@ -11,9 +11,10 @@ import { agentSlotsSidecar, waitForAgentSlot } from "./agent-slots.ts";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
 import { agentDir } from "./config.ts";
 import { heavyQueuedSessions } from "./heavy.ts";
-import { finishSpawn, loadLatestWork, loadSessionIssues, queueForSession, startSpawn } from "./issues.ts";
+import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, startSpawn } from "./issues.ts";
 import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
 import { orderRows } from "./peer.ts";
+import { workable } from "./queue.ts";
 import { paths, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
 
 export interface ChildRequest {
@@ -486,6 +487,7 @@ export interface SubagentRuntime {
 export interface SubagentToolOptions {
   onActivityChange?: (ctx: any, session: string, reason: string) => void;
   onAgentsChange?: (ctx: any, session: string, agents: LiveAgentSnapshot[]) => void;
+  currentWorkRow?: (session: string, cwd: string) => { issue: string; ask: string } | null;
 }
 
 export const SUBAGENT_RESULT_CUSTOM_TYPE = "workforce-subagent-result";
@@ -506,6 +508,18 @@ interface BackgroundAgentEntry {
   stopReason?: "user" | "shutdown";
   finished: boolean;
   promise: Promise<void>;
+}
+
+interface SyncAgentEntry {
+  spawnId: string;
+  agent: string;
+  ownerSession: string;
+  task: string;
+  description?: string;
+  startedAt: number;
+  state: "running";
+  pid?: number;
+  latestTool?: string;
 }
 
 interface RenderComponent {
@@ -616,6 +630,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
   const slots = new SlotPool(subagentLimit());
   const nestedSlots = new SlotPool(nestedSubagentLimit());
   const backgroundAgents = new Map<string, BackgroundAgentEntry>();
+  const syncAgents = new Map<string, SyncAgentEntry>();
   let shuttingDown = false;
   const shutdownWaitMs = 2000;
   const stopWaitMs = 2000;
@@ -642,23 +657,47 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     elapsedSeconds: Math.max(0, Math.floor((now - entry.startedAt) / 1000)),
   });
 
+  const snapshotSyncEntry = (entry: SyncAgentEntry, now: number,
+    heavyQueued: Set<string>): LiveAgentSnapshot => ({
+    spawnId: entry.spawnId,
+    agent: entry.agent,
+    task: entry.task,
+    description: entry.description,
+    startedAt: entry.startedAt,
+    state: heavyQueued.has(entry.spawnId) ? "waiting-heavy" : entry.state,
+    pid: entry.pid,
+    latestTool: entry.latestTool,
+    elapsedSeconds: Math.max(0, Math.floor((now - entry.startedAt) / 1000)),
+  });
+
   const agentSnapshots = (session: string): LiveAgentSnapshot[] => {
     const now = Date.now();
     const heavyQueued = heavyQueuedSessions();
-    return [...backgroundAgents.values()]
-      .filter((entry) => entry.ownerSession === session)
-      .map((entry) => snapshotEntry(entry, now, heavyQueued));
+    return [
+      ...[...backgroundAgents.values()]
+        .filter((entry) => entry.ownerSession === session)
+        .map((entry) => snapshotEntry(entry, now, heavyQueued)),
+      ...[...syncAgents.values()]
+        .filter((entry) => entry.ownerSession === session)
+        .map((entry) => snapshotSyncEntry(entry, now, heavyQueued)),
+    ];
   };
 
   const liveAgents = (): LiveAgentSnapshot[] => {
     const now = Date.now();
     const heavyQueued = heavyQueuedSessions();
-    return [...backgroundAgents.values()].map((entry) => snapshotEntry(entry, now, heavyQueued));
+    return [
+      ...[...backgroundAgents.values()].map((entry) => snapshotEntry(entry, now, heavyQueued)),
+      ...[...syncAgents.values()].map((entry) => snapshotSyncEntry(entry, now, heavyQueued)),
+    ];
   };
 
   const liveAgentPids = (): number[] => {
     const pids = new Set<number>();
     for (const entry of backgroundAgents.values()) {
+      if (typeof entry.pid === "number" && Number.isInteger(entry.pid) && entry.pid > 0) pids.add(entry.pid);
+    }
+    for (const entry of syncAgents.values()) {
       if (typeof entry.pid === "number" && Number.isInteger(entry.pid) && entry.pid > 0) pids.add(entry.pid);
     }
     return [...pids];
@@ -815,17 +854,41 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       const ownerSession = loadLatestWork(ctx.cwd, session) ? session : (process.env.PI_WORKFORCE_PARENT ?? session);
       const work = loadLatestWork(ctx.cwd, ownerSession);
       if (!work) return { content: [{ type: "text", text: "SUBAGENT_UNAVAILABLE: no parent issue" }], details: {}, isError: true };
-      const sessionIssues = loadSessionIssues(ctx.cwd, ownerSession);
+      const sessionIssues = loadOneSessionLedger(ctx.cwd, ownerSession)?.issues ?? [];
       const ledgerIssues = sessionIssues.some((row) => row.id === work.issue.id)
         ? sessionIssues : [...sessionIssues, work.issue];
       const named = orderRows(params.prompt, { issues: ledgerIssues });
-      const heldIssueId = named && ledgerIssues.some((row) => row.id === named.issue)
-        ? named.issue : work.issue.id;
-      const heldItems = named && Array.isArray(named.items)
-        ? named.items
-        : queueForSession(ctx.cwd, ownerSession, work.issue.id).rows
-            .filter((row) => !row.session && row.issue === heldIssueId)
-            .map((row) => row.ask);
+      const liveHere = new Set<string>([...backgroundAgents.keys(), ...syncAgents.keys()]);
+      const ownOpenRows = (issueId: string): string[] =>
+        queueForSession(ctx.cwd, ownerSession, issueId, { liveSpawnIds: liveHere }).rows
+          .filter((row) => !row.session && row.issue === issueId)
+          .map((row) => row.ask);
+      let heldIssueId = work.issue.id;
+      let heldItems: string[];
+      if (named && Array.isArray(named.items)) {
+        heldIssueId = named.issue;
+        heldItems = named.items;
+      } else if (named) {
+        heldIssueId = named.issue;
+        heldItems = ownOpenRows(heldIssueId);
+      } else {
+        let current: { issue: string; ask: string } | null = options.currentWorkRow?.(ownerSession, ctx.cwd) ?? null;
+        if (!current) {
+          const rows = queueForSession(ctx.cwd, ownerSession, work.issue.id, { liveSpawnIds: liveHere }).rows;
+          const candidates = workable(rows, {
+            current: work.issue.id, prompt: "", passed: [], running: false, wrote: true,
+          });
+          const pick = candidates.find((row: any) => !row.session && row.issue === work.issue.id)
+            ?? candidates.find((row: any) => !row.session) ?? candidates[0];
+          if (pick) current = { issue: pick.issue, ask: pick.ask };
+        }
+        if (current) {
+          heldIssueId = current.issue;
+          heldItems = [current.ask];
+        } else {
+          heldItems = ownOpenRows(work.issue.id);
+        }
+      }
       const spawnId = `wf-${Date.now()}-${randomBytes(4).toString("hex")}`;
       const sidecar = agentSlotsSidecar(ctx.cwd);
       let limit = slots.limit;
@@ -970,15 +1033,33 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         throw error;
       }
       notifyActivity("subagent-acquired");
+      let syncEntry: SyncAgentEntry | undefined;
       try {
         startSpawn(ctx.cwd, ownerSession, heldIssueId, { id: spawnId, agent: agent.name,
           description: params.description, state: "running", childSession: spawnId, items: heldItems });
+        syncEntry = {
+          spawnId, agent: agent.name, ownerSession,
+          task: String(params.description ?? "").trim() || params.prompt,
+          description: params.description,
+          startedAt: Date.now(), state: "running",
+        };
+        syncAgents.set(spawnId, syncEntry);
+        notifyAgents(ctx, ownerSession, "running");
         notifyActivity("subagent-started");
         const result = await runChild({ cwd: ctx.cwd, agentDir: agentDir(),
           sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
           model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
           agent, prompt,
-          spawnId, parentSession: ownerSession, signal });
+          spawnId, parentSession: ownerSession, signal,
+          onStart: (pid) => {
+            if (syncEntry) syncEntry.pid = pid;
+            notifyAgents(ctx, ownerSession, "pid");
+          },
+          onEvent: (event) => {
+            const latest = latestToolFromEvent(event);
+            if (!latest || !syncEntry || latest === syncEntry.latestTool) return;
+            syncEntry.latestTool = latest;
+          } });
         finishSpawn(ctx.cwd, ownerSession, heldIssueId, spawnId,
           result.status === "completed" ? "returned" : "handoff",
           result.error ?? result.partialNote);
@@ -988,6 +1069,10 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           isError: result.status !== "completed" && result.status !== "partial",
         };
       } finally {
+        if (syncEntry) {
+          syncAgents.delete(spawnId);
+          notifyAgents(ctx, ownerSession, "finished");
+        }
         if (release) {
           try {
             await release();
