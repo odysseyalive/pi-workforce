@@ -1,8 +1,10 @@
 /** Atomic, ownership-checked project state. No user-level paths are used. */
 import { createHash, randomBytes } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   constants,
+  copyFileSync,
   existsSync,
   fsyncSync,
   fstatSync,
@@ -144,6 +146,28 @@ export function writeOwnedJson(cwd: string, target: string, value: unknown, sour
 export function writeOwnedText(cwd: string, target: string, text: string, source: string): void {
   assertOwnedWritable(cwd, target);
   atomicBytes(target, Buffer.from(text, "utf8"));
+  writeOwner(cwd, target, source);
+}
+
+/** Atomically publish an existing file without loading it into memory, then record ownership. */
+export function writeOwnedFile(cwd: string, target: string, contentPath: string, source: string): void {
+  assertOwnedWritable(cwd, target);
+  mkdirSync(dirname(target), { recursive: true });
+  const temporary = join(dirname(target), `.${randomBytes(6).toString("hex")}.tmp`);
+  try {
+    copyFileSync(contentPath, temporary);
+    chmodSync(temporary, 0o600);
+    const fd = openSync(temporary, "r");
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temporary, target);
+  } catch (error) {
+    if (existsSync(temporary)) unlinkSync(temporary);
+    throw error;
+  }
   writeOwner(cwd, target, source);
 }
 

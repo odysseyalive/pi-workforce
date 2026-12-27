@@ -1,14 +1,17 @@
 /** Depth-scoped Pi child runtime shared by subagents and jurors. */
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { closeSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
 import { agentDir } from "./config.ts";
 import { finishSpawn, loadLatestWork, startSpawn } from "./issues.ts";
 import { SlotPool, subagentLimit } from "./limits.ts";
-import { paths, writeOwnedText, withStateLock } from "./state.ts";
+import { paths, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
 
 export interface ChildRequest {
   cwd: string;
@@ -120,6 +123,55 @@ function invocation(args: string[]): { command: string; args: string[] } {
   return { command: "pi", args };
 }
 
+/** Line-buffered JSONL parser that tolerates chunks split at any byte boundary. */
+export class JsonlLineParser {
+  private buffer = "";
+  private readonly decoder = new StringDecoder("utf8");
+  private readonly onEvent: (event: any) => void;
+
+  constructor(onEvent: (event: any) => void) {
+    this.onEvent = onEvent;
+  }
+
+  push(chunk: string | Buffer): void {
+    this.buffer += typeof chunk === "string" ? chunk : this.decoder.write(chunk);
+    let newline = this.buffer.indexOf("\n");
+    while (newline >= 0) {
+      const line = this.buffer.slice(0, newline);
+      this.buffer = this.buffer.slice(newline + 1);
+      this.parseLine(line);
+      newline = this.buffer.indexOf("\n");
+    }
+  }
+
+  end(): void {
+    this.buffer += this.decoder.end();
+    if (this.buffer) {
+      const line = this.buffer;
+      this.buffer = "";
+      this.parseLine(line);
+    }
+  }
+
+  private parseLine(raw: string): void {
+    if (!raw) return;
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (!line) return;
+    try {
+      this.onEvent(JSON.parse(line));
+    } catch {
+      // Ignore malformed JSONL rows while keeping the raw transcript intact.
+    }
+  }
+}
+
+function writeAll(fd: number, bytes: Buffer): void {
+  let offset = 0;
+  while (offset < bytes.length) {
+    offset += writeSync(fd, bytes, offset, bytes.length - offset);
+  }
+}
+
 export async function runChild(request: ChildRequest): Promise<ChildResult> {
   const spawnId = request.spawnId ?? `wf-${Date.now()}-${randomBytes(4).toString("hex")}`;
   const childSessionId = spawnId;
@@ -143,44 +195,65 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
     PI_WORKFORCE_PARENT: request.parentSession ?? spawnId,
     PI_WORKFORCE_STEPS: request.agent.steps ? String(request.agent.steps) : "",
   };
-  let stdout = "";
   let stderr = "";
-  const outcome = await new Promise<{ code: number | null; signal: string | null; error?: string }>((resolveOutcome) => {
-    const child = spawn("pi", invocation(args).args, { cwd: request.cwd, env, shell: false, stdio: ["ignore", "pipe", "pipe"] });
-    const abort = () => child.kill("SIGTERM");
-    if (request.signal) {
-      if (request.signal.aborted) abort();
-      else request.signal.addEventListener("abort", abort, { once: true });
-    }
-    child.stdout.on("data", (chunk) => { if (stdout.length < 2_000_000) stdout += chunk.toString(); });
-    child.stderr.on("data", (chunk) => { if (stderr.length < 65536) stderr += chunk.toString(); });
-    child.on("error", (error) => resolveOutcome({ code: null, signal: null, error: error.message }));
-    child.on("close", (code, signal) => {
-      request.signal?.removeEventListener("abort", abort);
-      resolveOutcome({ code, signal });
+  const events: any[] = [];
+  let header: any;
+  const parser = new JsonlLineParser((event) => {
+    if (event?.type === "session" && header === undefined) header = event;
+    if (event?.type === "message_end" && event.message?.role === "assistant") events.push(event);
+  });
+  const tempDir = mkdtempSync(join(tmpdir(), "pwf-child-"));
+  const tempStdout = join(tempDir, "stdout.jsonl");
+  let stdoutFd: number | undefined;
+  try {
+    stdoutFd = openSync(tempStdout, "wx", 0o600);
+    const outcome = await new Promise<{ code: number | null; signal: string | null; error?: string }>((resolveOutcome) => {
+      const child = spawn("pi", invocation(args).args, { cwd: request.cwd, env, shell: false, stdio: ["ignore", "pipe", "pipe"] });
+      const abort = () => child.kill("SIGTERM");
+      if (request.signal) {
+        if (request.signal.aborted) abort();
+        else request.signal.addEventListener("abort", abort, { once: true });
+      }
+      child.stdout.on("data", (chunk) => {
+        const bytes = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+        if (stdoutFd !== undefined) writeAll(stdoutFd, bytes);
+        parser.push(chunk);
+      });
+      child.stderr.on("data", (chunk) => { if (stderr.length < 65536) stderr += chunk.toString(); });
+      child.on("error", (error) => resolveOutcome({ code: null, signal: null, error: error.message }));
+      child.on("close", (code, signal) => {
+        request.signal?.removeEventListener("abort", abort);
+        resolveOutcome({ code, signal });
+      });
     });
-  });
-  const events = stdout.split("\n").filter(Boolean).flatMap((line) => {
-    try { return [JSON.parse(line)]; } catch { return []; }
-  });
-  const header = events.find((event) => event.type === "session");
-  const summary = summarizeChildRun({ events, stderr, outcome, aborted: request.signal?.aborted });
-  const childrenDir = join(paths(request.cwd).root, "children");
-  const outputPath = join(childrenDir, `${spawnId}.jsonl`);
-  withStateLock(request.cwd, () => {
-    writeOwnedText(request.cwd, outputPath, stdout, "pwf/plugin/subagent.ts:runChild");
-    writeOwnedText(request.cwd, join(childrenDir, `${spawnId}.stderr`), stderr, "pwf/plugin/subagent.ts:runChild");
-  });
-  return {
-    status: summary.status,
-    spawnId,
-    childSessionId: header?.id,
-    finalText: summary.finalText,
-    partialText: summary.partialText,
-    exitCode: outcome.code,
-    error: summary.error,
-    transcriptPath: outputPath,
-  };
+    parser.end();
+    if (stdoutFd !== undefined) {
+      closeSync(stdoutFd);
+      stdoutFd = undefined;
+    }
+    const summary = summarizeChildRun({ events, stderr, outcome, aborted: request.signal?.aborted });
+    const childrenDir = join(paths(request.cwd).root, "children");
+    const outputPath = join(childrenDir, `${spawnId}.jsonl`);
+    withStateLock(request.cwd, () => {
+      writeOwnedFile(request.cwd, outputPath, tempStdout, "pwf/plugin/subagent.ts:runChild");
+      writeOwnedText(request.cwd, join(childrenDir, `${spawnId}.stderr`), stderr, "pwf/plugin/subagent.ts:runChild");
+    });
+    return {
+      status: summary.status,
+      spawnId,
+      childSessionId: header?.id,
+      finalText: summary.finalText,
+      partialText: summary.partialText,
+      exitCode: outcome.code,
+      error: summary.error,
+      transcriptPath: outputPath,
+    };
+  } finally {
+    if (stdoutFd !== undefined) {
+      try { closeSync(stdoutFd); } catch { /* already closed */ }
+    }
+    rmSync(tempDir, { recursive: true, force: true });
+  }
 }
 
 export function registerNestedStepCap(pi: ExtensionAPI): void {
