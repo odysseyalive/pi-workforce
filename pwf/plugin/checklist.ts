@@ -114,6 +114,7 @@ export function readFile(text: string): ChecklistFile | null {
       issue: typeof item.issue === "string" ? bareID(item.issue) : null,
       fallback: item.fallback === true,
       from: typeof item.from === "string" ? item.from.slice(0, CARRY_ASK) : null,
+      proof: typeof item.proof === "string" ? askCut(item.proof) : null,
     });
   }
   for (const row of Array.isArray(data.carried) ? data.carried : []) {
@@ -125,6 +126,7 @@ export function readFile(text: string): ChecklistFile | null {
       status: String(row.status || "open").trim().toLowerCase() || "open",
       issue: typeof row.issue === "string" ? bareID(row.issue) : null,
       session: typeof row.session === "string" ? row.session : null,
+      proof: typeof row.proof === "string" ? askCut(row.proof) : null,
     });
   }
   if (data.titles && typeof data.titles === "object" && !Array.isArray(data.titles)) {
@@ -160,7 +162,8 @@ export function absorbCarried(ledger: ChecklistLedger, rows: ChecklistRow[] | un
       if (askCut(item.ask) !== askCut(row.ask)) continue;
       if (statusWord(item) === statusWord(row)) continue;
       if (!(itemDone(row) || !itemDone(item))) continue;
-      if (item.fallback === true && !itemDone(row)) delete item.fallback;
+      if (row.proof) item.proof = row.proof;
+      if (item.fallback === true && !itemDone(row)) { delete item.fallback; delete item.asked; }
       item.status = row.status;
       stampItem(issue, item, opts.at);
       touched = true;
@@ -224,11 +227,14 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
           prior.status = row.status;
           changed = true;
         }
+        if (row.proof) prior.proof = row.proof;
         stampItem(issue, prior, opts.at);
         continue;
       }
       const entry: ChecklistRow = { ask: row.ask, status: row.status };
       if (row.from) entry.from = row.from;
+      if (row.proof) entry.proof = row.proof;
+      if (opts.at) entry.at = opts.at;
       if (row.fallback === true && fallbacks.has(row.ask)) entry.fallback = true;
       if (row.issue && row.issue !== issueId && known.has(row.issue)) entry.continues = row.issue;
       all.push(entry);

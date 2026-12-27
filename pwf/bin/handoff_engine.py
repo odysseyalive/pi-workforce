@@ -274,7 +274,7 @@ def load(folder, items, asks_path):
             there += 1
             continue
         added.append({"ask": row_text(item), "from": source,
-                      "status": "blocked" if item["kind"] == "decision" else "open"})
+                      "status": "decision" if item["kind"] == "decision" else "open"})
         for old in [] if item in many else item.get("replaces", []):
             supersede(data, old, session)
     data["items"] = (data.get("items") or []) + added

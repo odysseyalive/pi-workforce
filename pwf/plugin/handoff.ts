@@ -144,7 +144,7 @@ export function loadHandoff(itemsPath: string): HandoffFile {
 export function handoffAskItems(file: HandoffFile, source: string): AskItem[] {
   return (itemOrder(file.items) ?? file.items).map((item) => ({
     ask: rowText(item),
-    status: item.kind === "decision" ? "blocked" : "open",
+    status: item.kind === "decision" ? "decision" : "open",
     from: `${source}#${item.id}`,
   }));
 }

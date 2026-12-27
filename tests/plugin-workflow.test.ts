@@ -79,7 +79,7 @@ test("handoff validates, renders, persists, loads, and deduplicates source rows"
   const loaded = loadHandoff(join(handoff.dir, "items.json"));
   const work = createIssue(root, "session-one", "Initial task");
   const rows = handoffAskItems(loaded, "handoff-test/items.json");
-  assert.equal(rows.find((row) => row.from?.endsWith("#choose-region"))!.status, "blocked");
+  assert.equal(rows.find((row) => row.from?.endsWith("#choose-region"))!.status, "decision");
   assert.equal(appendAskItems(root, "session-one", "i1", rows), 3);
   assert.equal(appendAskItems(root, "session-one", "i1", rows), 0);
   const latest = loadLatestWork(root, "session-one")!;

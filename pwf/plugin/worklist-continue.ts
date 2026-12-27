@@ -1,5 +1,6 @@
 /** OpenCode Workforce work-list continuation semantics plus the transitional Pi wrapper. */
 import type { AskFile } from "./asks.ts";
+import { HEAD, type QueueRow } from "./queue.ts";
 
 export const MAX_CONTINUES = 25;
 export const FINISHED = ["done", "complete", "completed", "closed", "fixed", "shipped",
@@ -67,14 +68,77 @@ export interface SourceContinuation {
   choice?: boolean;
   rows?: string[];
   row?: string;
-  phase?: "plan" | "work";
+  phase?: "plan" | "work" | "settle";
   reason?: string;
+  batch?: any[];
+  item?: any;
+}
+
+function namedRows(rows: any[]): string {
+  const more = rows.length - HEAD;
+  return rows.slice(0, HEAD).join("; ") + (more > 0 ? "; and " + more + " more" : "");
 }
 
 /** Direct port of opencode-workforce shouldContinue; wording is part of the behavior. */
-export function shouldContinue(options: ContinuationOptions): SourceContinuation {
+export function shouldContinue(options: ContinuationOptions & any): SourceContinuation {
   const opts = options || {};
   if (opts.enabled === false) return { continue: false };
+  if (Array.isArray(opts.rows)) {
+    const queue = opts.rows as QueueRow[];
+    if (!queue.length && !opts.stuck) return { continue: false };
+    if (HANDOFF.test(String(opts.reply || "").slice(-400))) return { continue: false };
+    const cap = Number(opts.cap) > 0 ? Number(opts.cap) : MAX_CONTINUES;
+    const names = queue.map((item) => String(item.ask));
+    const left = Number(opts.left) || names.length;
+    if (Number(opts.done || 0) >= cap || opts.stuck) {
+      const waiting = opts.waiting || [];
+      return {
+        continue: true, choice: true, rows: names,
+        reason: "The work list still has " + left + " open item(s)" +
+          (names.length ? ": " + namedRows(names) : "") + ". " +
+          "The continuation cap for this message is reached" +
+          (opts.stuck ? " (and the last two rounds moved none of them)" : "") +
+          ", so say what stands in the way and present " +
+          "the user with the choice now: continue with the list, or stop, and say how many are " +
+          "left. Do not start another row in this turn." + (waiting.length
+            ? " These wait on the user or are blocked; put the choices among them to the user too: " +
+              namedRows(waiting) + "." : ""),
+      };
+    }
+    const mark = opts.mark || (() => "");
+    if (queue[0].status === "tracked") {
+      const shown = opts.shown || (() => true);
+      const batch = queue.filter((row, at) => row.status === "tracked" && (!at || shown(row)))
+        .slice(0, HEAD);
+      return {
+        continue: true, rows: names, batch, phase: "settle",
+        reason: "These earlier messages from the user have no status. For each: mark it done or " +
+          "answered if it was, do it now if it is small, or give it the status \"open\" if it still " +
+          "needs work.\n" + batch.map((row) => "- " + row.ask + mark(row)).join("\n"),
+      };
+    }
+    const runningNote = Number(opts.running) > 0
+      ? " A child is still running: name the dependency if this row needs it." : "";
+    const row = names[0];
+    if (String(opts.planned || "") !== row) {
+      return {
+        continue: true, rows: names, item: queue[0], row, phase: "plan",
+        reason: "The work list has " + left + " open item(s). PLAN THIS ASK AND DO " +
+          "NOT WORK IT YET: in one line, say in plain words what the user asked for (" + row +
+          ") and what you are about to do for it, then stop. No promise opener and no work " +
+          "this turn: the gate and jury read this reply at the turn end and can redirect it " +
+          "before the work begins." + runningNote,
+      };
+    }
+    return {
+      continue: true, rows: names, item: queue[0], row, phase: "work",
+      reason: "The ask you planned is: " + row + ". Do it now, then say what came back and " +
+        "update its status in the checklist" + mark(queue[0]) + ". Do not start a second ask in this turn: the next " +
+        "ask is planned in the next message, so each one is judged before the one after it " +
+        "starts. If this ask cannot finish, mark it blocked and say why, or present the user with the " +
+        "choice." + runningNote,
+    };
+  }
   const rows = openRows(opts.issue);
   if (!rows.length) return { continue: false };
   if (HANDOFF.test(String(opts.reply || "").slice(-400))) return { continue: false };
@@ -131,6 +195,10 @@ export interface LoopState {
   cap: number;
   questionStop: boolean;
   choiceSent: boolean;
+  prompt?: string;
+  worked?: { key: string; before: string } | null;
+  still?: number;
+  passed?: string[];
 }
 
 export interface LoopDecision {
@@ -144,7 +212,8 @@ export interface LoopDecision {
 
 export function initialLoopState(issue: string, cap = WORKLIST_LOOP_CAP): LoopState {
   if (!Number.isInteger(cap) || cap < 1 || cap > WORKLIST_LOOP_CAP) throw new Error("loop cap must be 1..25");
-  return { issue, phase: "plan", planned: "", count: 0, cap, questionStop: false, choiceSent: false };
+  return { issue, phase: "plan", planned: "", count: 0, cap, questionStop: false, choiceSent: false,
+    prompt: "", worked: null, still: 0, passed: [] };
 }
 
 /** Host-state adapter around the source shouldContinue mechanism. */

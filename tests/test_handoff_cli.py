@@ -64,7 +64,7 @@ class Handoff(unittest.TestCase):
         rows = self.get(self.asks)["items"]
         self.assertEqual(7, len(rows))
         self.assertEqual("handoff-1#pick-region", rows[-1]["from"])
-        self.assertEqual(["blocked"], [r["status"] for r in rows if r["ask"].startswith("Decide")])
+        self.assertEqual(["decision"], [r["status"] for r in rows if r["ask"].startswith("Decide")])
         self.assertEqual(2, sum(r["ask"].startswith("Resume") for r in rows))
 
     def test_a_second_load_adds_nothing_even_for_a_finished_row(self):

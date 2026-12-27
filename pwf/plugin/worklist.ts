@@ -1,12 +1,14 @@
 /** Shared work-list rendering for RPC widgets and next-run system context. */
 import { type AskFile, openCount } from "./asks.ts";
 import type { IssueSummary } from "./issues.ts";
+import { headLines, type QueueRow } from "./queue.ts";
 
 export interface CarriedRow { issue?: string | null; ask: string; status: string }
 export interface WorkView {
   issue: IssueSummary | IssueSummaryWithState;
   asks: AskFile;
   carried?: CarriedRow[];
+  queueRows?: QueueRow[];
 }
 interface IssueSummaryWithState extends IssueSummary { state?: string; items?: any[] }
 
@@ -39,6 +41,7 @@ function shownRows(work: WorkView): any[] {
 }
 
 export function renderWidget(work: WorkView): string[] {
+  if (Array.isArray(work.queueRows)) return renderVisibleList(work).split("\n");
   const count = openCount(work.asks);
   const lines = [`Workforce ${work.issue.id}: ${count} open`];
   const rows = shownRows(work);
@@ -55,6 +58,14 @@ export function renderWidget(work: WorkView): string[] {
 }
 
 export function renderSystemSection(work: WorkView): string {
+  if (Array.isArray(work.queueRows)) {
+    return [
+      `Issue ${work.issue.id} (${work.issue.sha256})`,
+      "Track these asks without closing them on reply prose alone.",
+      "done/answered requires a ledger, gate, or jury evidence reference.",
+      renderVisibleList(work),
+    ].join("\n");
+  }
   const shown = shownRows(work);
   const carried = dedupeRows(work.carried ?? []).filter((item) =>
     !["done", "answered", "dropped", "standing", "superseded"].includes(item.status));
@@ -82,6 +93,10 @@ export function renderCommand(work: WorkView | undefined): string[] {
 
 export function renderVisibleList(work: WorkView): string {
   const header = `WORK LIST  ${work.issue.id}  ${work.issue.title || (work.asks.title || "untitled")}  working`;
+  if (Array.isArray(work.queueRows)) {
+    const lines = headLines(work.queueRows).map((line) => "  " + line);
+    return [header, ...(lines.length ? lines : ["  open  (no rows yet)"])].join("\n");
+  }
   const rows = shownRows(work).map((item) => `  ${item.status}  ${shortAsk(item.ask)}`);
   const carried = dedupeRows(work.carried ?? []).filter((row) =>
     !["done", "answered", "dropped", "standing", "superseded"].includes(row.status))

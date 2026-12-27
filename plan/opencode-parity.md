@@ -343,3 +343,24 @@ suite on the release commit, and cut the release (no push until explicitly autho
 
 Evidence: `tests/plugin-visibility.test.ts`, `tests/plugin-request-loss.test.ts`, Phase 1b/1c/2
 installed E2E, and 152 Node tests passing.
+
+## Work-list five-row queue — 2026-12-27
+
+Ported the queue behaviour from `opencode-workforce` 0.7.0 / the agreed worklist-queue spec:
+
+- `pwf/plugin/queue.ts` builds one queue over the current session and quiet ended sessions
+  (24h), orders working/current/user/handoff/peer/earlier/waiting rows, shows the first five
+  rows plus `and N more items`, and never drops rows by age or count. Decision rows keep
+  status `decision`.
+- The current asks file receives only the head rows (own as `items`, other sessions as
+  `carried` with their session); the continuation loop draws from the whole queue via
+  `workable`, keeps plan/work turns and the 25 cap, and records proof on finished rows.
+- Closed issues with an unfinished user row reopen on load; index summaries are not trusted
+  over the files; foreign carried marks land in the owning session file without making a quiet
+  session busy.
+- `tests/queue-run.test.ts` drives a scripted session that only marks shown rows and compares
+  every row before and after, at default scale and `PWF_QUEUE_SCALE=1` (1722 rows, 60
+  sessions, 1000 handoff rows: 0 lost, all workable rows closed).
+
+Verification: 155 Node tests pass (including default queue run), 421 Python tests pass,
+Phase 1a–3 E2E pass, `tools/audit_rules.py` reports 183 manifest files.

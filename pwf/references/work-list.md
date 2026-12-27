@@ -104,6 +104,10 @@ never points at a deleted job.
 
 - Work the rows in order. Update the status in the file as each one finishes, so the list the
   user sees is true.
+- The visible list shows the first five open rows of the whole session/project queue, one line
+  each (`status  shortened ask`), followed by `and N more items` when the queue is larger. The
+  rows shown are the rows the session can mark; rows outside the head stay on the record and
+  move up as rows close. Nothing is dropped for age or a count.
 - **A row being worked says `working` and stays on the list.** Only a closed row (done,
   answered, dropped) leaves it (user direction, 2026-12-13): a disappearing row reads as
   dropped work, and the list is the confirmation of what is in hand.

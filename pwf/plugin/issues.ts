@@ -1,9 +1,10 @@
 /** Checksummed issue records and per-session project index. */
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
 import { classifyPrompt, type Sense, type TaskKind } from "./classify.ts";
-import { ASKS_RULES, absorbFile, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, pruneFile, readFile as readChecklist, reminderLine, untitledIssues, wantsChecklist } from "./checklist.ts";
+import { ASKS_RULES, absorbCarried, absorbFile, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, pruneFile, readFile as readChecklist, reminderLine, untitledIssues, wantsChecklist } from "./checklist.ts";
+import { fileRows, queueRows, quiet } from "./queue.ts";
 import { peerFrom, peerWords, type PeerInfo } from "./peer.ts";
 import {
   assertOwnedWritable,
@@ -96,6 +97,132 @@ function summaryOf(issue: IssueRecord, _asks: AskFile): IssueSummary {
 
 function oneLine(text: string): string {
   return String(text || "").replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
+
+export interface SessionLedger {
+  sessionID: string;
+  updated: string | null;
+  issues: IssueRecord[];
+}
+
+/** Read every session's per-issue files (not just index summaries) and reopen closed issues
+ * that still carry a user's unfinished row. */
+export function loadAllSessionLedgers(cwd: string, includeSession?: string): Map<string, SessionLedger> {
+  const directory = paths(cwd).issues;
+  const groups = new Map<string, IssueRecord[]>();
+  const seen = new Set<string>();
+  let names: string[] = [];
+  try { names = readdirSync(directory); } catch { names = []; }
+  for (const name of names) {
+    if (name === "index.json" || !name.endsWith(".json")) continue;
+    let data: any;
+    try { data = readJsonFile<any>(join(directory, name)); } catch { continue; }
+    if (!data || typeof data !== "object" || !data.id) continue;
+    const session = safeId(String(data.session || name.replace(/\.i\d+\.json$/, "") || "unknown"));
+    const key = session + "\0" + data.id;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let reopened = false;
+    if (data.state !== "open" && !fromAgent(data) && Array.isArray(data.items) &&
+        data.items.some((item: any) => item && !item.channel && item.ask && !itemDone(item))) {
+      data.state = "open";
+      delete data.closed_at;
+      reopened = true;
+    }
+    const list = groups.get(session) || [];
+    list.push(data as IssueRecord);
+    groups.set(session, list);
+    if (reopened) {
+      try {
+        const target = join(directory, `${session}.${safeId(String(data.id))}.json`);
+        assertOwnedWritable(cwd, target);
+        writeOwnedJson(cwd, target, data, "pwf/plugin/issues.ts:reopenClosed");
+      } catch { /* keep the reopened row in memory; a read does not fail a turn */ }
+    }
+  }
+  if (includeSession) {
+    const sid = safeId(includeSession);
+    if (!groups.has(sid)) groups.set(sid, []);
+  }
+  const out = new Map<string, SessionLedger>();
+  for (const [session, issues] of groups) {
+    issues.sort((a, b) => {
+      const an = Number(/^i(\d+)$/.exec(a.id)?.[1] || 0);
+      const bn = Number(/^i(\d+)$/.exec(b.id)?.[1] || 0);
+      return an - bn;
+    });
+    const stamps = issues.map((issue) => String(issue.updatedAt || issue.createdAt || ""))
+      .filter(Boolean).sort();
+    out.set(session, { sessionID: session, updated: stamps.length ? stamps[stamps.length - 1] : null,
+      issues });
+  }
+  return out;
+}
+
+export function loadOneSessionLedger(cwd: string, sessionId: string): SessionLedger | null {
+  const session = safeId(sessionId);
+  const directory = paths(cwd).issues;
+  let names: string[] = [];
+  try { names = readdirSync(directory).filter((name) => name.startsWith(session + ".i") && name.endsWith(".json")); }
+  catch { names = []; }
+  const issues: IssueRecord[] = [];
+  for (const name of names) {
+    try {
+      const data = readJsonFile<IssueRecord>(join(directory, name));
+      if (data && data.id) {
+        if (data.state !== "open" && !fromAgent(data) && Array.isArray(data.items) &&
+            data.items.some((item: any) => item && !item.channel && item.ask && !itemDone(item))) {
+          data.state = "open"; delete data.closed_at;
+        }
+        issues.push(data);
+      }
+    } catch { /* skip unreadable */ }
+  }
+  if (!issues.length) return null;
+  issues.sort((a, b) => Number(/^i(\d+)$/.exec(a.id)?.[1] || 0) - Number(/^i(\d+)$/.exec(b.id)?.[1] || 0));
+  const stamps = issues.map((issue) => String(issue.updatedAt || issue.createdAt || "")).filter(Boolean).sort();
+  return { sessionID: session, updated: stamps.length ? stamps[stamps.length - 1] : null, issues };
+}
+
+export function queueForSession(cwd: string, sessionId: string, currentIssueId?: string | null): {
+  current: SessionLedger; rows: any[]; others: SessionLedger[];
+} {
+  const session = safeId(sessionId);
+  const ledgers = loadAllSessionLedgers(cwd, session);
+  const current = ledgers.get(session) || { sessionID: session, updated: null, issues: [] };
+  const others = [...ledgers.values()].filter((ledger) => ledger.sessionID !== session);
+  const now = Date.now();
+  const busy = new Set(others.filter((ledger) => !quiet(ledger, now)).map((ledger) => ledger.sessionID));
+  const quietOthers = others.filter((ledger) => quiet(ledger, now));
+  const rows = queueRows(current, {
+    current: currentIssueId ?? null, others: quietOthers,
+    free: (item: any) => !item.held || !busy.has(item.held),
+  });
+  return { current, rows, others };
+}
+
+/** Write the first five queue rows into this issue's checklist file: own rows as items, others as
+ * carried rows with their session. Rows left out stay on the issue record. */
+export function writeQueueFile(cwd: string, sessionId: string, issueId?: string | null, queued?: any[]): any[] {
+  const session = safeId(sessionId);
+  const issue = issueId ? loadIssue(cwd, session, issueId) : undefined;
+  const targetId = issue ? issue.id : "carry";
+  const rows = queued || queueForSession(cwd, session, issue?.id ?? null).rows;
+  const file = fileRows(rows, issue?.id ?? null);
+  const asksPath = join(paths(cwd).asks, `${session}.${targetId}.json`);
+  let existing: any = null;
+  try { if (existsSync(asksPath)) existing = readChecklist(readBytesNoFollow(asksPath).toString("utf8")); }
+  catch { existing = null; }
+  const next = {
+    version: 1, issue: targetId,
+    prompt: existing?.prompt || askCut(issue?.ask || ""),
+    title: existing?.title || issue?.title || "",
+    items: file.items, carried: file.carried,
+    titles: existing?.titles || {},
+  };
+  writeOwnedJsonAdopting(cwd, asksPath, next, "pwf/plugin/issues.ts:writeQueueFile");
+  return rows;
 }
 
 export function loadSessionIssues(cwd: string, sessionId: string): IssueRecord[] {
@@ -408,6 +535,35 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
     const changed = absorbFile(ledger, id, raw, { at });
     let closed = 0;
     for (const row of issues) if (closeIfFinished(row, at)) closed += 1;
+    // A carried row may name another session's issue; land it in that session's own file.
+    const foreign = new Map<string, any[]>();
+    for (const row of raw.carried || []) {
+      if (!row || !row.session || row.session === session) continue;
+      const list = foreign.get(row.session) || [];
+      list.push(row);
+      foreign.set(row.session, list);
+    }
+    for (const [foreignSession, rows] of foreign) {
+      try {
+        const target = loadOneSessionLedger(cwd, foreignSession);
+        if (!target) continue;
+        const beforeForeign = new Map(target.issues.map((row) => [row.id, JSON.stringify(row)]));
+        const oldUpdated = new Map(target.issues.map((row) => [row.id, row.updatedAt]));
+        if (absorbCarried(target as any, rows, { at })) {
+          for (const row of target.issues) closeIfFinished(row, at);
+          for (const row of target.issues) {
+            if (oldUpdated.has(row.id)) row.updatedAt = oldUpdated.get(row.id) || row.updatedAt;
+          }
+          const changedForeign = target.issues.filter((row) =>
+            beforeForeign.get(row.id) !== JSON.stringify(row));
+          for (const row of changedForeign) {
+            const path = join(paths(cwd).issues, `${safeId(foreignSession)}.${safeId(row.id)}.json`);
+            assertOwnedWritable(cwd, path);
+            writeOwnedJson(cwd, path, row, "pwf/plugin/issues.ts:absorbSessionChecklist");
+          }
+        }
+      } catch { /* a missing foreign record is not a reason to fail this turn */ }
+    }
     const pruned = pruneFile(raw);
     if (pruned !== raw) {
       writeOwnedJsonAdopting(cwd, asksPath, {
@@ -432,6 +588,26 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
     }
     writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:absorbSessionChecklist");
     return 1;
+  });
+}
+
+
+/** Mutate one row in its home issue file, keyed by session/issue/ask. */
+export function updateQueueItem(cwd: string, currentSession: string, row: any, change: (item: any) => void): boolean {
+  const session = safeId(row.session || currentSession);
+  const target = join(paths(cwd).issues, `${session}.${safeId(row.issue)}.json`);
+  if (!existsSync(target)) return false;
+  return withStateLock(cwd, () => {
+    const issue = readJsonFile<IssueRecord>(target);
+    const key = askCut(row.ask);
+    const item = (issue.items || []).find((entry: any) => entry && !entry.channel &&
+      askCut(entry.ask) === key && !itemDone(entry));
+    if (!item) return false;
+    change(item);
+    if (!row.session || row.session === currentSession) issue.updatedAt = utcNow();
+    assertOwnedWritable(cwd, target);
+    writeOwnedJson(cwd, target, issue, "pwf/plugin/issues.ts:updateQueueItem");
+    return true;
   });
 }
 

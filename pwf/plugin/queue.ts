@@ -1,0 +1,160 @@
+/** One queue of every open row: five shown, a true count, and the workable order. */
+import { askCut, fromAgent, itemDone, statusWord, TRACKED } from "./checklist.ts";
+
+export const HEAD = 5;
+export const QUIET_MS = 24 * 60 * 60 * 1000;
+export const SHORT_ASK_MAX = 120;
+
+const OWN = { agent: 0, message: 1, user: 2, handoff: 3, peer: 4 };
+const ELSEWHERE = 5;
+const TRIED = 6;
+export const WAITING = 7;
+
+export interface QueueIssue {
+  id: string;
+  state?: string;
+  title?: string;
+  ask?: string;
+  createdAt?: string;
+  opened_at?: string;
+  child?: boolean;
+  peer?: unknown;
+  items?: any[];
+  spawns?: any[];
+  [key: string]: unknown;
+}
+export interface QueueLedger {
+  sessionID?: string;
+  updated?: string | null;
+  issues: QueueIssue[];
+}
+export interface QueueRow {
+  session: string | null;
+  issue: string;
+  ask: string;
+  status: string;
+  item: any;
+  label: string;
+  rank: number;
+  at: string;
+  order: number;
+}
+
+export function shortAsk(value: unknown): string {
+  const text = String(value || "").replace(/\s+/g, " ").trim();
+  return text.length > SHORT_ASK_MAX ? text.slice(0, SHORT_ASK_MAX - 3) + "..." : text;
+}
+
+export function quiet(ledger: QueueLedger | null | undefined, now: number): boolean {
+  const at = Date.parse(String((ledger && ledger.updated) || ""));
+  return !Number.isFinite(at) || now - at > QUIET_MS;
+}
+
+function agentHolds(issue: QueueIssue, item: any): boolean {
+  return (issue.spawns || []).some((spawn) => spawn && spawn.state === "running" &&
+    Array.isArray(spawn.items) && spawn.items.includes(item.ask));
+}
+
+function statusOf(item: any, _issue: QueueIssue): string {
+  if (item.channel) return itemDone(item) ? "done" : (statusWord(item) || "open");
+  if (item.fallback === true) return itemDone(item) ? (statusWord(item) || "done") : TRACKED;
+  return statusWord(item) || (itemDone(item) ? "done" : "open");
+}
+
+function rankOf(issue: QueueIssue, item: any, status: string, elsewhere: boolean,
+  current: string | null | undefined): number {
+  if (!elsewhere && agentHolds(issue, item)) return OWN.agent;
+  if (["blocked", "decision", "standing"].includes(status) || item.asked) return WAITING;
+  if (item.tries) return TRIED;
+  if (elsewhere) return ELSEWHERE;
+  if (item.from) return OWN.handoff;
+  if (issue.id === current) return OWN.message;
+  return fromAgent(issue) ? OWN.peer : OWN.user;
+}
+
+export function queueRows(ledger: QueueLedger, options: any = {}): QueueRow[] {
+  const free = options.free || (() => true);
+  const rows: QueueRow[] = [];
+  const add = (from: QueueLedger | null | undefined, session: string | null) => {
+    for (const issue of Array.isArray(from && from.issues) ? from.issues : []) {
+      if (!issue || issue.state !== "open") continue;
+      if (session && (issue.child || /^You are a subagent spawned by/.test(issue.ask || ""))) continue;
+      for (const item of issue.items || []) {
+        if (!item || item.channel || !item.ask || itemDone(item) || !free(item)) continue;
+        if (item.fallback === true && session && fromAgent(issue)) continue;
+        const status = item.fallback === true ? TRACKED : statusWord(item) || "open";
+        rows.push({
+          session: session || null, issue: issue.id, ask: item.ask, status, item,
+          label: statusOf(item, issue),
+          rank: rankOf(issue, item, status, Boolean(session), options.current),
+          at: String(item.at || issue.createdAt || issue.opened_at || ""), order: rows.length,
+        });
+      }
+    }
+  };
+  add(ledger, null);
+  for (const other of options.others || []) add(other, other.sessionID || null);
+  return rows.sort((a, b) => a.rank - b.rank ||
+    (Number(a.item.tries) || 0) - (Number(b.item.tries) || 0) ||
+    (a.at < b.at ? -1 : a.at > b.at ? 1 : a.order - b.order));
+}
+
+export function rowKey(row: QueueRow): string {
+  return [row.session || "", row.issue, row.ask].join("\n");
+}
+
+export function signature(rows: QueueRow[]): string {
+  return rows.map((row) => rowKey(row) + "\n" + row.status).sort().join("\n");
+}
+
+export function headLines(rows: QueueRow[]): string[] {
+  const more = rows.length - HEAD;
+  return rows.slice(0, HEAD).map((row) => row.label + "  " + shortAsk(row.ask))
+    .concat(more > 0 ? ["and " + more + " more item" + (more === 1 ? "" : "s")] : []);
+}
+
+export function render(ledger: QueueLedger, options: any = {}): string {
+  const rows = options.rows || queueRows(ledger, options);
+  if (!rows.length) return "";
+  const current = options.current
+    ? (ledger.issues || []).find((issue) => issue && issue.id === options.current) : null;
+  const verdict = current && (options.verdicts || {})[current.id];
+  const header = !current ? "WORK LIST" : "WORK LIST  " + current.id + "  " +
+    (current.title || askCut(current.ask).slice(0, 60)) +
+    (current.state === "open" ? "  working" : "  answered") +
+    (verdict ? "  " + verdict : "") +
+    (current.see && (current.see as any).issue
+      ? "  see " + (current.see as any).session + " " + (current.see as any).issue : "");
+  return [header].concat(headLines(rows).map((line) => "  " + line)).join("\n");
+}
+
+export function carriedRow(row: QueueRow): Record<string, unknown> {
+  return { issue: row.issue, ask: row.ask, status: row.status,
+    ...(row.session ? { session: row.session } : {}) };
+}
+
+export function fileRows(rows: QueueRow[], issueID: string | null | undefined): {
+  items: any[]; carried: any[];
+} {
+  const own = (row: QueueRow) => !row.session && row.issue === issueID;
+  const head = rows.slice(0, HEAD);
+  return {
+    items: head.filter((row) => own(row) && row.status !== TRACKED).map((row) => ({
+      ask: row.ask, status: row.status, ...(row.item.from ? { from: row.item.from } : {}),
+    })),
+    carried: head.filter((row) => !own(row)).map(carriedRow),
+  };
+}
+
+const QUEUE_REQUEST = /\b(?:continue|keep (?:going|working)|carry on|go (?:on|ahead)|pick up|resume|work ?list|queue|backlog|remaining|next (?:one|item))\b/i;
+
+export function workable(rows: QueueRow[], options: any = {}): QueueRow[] {
+  const passed: string[] = options.passed || [];
+  const found = rows.filter((row) => row.rank !== OWN.agent && row.rank !== WAITING &&
+    passed.indexOf(rowKey(row)) === -1 &&
+    !(row.status === TRACKED && !row.session && row.issue === options.current));
+  const asked = QUEUE_REQUEST.test(String(options.prompt || ""));
+  if (options.running || asked) return found;
+  if (!options.wrote && /\?\s*$/.test(String(options.prompt || ""))) return [];
+  return options.wrote || found.some((row) => !row.session && row.status !== TRACKED) ? found : [];
+}

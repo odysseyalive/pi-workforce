@@ -13,7 +13,7 @@ import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts"
 import { blockingSenses, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck } from "./gate.ts";
 import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
-import { absorbAllSessionChecklists, absorbSessionChecklist, appendAskItems, carriedFor, checklistPrompt, createIssue, loadIssue, loadLatestWork, loadSessionIssues, markReminderDue } from "./issues.ts";
+import { absorbAllSessionChecklists, absorbSessionChecklist, appendAskItems, carriedFor, checklistPrompt, createIssue, loadIssue, loadLatestWork, loadSessionIssues, markReminderDue, queueForSession, updateQueueItem, writeQueueFile } from "./issues.ts";
 import { composePrompt, continuationReason, runJuror, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerDegraded, ledgerInput, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
@@ -22,7 +22,8 @@ import { registerNestedStepCap, registerSubagentTool } from "./subagent.ts";
 import { appendOwnedJsonl, paths, readBytesNoFollow, withStateLock } from "./state.ts";
 import { claimTrips, gateTrips, loadThresholds, seat, sampleRate } from "./seating.ts";
 import { unfinished } from "./stop.ts";
-import { initialLoopState, liveItems, nextLoopStep, type LoopState } from "./worklist-continue.ts";
+import { initialLoopState, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
+import { HEAD, WAITING, fileRows, rowKey, signature, workable } from "./queue.ts";
 import { renderCommand, renderSystemSection, renderVisibleList, renderWidget } from "./worklist.ts";
 import { renderStop as renderWidenStop } from "./widenline.ts";
 import { renderVisible as renderJuryVisible } from "./juryline.ts";
@@ -92,8 +93,14 @@ export default function workforce(pi: ExtensionAPI): void {
       changedTree.set(session, false);
       juryRounds.set(session, 0);
       asksSent.delete(session);
-      loops.set(session, initialLoopState(work.issue.id,
-        Number(process.env.PI_WORKFORCE_LOOP_CAP ?? 25)));
+      const loop = initialLoopState(work.issue.id,
+        Number(process.env.PI_WORKFORCE_LOOP_CAP ?? 25));
+      loop.prompt = event.text;
+      loops.set(session, loop);
+      if (admitted) {
+        try { writeQueueFile(ctx.cwd, session, work.issue.id); }
+        catch (error) { degrade(ctx, "queue_file", error); }
+      }
       ledgerInput(ctx.cwd, session, event.source, event.text, work.issue.id);
     } catch (error) { degrade(ctx, "input", error); }
     return { action: "continue" };
@@ -113,12 +120,14 @@ export default function workforce(pi: ExtensionAPI): void {
         return;
       }
       currentIssue.set(session, work.issue.id);
-      const view = { ...work, carried: carriedFor(ctx.cwd, session, work.issue.id) };
+      const queue = queueForSession(ctx.cwd, session, work.issue.id);
+      const view = { ...work, carried: carriedFor(ctx.cwd, session, work.issue.id), queueRows: queue.rows };
       _event.systemPromptOptions.sections["workforce"] = renderSystemSection(view)
         + "\nUse the question tool when human input is required; a question stops the work-list loop."
         + "\n" + checklistPrompt(ctx.cwd, session, work.issue.id);
       _event.systemPromptOptions.sections["workforce-work-list"] =
-        "Show this work list as the first text of your reply, before any next tool call:\n" +
+        "Show this work list as the first text of your reply, before any next tool call: print\n" +
+        "every line below exactly as shown, including the and N more items line, and add no others:\n" +
         renderVisibleList(view);
       const agents = discoverAgents(ctx.cwd);
       if (agents.length) {
@@ -296,33 +305,66 @@ export default function workforce(pi: ExtensionAPI): void {
         } catch (error) { degrade(ctx, "jury", error); }
       }
       if (loopDisabled || !loop) return { entries: event.entries };
-      const sessionIssues = loadSessionIssues(ctx.cwd, session);
-      const normAsk = (value: unknown) => String(value || "").replace(/\s+/g, " ").trim();
-      const currentRows = liveItems(work.asks, issue);
-      const currentKeys = new Set(currentRows.map((row: any) => normAsk(row.ask)));
-      const carriedOpen = (work.asks.carried ?? []).filter((row: any) => {
-        if (!row || typeof row.ask !== "string" || !row.ask.trim() || row.issue === issueId) return false;
-        const askKey = normAsk(row.ask);
-        if (!askKey || currentKeys.has(askKey)) return false;
-        const status = String(row.status || "open").trim().toLowerCase();
-        if (["done", "answered", "dropped", "standing", "blocked", "superseded", "tracked"].includes(status)) return false;
-        const home = sessionIssues.find((candidate) => candidate.id === row.issue);
-        if (!home || home.state !== "open") return false;
-        const homeItem = (home.items ?? []).find((candidate: any) =>
-          candidate && !candidate.channel && normAsk(candidate.ask) === askKey);
-        if (homeItem && (itemDone(homeItem) ||
-            ["standing", "blocked"].includes(String(homeItem.status || "").trim().toLowerCase()))) return false;
-        return true;
+      const queueNow = queueForSession(ctx.cwd, session, issueId);
+      const rows = queueNow.rows;
+      const passed = loop.passed ?? (loop.passed = []);
+      if (loop.worked) {
+        const moved = signature(rows) !== loop.worked.before;
+        loop.still = moved || running ? 0 : (loop.still || 0) + 1;
+        const workRow = rows.find((entry: any) => rowKey(entry) === loop.worked!.key);
+        if (!moved && workRow && running) passed.push(loop.worked.key);
+        else if (!moved && workRow) {
+          passed.push(loop.worked.key);
+          try { updateQueueItem(ctx.cwd, session, workRow, (item: any) => {
+            item.tries = (item.tries || 0) + 1;
+          }); } catch (error) { degrade(ctx, "queue_item", error); }
+        }
+        loop.worked = null;
+      }
+      if (loop.choiceSent) return { entries: event.entries };
+      try { writeQueueFile(ctx.cwd, session, issueId); }
+      catch (error) { degrade(ctx, "queue_file", error); }
+      const asksFile = join(paths(ctx.cwd).asks, `${session}.${issueId}.json`);
+      const current = loadIssue(ctx.cwd, session, issueId);
+      const wrote = Boolean(current && (current.items ?? []).some((item: any) =>
+        item && !item.channel && item.fallback !== true));
+      const queueWork = workable(rows, {
+        current: issueId, prompt: loop.prompt || "", passed,
+        running: loop.count > 0, wrote,
       });
-      const liveAsks = { ...work.asks, items: currentRows.concat(carriedOpen) } as typeof work.asks;
-      const next = nextLoopStep(loop, liveAsks, reply, running);
-      if (next.action === "stop") {
-        if (next.reason === "cap") notify(ctx, `Workforce ${issueId}: plan/work cap ${loop.cap} reached; choose the next action.`, "warning");
+      const waiting = rows.filter((row: any) => row.rank === WAITING && row.status !== "standing")
+        .map((row: any) => row.ask);
+      const wl = shouldContinueQueue({
+        rows: queueWork, left: rows.length,
+        shown: (row: any) => rows.indexOf(row) < HEAD,
+        waiting,
+        stuck: (loop.still || 0) >= 2 || (Boolean(loop.still) && !queueWork.length),
+        mark: (row: any) => " (in " + asksFile + ", under \"" +
+          (!row.session && row.issue === issueId ? "items\": " : "carried\": ") +
+          JSON.stringify({ issue: row.issue, ...(row.session ? { session: row.session } : {}),
+            ask: row.ask, status: "done", proof: "<commit, file or run>" }) + ")",
+        reply, running, done: loop.count, cap: loop.cap, enabled: true, planned: loop.planned,
+      });
+      if (!wl.continue) {
+        loop.planned = "";
         return { entries: event.entries };
       }
+      loop.count += 1;
+      if (wl.choice) {
+        loop.choiceSent = true;
+        notify(ctx, `Workforce ${issueId}: plan/work cap ${loop.cap} reached; choose the next action.`, "warning");
+      }
+      for (const row of wl.batch || []) {
+        try { updateQueueItem(ctx.cwd, session, row, (item: any) => { item.asked = true; }); }
+        catch (error) { degrade(ctx, "queue_item", error); }
+      }
+      if (wl.phase === "work" && wl.item) loop.worked = { key: rowKey(wl.item), before: signature(rows) };
+      loop.phase = wl.phase === "work" ? "work" : "plan";
+      loop.planned = wl.phase === "plan" ? (wl.row || "") : "";
       return {
-        entries: [...event.entries, { type: "custom_message", customType: `workforce-${next.reason ?? "loop"}`,
-          content: next.content!, display: false }],
+        entries: [...event.entries, { type: "custom_message",
+          customType: `workforce-${wl.choice ? "cap" : "loop"}`,
+          content: wl.reason!, display: false }],
         continue: true,
       };
     } catch (error) { degrade(ctx, "turn_end", error); }
