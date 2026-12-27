@@ -72,6 +72,44 @@ export default function workforce(pi: ExtensionAPI): void {
     else process.stderr.write(message + "\n");
   }
 
+  function buildWorkView(cwd: string, session: string, issueId?: string) {
+    const work = loadLatestWork(cwd, session);
+    if (!work) return undefined;
+    const id = issueId ?? work.issue.id;
+    const queue = queueForSession(cwd, session, id);
+    const activity = activityCounts(cwd);
+    return { ...work, carried: carriedFor(cwd, session, id), queueRows: queue.rows, activity };
+  }
+
+  function refreshWorkforceUi(ctx: ExtensionContext, session: string, issueId?: string) {
+    try {
+      const view = buildWorkView(ctx.cwd, session, issueId);
+      if (ctx.hasUI) {
+        if (!view) {
+          ctx.ui.setWidget("workforce", undefined);
+          ctx.ui.setStatus("workforce", undefined);
+        } else {
+          ctx.ui.setWidget("workforce", renderWidget(view));
+          ctx.ui.setStatus("workforce", renderStatusLine(view.issue.id, openCount(view.asks), view.activity));
+        }
+      }
+      return view;
+    } catch (error) {
+      degrade(ctx, "workforce_ui", error);
+      return undefined;
+    }
+  }
+
+  function touchesWorkState(toolName: string, args: any): boolean {
+    const name = String(toolName || "").toLowerCase();
+    if (name === "write" || name === "edit" || name === "patch") return true;
+    if (name === "bash" || name === "shell" || name === "powershell") {
+      const command = typeof args?.command === "string" ? args.command.replace(/\\/g, "/") : "";
+      return command.includes(".pi/workforce/asks") || command.includes(".pi/workforce/issues");
+    }
+    return false;
+  }
+
   registerQuestionTool(pi, (session) => {
     const loop = loops.get(session);
     if (loop) loop.questionStop = true;
@@ -104,6 +142,7 @@ export default function workforce(pi: ExtensionAPI): void {
         catch (error) { degrade(ctx, "queue_file", error); }
       }
       ledgerInput(ctx.cwd, session, event.source, event.text, work.issue.id);
+      refreshWorkforceUi(ctx, session, work.issue.id);
     } catch (error) { degrade(ctx, "input", error); }
     return { action: "continue" };
   });
@@ -113,18 +152,10 @@ export default function workforce(pi: ExtensionAPI): void {
     process.env.PI_WORKFORCE_SESSION_ID = session;
     process.env.PI_WORKFORCE_PROJECT_DIR = ctx.cwd;
     try {
-      const work = loadLatestWork(ctx.cwd, session);
-      if (!work) {
-        if (ctx.hasUI) {
-          ctx.ui.setWidget("workforce", undefined);
-          ctx.ui.setStatus("workforce", undefined);
-        }
-        return;
-      }
+      const view = refreshWorkforceUi(ctx, session);
+      if (!view) return;
+      const work = view;
       currentIssue.set(session, work.issue.id);
-      const queue = queueForSession(ctx.cwd, session, work.issue.id);
-      const activity = activityCounts(ctx.cwd);
-      const view = { ...work, carried: carriedFor(ctx.cwd, session, work.issue.id), queueRows: queue.rows, activity };
       _event.systemPromptOptions.sections["workforce"] = renderSystemSection(view)
         + "\nUse the question tool when human input is required; a question stops the work-list loop."
         + "\n" + checklistPrompt(ctx.cwd, session, work.issue.id);
@@ -145,10 +176,6 @@ export default function workforce(pi: ExtensionAPI): void {
       if (memory.error) degrade(ctx, "memory", new Error(memory.error));
       else if (memory.lines.length) {
         _event.systemPromptOptions.sections["workforce-memory"] = memory.lines.map((line) => `- ${line}`).join("\n");
-      }
-      if (ctx.hasUI) {
-        ctx.ui.setWidget("workforce", renderWidget(view));
-        ctx.ui.setStatus("workforce", renderStatusLine(work.issue.id, openCount(work.asks), activity));
       }
     } catch (error) { degrade(ctx, "before_agent_start", error); }
   });
@@ -171,6 +198,9 @@ export default function workforce(pi: ExtensionAPI): void {
         input: args, output: (event as any).result ?? "" });
       ledgerTool(ctx.cwd, session, currentIssue.get(session), event.toolName,
         args, event.isError, toolChannels, counts, event.durationMs);
+      if (touchesWorkState(event.toolName, args)) {
+        refreshWorkforceUi(ctx, session, currentIssue.get(session));
+      }
     } catch (error) { degrade(ctx, "tool_execution_end", error); }
   });
 
@@ -183,6 +213,7 @@ export default function workforce(pi: ExtensionAPI): void {
       ledgerTurnEnd(ctx.cwd, session, issueId, reply, toolCounts.get(session) ?? 0, sessionChannels);
       if (!issueId) return;
       absorbSessionChecklist(ctx.cwd, session, issueId);
+      refreshWorkforceUi(ctx, session, issueId);
       const work = loadLatestWork(ctx.cwd, session);
       if (!work || work.issue.id !== issueId) return;
       const issue = loadIssue(ctx.cwd, session, issueId);
@@ -214,6 +245,7 @@ export default function workforce(pi: ExtensionAPI): void {
       const running = issue.spawns.filter((spawn) => spawn.state === "running").length;
       const promise = unfinished(reply, { running });
       if (promise) {
+        refreshWorkforceUi(ctx, session, issueId);
         skipGateTurn.add(session);
         return {
           entries: [...event.entries, { type: "custom_message", customType: "workforce-promise",
@@ -225,6 +257,7 @@ export default function workforce(pi: ExtensionAPI): void {
       if (line && !asksSent.has(key)) {
         asksSent.add(key);
         skipGateTurn.add(session);
+        refreshWorkforceUi(ctx, session, issueId);
         return {
           entries: [...event.entries, { type: "custom_message", customType: "workforce-asks",
             content: "Stop hook reported a problem:\n" + line, display: true }], continue: true,
@@ -236,6 +269,7 @@ export default function workforce(pi: ExtensionAPI): void {
           const bad = planCheck(reply, loop.planned);
           if (bad) {
             skipGateTurn.add(session);
+            refreshWorkforceUi(ctx, session, issueId);
             return {
               entries: [...event.entries, { type: "custom_message", customType: "workforce-plan-correction",
                 content: "Stop hook reported a problem:\n" + bad, display: true }],
@@ -249,6 +283,7 @@ export default function workforce(pi: ExtensionAPI): void {
             corrected: false, openCount: openCount(work.asks) };
           persistGate(ctx.cwd, session, issueId, "continue", input, decision.missing as any);
           skipGateTurn.add(session);
+          refreshWorkforceUi(ctx, session, issueId);
           return {
             entries: [...event.entries, { type: "custom_message", customType: "workforce-gate-correction",
               content: "Stop hook reported a problem:\n" + (decision.reason || correctionText(issueId, decision.missing as any)), display: true }],
@@ -295,6 +330,7 @@ export default function workforce(pi: ExtensionAPI): void {
               if (shouldContinue(result.verdict)) {
                 juryRounds.set(session, rounds + 1);
                 if (rounds + 1 < 3) {
+                  refreshWorkforceUi(ctx, session, issueId);
                   return {
                     entries: [...event.entries, { type: "custom_message", customType: "workforce-jury-no",
                       content: "Stop hook reported a problem:\n" + continuationReason(result.verdict!, [], undefined, numericCounts), display: true }],
@@ -308,7 +344,10 @@ export default function workforce(pi: ExtensionAPI): void {
           }
         } catch (error) { degrade(ctx, "jury", error); }
       }
-      if (loopDisabled || !loop) return { entries: event.entries };
+      if (loopDisabled || !loop) {
+        refreshWorkforceUi(ctx, session, issueId);
+        return { entries: event.entries };
+      }
       const queueNow = queueForSession(ctx.cwd, session, issueId);
       const rows = queueNow.rows;
       const passed = loop.passed ?? (loop.passed = []);
@@ -324,10 +363,15 @@ export default function workforce(pi: ExtensionAPI): void {
           }); } catch (error) { degrade(ctx, "queue_item", error); }
         }
         loop.worked = null;
+        refreshWorkforceUi(ctx, session, issueId);
       }
-      if (loop.choiceSent) return { entries: event.entries };
+      if (loop.choiceSent) {
+        refreshWorkforceUi(ctx, session, issueId);
+        return { entries: event.entries };
+      }
       try { writeQueueFile(ctx.cwd, session, issueId); }
       catch (error) { degrade(ctx, "queue_file", error); }
+      refreshWorkforceUi(ctx, session, issueId);
       const asksFile = join(paths(ctx.cwd).asks, `${session}.${issueId}.json`);
       const current = loadIssue(ctx.cwd, session, issueId);
       const wrote = Boolean(current && (current.items ?? []).some((item: any) =>
@@ -351,6 +395,7 @@ export default function workforce(pi: ExtensionAPI): void {
       });
       if (!wl.continue) {
         loop.planned = "";
+        refreshWorkforceUi(ctx, session, issueId);
         return { entries: event.entries };
       }
       loop.count += 1;
@@ -365,10 +410,18 @@ export default function workforce(pi: ExtensionAPI): void {
       if (wl.phase === "work" && wl.item) loop.worked = { key: rowKey(wl.item), before: signature(rows) };
       loop.phase = wl.phase === "work" ? "work" : "plan";
       loop.planned = wl.phase === "plan" ? (wl.row || "") : "";
+      const currentView = refreshWorkforceUi(ctx, session, issueId)
+        ?? { ...work, carried: carriedFor(ctx.cwd, session, issueId), queueRows: rows };
       return {
-        entries: [...event.entries, { type: "custom_message",
-          customType: `workforce-${wl.choice ? "cap" : "loop"}`,
-          content: wl.reason!, display: false }],
+        entries: [
+          ...event.entries,
+          { type: "custom_message", customType: "workforce-work-list", display: false,
+            content: "This replaces the earlier work list in the system prompt. Current work list:\n" +
+              renderVisibleList(currentView) },
+          { type: "custom_message",
+            customType: `workforce-${wl.choice ? "cap" : "loop"}`,
+            content: wl.reason!, display: false },
+        ],
         continue: true,
       };
     } catch (error) { degrade(ctx, "turn_end", error); }
@@ -453,17 +506,10 @@ export default function workforce(pi: ExtensionAPI): void {
         return;
       }
       try {
-        const work = loadLatestWork(ctx.cwd, sessionId(ctx));
-        const activity = work ? activityCounts(ctx.cwd) : undefined;
-        const view = work ? { ...work, carried: carriedFor(ctx.cwd, sessionId(ctx), work.issue.id), activity } : work;
+        const view = refreshWorkforceUi(ctx, sessionId(ctx));
         const lines = renderCommand(view);
-        if (ctx.hasUI) {
-          ctx.ui.notify(lines.join("\n"), "info");
-          if (view) {
-            ctx.ui.setWidget("workforce", renderWidget(view));
-            ctx.ui.setStatus("workforce", renderStatusLine(view.issue.id, openCount(view.asks), activity));
-          }
-        } else process.stderr.write(lines.join("\n") + "\n");
+        if (ctx.hasUI) ctx.ui.notify(lines.join("\n"), "info");
+        else process.stderr.write(lines.join("\n") + "\n");
       } catch (error) { degrade(ctx, "workforce_command", error); }
     },
   });
@@ -551,5 +597,9 @@ export default function workforce(pi: ExtensionAPI): void {
     toolCounts.delete(session);
     channels.delete(session);
     loops.delete(session);
+    if (ctx.hasUI) {
+      ctx.ui.setWidget("workforce", undefined);
+      ctx.ui.setStatus("workforce", undefined);
+    }
   });
 }
