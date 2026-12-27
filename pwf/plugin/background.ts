@@ -5,6 +5,35 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentDir } from "./config.ts";
+import { commandInvocations } from "./heavy.ts";
+
+const LIGHT_COMMANDS = new Set([
+  "printf", "echo", "pwd", "true", "false", "test", "[", "[[", ":", "cd",
+  "ls", "cat", "head", "tail", "grep", "rg", "find", "wc", "sort", "uniq",
+  "cut", "sed", "awk", "tr", "tee", "mkdir", "rmdir", "rm", "cp", "mv",
+  "touch", "chmod", "chown", "ln", "stat", "readlink", "realpath", "basename",
+  "dirname", "date", "uname", "id", "whoami", "hostname", "which", "type",
+  "command", "env", "printenv", "export", "unset", "set", "read", "jq", "git",
+]);
+
+/** True when any command-position invocation is not a known quick/light command. */
+export function isLongScriptCommand(command: string): boolean {
+  const invocations = commandInvocations(command);
+  if (!invocations.length) return false;
+  return invocations.some((invocation) => !LIGHT_COMMANDS.has(invocation.name));
+}
+
+export function backgroundGraceMs(): number {
+  const raw = process.env.WORKFORCE_BG_GRACE_MS;
+  if (raw === undefined || raw.trim() === "") return 500;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) return 500;
+  return Math.floor(value);
+}
+
+export function stripBackgroundSuffix(command: string): string {
+  return command.trimEnd().replace(/&\s*$/, "").trimEnd();
+}
 
 export function isBackgroundCommand(command: string): boolean {
   const trimmed = command.trim();
@@ -41,11 +70,28 @@ export function createBackgroundLogPath(label = "test"): string {
   return path;
 }
 
-/** Auto-background a non-heavy test command with output redirected to a log file. */
+/** Auto-background a command immediately with output redirected to a log file. */
 export function wrapAutoBackgroundCommand(command: string, logPath: string): string {
   const base = command.trim();
   const quotedLog = quoteShellArg(logPath);
   return `( ${base} ) > ${quotedLog} 2>&1 & child=$!; printf '\\nPWF_BG_PID=%s\\nPWF_BG_LOG=%s\\n' "$child" ${quotedLog}`;
+}
+
+/**
+ * Run a command in the foreground for a short grace window, then let it continue detached
+ * with a log file if it is still running. Quick commands keep their normal output and status.
+ */
+export function wrapGraceBackgroundCommand(command: string, logPath: string, graceMs: number): string {
+  const base = command.trim();
+  const quotedLog = quoteShellArg(logPath);
+  const statusPath = `${logPath}.status`;
+  const quotedStatus = quoteShellArg(statusPath);
+  const quotedTemp = quoteShellArg(`${statusPath}.tmp`);
+  const attempts = Math.max(1, Math.ceil(Math.max(0, graceMs) / 50) + 1);
+  return `( ${base}\nec=$?; printf '%s\\n' "$ec" > ${quotedTemp} && mv ${quotedTemp} ${quotedStatus}; exit "$ec" ) > ${quotedLog} 2>&1 & child=$!; ` +
+    `i=0; while [ ! -f ${quotedStatus} ] && [ "$i" -lt ${attempts} ]; do sleep 0.05; i=$((i+1)); done; ` +
+    `if [ -f ${quotedStatus} ]; then wait "$child" 2>/dev/null; status=$(cat ${quotedStatus} 2>/dev/null || printf 1); rm -f ${quotedStatus}; cat ${quotedLog}; exit "\${status:-0}"; fi; ` +
+    `printf '\\nPWF_BG_PID=%s\\nPWF_BG_LOG=%s\\n' "$child" ${quotedLog}`;
 }
 
 export interface HeavyBackgroundOptions {
@@ -59,7 +105,7 @@ export interface HeavyBackgroundOptions {
   requestId: string;
 }
 
-/** Auto-background a heavy test command through wf-heavy run so the wrapper waits for its queue/GPU slot. */
+/** Auto-background a heavy command through wf-heavy run so the wrapper waits for its queue/GPU slot. */
 export function wrapHeavyBackgroundCommand(options: HeavyBackgroundOptions): string {
   const quotedLog = quoteShellArg(options.logPath);
   const args = [

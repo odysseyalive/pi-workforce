@@ -1,9 +1,10 @@
 /** Fetch guard, protected-path/directive guard, bash stdin warning, heavy queue. */
+import { readFileSync, statSync } from "node:fs";
 import { basename, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createBackgroundLogPath, extractBackgroundLog, extractBackgroundPid, isBackgroundCommand, registerBackgroundJob, sampleBackground, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapHeavyBackgroundCommand } from "./background.ts";
+import { backgroundGraceMs, createBackgroundLogPath, extractBackgroundLog, extractBackgroundPid, isBackgroundCommand, isLongScriptCommand, registerBackgroundJob, sampleBackground, stripBackgroundSuffix, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
-import { commandDigest, heavyLane, heavyRequestId, isHeavyCommand, isTestCommand, releaseAdvisory, reownHeavySlot, sidecarPath, waitForHeavySlot, type HeavySlotHandle } from "./heavy.ts";
+import { commandDigest, heavyLane, heavyRequestId, isHeavyCommand, isTestCommand, releaseAdvisory, reownHeavySlot, shellScriptTargets, sidecarPath, waitForHeavySlot, type HeavySlotHandle } from "./heavy.ts";
 import { applyZoneCommand } from "./timezone.ts";
 
 export { isTestCommand };
@@ -49,6 +50,20 @@ export function needsStdinWarning(command: string): boolean {
   return /(?:^|[;&|]\s*)read\b/.test(trimmed) || /(?:^|[;&|]\s*)cat\s*(?:$|[;&|])/.test(trimmed);
 }
 
+/** Shell script file bodies are inspected so a heavy script is queued without parsing its output. */
+export function scriptHeavyContent(cwd: string, command: string): string {
+  for (const target of shellScriptTargets(command)) {
+    try {
+      const path = resolve(cwd, target);
+      const stats = statSync(path);
+      if (!stats.isFile() || stats.size > 256 * 1024) continue;
+      const text = readFileSync(path, "utf8");
+      if (isHeavyCommand(text)) return text;
+    } catch { /* a missing target stays a plain script command */ }
+  }
+  return "";
+}
+
 export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
@@ -66,7 +81,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
   const heavyTickets = new Map<string, string>();
   const backgroundHeavyTickets = new Set<string>();
   const backgroundCalls = new Set<string>();
-  const autoBackgroundTests = new Set<string>();
+  const autoBackgroundLabels = new Map<string, string>();
   const autoBackgroundLogs = new Map<string, string>();
 
   pi.on("before_agent_start", async (event, ctx) => {
@@ -105,46 +120,63 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       if (needsStdinWarning(command)) stdinWarnings.add(event.toolCallId);
       const bgEnabled = process.env.PI_WORKFORCE_BG !== "off";
       const explicitBackground = isBackgroundCommand(command);
-      if (bgEnabled && event.toolName === "bash" && !explicitBackground && isTestCommand(command)) {
-        const logPath = createBackgroundLogPath("test");
-        const heavyTest = process.env.PI_WORKFORCE_HEAVY !== "off" && isHeavyCommand(command);
-        let wrapped: string | undefined;
-        if (heavyTest) {
-          const sidecar = sidecarPath(ctx.cwd);
-          if (sidecar) {
-            const session = ctx.sessionManager.getSessionId();
-            wrapped = wrapHeavyBackgroundCommand({
-              command,
-              sidecar,
-              logPath,
-              session,
-              digest: commandDigest(command),
-              label: "test",
-              lane: heavyLane(command),
-              requestId: heavyRequestId(session, event.toolCallId, command),
-            });
-          } else {
-            const notice = "Workforce heavy sidecar unavailable; continuing without heavy queue.";
-            heavyNotices.set(event.toolCallId, notice);
-            process.stderr.write(`Workforce heavy degraded: ${notice}\n`);
-            if (ctx.hasUI) ctx.ui.notify(notice, "warning");
-          }
+      const heavyScriptContent = scriptHeavyContent(ctx.cwd, command);
+      const heavyEnabled = process.env.PI_WORKFORCE_HEAVY !== "off";
+      const heavy = heavyEnabled && (isHeavyCommand(command) || Boolean(heavyScriptContent));
+      const laneSource = heavyScriptContent ? `${command}\n${heavyScriptContent}` : command;
+      const testCommand = isTestCommand(command);
+      const scriptCandidate = !testCommand && !heavy && isLongScriptCommand(command);
+      const autoBackground = bgEnabled && event.toolName === "bash" && !explicitBackground && (testCommand || heavy || scriptCandidate);
+      const wrapHeavy = (source: string, label: string, logPath: string): string | undefined => {
+        const sidecar = sidecarPath(ctx.cwd);
+        if (!sidecar) {
+          const notice = "Workforce heavy sidecar unavailable; continuing without heavy queue.";
+          heavyNotices.set(event.toolCallId, notice);
+          process.stderr.write(`Workforce heavy degraded: ${notice}\n`);
+          if (ctx.hasUI) ctx.ui.notify(notice, "warning");
+          return undefined;
         }
+        const session = ctx.sessionManager.getSessionId();
+        return wrapHeavyBackgroundCommand({
+          command: source,
+          sidecar,
+          logPath,
+          session,
+          digest: commandDigest(source),
+          label,
+          lane: heavyLane(laneSource),
+          requestId: heavyRequestId(session, event.toolCallId, source),
+        });
+      };
+      if (autoBackground) {
+        const label = testCommand ? "test" : heavy ? "heavy" : "script";
+        const logPath = createBackgroundLogPath(label);
+        let wrapped: string | undefined;
+        if (heavy) wrapped = wrapHeavy(command, label, logPath);
+        if (!wrapped && scriptCandidate) wrapped = wrapGraceBackgroundCommand(command, logPath, backgroundGraceMs());
         if (!wrapped) wrapped = wrapAutoBackgroundCommand(command, logPath);
         command = wrapped;
         (event.input as any).command = command;
         backgroundCalls.add(event.toolCallId);
-        autoBackgroundTests.add(event.toolCallId);
+        autoBackgroundLabels.set(event.toolCallId, label);
+        autoBackgroundLogs.set(event.toolCallId, logPath);
+      } else if (bgEnabled && event.toolName === "bash" && explicitBackground && heavy) {
+        const logPath = createBackgroundLogPath("heavy");
+        const wrapped = wrapHeavy(stripBackgroundSuffix(command), "heavy", logPath) ?? wrapAutoBackgroundCommand(stripBackgroundSuffix(command), logPath);
+        (event.input as any).command = wrapped;
+        command = wrapped;
+        backgroundCalls.add(event.toolCallId);
+        autoBackgroundLabels.set(event.toolCallId, "heavy");
         autoBackgroundLogs.set(event.toolCallId, logPath);
       } else {
-        if (process.env.PI_WORKFORCE_HEAVY !== "off" && isHeavyCommand(command)) {
+        if (heavyEnabled && heavy) {
           const session = ctx.sessionManager.getSessionId();
           const signal = (ctx as any).signal as AbortSignal | undefined;
           let handle: HeavySlotHandle;
           try {
             handle = await waitForHeavySlot(ctx.cwd, {
               session, command, pid: process.pid,
-              lane: heavyLane(command),
+              lane: heavyLane(laneSource),
               requestId: heavyRequestId(session, event.toolCallId, command),
               toolCallId: event.toolCallId,
               signal,
@@ -206,9 +238,9 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       const pid = extractBackgroundPid(resultText);
       const autoLog = autoBackgroundLogs.get(event.toolCallId);
       const logPath = autoLog ?? extractBackgroundLog(resultText);
-      const isAutoTest = autoBackgroundTests.has(event.toolCallId);
+      const autoLabel = autoBackgroundLabels.get(event.toolCallId);
       autoBackgroundLogs.delete(event.toolCallId);
-      autoBackgroundTests.delete(event.toolCallId);
+      autoBackgroundLabels.delete(event.toolCallId);
       if (pid) {
         const command = String((event.input as any)?.command ?? "");
         const ticket = heavyTickets.get(event.toolCallId);
@@ -237,8 +269,8 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
         }
         const message = registerBackgroundJob(ctx.cwd, ctx.sessionManager.getSessionId(), pid, command, logPath);
         notifyActivity(ctx, ctx.sessionManager.getSessionId(), "background-registered");
-        const detail = isAutoTest
-          ? `test command running in background as pid ${pid}${logPath ? `; log: ${logPath}` : ""}; ${message}`
+        const detail = autoLabel
+          ? `${autoLabel} command running in background as pid ${pid}${logPath ? `; log: ${logPath}` : ""}; ${message}`
           : logPath ? `tracked background pid ${pid}; log: ${logPath}; ${message}` : message;
         additions.push({ type: "text", text: `[workforce background] ${detail}` });
       }

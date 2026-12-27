@@ -25,6 +25,18 @@ def read_jsonl(path):
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line] if path.exists() else []
 
 
+def wait_for(check, timeout=5.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            if check():
+                return True
+        except Exception:
+            pass
+        time.sleep(0.02)
+    return False
+
+
 def sidecar(env, args):
     result = subprocess.run([sys.executable] + args, env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, timeout=10, check=False)
@@ -49,12 +61,14 @@ def main():
         bg_dir = temp / "bg"
         heavy_file = temp / "heavy-ran"
         bg_file = temp / "bg-ran"
+        script_file = temp / "script-ran"
         env = {"PATH": os.environ.get("PATH", ""), "LANG": os.environ.get("LANG", "C.UTF-8"),
                "HOME": str(home), "PI_CODING_AGENT_DIR": str(agent),
                "PI_CODING_AGENT_SESSION_DIR": str(sessions), "PI_OFFLINE": "1",
                "PI_SKIP_VERSION_CHECK": "1", "PWF_PROBE_TRACE": str(trace),
                "PWF_PROVIDER_EXTENSION": str(PROVIDER), "PWF_HEAVY_FILE": str(heavy_file),
-               "PWF_BG_FILE": str(bg_file), "WORKFORCE_BG_DIR": str(bg_dir),
+               "PWF_BG_FILE": str(bg_file), "PWF_SCRIPT_FILE": str(script_file),
+               "WORKFORCE_BG_GRACE_MS": "120", "WORKFORCE_BG_DIR": str(bg_dir),
                "PWF_CHILD_READ_FILE": str(project / "fixture.txt"),
                "WORKFORCE_HEAVY_DIR": str(heavy_dir), "WORKFORCE_HEAVY_JOBS": "1",
                "PI_WORKFORCE_GATE": "off", "PI_WORKFORCE_LOOP": "off", "PI_WORKFORCE_JURY": "off",
@@ -65,6 +79,8 @@ def main():
         memory_path = project / ".pi" / "workforce" / "memory.json"
         memory_path.parent.mkdir(parents=True, exist_ok=True)
         memory_path.write_text(json.dumps(["Remember invariant P3"]), encoding="utf-8")
+        (project / "slow-script.sh").write_text(
+            '#!/bin/sh\nsleep 0.6\nprintf SCRIPT_DONE > "$PWF_SCRIPT_FILE"\n', encoding="utf-8")
 
         args = ["pi", "--mode", "rpc", "--agent-dir", str(agent), "--session-dir", str(sessions),
                 "--session-id", "phase3", "--no-extensions", "--no-skills", "--no-prompt-templates",
@@ -75,10 +91,17 @@ def main():
         rpc = harness.Rpc(args, project, env, "rpc")
         try:
             rpc.prompt("P3_HEAVY")
-            checks.append(("heavy command ran and advisory acquired",
-                           heavy_file.exists() and "Heavy slot acquired" in json.dumps(rpc.records)))
+            wait_for(heavy_file.exists, 5)
+            records_text = json.dumps(rpc.records)
+            checks.append(("heavy command auto-backgrounded and ran",
+                           heavy_file.exists() and "heavy command running in background" in records_text
+                           and "PWF_BG_PID" in records_text))
+            def heavy_clean():
+                current = json.loads((heavy_dir / "state.json").read_text(encoding="utf-8"))
+                return not current["active"] and not current["queue"]
+            wait_for(heavy_clean, 5)
             heavy_state = json.loads((heavy_dir / "state.json").read_text(encoding="utf-8"))
-            checks.append(("advisory ticket released after command",
+            checks.append(("background heavy ticket released after command",
                            not heavy_state["active"] and not heavy_state["queue"]))
 
             wf_heavy = project / ".pi" / "workforce" / "bin" / "wf-heavy"
@@ -109,18 +132,23 @@ def main():
 
             releaser = threading.Thread(target=release_seed_later)
             releaser.start()
+            prompt_started = time.time()
             rpc.prompt("P3_HEAVY")
+            prompt_elapsed = time.time() - prompt_started
             releaser.join()
+            wait_for(heavy_file.exists, 5)
+            wait_for(heavy_clean, 5)
             records_text = json.dumps(rpc.records)
             heavy_state = json.loads((heavy_dir / "state.json").read_text(encoding="utf-8"))
-            checks.append(("busy heavy job waits in queue until seed slot release",
-                           release_info["saw_queue"]
+            checks.append(("busy heavy script queues in background while the prompt returns",
+                           prompt_elapsed < 3.0
+                           and release_info["saw_queue"]
                            and release_info["ran_before_release"] is False
                            and release_info["released"] is not None
                            and heavy_file.exists()))
-            checks.append(("heavy wait notice mentions queued/waited and Heavy slot acquired",
-                           ("queued" in records_text or "waiting" in records_text or "waited" in records_text)
-                           and "Heavy slot acquired" in records_text))
+            checks.append(("heavy background notice names the background job",
+                           "heavy command running in background" in records_text
+                           and "PWF_BG_LOG" in records_text))
             checks.append(("heavy queue/ticket cleaned after waited command",
                            not heavy_state["active"] and not heavy_state["queue"]))
 
@@ -137,11 +165,27 @@ def main():
 
             envelope = "[agent-msg from=peer-agent depth=1] Peer asks to inspect fixture"
             rpc.prompt(envelope)
+            try:
+                jobs_before_bg = len(json.loads((bg_dir / "state.json").read_text(encoding="utf-8"))["jobs"])
+            except Exception:
+                jobs_before_bg = 0
             rpc.prompt("P3_BACKGROUND")
             time.sleep(0.45)
             bg_state = json.loads((bg_dir / "state.json").read_text(encoding="utf-8"))
             checks.append(("background command auto-wrapped and registered",
-                           bg_file.exists() and len(bg_state["jobs"]) == 1))
+                           bg_file.exists() and len(bg_state["jobs"]) == jobs_before_bg + 1))
+            script_started = time.time()
+            rpc.prompt("P3_SCRIPT")
+            script_elapsed = time.time() - script_started
+            script_records = json.dumps(rpc.records)
+            checks.append(("long non-test script auto-backgrounds promptly with a log",
+                           script_elapsed < 3.0
+                           and "script command running in background" in script_records
+                           and "PWF_BG_LOG" in script_records))
+            wait_for(lambda: script_file.exists() and script_file.read_text(encoding="utf-8") == "SCRIPT_DONE", 5)
+            checks.append(("background script finished after the prompt returned",
+                           script_file.exists()
+                           and script_file.read_text(encoding="utf-8") == "SCRIPT_DONE"))
             rpc.prompt("P3_BG_CHECK")
             code = rpc.close()
         finally:

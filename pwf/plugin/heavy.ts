@@ -12,6 +12,8 @@ const DEFAULT_POLL_MS = 1000;
 const MAX_POLL_MS = 2000;
 
 const SHELL_PREFIXES = new Set(["sudo", "env", "time", "nice", "command", "nohup"]);
+const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish"]);
+const SHELL_SCRIPT_EXT = /\.(?:sh|bash|zsh|dash|ksh|fish)$/i;
 const PREFIX_VALUE_OPTIONS: Record<string, Set<string>> = {
   sudo: new Set(["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U",
     "--user", "--group", "--chdir", "--host", "--prompt", "--role", "--type", "--other-user"]),
@@ -236,11 +238,31 @@ function commandStart(tokens: string[]): number {
   }
 }
 
-function heavySegment(tokens: string[]): boolean {
+function shellCodeArgument(args: string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--") return undefined;
+    if (arg === "-o" || arg === "+o" || arg === "--rcfile") { i++; continue; }
+    if (arg.startsWith("-") || arg.startsWith("+")) {
+      if (arg === "-c" || /^-[A-Za-z]*c[A-Za-z]*$/.test(arg)) return args[i + 1];
+      continue;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+function heavySegment(tokens: string[], depth = 0): boolean {
   const start = commandStart(tokens);
   if (start >= tokens.length) return false;
   const name = commandName(tokens[start]);
-  const args = tokens.slice(start + 1).map((token) => token.toLowerCase());
+  const rawArgs = tokens.slice(start + 1);
+  const args = rawArgs.map((token) => token.toLowerCase());
+  if (SHELL_INTERPRETERS.has(name)) {
+    const code = shellCodeArgument(rawArgs);
+    if (code !== undefined && depth < 3) return isHeavyCommandDepth(code, depth + 1);
+    return false;
+  }
   if (name === "ffmpeg" || name === "ninja" || name === "pytest") return true;
   if (name === "blender") {
     return args.some((arg) => arg === "-b" || arg === "--background" || arg.startsWith("--background="));
@@ -265,11 +287,17 @@ function heavySegment(tokens: string[]): boolean {
   return false;
 }
 
-function testSegment(tokens: string[]): boolean {
+function testSegment(tokens: string[], depth = 0): boolean {
   const start = commandStart(tokens);
   if (start >= tokens.length) return false;
   const name = commandName(tokens[start]);
-  const args = tokens.slice(start + 1).map((token) => token.toLowerCase());
+  const rawArgs = tokens.slice(start + 1);
+  const args = rawArgs.map((token) => token.toLowerCase());
+  if (SHELL_INTERPRETERS.has(name)) {
+    const code = shellCodeArgument(rawArgs);
+    if (code !== undefined && depth < 3) return isTestCommandDepth(code, depth + 1);
+    return false;
+  }
   if (["pytest", "jest", "vitest", "rspec", "ctest"].includes(name)) return true;
   if (/^python(?:\d+(?:\.\d+)?)?$/.test(name)) {
     return args[0] === "-m" && (args[1] === "pytest" || args[1] === "unittest");
@@ -287,12 +315,62 @@ function testSegment(tokens: string[]): boolean {
   return false;
 }
 
+function isHeavyCommandDepth(command: string, depth: number): boolean {
+  return parseShellCommands(command).some((tokens) => heavySegment(tokens, depth));
+}
+
 export function isHeavyCommand(command: string): boolean {
-  return parseShellCommands(command).some((tokens) => heavySegment(tokens));
+  return isHeavyCommandDepth(command, 0);
+}
+
+function isTestCommandDepth(command: string, depth: number): boolean {
+  return parseShellCommands(command).some((tokens) => testSegment(tokens, depth));
 }
 
 export function isTestCommand(command: string): boolean {
-  return parseShellCommands(command).some((tokens) => testSegment(tokens));
+  return isTestCommandDepth(command, 0);
+}
+
+export interface ShellInvocation {
+  name: string;
+  raw: string;
+  args: string[];
+}
+
+/** Command-position invocations, after env assignments and shell prefixes are skipped. */
+export function commandInvocations(command: string): ShellInvocation[] {
+  const result: ShellInvocation[] = [];
+  for (const tokens of parseShellCommands(command)) {
+    const start = commandStart(tokens);
+    if (start >= tokens.length) continue;
+    const raw = tokens[start];
+    result.push({ name: commandName(raw), raw, args: tokens.slice(start + 1) });
+  }
+  return result;
+}
+
+/** Script files passed to shell interpreters or run directly as shell scripts. */
+export function shellScriptTargets(command: string): string[] {
+  const targets: string[] = [];
+  for (const invocation of commandInvocations(command)) {
+    if (SHELL_INTERPRETERS.has(invocation.name)) {
+      if (shellCodeArgument(invocation.args) !== undefined) continue;
+      for (let i = 0; i < invocation.args.length; i++) {
+        const arg = invocation.args[i];
+        if (arg === "--") {
+          if (i + 1 < invocation.args.length) targets.push(invocation.args[i + 1]);
+          break;
+        }
+        if (arg === "-o" || arg === "+o" || arg === "--rcfile") { i++; continue; }
+        if (arg.startsWith("-") || arg.startsWith("+")) continue;
+        targets.push(arg);
+        break;
+      }
+    } else if (SHELL_SCRIPT_EXT.test(invocation.name) || SHELL_SCRIPT_EXT.test(invocation.raw)) {
+      targets.push(invocation.raw);
+    }
+  }
+  return targets;
 }
 
 export function heavyLane(command: string): "cpu" | "gpu" {

@@ -307,10 +307,12 @@ contract. See `changes/phase2.md`.
 
 **Phase 3 — guards + heavy queue + peer/memory (complete, 2026-12-26).** Advisory
 `wf-heavy` and `wf-bg-watch` sidecars, heavy ticket notices, protected-path/directive guards,
+long-script/heavy auto-backgrounding (heavy commands wait in the queue inside `wf-heavy run`
+without blocking the session; other non-light scripts detach after a grace window with a log),
 fetch guard, bash stdin warning, dispatch guard for roles/depth, automatic `&` background
 registration/sampling, memory notices, and peer-envelope rows. Three sidecar tests, seven guard
-unit tests, and 15 installed E2E checks pass. Limit: automatic discovery covers shell commands
-ending in `&`; explicit sidecar APIs remain for other detached jobs. See `changes/phase3.md`.
+unit tests, and 19 installed E2E checks pass. Limit: light commands stay foreground; other
+detached jobs use explicit sidecar APIs. See `changes/phase3.md`.
 
 **Phase 4 — org engine and remaining skills (complete, 2026-12-26).** Roster/org chart,
 issues, ledger, checksums, audit run/survey/design, conform, companion, ratchet, stamp, hire,

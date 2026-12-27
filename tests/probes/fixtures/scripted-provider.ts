@@ -132,6 +132,10 @@ function scriptedStream(model: Model<any>, context: TranscriptContext, options?:
         emitTool("bash", { command: "ffmpeg -version >/dev/null 2>&1 || true; printf HEAVY_RAN > \"$PWF_HEAVY_FILE\"; printf ok", timeout: 3 });
         return;
       }
+      if (lastText.includes("P3_SCRIPT")) {
+        emitTool("bash", { command: "sh slow-script.sh", timeout: 5 });
+        return;
+      }
       if (lastText.includes("P3_GUARD_TOOL")) {
         emitTool("write", { path: "CLAUDE.md", content: "bad" });
         return;

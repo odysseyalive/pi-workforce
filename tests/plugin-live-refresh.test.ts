@@ -215,7 +215,7 @@ test("periodic refresh runs only while a tool/background is active and clears on
 
 test("heavy acquire/release and background register/end refresh immediately and live", { concurrency: false, timeout: 15000 }, async (t) => {
   const { root, project } = isolated(t);
-  delete process.env.PI_WORKFORCE_BG;
+  process.env.PI_WORKFORCE_BG = "off";
   process.env.PI_WORKFORCE_ACTIVITY_REFRESH_MS = "40";
   const bin = join(project, ".pi", "workforce", "bin");
   mkdirSync(bin, { recursive: true });
@@ -247,6 +247,7 @@ test("heavy acquire/release and background register/end refresh immediately and 
     if (sleeper.exitCode === null && sleeper.signalCode === null) sleeper.kill("SIGKILL");
     await exited;
   });
+  process.env.PI_WORKFORCE_BG = "on";
   const input: any = { command: "sleep 10 &" };
   await host.emit("tool_call", { toolCallId: "call-bg", toolName: "bash", input });
   await host.emit("tool_result", {
