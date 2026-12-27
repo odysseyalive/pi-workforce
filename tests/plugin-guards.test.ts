@@ -160,6 +160,68 @@ test("manual child pi bash commands are blocked while mentions and ordinary pi c
   }
 });
 
+test("bash commands setting or exporting PI_WORKFORCE_HEAVY are refused in main and child sessions", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  const blocked = [
+    "PI_WORKFORCE_HEAVY=off npm test",
+    "PI_WORKFORCE_HEAVY=0 ffmpeg -i in.mp4 out.mp4",
+    "FOO=1 PI_WORKFORCE_HEAVY=off npm test",
+    "PI_WORKFORCE_HEAVY=off",
+    "export PI_WORKFORCE_HEAVY=1",
+    "export PI_WORKFORCE_HEAVY",
+    "export FOO=1 PI_WORKFORCE_HEAVY=off",
+    "env PI_WORKFORCE_HEAVY=off npm test",
+    "env -i PI_WORKFORCE_HEAVY=0 npm test",
+    "sudo PI_WORKFORCE_HEAVY=off npm test",
+    "PI_WORKFORCE_HEAVY=off; npm test",
+    "echo ok && PI_WORKFORCE_HEAVY=off npm test",
+    "bash -c 'PI_WORKFORCE_HEAVY=off npm test'",
+    "sh -c \"export PI_WORKFORCE_HEAVY=1; npm test\"",
+  ];
+  const allowed = [
+    "echo PI_WORKFORCE_HEAVY=off",
+    "echo \"export PI_WORKFORCE_HEAVY=1\"",
+    "printf '%s\\n' PI_WORKFORCE_HEAVY=off",
+    "grep PI_WORKFORCE_HEAVY= file",
+    "printenv PI_WORKFORCE_HEAVY",
+    "echo $PI_WORKFORCE_HEAVY",
+    "test -n \"$PI_WORKFORCE_HEAVY\"",
+    "printf ok # PI_WORKFORCE_HEAVY=off",
+    "cat <<'EOF'\nPI_WORKFORCE_HEAVY=off npm test\nEOF",
+    "bash -c 'echo PI_WORKFORCE_HEAVY=off'",
+    "true && echo \"export PI_WORKFORCE_HEAVY=1\"",
+  ];
+  const main = guardHarness(root, "session-heavy-bypass-main");
+  const child = guardHarness(root, "session-heavy-bypass-child", true);
+  for (const [label, harness] of [["main", main], ["child", child]] as const) {
+    if (label === "child") process.env.PI_WORKFORCE_CHILD = "coder";
+    try {
+      for (const [index, command] of blocked.entries()) {
+        const input = { command };
+        const result = await harness.handlers.get("tool_call")!({
+          toolName: "bash", toolCallId: `call-heavy-bypass-${label}-${index}`, input,
+        }, harness.ctx);
+        assert.equal(result?.block, true, `${label}: ${command}`);
+        assert.match(result?.reason ?? "", /P03_HEAVY_GUARD/, command);
+        assert.match(result?.reason ?? "", /PI_WORKFORCE_HEAVY/, command);
+        assert.match(result?.reason ?? "", /heavy queue/i, command);
+        assert.match(result?.reason ?? "", /plugin/i, command);
+        assert.equal(input.command, command, "blocked command must not be rewritten");
+      }
+      for (const [index, command] of allowed.entries()) {
+        const input = { command };
+        const result = await harness.handlers.get("tool_call")!({
+          toolName: "bash", toolCallId: `call-heavy-bypass-allowed-${label}-${index}`, input,
+        }, harness.ctx);
+        assert.equal(result, undefined, `${label}: ${command}`);
+        assert.equal(input.command, command, `${label}: ${command}`);
+      }
+    } finally {
+      if (label === "child") delete process.env.PI_WORKFORCE_CHILD;
+    }
+  }
+});
+
 test("bash kill of a live agent pid is blocked with /subagent-stop in main and child sessions", { concurrency: false }, async (t) => {
   const root = isolated(t);
   const agentPid = 41001;

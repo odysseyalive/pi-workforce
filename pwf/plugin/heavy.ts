@@ -378,6 +378,48 @@ export function isManualChildPiCommand(command: string): boolean {
   return isManualChildPiDepth(command, 0);
 }
 
+const HEAVY_BYPASS_ENV = "PI_WORKFORCE_HEAVY";
+
+function isHeavyBypassAssignment(token: string): boolean {
+  if (!isEnvAssignment(token) && !token.startsWith(`${HEAVY_BYPASS_ENV}+=`)) return false;
+  const end = token.indexOf("=");
+  const key = end >= 0 ? token.slice(0, end).replace(/\+$/, "") : token;
+  return key === HEAVY_BYPASS_ENV;
+}
+
+function mentionsHeavyBypass(token: string): boolean {
+  return isHeavyBypassAssignment(token) || token === HEAVY_BYPASS_ENV;
+}
+
+function isHeavyBypassDepth(command: string, depth: number): boolean {
+  for (const tokens of parseShellCommands(command)) {
+    const start = commandStart(tokens);
+    // Inline assignment before the command, env/sudo/time prefixes, or a stand-alone assignment.
+    if (tokens.slice(0, start).some(isHeavyBypassAssignment)) return true;
+    if (start >= tokens.length) {
+      if (tokens.some(isHeavyBypassAssignment)) return true;
+      continue;
+    }
+    const name = commandName(tokens[start]);
+    const rawArgs = tokens.slice(start + 1);
+    if (name === "export") {
+      const args = rawArgs.filter((token) => !token.startsWith("-"));
+      if (args.some(mentionsHeavyBypass)) return true;
+      continue;
+    }
+    if (SHELL_INTERPRETERS.has(name)) {
+      const code = shellCodeArgument(rawArgs);
+      if (code !== undefined && depth < 3 && isHeavyBypassDepth(code, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+/** A bash command that sets, exports, or prefixes PI_WORKFORCE_HEAVY to escape the heavy queue. */
+export function isHeavyBypassCommand(command: string): boolean {
+  return isHeavyBypassDepth(command, 0);
+}
+
 export interface ShellInvocation {
   name: string;
   raw: string;
