@@ -368,7 +368,6 @@ test("heavy test commands wrap wf-heavy run inside the grace wrapper without wai
   assert.equal(bgState.jobs.length, 1);
   assert.equal(bgState.jobs[0].log, logPath);
   assert.equal(bgState.jobs[0].exitFile, `${logPath}.status`);
-  await handlers.get("tool_execution_end")!({ toolCallId: "call-auto-heavy-test" }, ctx);
   releaseAdvisory(root, held.ticketId!);
 });
 
@@ -608,51 +607,125 @@ test("children and no-UI modes never auto-background scripts or tests", { concur
   }
 });
 
-test("children and no-UI modes still wait for a heavy slot in the foreground queue", { concurrency: false, timeout: 10000 }, async (t) => {
+test("children, no-UI modes, and PI_WORKFORCE_BG=off wrap heavy commands in the foreground queue without tool_call wait", { concurrency: false, timeout: 15000 }, async (t) => {
   for (const setup of [
-    { name: "depth", depth: "1", hasUI: true },
-    { name: "no-ui", depth: undefined, hasUI: false },
+    { name: "depth", depth: "1", child: undefined, bg: undefined, hasUI: true },
+    { name: "child-env", depth: undefined, child: "coder", bg: undefined, hasUI: true },
+    { name: "no-ui", depth: undefined, child: undefined, bg: undefined, hasUI: false },
+    { name: "bg-off", depth: undefined, child: undefined, bg: "off", hasUI: true },
   ]) {
     const root = isolated(t);
-    if (setup.depth) process.env.PI_WORKFORCE_DEPTH = setup.depth;
-    const bin = join(root, ".pi", "workforce", "bin");
-    mkdirSync(bin, { recursive: true });
-    const sidecar = join(bin, "wf-heavy");
-    copyFileSync(join(process.cwd(), "pwf", "bin", "wf-heavy"), sidecar);
-    chmodSync(sidecar, 0o755);
-    const { handlers, ctx } = guardHarness(root, `session-heavy-fg-${setup.name}`, setup.hasUI);
-    const input = { command: "ffmpeg -i in.mp4 out.mp4" };
-    const result = await handlers.get("tool_call")!({
-      toolName: "bash", toolCallId: `call-heavy-fg-${setup.name}`, input,
-    }, ctx);
-    assert.equal(result, undefined);
-    assert.ok(!input.command.includes("PWF_BG_PID"), "heavy foreground wait must not auto-background");
-    assert.ok(!input.command.includes("wf-heavy run"), "heavy foreground wait must not use wf-heavy run");
-    assert.match(input.command, /reown --id/);
-    const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
-    const state = () => JSON.parse(readFileSync(statePath, "utf8"));
-    assert.equal(state().active.length, 1);
-    await handlers.get("tool_execution_end")!({ toolCallId: `call-heavy-fg-${setup.name}` }, ctx);
-    assert.equal(state().active.length, 0);
-    delete process.env.PI_WORKFORCE_DEPTH;
+    try {
+      if (setup.depth) process.env.PI_WORKFORCE_DEPTH = setup.depth;
+      if (setup.child) process.env.PI_WORKFORCE_CHILD = setup.child;
+      if (setup.bg) process.env.PI_WORKFORCE_BG = setup.bg;
+      installSidecars(root);
+      const fakeBin = join(root, "fakebin");
+      mkdirSync(fakeBin, { recursive: true });
+      const fakeFfmpeg = join(fakeBin, "ffmpeg");
+      writeFileSync(fakeFfmpeg, '#!/bin/sh\nprintf "FAKE_FFMPEG %s\\n" "$*"\n');
+      chmodSync(fakeFfmpeg, 0o755);
+      const { handlers, ctx } = guardHarness(root, `session-heavy-fg-${setup.name}`, setup.hasUI);
+      const input = { command: "ffmpeg -i in.mp4 out.mp4" };
+      const started = Date.now();
+      const result = await handlers.get("tool_call")!({
+        toolName: "bash", toolCallId: `call-heavy-fg-${setup.name}`, input,
+      }, ctx);
+      assert.equal(result, undefined);
+      assert.ok(Date.now() - started < 1000, `${setup.name}: tool_call must not wait for a heavy slot`);
+      assert.match(input.command, /wf-heavy/);
+      assert.match(input.command, / run /);
+      assert.match(input.command, /--log '/);
+      assert.match(input.command, /cat /);
+      assert.match(input.command, /exit "\$ec"/);
+      assert.ok(!input.command.includes("PWF_BG_PID"), `${setup.name}: foreground wrapper must not print PWF_BG_PID`);
+      assert.ok(!input.command.includes("PWF_BG_LOG"), `${setup.name}: foreground wrapper must not print PWF_BG_LOG`);
+      assert.ok(!input.command.includes("reown --id"), `${setup.name}: no tool_call reown prefix`);
+      const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
+      if (existsSync(statePath)) {
+        const before = JSON.parse(readFileSync(statePath, "utf8"));
+        assert.deepEqual(before.active, [], `${setup.name}: tool_call must not acquire a slot`);
+        assert.deepEqual(before.queue, [], `${setup.name}: tool_call must not queue a slot`);
+      }
+      const run = spawnSync("bash", ["-c", input.command], {
+        cwd: root, env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}` },
+        encoding: "utf8", timeout: 5000,
+      });
+      assert.equal(run.status, 0, `${setup.name}: ${run.stderr}`);
+      assert.match(run.stdout, /FAKE_FFMPEG -i in\.mp4 out\.mp4/);
+      assert.ok(!run.stdout.includes("PWF_BG_PID"));
+      const state = JSON.parse(readFileSync(statePath, "utf8"));
+      assert.deepEqual(state.active, [], `${setup.name}: slot released after command`);
+      assert.deepEqual(state.queue, []);
+      const bgStatePath = join(process.env.WORKFORCE_BG_DIR!, "state.json");
+      assert.ok(!existsSync(bgStatePath) || JSON.parse(readFileSync(bgStatePath, "utf8")).jobs.length === 0,
+        `${setup.name}: foreground wrapper must not register a background job`);
+    } finally {
+      delete process.env.PI_WORKFORCE_DEPTH;
+      delete process.env.PI_WORKFORCE_CHILD;
+      delete process.env.PI_WORKFORCE_BG;
+    }
   }
 });
 
-test("gpu lane waits on the real busy reading then acquires when it drops", { concurrency: false, timeout: 10000 }, async (t) => {
+test("explicit background heavy with PI_WORKFORCE_BG=off keeps background semantics without tool_call wait or PWF_BG_PID", { concurrency: false, timeout: 10000 }, async (t) => {
   const root = isolated(t);
   process.env.PI_WORKFORCE_BG = "off";
-  const bin = join(root, ".pi", "workforce", "bin");
-  mkdirSync(bin, { recursive: true });
-  const sidecar = join(bin, "wf-heavy");
-  copyFileSync(join(process.cwd(), "pwf", "bin", "wf-heavy"), sidecar);
-  chmodSync(sidecar, 0o755);
+  process.env.WORKFORCE_HEAVY_POLL_SECONDS = "0.05";
+  installSidecars(root);
+  const fakeBin = join(root, "fakebin");
+  mkdirSync(fakeBin, { recursive: true });
+  const marker = join(root, "explicit-heavy-ran");
+  const fakeFfmpeg = join(fakeBin, "ffmpeg");
+  writeFileSync(fakeFfmpeg, '#!/bin/sh\nprintf RAN > "$PWF_EXPLICIT_MARKER"\n');
+  chmodSync(fakeFfmpeg, 0o755);
+  const { handlers, ctx } = guardHarness(root, "session-bg-off-explicit", true);
+  const input = { command: "ffmpeg -i in.mp4 out.mp4 &" };
+  const started = Date.now();
+  const result = await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-bg-off-explicit", input,
+  }, ctx);
+  assert.equal(result, undefined);
+  assert.ok(Date.now() - started < 1000, "tool_call must not wait for a heavy slot");
+  assert.match(input.command, /wf-heavy/);
+  assert.match(input.command, / run /);
+  assert.match(input.command.trim(), /&$/);
+  assert.ok(!input.command.includes("PWF_BG_PID"));
+  assert.ok(!input.command.includes("PWF_BG_LOG"));
+  assert.ok(!input.command.includes("reown --id"));
+  const run = spawnSync("bash", ["-c", input.command], {
+    cwd: root, env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}`, PWF_EXPLICIT_MARKER: marker },
+    encoding: "utf8", timeout: 3000,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(Date.now() - started < 2000, "explicit background heavy must return promptly");
+  await waitFor(() => existsSync(marker) && readFileSync(marker, "utf8") === "RAN", 4000);
+  const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
+  await waitFor(() => {
+    const current = JSON.parse(readFileSync(statePath, "utf8"));
+    return current.active.length === 0 && current.queue.length === 0;
+  }, 3000);
+  const bgStatePath = join(process.env.WORKFORCE_BG_DIR!, "state.json");
+  assert.ok(!existsSync(bgStatePath) || JSON.parse(readFileSync(bgStatePath, "utf8")).jobs.length === 0);
+});
+
+test("gpu lane waits on the real busy reading inside the foreground wrapper then acquires when it drops", { concurrency: false, timeout: 10000 }, async (t) => {
+  const root = isolated(t);
+  process.env.PI_WORKFORCE_BG = "off";
+  process.env.WORKFORCE_HEAVY_POLL_SECONDS = "0.05";
+  installSidecars(root);
+  const fakeBin = join(root, "fakebin");
+  mkdirSync(fakeBin, { recursive: true });
+  const fakeBlender = join(fakeBin, "blender");
+  writeFileSync(fakeBlender, '#!/bin/sh\nprintf "FAKE_BLENDER %s\\n" "$*"\n');
+  chmodSync(fakeBlender, 0o755);
   const drm = join(root, "drm");
   const device = join(drm, "card0", "device");
   mkdirSync(device, { recursive: true });
   const busyFile = join(device, "gpu_busy_percent");
   writeFileSync(busyFile, "95\n");
   process.env.WORKFORCE_GPU_SYSFS = drm;
-  const { handlers, ctx, notifications } = guardHarness(root, "session-gpu-wait", true);
+  const { handlers, ctx } = guardHarness(root, "session-gpu-wait", true);
   const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
   const state = () => {
     try {
@@ -661,103 +734,119 @@ test("gpu lane waits on the real busy reading then acquires when it drops", { co
       return { active: [], queue: [] };
     }
   };
-  let settled = false;
-  const call = handlers.get("tool_call")!({
-    toolName: "bash", toolCallId: "call-gpu-wait", input: { command: "blender -b scene.blend -f 1" },
+  const input = { command: "blender -b scene.blend -f 1" };
+  const started = Date.now();
+  const result = await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-gpu-wait", input,
   }, ctx);
-  call.then(() => { settled = true; }, () => { settled = true; });
-  await waitFor(() => state().queue.length === 1
-    && notifications.some((message) => /GPU busy/i.test(message)));
-  assert.equal(settled, false);
+  assert.equal(result, undefined);
+  assert.ok(Date.now() - started < 1000, "tool_call must return before the GPU slot is free");
+  assert.match(input.command, /--lane 'gpu'/);
+  assert.ok(!input.command.includes("PWF_BG_PID"));
+  let code: number | null | undefined;
+  let stdout = "";
+  let stderr = "";
+  const run = spawn("bash", ["-c", input.command], {
+    cwd: root, env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}` },
+  });
+  run.stdout.on("data", (chunk) => { stdout += String(chunk); });
+  run.stderr.on("data", (chunk) => { stderr += String(chunk); });
+  const exited = new Promise<void>((resolve, reject) => {
+    run.on("error", reject);
+    run.on("close", (status) => { code = status; resolve(); });
+  });
+  await waitFor(() => state().queue.length === 1 && state().active.length === 0, 3000);
   const queuedId = state().queue[0].id;
   assert.equal(state().queue[0].lane, "gpu");
-  assert.equal(state().active.length, 0);
   writeFileSync(busyFile, "10\n");
-  const result = await call;
-  assert.equal(result, undefined);
-  const acquired = state();
-  assert.equal(acquired.queue.length, 0);
-  assert.equal(acquired.active.length, 1);
-  assert.equal(acquired.active[0].id, queuedId);
-  assert.equal(acquired.active[0].lane, "gpu");
-  const toolResult = await handlers.get("tool_result")!({ toolCallId: "call-gpu-wait", content: [] }, ctx);
-  const notice = JSON.stringify(toolResult ?? {});
-  assert.match(notice, /GPU busy/i);
-  assert.match(notice, /Heavy slot acquired/i);
-  await handlers.get("tool_execution_end")!({ toolCallId: "call-gpu-wait" }, ctx);
+  await exited;
+  assert.equal(code, 0, stderr);
+  assert.match(stdout, /FAKE_BLENDER -b scene\.blend -f 1/);
+  assert.notEqual(queuedId, undefined);
   assert.deepEqual(state().active, []);
   assert.deepEqual(state().queue, []);
 });
 
-test("gpu lane proceeds with an unknown GPU reading and a loud note", { concurrency: false, timeout: 10000 }, async (t) => {
+test("gpu foreground wrapper proceeds when the GPU reading is unknown", { concurrency: false, timeout: 10000 }, async (t) => {
   const root = isolated(t);
   process.env.PI_WORKFORCE_BG = "off";
-  const bin = join(root, ".pi", "workforce", "bin");
-  mkdirSync(bin, { recursive: true });
-  const sidecar = join(bin, "wf-heavy");
-  copyFileSync(join(process.cwd(), "pwf", "bin", "wf-heavy"), sidecar);
-  chmodSync(sidecar, 0o755);
+  installSidecars(root);
+  const fakeBin = join(root, "fakebin");
+  mkdirSync(fakeBin, { recursive: true });
+  const fakeBlender = join(fakeBin, "blender");
+  writeFileSync(fakeBlender, '#!/bin/sh\nprintf "FAKE_BLENDER %s\\n" "$*"\n');
+  chmodSync(fakeBlender, 0o755);
   process.env.WORKFORCE_GPU_SYSFS = join(root, "missing-drm");
   const { handlers, ctx } = guardHarness(root, "session-gpu-unknown", true);
+  const input = { command: "blender -b scene.blend -f 1" };
   const result = await handlers.get("tool_call")!({
-    toolName: "bash", toolCallId: "call-gpu-unknown", input: { command: "blender -b scene.blend -f 1" },
+    toolName: "bash", toolCallId: "call-gpu-unknown", input,
   }, ctx);
   assert.equal(result, undefined);
+  assert.match(input.command, /--lane 'gpu'/);
   const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
-  const state = () => JSON.parse(readFileSync(statePath, "utf8"));
-  assert.equal(state().active.length, 1);
-  assert.equal(state().active[0].lane, "gpu");
-  assert.equal(state().queue.length, 0);
-  const toolResult = await handlers.get("tool_result")!({ toolCallId: "call-gpu-unknown", content: [] }, ctx);
-  const notice = JSON.stringify(toolResult ?? {});
-  assert.match(notice, /GPU load unknown/i);
-  assert.match(notice, /Heavy slot acquired/i);
-  await handlers.get("tool_execution_end")!({ toolCallId: "call-gpu-unknown" }, ctx);
-  assert.deepEqual(state().active, []);
-  assert.deepEqual(state().queue, []);
+  const run = spawnSync("bash", ["-c", input.command], {
+    cwd: root, env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}` },
+    encoding: "utf8", timeout: 5000,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /FAKE_BLENDER -b scene\.blend -f 1/);
+  const state = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.deepEqual(state.active, []);
+  assert.deepEqual(state.queue, []);
 });
 
-test("async heavy wait blocks until the held slot releases, then acquires and releases", { concurrency: false, timeout: 10000 }, async (t) => {
+test("foreground heavy wrapper waits inside the command for a held slot, then runs and releases", { concurrency: false, timeout: 10000 }, async (t) => {
   const root = isolated(t);
   process.env.PI_WORKFORCE_BG = "off";
-  const bin = join(root, ".pi", "workforce", "bin");
-  mkdirSync(bin, { recursive: true });
-  copyFileSync(join(process.cwd(), "pwf", "bin", "wf-heavy"), join(bin, "wf-heavy"));
-  chmodSync(join(bin, "wf-heavy"), 0o755);
+  process.env.WORKFORCE_HEAVY_POLL_SECONDS = "0.05";
+  installSidecars(root);
+  const fakeBin = join(root, "fakebin");
+  mkdirSync(fakeBin, { recursive: true });
+  const marker = join(root, "wrapper-waited-ran");
+  const fakeFfmpeg = join(fakeBin, "ffmpeg");
+  writeFileSync(fakeFfmpeg, '#!/bin/sh\nprintf RAN > "$PWF_WAIT_MARKER"\nprintf WAITED_OK\n');
+  chmodSync(fakeFfmpeg, 0o755);
   const held = heavyAdvisory(root, "holder", "ffmpeg -i held", process.pid);
   assert.equal(held.acquired, true);
   const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
   const state = () => JSON.parse(readFileSync(statePath, "utf8"));
-  const { handlers, ctx, notifications } = guardHarness(root, "session-wait", true);
-  let settled = false;
-  const call = handlers.get("tool_call")!({
-    toolName: "bash", toolCallId: "call-heavy", input: { command: "ffmpeg -i wait" },
+  const { handlers, ctx } = guardHarness(root, "session-wait", true);
+  const input = { command: "ffmpeg -i wait" };
+  const started = Date.now();
+  const call = await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-heavy", input,
   }, ctx);
-  call.then(() => { settled = true; }, () => { settled = true; });
-  await waitFor(() => state().queue.length === 1
-    && notifications.some((message) => /queued|waiting/i.test(message)));
-  assert.equal(settled, false);
-  const queuedId = state().queue[0].id;
-  assert.equal(state().active.length, 1);
+  assert.equal(call, undefined);
+  assert.ok(Date.now() - started < 1000, "tool_call must not wait for the held slot");
+  assert.match(input.command, /wf-heavy/);
+  assert.ok(!input.command.includes("PWF_BG_PID"));
+  let stdout = "";
+  let stderr = "";
+  let code: number | null | undefined;
+  const run = spawn("bash", ["-c", input.command], {
+    cwd: root, env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}`, PWF_WAIT_MARKER: marker },
+  });
+  run.stdout.on("data", (chunk) => { stdout += String(chunk); });
+  run.stderr.on("data", (chunk) => { stderr += String(chunk); });
+  const exited = new Promise<void>((resolve, reject) => {
+    run.on("error", reject);
+    run.on("close", (status) => { code = status; resolve(); });
+  });
+  await waitFor(() => state().queue.length === 1 && state().active.length === 1, 3000);
+  assert.equal(state().active[0].id, held.ticketId);
   assert.equal(state().queue[0].requestId !== undefined, true);
-  assert.equal(notifications.some((message) => /queued|waiting/i.test(message)), true);
+  assert.equal(existsSync(marker), false, "queued foreground wrapper must not run while the slot is held");
   releaseAdvisory(root, held.ticketId!);
-  const result = await call;
-  assert.equal(result, undefined);
-  const acquired = state();
-  assert.equal(acquired.queue.length, 0);
-  assert.equal(acquired.active.length, 1);
-  assert.equal(acquired.active[0].id, queuedId);
-  const toolResult = await handlers.get("tool_result")!({ toolCallId: "call-heavy", content: [] }, ctx);
-  const notice = JSON.stringify(toolResult ?? {});
-  assert.match(notice, /queued|waiting|waited/i);
-  assert.match(notice, /Heavy slot acquired/i);
-  await handlers.get("tool_execution_end")!({ toolCallId: "call-heavy" }, ctx);
+  await exited;
+  assert.equal(code, 0, stderr);
+  assert.match(stdout, /WAITED_OK/);
+  assert.equal(existsSync(marker), true);
   assert.deepEqual(state().active, []);
   assert.deepEqual(state().queue, []);
 });
 
-test("async heavy wait degrades without blocking when the sidecar is missing", { concurrency: false, timeout: 5000 }, async (t) => {
+test("foreground heavy command degrades loudly without blocking when the sidecar is missing", { concurrency: false, timeout: 5000 }, async (t) => {
   const root = isolated(t);
   const { handlers, ctx } = guardHarness(root, "session-missing");
   const stderrChunks: string[] = [];
@@ -768,39 +857,50 @@ test("async heavy wait degrades without blocking when the sidecar is missing", {
   }) as any;
   t.after(() => { process.stderr.write = originalWrite; });
   const started = Date.now();
+  const input = { command: "npm test" };
   const result = await handlers.get("tool_call")!({
-    toolName: "bash", toolCallId: "call-missing", input: { command: "npm test" },
+    toolName: "bash", toolCallId: "call-missing", input,
   }, ctx);
   assert.equal(result, undefined);
   assert.ok(Date.now() - started < 1000);
+  assert.equal(input.command, "npm test");
   const toolResult = await handlers.get("tool_result")!({ toolCallId: "call-missing", content: [] }, ctx);
   assert.match(JSON.stringify(toolResult ?? {}), /unavailable|degraded/i);
   assert.match(stderrChunks.join(""), /degraded.*unavailable/i);
-  await handlers.get("tool_execution_end")!({ toolCallId: "call-missing" }, ctx);
 });
 
-test("foreground heavy call prefixes a shell reown to $$ with quoted sidecar and ticket", { concurrency: false, timeout: 10000 }, async (t) => {
+test("foreground heavy wrapper captures output to a log, cats it, and propagates command status", { concurrency: false, timeout: 10000 }, async (t) => {
   const root = isolated(t);
   process.env.PI_WORKFORCE_BG = "off";
-  const bin = join(root, ".pi", "workforce", "bin");
-  mkdirSync(bin, { recursive: true });
-  const sidecar = join(bin, "wf-heavy");
-  copyFileSync(join(process.cwd(), "pwf", "bin", "wf-heavy"), sidecar);
-  chmodSync(sidecar, 0o755);
+  installSidecars(root);
+  const fakeBin = join(root, "fakebin");
+  mkdirSync(fakeBin, { recursive: true });
+  const fakeFfmpeg = join(fakeBin, "ffmpeg");
+  writeFileSync(fakeFfmpeg, '#!/bin/sh\nprintf "FAKE_OUT\\n"\nprintf "FAKE_ERR\\n" >&2\nexit 7\n');
+  chmodSync(fakeFfmpeg, 0o755);
   const { handlers, ctx } = guardHarness(root, "session-foreground");
   const input = { command: "ffmpeg -i in.mp4 out.mp4" };
   const result = await handlers.get("tool_call")!({
     toolName: "bash", toolCallId: "call-fg-heavy", input,
   }, ctx);
   assert.equal(result, undefined);
-  const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
-  const state = () => JSON.parse(readFileSync(statePath, "utf8"));
-  assert.equal(state().active.length, 1);
-  const ticketId = state().active[0].id;
-  assert.equal(input.command,
-    `python3 '${sidecar}' reown --id '${ticketId}' --pid $$ >/dev/null 2>&1 || true; ffmpeg -i in.mp4 out.mp4`);
-  await handlers.get("tool_execution_end")!({ toolCallId: "call-fg-heavy" }, ctx);
-  assert.deepEqual(state().active, []);
+  assert.ok(!input.command.includes("PWF_BG_PID"));
+  assert.ok(!input.command.includes("reown --id"));
+  assert.match(input.command, /wf-heavy/);
+  const logMatch = /--log '([^']+)'/.exec(input.command);
+  assert.ok(logMatch);
+  const logPath = logMatch![1];
+  const run = spawnSync("bash", ["-c", input.command], {
+    cwd: root, env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}` },
+    encoding: "utf8", timeout: 5000,
+  });
+  assert.equal(run.status, 7);
+  assert.match(run.stdout, /FAKE_OUT/);
+  assert.match(run.stdout, /FAKE_ERR/);
+  assert.match(readFileSync(logPath, "utf8"), /FAKE_OUT/);
+  const state = JSON.parse(readFileSync(join(process.env.WORKFORCE_HEAVY_DIR!, "state.json"), "utf8"));
+  assert.deepEqual(state.active, []);
+  assert.deepEqual(state.queue, []);
 });
 
 test("explicit background heavy commands auto-background through wf-heavy run without waiting", { concurrency: false, timeout: 10000 }, async (t) => {
@@ -832,6 +932,79 @@ test("explicit background heavy commands auto-background through wf-heavy run wi
   }, ctx);
   assert.match(JSON.stringify(toolResult ?? {}), /background/i);
   releaseAdvisory(root, held.ticketId!);
+});
+
+test("two heavy calls in one message preflight without waiting and run in queue order without deadlock", { concurrency: false, timeout: 15000 }, async (t) => {
+  const root = isolated(t);
+  process.env.WORKFORCE_HEAVY_JOBS = "1";
+  process.env.WORKFORCE_HEAVY_POLL_SECONDS = "0.05";
+  installSidecars(root);
+  const fakeBin = join(root, "fakebin");
+  mkdirSync(fakeBin, { recursive: true });
+  const orderLog = join(root, "order.log");
+  const fakeFfmpeg = join(fakeBin, "ffmpeg");
+  writeFileSync(fakeFfmpeg, '#!/bin/sh\nprintf "FAKE_FFMPEG %s\\n" "$*"\nprintf "start %s %s\\n" "$*" "$(date +%s%N)" >> "$PWF_ORDER_LOG"\nsleep 0.35\nprintf "end %s %s\\n" "$*" "$(date +%s%N)" >> "$PWF_ORDER_LOG"\n');
+  chmodSync(fakeFfmpeg, 0o755);
+  const statePath = join(process.env.WORKFORCE_HEAVY_DIR!, "state.json");
+  const { handlers, ctx } = guardHarness(root, "session-deadlock", false);
+  const firstInput = { command: "ffmpeg -i first.mp4 out1.mp4" };
+  const secondInput = { command: "ffmpeg -i second.mp4 out2.mp4" };
+  const started = Date.now();
+  const firstResult = await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-deadlock-1", input: firstInput,
+  }, ctx);
+  const secondResult = await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-deadlock-2", input: secondInput,
+  }, ctx);
+  assert.equal(firstResult, undefined);
+  assert.equal(secondResult, undefined);
+  assert.ok(Date.now() - started < 1000, "both tool_call preflights must return without waiting for a heavy slot");
+  for (const input of [firstInput, secondInput]) {
+    assert.match(input.command, /wf-heavy/);
+    assert.match(input.command, / run /);
+    assert.ok(!input.command.includes("PWF_BG_PID"));
+    assert.ok(!input.command.includes("PWF_BG_LOG"));
+    assert.ok(!input.command.includes("reown --id"));
+  }
+  if (existsSync(statePath)) {
+    const before = JSON.parse(readFileSync(statePath, "utf8"));
+    assert.deepEqual(before.active, [], "no slot may be acquired during preflight");
+    assert.deepEqual(before.queue, []);
+  }
+  const env = { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}`, PWF_ORDER_LOG: orderLog };
+  const runShell = (command: string) => new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+    const child = spawn("bash", ["-c", command], { cwd: root, env });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += String(chunk); });
+    child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ code: status, stdout, stderr }));
+  });
+  const firstRun = runShell(firstInput.command);
+  await waitFor(() => existsSync(orderLog) && /^start /m.test(readFileSync(orderLog, "utf8")), 3000);
+  const secondRun = runShell(secondInput.command);
+  const [firstDone, secondDone] = await Promise.all([firstRun, secondRun]);
+  assert.equal(firstDone.code, 0, firstDone.stderr);
+  assert.equal(secondDone.code, 0, secondDone.stderr);
+  assert.match(firstDone.stdout, /FAKE_FFMPEG -i first\.mp4 out1\.mp4/);
+  assert.match(secondDone.stdout, /FAKE_FFMPEG -i second\.mp4 out2\.mp4/);
+  assert.ok(!firstDone.stdout.includes("PWF_BG_PID"));
+  assert.ok(!secondDone.stdout.includes("PWF_BG_PID"));
+  const lines = readFileSync(orderLog, "utf8").trim().split("\n");
+  assert.equal(lines.length, 4, lines.join("\n"));
+  assert.match(lines[0], /^start .*first\.mp4/);
+  assert.match(lines[1], /^end .*first\.mp4/);
+  assert.match(lines[2], /^start .*second\.mp4/);
+  assert.match(lines[3], /^end .*second\.mp4/);
+  const stamps = lines.map((line) => Number(line.trim().split(/\s+/).pop()));
+  for (let index = 1; index < stamps.length; index += 1) {
+    assert.ok(Number.isFinite(stamps[index]) && stamps[index - 1] <= stamps[index],
+      `ordered timestamps: ${lines.join(" | ")}`);
+  }
+  const state = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.deepEqual(state.active, []);
+  assert.deepEqual(state.queue, []);
 });
 
 test("heavy wait is CPU load-aware, cancelable, and optionally timed out", { concurrency: false, timeout: 10000 }, async (t) => {
@@ -870,16 +1043,26 @@ test("heavy wait is CPU load-aware, cancelable, and optionally timed out", { con
   controller.abort();
   await assert.rejects(cancelled, /aborted/i);
 
-  // Optional bounded wait: blocks the guarded command instead of running it.
+  // Optional bounded wait: the wrapped command exits 75 without running the command.
+  process.env.WORKFORCE_HEAVY_POLL_SECONDS = "0.05";
   process.env.WORKFORCE_HEAVY_WAIT_TIMEOUT_MS = "120";
   const harness = guardHarness(root, "cpu-timeout");
-  const blocked = await harness.handlers.get("tool_call")!({
-    toolName: "bash", toolCallId: "call-cpu-timeout", input: { command: "ffmpeg -i z" },
+  const input = { command: "ffmpeg -i z" };
+  const started = Date.now();
+  const result = await harness.handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-cpu-timeout", input,
   }, harness.ctx);
-  assert.equal(blocked?.block, true);
-  assert.match(blocked?.reason ?? "", /P03_HEAVY_WAIT_TIMEOUT/);
+  assert.equal(result, undefined);
+  assert.ok(Date.now() - started < 500, "tool_call must not wait for the timeout");
+  assert.match(input.command, /wf-heavy/);
+  const run = spawnSync("bash", ["-c", input.command], {
+    cwd: root, env: process.env, encoding: "utf8", timeout: 5000,
+  });
+  assert.equal(run.status, 75);
+  assert.match(run.stdout, /timed out/);
   delete process.env.WORKFORCE_HEAVY_WAIT_TIMEOUT_MS;
   const state = JSON.parse(readFileSync(join(process.env.WORKFORCE_HEAVY_DIR!, "state.json"), "utf8"));
+  assert.deepEqual(state.active, []);
   assert.deepEqual(state.queue, []);
 });
 

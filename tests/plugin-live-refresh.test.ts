@@ -144,14 +144,40 @@ test("subagent slot acquire/release refreshes running counts while the child is 
   const fakeBin = join(root, "bin");
   mkdirSync(fakeBin, { recursive: true });
   writeFileSync(join(fakeBin, "pi"), [
-    "#!/bin/sh",
-    "prompt=\"\"",
-    "for arg in \"$@\"; do prompt=\"$arg\"; done",
-    "printf '%s\\n' \"$prompt\" >> \"$PWF_TEST_STARTS\"",
-    "if [ \"$prompt\" = \"hold\" ]; then",
-    "  while [ ! -f \"$PWF_TEST_RELEASE\" ]; do sleep 0.02; done",
-    "fi",
-    "printf '%s\\n' '{\"type\":\"session\",\"id\":\"child-1\"}' '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}'",
+    "#!/usr/bin/env node",
+    'const fs = require("node:fs");',
+    "const args = process.argv.slice(2);",
+    "const modeAt = args.indexOf('--mode');",
+    "const mode = modeAt >= 0 ? args[modeAt + 1] : 'json';",
+    "const emit = (value) => process.stdout.write(JSON.stringify(value) + '\\n');",
+    "const run = async (prompt) => {",
+    "  fs.appendFileSync(process.env.PWF_TEST_STARTS, prompt + '\\n');",
+    "  if (prompt === 'hold') {",
+    "    while (!fs.existsSync(process.env.PWF_TEST_RELEASE)) await new Promise((resolve) => setTimeout(resolve, 20));",
+    "  }",
+    "  emit({ type: 'session', id: 'child-1' });",
+    "  emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } });",
+    "  emit({ type: 'agent_settled', aborted: false });",
+    "  if (mode === 'rpc') { process.stdin.pause(); process.stdin.destroy(); }",
+    "};",
+    "if (mode === 'rpc') {",
+    "  let buffer = '';",
+    "  let started = false;",
+    "  process.stdin.setEncoding('utf8');",
+    "  process.stdin.on('data', (chunk) => {",
+    "    buffer += chunk;",
+    "    let index;",
+    "    while ((index = buffer.indexOf('\\n')) >= 0) {",
+    "      const line = buffer.slice(0, index);",
+    "      buffer = buffer.slice(index + 1);",
+    "      if (!line.trim()) continue;",
+    "      let record; try { record = JSON.parse(line); } catch { continue; }",
+    "      if (record.type === 'prompt' && !started) { started = true; run(String(record.message ?? '')); }",
+    "    }",
+    "  });",
+    "} else {",
+    "  run(args[args.length - 1] || '');",
+    "}",
   ].join("\n") + "\n", { mode: 0o755 });
   process.env.PATH = fakeBin + ":" + (process.env.PATH || "");
 
@@ -238,12 +264,22 @@ test("heavy acquire/release and background register/end refresh immediately and 
   const host = await createHost(project, "ses-heavy-bg");
   await host.emit("input", { source: "user", text: "Please implement heavy and background refresh" });
 
+  writeFileSync(join(project, "heavy-refresh.sh"), "#!/bin/sh\nsleep 0.6\nffmpeg -version >/dev/null 2>&1 || true\n");
+  const heavyInput: any = { command: "sh heavy-refresh.sh" };
   await host.emit("tool_call", {
-    toolCallId: "call-heavy", toolName: "bash",
-    input: { command: "ffmpeg -i in.mp4 out.mp4" },
+    toolCallId: "call-heavy", toolName: "bash", input: heavyInput,
   });
-  assert.match(widgetText(host), /Running: 0 subagents, 1 script \(1 heavy, 0 background\)/);
-  assert.match(statusText(host), /· 0 agents · 1 script$/);
+  assert.match(heavyInput.command, /wf-heavy/);
+  const heavyRun = spawn("bash", ["-c", heavyInput.command], {
+    cwd: project, env: { ...process.env }, stdio: "ignore",
+  });
+  const heavyExited = new Promise<void>((resolve, reject) => {
+    heavyRun.on("error", reject);
+    heavyRun.on("close", () => resolve());
+  });
+  await waitFor(() => widgetText(host).includes("Running: 0 subagents, 1 script (1 heavy, 0 background)")
+    && /· 0 agents · 1 script$/.test(statusText(host)), 3000, "heavy active refresh");
+  await heavyExited;
   await host.emit("tool_execution_end", {
     toolCallId: "call-heavy", toolName: "bash", isError: false, result: "ok", durationMs: 1,
   });
@@ -298,16 +334,42 @@ test("index widget shows a live agent row and timer updates elapsed while runnin
   writeFileSync(join(fakeBin, "pi"), [
     "#!/usr/bin/env node",
     'const fs = require("node:fs");',
+    "const args = process.argv.slice(2);",
+    "const modeAt = args.indexOf('--mode');",
+    "const mode = modeAt >= 0 ? args[modeAt + 1] : 'json';",
     "const emit = (value) => process.stdout.write(JSON.stringify(value) + '\\n');",
-    "emit({ type: 'session', id: 'child-live-row' });",
-    "emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: { path: 'src/app.ts' } });",
-    "const wait = () => {",
-    "  if (fs.existsSync(process.env.PWF_TEST_RELEASE)) {",
-    "    emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ROW_DONE' }] } });",
-    "    emit({ type: 'agent_settled', aborted: false });",
-    "  } else setTimeout(wait, 20);",
+    "let started = false;",
+    "const start = () => {",
+    "  if (started) return;",
+    "  started = true;",
+    "  emit({ type: 'session', id: 'child-live-row' });",
+    "  emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: { path: 'src/app.ts' } });",
+    "  const wait = () => {",
+    "    if (fs.existsSync(process.env.PWF_TEST_RELEASE)) {",
+    "      emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ROW_DONE' }] } });",
+    "      emit({ type: 'agent_settled', aborted: false });",
+    "      if (mode === 'rpc') { process.stdin.pause(); process.stdin.destroy(); }",
+    "    } else setTimeout(wait, 20);",
+    "  };",
+    "  wait();",
     "};",
-    "wait();",
+    "if (mode === 'rpc') {",
+    "  let buffer = '';",
+    "  process.stdin.setEncoding('utf8');",
+    "  process.stdin.on('data', (chunk) => {",
+    "    buffer += chunk;",
+    "    let index;",
+    "    while ((index = buffer.indexOf('\\n')) >= 0) {",
+    "      const line = buffer.slice(0, index);",
+    "      buffer = buffer.slice(index + 1);",
+    "      if (!line.trim()) continue;",
+    "      let record; try { record = JSON.parse(line); } catch { continue; }",
+    "      if (record.type === 'prompt') start();",
+    "    }",
+    "  });",
+    "} else {",
+    "  start();",
+    "}",
   ].join("\n") + "\n", { mode: 0o755 });
   process.env.PATH = fakeBin + ":" + (process.env.PATH || "");
 

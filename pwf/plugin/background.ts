@@ -135,6 +135,27 @@ export function heavyRunCommand(options: HeavyBackgroundOptions): string {
 }
 
 /**
+ * Run a heavy command through wf-heavy run in the foreground: the command itself waits for its
+ * queue/GPU slot, captures output to the log, then cats the log and exits with the command status
+ * (including wf-heavy exit 75 on an optional wait timeout). Never called from tool_call waiting.
+ */
+export function wrapHeavyForegroundCommand(options: HeavyBackgroundOptions): string {
+  const run = heavyRunCommand(options);
+  const quotedLog = quoteShellArg(options.logPath);
+  return `( ${run} >> ${quotedLog} 2>&1; ec=$?; cat ${quotedLog}; exit "$ec" )`;
+}
+
+/**
+ * Keep explicit background semantics for a heavy command when auto-backgrounding is off:
+ * detach the wf-heavy runner (no PWF_BG_PID/registration), so it queues on its own.
+ */
+export function wrapHeavyDetachedQueueCommand(options: HeavyBackgroundOptions): string {
+  const run = heavyRunCommand(options);
+  const quotedLog = quoteShellArg(options.logPath);
+  return `( ${run} >> ${quotedLog} 2>&1 ) &`;
+}
+
+/**
  * Auto-background a heavy command through wf-heavy run so the wrapper waits for its queue/GPU slot.
  * With graceMs set, the heavy run is wrapped in the grace wrapper instead of detaching immediately.
  */

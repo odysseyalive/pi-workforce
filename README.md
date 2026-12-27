@@ -183,10 +183,13 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   tracked jobs are polled (`WORKFORCE_BG_NOTIFY_MS`, default 1000 ms) and completion wakes the
   session via `pi.sendMessage` (steer + triggerTurn) with the exit code and log tail;
   next-prompt sampling remains for no-UI and backwards use. Light commands are unchanged; set
-  `PI_WORKFORCE_BG=off` to disable auto-backgrounding (foreground heavy holds remain
-  available). Child agents (`PI_WORKFORCE_DEPTH > 0`) and no-UI modes (JSON/print) never
-  auto-background; their bash runs foreground and heavy commands still wait in the heavy
-  queue. Other detached jobs use the explicit
+  `PI_WORKFORCE_BG=off` to disable auto-backgrounding. Child agents
+  (`PI_WORKFORCE_DEPTH > 0`), no-UI modes (JSON/print), and `PI_WORKFORCE_BG=off` never
+  auto-background; their bash runs foreground, and a heavy command wraps `wf-heavy run` in
+  the foreground shell so the command itself waits for its queue/GPU slot (never the
+  `tool_call` preflight), captures output to a log, cats it, and exits with the command
+  status (including `wf-heavy` exit 75 on optional timeout). Foreground wrappers print no
+  `PWF_BG_PID` and register no background job. Other detached jobs use the explicit
   `wf-bg-watch add [--log PATH] [--exit-file PATH]|sample|status` sidecar API.
 - Evaluator catalogs and helpers install with the skills; `pwf/plugin/evaluators.ts` remains a
   deterministic helper used by tests. The gate counts successful tool channels. Live browser
@@ -216,7 +219,11 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   nested children keep blocking calls; `session_shutdown` stops background children.
 - Heavy shell commands wait in a machine-wide queue (`wf-heavy`) until a slot is acquired, then
   run; by default they auto-background through `wf-heavy run` so waiting for a slot never blocks
-  the session. Detection is shell-aware and matches heavy commands only at command positions
+  the session. On foreground paths (children, no-UI modes, `PI_WORKFORCE_BG=off`) the command
+  itself runs through `wf-heavy run` inside a foreground shell wrapper that waits for its slot,
+  captures output to a log, cats it, and exits with the command's status, so `tool_call` never
+  waits for a slot and two heavy calls in one message cannot deadlock. Detection is shell-aware
+  and matches heavy commands only at command positions
   (including shell `-c` bodies and shell script file contents, ignoring quoted arguments,
   comments, and heredoc bodies), so commands merely mentioning ffmpeg/blender stay light. The ticket follows the job's shell pid, or the tracked background/wrapper pid for
   background commands, and is reclaimed when the job ends (dead or recycled pids are pruned by
@@ -225,7 +232,10 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   above `WORKFORCE_HEAVY_GPU_PERCENT` (default 80) and the GPU lane cap; missing readings allow
   the job with a loud unknown note. Queued jobs never kill, pause, or throttle running jobs or
   agents, and there is no default timeout; set `WORKFORCE_HEAVY_WAIT_TIMEOUT_MS` for an optional
-  bounded wait and Esc cancels the wait. Waits poll with a 1-2 s backoff and emit one notice per wait. Light commands never wait. GPU-lane commands (clear GPU-heavy commands such as blender, cuda/vulkan/rocm/nvcc,
+  bounded wait (foreground wrappers surface `wf-heavy run` exit 75) and Esc/abort terminates
+  the process tree, with dead tickets pruned by pid and `/proc` start time. Waits poll with a
+  1-2 s backoff and emit one sidecar notice per wait. Light commands never wait. GPU-lane
+  commands (clear GPU-heavy commands such as blender, cuda/vulkan/rocm/nvcc,
   torchrun, nvidia-smi, GPU flags, or ffmpeg hwaccel/nvenc/vaapi) are additionally gated by the
   live `gpu_busy_percent` reading: a GPU-lane acquire waits while busy is at or above
   `WORKFORCE_HEAVY_GPU_PERCENT` (default 80) or active GPU-lane tickets reach
