@@ -1,7 +1,7 @@
 /** Checklist schema and evidence-only status transitions. */
 import { sha256, STATE_VERSION } from "./state.ts";
 
-export const ASK_STATUSES = ["open", "working", "done", "answered", "dropped", "standing", "blocked"] as const;
+export const ASK_STATUSES = ["open", "working", "waiting", "done", "answered", "dropped", "standing", "blocked"] as const;
 export type AskStatus = typeof ASK_STATUSES[number];
 
 export interface EvidenceRef {
@@ -14,6 +14,7 @@ export interface AskItem {
   status: AskStatus | string;
   from?: string;
   reason?: string;
+  waitingOn?: string;
   evidence?: EvidenceRef;
   fallback?: boolean;
   channel?: string;
@@ -85,7 +86,7 @@ export function transitionAsk(item: AskItem, status: AskStatus, evidence?: Evide
 
 export function openCount(file: AskFile): number {
   return file.items.filter((item) => !item.fallback && !item.channel &&
-    ["open", "working", "blocked"].includes(item.status)).length;
+    ["open", "working", "waiting", "blocked"].includes(item.status)).length;
 }
 
 export function askDigest(file: AskFile): string {

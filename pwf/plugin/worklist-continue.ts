@@ -26,7 +26,7 @@ export function openRows(issue: WorklistIssue | null | undefined): WorklistRow[]
   return items.filter((item) => item && !item.channel && item.fallback !== true &&
     typeof item.ask === "string" && item.ask.trim() && !itemDone(item) &&
     String(item.status || "").trim().toLowerCase() !== "tracked" &&
-    ["standing", "blocked"].indexOf(String(item.status || "").trim().toLowerCase()) === -1);
+    ["standing", "blocked", "waiting"].indexOf(String(item.status || "").trim().toLowerCase()) === -1);
 }
 
 export const HANDOFF = new RegExp(
@@ -143,7 +143,9 @@ export function shouldContinue(options: ContinuationOptions & any): SourceContin
       reason: "The ask you planned is: " + row + ". Do it now, then say what came back and " +
         "update its status in the checklist" + mark(queue[0]) + ". Do not start a second ask in this turn: the next " +
         "ask is planned in the next message, so each one is judged before the one after it " +
-        "starts. If this ask cannot finish, mark it blocked and say why, or present the user with the " +
+        "starts. If this ask cannot finish, mark it blocked with why only when the user or the " +
+        "outside world must settle it; a row waiting on our own running agent stays open or " +
+        "waiting with waitingOn and resumes when the result arrives, or present the user with the " +
         "choice." + runningNote,
     };
   }
@@ -188,7 +190,8 @@ export function shouldContinue(options: ContinuationOptions & any): SourceContin
       "update its status in the checklist. Do not start a second ask in this turn: the next " +
       "ask is planned in the next message, so each one is judged before the one after it " +
       "starts. If this ask cannot finish, mark it standing, or present the user with the " +
-      "choice." + runningNote,
+      "choice. Mark a row blocked only when the user or the outside world must settle it; a row " +
+      "waiting on our own running agent stays open or waiting with waitingOn." + runningNote,
   };
 }
 
@@ -207,6 +210,7 @@ export interface LoopState {
   worked?: { key: string; before: string } | null;
   still?: number;
   passed?: string[];
+  blockedHandled?: string[];
 }
 
 export interface LoopDecision {
@@ -221,7 +225,7 @@ export interface LoopDecision {
 export function initialLoopState(issue: string, cap = WORKLIST_LOOP_CAP): LoopState {
   if (!Number.isInteger(cap) || cap < 1 || cap > WORKLIST_LOOP_CAP) throw new Error("loop cap must be 1..25");
   return { issue, phase: "plan", planned: "", count: 0, cap, questionStop: false, choiceSent: false,
-    prompt: "", worked: null, still: 0, passed: [] };
+    prompt: "", worked: null, still: 0, passed: [], blockedHandled: [] };
 }
 
 /** Host-state adapter around the source shouldContinue mechanism. */

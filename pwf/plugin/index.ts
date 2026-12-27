@@ -861,8 +861,14 @@ export default function workforce(pi: ExtensionAPI): void {
       });
       const waiting = rows.filter((row: any) => row.rank === WAITING && row.status !== "standing")
         .map((row: any) => row.ask);
+      const blockedOwn = rows.filter((row: any) => !row.session && row.rank === WAITING &&
+        row.status === "blocked");
+      const blockedKeys = new Set(blockedOwn.map((row: any) => rowKey(row)));
+      loop.blockedHandled = (loop.blockedHandled ?? []).filter((key) => blockedKeys.has(key));
+      const freshBlocked = running ? [] : blockedOwn.filter((row: any) =>
+        loop.blockedHandled!.indexOf(rowKey(row)) === -1);
       const closedWithNoWork = issue.state === "closed" && !queueWork.length;
-      const wl = shouldContinueQueue({
+      let wl = shouldContinueQueue({
         rows: queueWork, left: rows.length,
         shown: (row: any) => rows.indexOf(row) < HEAD,
         waiting,
@@ -874,6 +880,24 @@ export default function workforce(pi: ExtensionAPI): void {
         reply, running, done: loop.count, cap: loop.cap, enabled: true, planned: loop.planned,
         resumePrompt: loop.prompt || work.asks?.prompt || issue.ask || "",
       });
+      if (!closedWithNoWork && !wl.continue && !running && !queueWork.length && freshBlocked.length) {
+        // Hand a blocked row out once more before the session ends; if it still waits on the
+        // user or the outside world, main must say so plainly to the user.
+        for (const row of freshBlocked) loop.blockedHandled!.push(rowKey(row));
+        const names = freshBlocked.map((row: any) => String(row.ask));
+        wl = {
+          continue: true,
+          rows: names,
+          reason: "The work list has blocked item(s) that wait on the user or the outside world: " +
+            names.join("; ") + ". No agent is running. This row is handed out once more: if it " +
+            "can be done now, do it and update its status in the checklist" +
+            names.map((ask) => " (in " + asksFile + ", under \"items\": " +
+              JSON.stringify({ issue: issueId, ask, status: "done", proof: "<commit, file or run>" }) +
+              ")").join("") + "; if it still cannot be done, say so plainly to the user in your " +
+            "reply, naming the blocked row and what the user or the outside world must settle. " +
+            "Do not mark it done unless it is done.",
+        };
+      }
       if (closedWithNoWork) {
         loop.planned = "";
         return { entries: event.entries };

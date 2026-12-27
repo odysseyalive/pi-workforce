@@ -45,7 +45,10 @@ rows in place, and absorbs whatever the session writes back.
 - Statuses: `open`; a finished row is `done`, or `answered` when the work was answering a
   question; a withdrawn row is `dropped`; an open-ended instruction with no finish condition is
   `standing`; a row whose next step is a fact the project cannot measure is `blocked`, and it
-  keeps its reason in the row so the list shows why it waits.
+  keeps its reason in the row so the list shows why it waits. Use `blocked` only when the user
+  or the outside world must settle the row. A row waiting on one of our own subagents is not
+  blocked: leave it `open` (the running agent holds it) or write `waiting` with
+  `waitingOn: "<agent spawn id>"`; it becomes workable when that agent's result arrives.
 
 ## Adding a block of work
 
@@ -123,4 +126,5 @@ never points at a deleted job.
   row is taken, and the dependency named). The continuation cap (25 per user turn) does not
   stop it either: it sends one message that presents the choice to continue or stop.
 - A row that cannot close must be marked `standing`, `blocked` or `dropped`; leaving it `open` is what
-  keeps the turn alive.
+  keeps the turn alive. When a session is about to end with a `blocked` row and no agent running,
+  the loop hands it out once more; if it still cannot be done, main says so plainly to the user.

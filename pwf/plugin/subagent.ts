@@ -448,7 +448,9 @@ export const DELEGATION_GUIDANCE =
   "sleep, pgrep, or reading session files, including Python time.sleep or python3 -c 'import time; " +
   "time.sleep(...)' in place of sleep): its result arrives by itself. Check a subagent result once, " +
   "after it has arrived; while it is still running, do not repeat its checks and do not poll. Do other " +
-  "work or end your turn.";
+  "work or end your turn. A work-list row waiting on one of our own agents is not blocked: leave it " +
+  "open or write status \"waiting\" with \"waitingOn\": \"<spawn id>\" and it becomes workable when " +
+  "that agent's result arrives; use \"blocked\" only for things the user or the outside world must settle.";
 
 function invocation(args: string[]): { command: string; args: string[] } {
   return { command: "pi", args };

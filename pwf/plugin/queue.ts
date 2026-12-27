@@ -1,5 +1,5 @@
 /** One queue of every open row: five shown, a true count, and the workable order. */
-import { askCut, fromAgent, itemDone, statusWord, TRACKED, untouchedFallback } from "./checklist.ts";
+import { agentSpawnIdFor, askCut, fromAgent, itemDone, statusWord, TRACKED, untouchedFallback } from "./checklist.ts";
 
 export const HEAD = 5;
 export const QUIET_MS = 24 * 60 * 60 * 1000;
@@ -51,13 +51,34 @@ export function quiet(ledger: QueueLedger | null | undefined, now: number): bool
   return !Number.isFinite(at) || now - at > QUIET_MS;
 }
 
+function liveSpawn(issue: QueueIssue, spawnId: string, liveSpawnIds?: Set<string>): boolean {
+  if (!liveSpawnIds || !liveSpawnIds.has(spawnId)) return false;
+  const row = (issue.spawns || []).find((spawn) => spawn && spawn.id === spawnId);
+  return !row || row.state === "running";
+}
+
 function agentHolds(issue: QueueIssue, item: any, liveSpawnIds?: Set<string>): boolean {
   if (!liveSpawnIds || !liveSpawnIds.size) return false;
-  return (issue.spawns || []).some((spawn) => {
+  const holdsItem = (issue.spawns || []).some((spawn) => {
     if (!spawn || spawn.state !== "running") return false;
     if (!liveSpawnIds.has(spawn.id)) return false;
     return Array.isArray(spawn.items) && spawn.items.includes(item.ask);
   });
+  if (holdsItem) return true;
+  const waitingOn = typeof item.waitingOn === "string" ? item.waitingOn.trim() : "";
+  if (waitingOn && liveSpawn(issue, waitingOn, liveSpawnIds)) return true;
+  return false;
+}
+
+/** Waiting info for a row tied to our own spawn, including a legacy blocked-with-proof row. */
+function waitState(issue: QueueIssue, item: any, status: string,
+  liveSpawnIds?: Set<string>): { active: boolean; released: boolean; spawnId?: string } {
+  if (itemDone(item)) return { active: false, released: false };
+  const spawnId = agentSpawnIdFor(issue, item, status);
+  if (!spawnId) return { active: false, released: status === "waiting" };
+  const active = liveSpawn(issue, spawnId, liveSpawnIds);
+  if (active) return { active: true, released: false, spawnId };
+  return { active: false, released: status === "blocked" || status === "waiting" || Boolean(item.waitingOn), spawnId };
 }
 
 function statusOf(item: any, _issue: QueueIssue): string {
@@ -67,8 +88,8 @@ function statusOf(item: any, _issue: QueueIssue): string {
 }
 
 function rankOf(issue: QueueIssue, item: any, status: string, elsewhere: boolean,
-  current: string | null | undefined, liveSpawnIds?: Set<string>): number {
-  if (!elsewhere && agentHolds(issue, item, liveSpawnIds)) return OWN.agent;
+  current: string | null | undefined, liveSpawnIds?: Set<string>, waitActive = false): number {
+  if (!elsewhere && (waitActive || agentHolds(issue, item, liveSpawnIds))) return OWN.agent;
   if (["blocked", "decision", "standing"].includes(status) || item.asked) return WAITING;
   if (item.tries) return TRIED;
   if (elsewhere) return ELSEWHERE;
@@ -89,12 +110,21 @@ export function queueRows(ledger: QueueLedger, options: any = {}): QueueRow[] {
         if (item.fallback === true && session && fromAgent(issue)) continue;
         const untouched = !session && issue.id === options.current &&
           item.fallback === true && untouchedFallback(issue, item);
-        const status = untouched ? "open"
+        let status = untouched ? "open"
           : item.fallback === true ? TRACKED : statusWord(item) || "open";
+        const wait = untouched ? { active: false, released: false }
+          : waitState(issue, item, status, options.liveSpawnIds);
+        if (wait.active) status = "waiting";
+        else if (wait.released) status = "open";
+        const itemRow = wait.released
+          ? { ...item, status: "open", waitingOn: undefined }
+          : wait.active ? { ...item, status: "waiting", ...(wait.spawnId ? { waitingOn: wait.spawnId } : {}) }
+            : item;
+        if (wait.released && "waitingOn" in itemRow) delete itemRow.waitingOn;
         rows.push({
-          session: session || null, issue: issue.id, ask: item.ask, status, item,
-          label: untouched ? "open" : statusOf(item, issue),
-          rank: rankOf(issue, item, status, Boolean(session), options.current, options.liveSpawnIds),
+          session: session || null, issue: issue.id, ask: item.ask, status, item: itemRow,
+          label: untouched ? "open" : wait.active ? "waiting" : wait.released ? "open" : statusOf(item, issue),
+          rank: rankOf(issue, item, status, Boolean(session), options.current, options.liveSpawnIds, wait.active),
           at: String(item.at || issue.createdAt || issue.opened_at || ""), order: rows.length,
           ...(untouched ? { untouched: true } : {}),
         });
@@ -154,6 +184,7 @@ export function fileRows(rows: QueueRow[], issueID: string | null | undefined): 
   return {
     items: head.filter((row) => own(row) && row.status !== TRACKED && !row.untouched).map((row) => ({
       ask: row.ask, status: row.status, ...(row.item.from ? { from: row.item.from } : {}),
+      ...(row.status === "waiting" && row.item.waitingOn ? { waitingOn: row.item.waitingOn } : {}),
     })),
     carried: head.filter((row) => !own(row)).map(carriedRow),
   };

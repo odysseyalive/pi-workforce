@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
 import { classifyPrompt, type Sense, type TaskKind } from "./classify.ts";
-import { ASKS_RULES, absorbCarried, absorbFile, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, pruneFile, readFile as readChecklist, reminderLine, untouchedFallbackCount, untitledIssues, wantsChecklist } from "./checklist.ts";
+import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, pruneFile, readFile as readChecklist, reminderLine, untouchedFallbackCount, untitledIssues, wantsChecklist } from "./checklist.ts";
 import { fileRows, queueRows, quiet } from "./queue.ts";
 import { peerFrom, peerShownWords, peerWords, shownPeerBody, type PeerInfo } from "./peer.ts";
 import {
@@ -664,11 +664,36 @@ export function finishSpawn(cwd: string, sessionId: string, issueId: string, spa
     const issue = loadIssue(cwd, sessionId, issueId);
     const row = issue.spawns.find((spawn) => spawn.id === spawnId);
     if (!row) throw new Error(`spawn row missing: ${spawnId}`);
+    const waitingForSpawn = (item: any): boolean => Boolean(item && !itemDone(item) &&
+      (item.waitingOn === spawnId ||
+        (["waiting", "blocked", "open"].includes(String(item.status || "").toLowerCase()) &&
+          agentSpawnIdFor(issue, item, item.status) === spawnId)));
+    for (const item of issue.items ?? []) {
+      if (!waitingForSpawn(item)) continue;
+      if (item.status !== "open") item.status = "open";
+      if (item.waitingOn) delete item.waitingOn;
+    }
+    const asksPath = join(paths(cwd).asks, `${safeId(sessionId)}.${safeId(issueId)}.json`);
+    let asksData: any;
+    let asksReleased = false;
+    try {
+      if (existsSync(asksPath)) {
+        asksData = readJsonFile<any>(asksPath);
+        for (const item of Array.isArray(asksData?.items) ? asksData.items : []) {
+          if (!waitingForSpawn(item)) continue;
+          if (item.status !== "open") { item.status = "open"; asksReleased = true; }
+          if (item.waitingOn) { delete item.waitingOn; asksReleased = true; }
+        }
+      }
+    } catch { asksData = undefined; asksReleased = false; }
     row.state = state;
     row.error = error;
     row.updatedAt = utcNow();
     issue.updatedAt = row.updatedAt;
     writeSpawnState(cwd, sessionId, issueId, issue);
+    if (asksReleased && asksData) {
+      writeOwnedJsonAdopting(cwd, asksPath, asksData, "pwf/plugin/issues.ts:finishSpawn");
+    }
   });
 }
 

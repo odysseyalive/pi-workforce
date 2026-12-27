@@ -64,6 +64,39 @@ export function statusWord(item: ChecklistRow | null | undefined): string {
 export function itemDone(item: ChecklistRow | null | undefined): boolean {
   return DONE_STATUSES.includes(statusWord(item));
 }
+const WAIT_ACTION = /\b(?:wait(?:ing)?|depend(?:s|ing)?|block(?:ed|ing)?|until|after|finish(?:es|ed)?|result|arriv(?:e|es|ed)?|return(?:s|ed)?|complet(?:e|es|ed)?)\b/i;
+const WAIT_AGENT_KIND = /\bsub-?agent\b|\bspawn\b|\bwf-\d|\b(?:coder|tester|writer|designer|researcher|reviewer|worker|lead|agent)\b/i;
+/** Text on a row that explains what it waits on (proof comes from the checklist writer). */
+export function waitTextOf(item: any): string {
+  return [item?.proof, item?.reason, item?.waitingReason, item?.detail]
+    .filter((value) => typeof value === "string" && value.trim()).join(" ").trim();
+}
+function escapeWord(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+/** The spawn id a row waits on, from a structured waitingOn link or a clear agent wait reason. */
+export function agentSpawnIdFor(issue: any, item: any, status?: string): string | undefined {
+  const explicit = typeof item?.waitingOn === "string" ? item.waitingOn.trim() : "";
+  if (explicit) return explicit;
+  const spawns = Array.isArray(issue?.spawns) ? issue.spawns.filter((row: any) => row && row.id) : [];
+  if (!spawns.length) return undefined;
+  const text = waitTextOf(item);
+  if (!text) return undefined;
+  const lower = text.toLowerCase();
+  const byId = spawns.find((row: any) => lower.includes(String(row.id).toLowerCase()));
+  if (byId) return String(byId.id);
+  const word = String(status || item?.status || "").trim().toLowerCase();
+  if (word === "blocked" && !(WAIT_ACTION.test(text) && WAIT_AGENT_KIND.test(text))) return undefined;
+  const byAgent = spawns.filter((row: any) => row.agent &&
+    new RegExp("\\b" + escapeWord(String(row.agent)) + "\\b", "i").test(text));
+  if (byAgent.length) return String((byAgent.find((row: any) => row.state === "running") ??
+    byAgent[byAgent.length - 1]).id);
+  if (word === "waiting" || /\bsub-?agent\b|\bspawn\b|\bagent\b/i.test(text)) {
+    return String((spawns.find((row: any) => row.state === "running") ??
+      spawns[spawns.length - 1]).id);
+  }
+  return undefined;
+}
 function untouchedFallbackRow(row: ChecklistRow | null | undefined): boolean {
   if (!row || row.fallback !== true || row.channel || !row.ask) return false;
   if (itemDone(row) || row.asked || row.tries || row.proof) return false;
@@ -135,6 +168,8 @@ export function readFile(text: string): ChecklistFile | null {
       fallback: item.fallback === true,
       from: typeof item.from === "string" ? item.from.slice(0, CARRY_ASK) : null,
       proof: typeof item.proof === "string" ? askCut(item.proof) : null,
+      ...(typeof item.reason === "string" && item.reason.trim() ? { reason: askCut(item.reason) } : {}),
+      ...(typeof item.waitingOn === "string" && item.waitingOn.trim() ? { waitingOn: askCut(item.waitingOn) } : {}),
     });
   }
   for (const row of Array.isArray(data.carried) ? data.carried : []) {
@@ -147,6 +182,7 @@ export function readFile(text: string): ChecklistFile | null {
       issue: typeof row.issue === "string" ? bareID(row.issue) : null,
       session: typeof row.session === "string" ? row.session : null,
       proof: typeof row.proof === "string" ? askCut(row.proof) : null,
+      ...(typeof row.waitingOn === "string" && row.waitingOn.trim() ? { waitingOn: askCut(row.waitingOn) } : {}),
     });
   }
   if (data.titles && typeof data.titles === "object" && !Array.isArray(data.titles)) {
@@ -240,20 +276,48 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
     for (const row of file.items) {
       const key = askCut(row.ask);
       if (!key) continue;
+      // A row waiting on our own spawn is not "blocked": tie it to that spawn and make it
+      // an open row the moment that spawn has finished.
+      const derivedSpawn = itemDone(row) ? undefined : agentSpawnIdFor(issue, row, row.status);
+      const spawnRow = derivedSpawn && Array.isArray((issue as any).spawns)
+        ? (issue as any).spawns.find((spawn: any) => spawn && spawn.id === derivedSpawn)
+        : undefined;
+      const spawnLive = !spawnRow || spawnRow.state === "running";
+      let nextStatus = row.status;
+      let nextWaitingOn: string | undefined = typeof row.waitingOn === "string" && row.waitingOn.trim()
+        ? row.waitingOn.trim() : undefined;
+      if (derivedSpawn && (row.status === "blocked" || row.status === "waiting")) {
+        if (spawnLive) { nextStatus = "waiting"; nextWaitingOn = derivedSpawn; }
+        else { nextStatus = "open"; nextWaitingOn = undefined; }
+      } else if (derivedSpawn && row.status === "open") {
+        nextWaitingOn = spawnLive ? derivedSpawn : undefined;
+      } else if (row.status === "waiting" && !derivedSpawn) {
+        nextStatus = "open";
+        nextWaitingOn = undefined;
+      }
+      if (itemDone(row)) nextWaitingOn = undefined;
       const prior = byAsk.get(key);
       if (prior) {
         const older = issue.state === "closed" && itemDone(prior) && !itemDone(row);
-        if (prior.status !== row.status && !older) {
-          prior.status = row.status;
+        if (prior.status !== nextStatus && !older) {
+          prior.status = nextStatus;
+          changed = true;
+        }
+        if (prior.waitingOn !== nextWaitingOn) {
+          if (nextWaitingOn) prior.waitingOn = nextWaitingOn;
+          else delete prior.waitingOn;
           changed = true;
         }
         if (row.proof) prior.proof = row.proof;
+        if (row.reason) prior.reason = row.reason;
         stampItem(issue, prior, opts.at);
         continue;
       }
-      const entry: ChecklistRow = { ask: row.ask, status: row.status };
+      const entry: ChecklistRow = { ask: row.ask, status: nextStatus };
       if (row.from) entry.from = row.from;
       if (row.proof) entry.proof = row.proof;
+      if (row.reason) entry.reason = row.reason;
+      if (nextWaitingOn) entry.waitingOn = nextWaitingOn;
       if (opts.at) entry.at = opts.at;
       if (row.fallback === true && fallbacks.has(row.ask)) entry.fallback = true;
       if (row.issue && row.issue !== issueId && known.has(row.issue)) entry.continues = row.issue;
@@ -327,7 +391,10 @@ export const ASKS_RULES =
   "To finish a row, write status \"done\" and an optional one-line \"proof\"; the plugin attaches " +
   "evidence itself; never edit owner or issue files. Use \"answered\" when the work was answering " +
   "it; one the user withdrew or sent by mistake is \"dropped\". An open-ended instruction with no finish " +
-  "condition is \"standing\". Update the statuses as the work goes, and add an ask " +
+  "condition is \"standing\". Use \"blocked\" only for things the user or the outside world " +
+  "must settle, never for a row waiting on our own running agent: leave that row \"open\" " +
+  "or write \"waiting\" with \"waitingOn\": \"<agent spawn id>\", and it becomes workable " +
+  "when the agent's result arrives. Update the statuses as the work goes, and add an ask " +
   "found along the way. A subagent that holds only some rows has a line " +
   "\"Issue: <issue id> items 2, 3\" of its own in its prompt, counted from 1 in the " +
   "list as last shown, so only those rows read as its work. " +
