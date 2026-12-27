@@ -147,14 +147,18 @@ export function fileRows(rows: QueueRow[], issueID: string | null | undefined): 
 }
 
 const QUEUE_REQUEST = /\b(?:continue|keep (?:going|working)|carry on|go (?:on|ahead)|pick up|resume|work ?list|queue|backlog|remaining|next (?:one|item))\b/i;
+const QUESTION_REQUEST = /^\s*(?:(?:please\s+)?(?:can|could|would|will)\s+you(?:\s+please)?|please)?\s*(?:continue|keep\s+(?:going|working)|carry\s+on|go\s+(?:on|ahead)|pick\s+up|resume)\b/i;
 
 export function workable(rows: QueueRow[], options: any = {}): QueueRow[] {
   const passed: string[] = options.passed || [];
   const found = rows.filter((row) => row.rank !== OWN.agent && row.rank !== WAITING &&
     passed.indexOf(rowKey(row)) === -1 &&
     !(row.status === TRACKED && !row.session && row.issue === options.current));
-  const asked = QUEUE_REQUEST.test(String(options.prompt || ""));
-  if (options.running || asked) return found;
-  if (!options.wrote && /\?\s*$/.test(String(options.prompt || ""))) return [];
+  const prompt = String(options.prompt || "");
+  if (options.running) return found;
+  if (/\?\s*$/.test(prompt) && !options.wrote) {
+    return QUESTION_REQUEST.test(prompt) ? found : [];
+  }
+  if (QUEUE_REQUEST.test(prompt)) return found;
   return options.wrote || found.some((row) => !row.session && row.status !== TRACKED) ? found : [];
 }

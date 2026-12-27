@@ -1,16 +1,31 @@
 // The whole queue, worked by a scripted session that knows only what it is shown.
+// It drives the real extension turn_end handler through a stub Pi host.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { registerHooks } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import {
-  absorbAllSessionChecklists, absorbSessionChecklist, createIssue, loadIssue,
-  queueForSession, updateQueueItem, writeQueueFile,
+  absorbSessionChecklist, loadIssue, loadLatestWork, queueForSession, writeQueueFile,
 } from "../pwf/plugin/issues.ts";
-import { HEAD, WAITING, render, rowKey, signature, workable } from "../pwf/plugin/queue.ts";
-import { initialLoopState, shouldContinue } from "../pwf/plugin/worklist-continue.ts";
+import { HEAD, render } from "../pwf/plugin/queue.ts";
 import { paths, readJsonFile, writeOwnedJson } from "../pwf/plugin/state.ts";
+
+const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "typebox") {
+      return { url: "data:text/javascript," + encodeURIComponent(TYPEBOX_STUB), shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
 
 const FULL = process.env.PWF_QUEUE_SCALE === "1";
 const SESSIONS = FULL ? 60 : 24;
@@ -67,23 +82,76 @@ function writeLines(cwd: string, session: string, issueId: string): void {
   writeQueueFile(cwd, session, issueId);
 }
 
-test("every row that can be worked is closed, and none is lost", { timeout: 600000 }, () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pwf-queue-"));
+async function createHost(cwd: string) {
+  const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
+  const ctx = {
+    cwd, hasUI: true, mode: "print",
+    model: { provider: "stub", id: "stub" }, thinkingLevel: "off",
+    sessionManager: { getSessionId: () => ME },
+    ui: { notify() {}, setWidget() {}, setStatus() {},
+      select: async () => undefined, input: async () => undefined },
+    abort: async () => {},
+  };
+  const pi = {
+    on(name: string, fn: (event: any, ctx: any) => any) {
+      const list = handlers.get(name) || [];
+      list.push(fn);
+      handlers.set(name, list);
+    },
+    registerTool(_tool: any) {},
+    registerCommand(_name: string, _command: any) {},
+    sendUserMessage: async () => {},
+  };
+  const { default: workforce } = await import("../pwf/plugin/index.ts");
+  workforce(pi as any);
+  return {
+    async emit(name: string, event: any) {
+      let result: any;
+      for (const fn of handlers.get(name) || []) {
+        const value = await fn(event, ctx);
+        if (value !== undefined) result = value;
+      }
+      return result;
+    },
+  };
+}
+
+test("every row that can be worked is closed, and none is lost", { timeout: 600000, concurrency: false }, async () => {
+  const saved = {
+    HOME: process.env.HOME,
+    PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
+    GATE: process.env.PI_WORKFORCE_GATE,
+    JURY: process.env.PI_WORKFORCE_JURY,
+    BG: process.env.PI_WORKFORCE_BG,
+    EXT: process.env.PWF_WORKFORCE_EXTENSION,
+    SESSION: process.env.PI_WORKFORCE_SESSION_ID,
+    PROJECT: process.env.PI_WORKFORCE_PROJECT_DIR,
+  };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pwf-queue-root-"));
+  const cwd = path.join(root, "project");
+  fs.mkdirSync(cwd, { recursive: true });
   try {
+    process.env.HOME = path.join(root, "home");
+    process.env.PI_CODING_AGENT_DIR = path.join(root, "agent");
+    process.env.PI_WORKFORCE_GATE = "off";
+    process.env.PI_WORKFORCE_JURY = "off";
+    process.env.PI_WORKFORCE_BG = "off";
     seed(cwd);
-    const first = createIssue(cwd, ME, "Please pick up the latest handoff and work through all of it.");
-    const asksPath = first.asksPath;
+    const host = await createHost(cwd);
+    const emitInput = async (text: string) => {
+      await host.emit("input", { source: "user", text });
+      return loadLatestWork(cwd, ME)!.issue.id;
+    };
+    let currentIssueId = await emitInput("Please pick up the latest handoff and work through all of it.");
+    const asksPath = path.join(paths(cwd).asks, `${ME}.${currentIssueId}.json`);
     const file0 = JSON.parse(fs.readFileSync(asksPath, "utf8"));
     file0.title = "Handoff queue";
     file0.items = Array.from({ length: HANDOFF }, (_, n) => ({
       ask: "handoff row " + n, status: "open", from: "handoff-1#r" + n, at: WEEKS_AGO,
     }));
     fs.writeFileSync(asksPath, JSON.stringify(file0, null, 2) + "\n");
-    absorbSessionChecklist(cwd, ME, first.issue.id);
+    absorbSessionChecklist(cwd, ME, currentIssueId);
 
-    let currentIssueId = first.issue.id;
-    let loop = initialLoopState(currentIssueId, 25);
-    loop.prompt = "Please pick up the latest handoff and work through all of it.";
     writeLines(cwd, ME, currentIssueId);
     const expected = everyRow(cwd);
     let rounds = 0;
@@ -122,89 +190,59 @@ test("every row that can be worked is closed, and none is lost", { timeout: 6000
       absorbSessionChecklist(cwd, ME, currentIssueId);
       return true;
     };
-    const nextTurn = (): string => {
-      absorbSessionChecklist(cwd, ME, currentIssueId);
-      const queue = queueForSession(cwd, ME, currentIssueId);
-      const rows = queue.rows;
-      const passed = loop.passed ?? (loop.passed = []);
-      if (loop.worked) {
-        const moved = signature(rows) !== loop.worked.before;
-        loop.still = moved ? 0 : (loop.still || 0) + 1;
-        const row = rows.find((entry) => rowKey(entry) === loop.worked!.key);
-        if (!moved && row) {
-          passed.push(loop.worked.key);
-          updateQueueItem(cwd, ME, row, (item: any) => { item.tries = (item.tries || 0) + 1; });
-        }
-        loop.worked = null;
-      }
-      if (loop.choiceSent) return "";
-      writeLines(cwd, ME, currentIssueId, rows);
-      checkList(rows);
-      const current = loadIssue(cwd, ME, currentIssueId);
-      const wrote = Boolean(current && (current.items || []).some((item: any) =>
-        item && !item.channel && item.fallback !== true));
-      const queueWork = workable(rows, {
-        current: currentIssueId, prompt: loop.prompt || "", passed,
-        running: loop.count > 0, wrote,
-      });
-      const waiting = rows.filter((row) => row.rank === WAITING && row.status !== "standing")
-        .map((row) => row.ask);
-      const wl = shouldContinue({
-        rows: queueWork, left: rows.length,
-        shown: (row: any) => rows.indexOf(row) < HEAD,
-        waiting,
-        stuck: (loop.still || 0) >= 2 || (Boolean(loop.still) && !queueWork.length),
-        mark: (row: any) => " (" + row.ask + ")",
-        reply: "Finished that one.",
-        running: 0, done: loop.count, cap: loop.cap, enabled: true, planned: loop.planned,
-      } as any);
-      if (!wl.continue) return "";
-      loop.count += 1;
-      if (wl.choice) loop.choiceSent = true;
-      for (const row of wl.batch || []) {
-        updateQueueItem(cwd, ME, row, (item: any) => { item.asked = true; });
-      }
-      if (wl.phase === "work" && wl.item) loop.worked = { key: rowKey(wl.item), before: signature(rows) };
-      loop.phase = wl.phase === "work" ? "work" : "plan";
-      loop.planned = wl.phase === "plan" ? (wl.row || "") : "";
-      return wl.reason || "";
+    const turnEnd = async (reply: string) => {
+      const event: any = {
+        message: { role: "assistant", content: [{ type: "text", text: reply }] },
+        entries: [], toolResults: [],
+      };
+      const result = await host.emit("turn_end", event);
+      const entries = Array.isArray(result?.entries) ? result.entries : event.entries;
+      const custom = entries.filter((entry: any) => entry && entry.type === "custom_message" &&
+        entry.customType !== "workforce-stop");
+      const last = custom[custom.length - 1];
+      return {
+        continue: Boolean(result && result.continue),
+        choice: last?.customType === "workforce-cap",
+        text: String(last?.content ?? ""),
+      };
     };
-    const userSays = (text: string, items?: string[]) => {
+    const userSays = async (text: string, items?: string[]) => {
       messages += 1;
-      const work = createIssue(cwd, ME, text);
-      currentIssueId = work.issue.id;
+      currentIssueId = await emitInput(text);
       if (items) {
-        const asks = JSON.parse(fs.readFileSync(work.asksPath, "utf8"));
+        const asks = JSON.parse(fs.readFileSync(currentLog(), "utf8"));
         asks.items = items.map((ask) => ({ ask, status: "open" }));
-        fs.writeFileSync(work.asksPath, JSON.stringify(asks, null, 2) + "\n");
+        fs.writeFileSync(currentLog(), JSON.stringify(asks, null, 2) + "\n");
         absorbSessionChecklist(cwd, ME, currentIssueId);
       }
       writeLines(cwd, ME, currentIssueId);
-      loop = initialLoopState(currentIssueId, 25);
-      loop.prompt = text;
     };
 
     let nothing = 0;
     let closed = 0;
+    let reply = "Ready.";
     for (;;) {
-      const text = nextTurn();
-      if (!text || /present the user with the choice now/.test(text)) {
-        if (text) choiceSeen += 1;
+      const turn = await turnEnd(reply);
+      checkList();
+      if (!turn.continue || turn.choice || /present the user with the choice now/.test(turn.text)) {
+        if (turn.text) choiceSeen += 1;
         const now = [...everyRow(cwd).values()].filter((row) =>
           ["done", "answered"].includes(row.status)).length;
         nothing = now > closed + 1 ? 0 : nothing + 1;
         if (nothing >= 6) break;
         closed = now;
-        userSays("continue with the work list");
+        await userSays("continue with the work list");
+        reply = "Ready.";
         continue;
       }
+      const text = turn.text;
       rounds += 1;
       const planned = /what the user asked for \((.*)\) and what you/.exec(text);
-      if (planned) continue;
+      if (planned) { reply = "Plan: check " + planned[1] + "."; continue; }
       const work = /The ask you planned is: (.*?)\. Do it now/.exec(text);
       const settle = /have no status/.test(text);
       if (!work && !settle) assert.fail("unknown continuation: " + text);
-      if (work && stuck(work[1])) continue;
+      if (work && stuck(work[1])) { reply = "Finished that one."; continue; }
       if (settle) {
         const ok = writeMark([], true);
         assert.ok(ok, "no tracked row in file for settle: " + text);
@@ -212,14 +250,27 @@ test("every row that can be worked is closed, and none is lost", { timeout: 6000
         const ok = writeMark([work![1]], false);
         assert.ok(ok, "the row to work is not in the shown file: " + work![1] + "\n" + text);
       }
+      reply = "Finished that one.";
       if (rounds % 40 === 0 && rounds < 400) {
-        userSays("Please also take care of what arrived at round " + rounds +
+        await userSays("Please also take care of what arrived at round " + rounds +
           " and put it with the rest of the work.", ["arrived at round " + rounds]);
+        reply = "Ready.";
       }
     }
 
     const after = everyRow(cwd);
-    const lost = [...expected.keys()].filter((key) => !after.has(key) && !expected.get(key).fallback);
+    const replacedFallback: string[] = [];
+    const lost = [...expected.keys()].filter((key) => {
+      if (after.has(key)) return false;
+      const row = expected.get(key);
+      if (!row || !row.fallback) return true;
+      const [session, issue] = key.split(" | ");
+      const ownRows = [...after].some(([other, value]) =>
+        other.startsWith(session + " | " + issue + " | ") && !value.fallback && !value.channel);
+      if (!ownRows) return true;
+      replacedFallback.push(key);
+      return replacedFallback.length > 1;
+    });
     const left = [...after].filter(([, row]) => !["done", "answered"].includes(row.status));
     const waiting = ([, row]: [string, any]) => ["blocked", "decision"].includes(row.status);
     const untouched = ([key]: [string, any]) => /^ses_(busy|helper)/.test(key);
@@ -241,6 +292,14 @@ test("every row that can be worked is closed, and none is lost", { timeout: 6000
     assert.equal(left.filter(untouched).length, 2);
     assert.ok([...after.values()].some((row) => row.proof), "no proof was kept");
   } finally {
-    fs.rmSync(cwd, { recursive: true, force: true });
+    restoreEnv("HOME", saved.HOME);
+    restoreEnv("PI_CODING_AGENT_DIR", saved.PI_CODING_AGENT_DIR);
+    restoreEnv("PI_WORKFORCE_GATE", saved.GATE);
+    restoreEnv("PI_WORKFORCE_JURY", saved.JURY);
+    restoreEnv("PI_WORKFORCE_BG", saved.BG);
+    restoreEnv("PWF_WORKFORCE_EXTENSION", saved.EXT);
+    restoreEnv("PI_WORKFORCE_SESSION_ID", saved.SESSION);
+    restoreEnv("PI_WORKFORCE_PROJECT_DIR", saved.PROJECT);
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
