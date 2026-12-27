@@ -195,9 +195,12 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   quoted arguments, comments, and heredoc bodies), so commands merely mentioning ffmpeg/blender
   stay light. The ticket follows the job's shell pid, or the tracked background/wrapper pid for
   background commands, and is reclaimed when the job ends (dead or recycled pids are pruned by
-  pid and `/proc` start time). Queued jobs never kill, pause, or throttle running jobs or agents, and there
-  is no default timeout. Light commands never wait; sampling reads GPU load from DRM sysfs when
-  available. GPU-lane commands (clear GPU-heavy commands such as blender, cuda/vulkan/rocm/nvcc,
+  pid and `/proc` start time). CPU jobs wait while load per thread is at or above
+  `WORKFORCE_HEAVY_CPU_LOAD` (default 0.9); GPU jobs wait on DRM sysfs `gpu_busy_percent` at or
+  above `WORKFORCE_HEAVY_GPU_PERCENT` (default 80) and the GPU lane cap; missing readings allow
+  the job with a loud unknown note. Queued jobs never kill, pause, or throttle running jobs or
+  agents, and there is no default timeout; set `WORKFORCE_HEAVY_WAIT_TIMEOUT_MS` for an optional
+  bounded wait and Esc cancels the wait. Light commands never wait. GPU-lane commands (clear GPU-heavy commands such as blender, cuda/vulkan/rocm/nvcc,
   torchrun, nvidia-smi, GPU flags, or ffmpeg hwaccel/nvenc/vaapi) are additionally gated by the
   live `gpu_busy_percent` reading: a GPU-lane acquire waits while busy is at or above
   `WORKFORCE_HEAVY_GPU_PERCENT` (default 80) or active GPU-lane tickets reach
