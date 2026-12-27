@@ -1,0 +1,143 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { activityCounts } from "../pwf/plugin/activity.ts";
+import { createIssue, finishSpawn, startSpawn } from "../pwf/plugin/issues.ts";
+import { renderStatusLine, renderSystemSection, renderWidget } from "../pwf/plugin/worklist.ts";
+
+const DEAD_PID = 999999999;
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+function isolated(t: any): { root: string; project: string; heavy: string; bg: string } {
+  const saved = {
+    HOME: process.env.HOME,
+    PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
+    WORKFORCE_HEAVY_DIR: process.env.WORKFORCE_HEAVY_DIR,
+    WORKFORCE_BG_DIR: process.env.WORKFORCE_BG_DIR,
+  };
+  const root = mkdtempSync(join(tmpdir(), "pwf-activity-test-"));
+  const project = join(root, "project");
+  const heavy = join(root, "heavy");
+  const bg = join(root, "bg");
+  mkdirSync(project, { recursive: true });
+  process.env.HOME = join(root, "home");
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  process.env.WORKFORCE_HEAVY_DIR = heavy;
+  process.env.WORKFORCE_BG_DIR = bg;
+  t.after(() => {
+    restoreEnv("HOME", saved.HOME);
+    restoreEnv("PI_CODING_AGENT_DIR", saved.PI_CODING_AGENT_DIR);
+    restoreEnv("WORKFORCE_HEAVY_DIR", saved.WORKFORCE_HEAVY_DIR);
+    restoreEnv("WORKFORCE_BG_DIR", saved.WORKFORCE_BG_DIR);
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { root, project, heavy, bg };
+}
+
+function writeState(directory: string, state: unknown): void {
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "state.json"), typeof state === "string" ? state : JSON.stringify(state));
+}
+
+function processStartTime(pid: number): number {
+  const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+  const close = raw.lastIndexOf(")");
+  const tail = raw.slice(close + 2).trim().split(/\s+/);
+  return Number(tail[19]);
+}
+
+test("missing, unreadable, and malformed activity state returns zero counts without throwing", { concurrency: false }, (t) => {
+  const { project, heavy, bg } = isolated(t);
+  assert.deepEqual(activityCounts(project), {
+    runningSubagents: 0, runningScripts: 0, heavy: 0, background: 0,
+  });
+  writeState(heavy, "{not json");
+  writeState(bg, JSON.stringify({ jobs: "not-an-array", active: 4 }));
+  assert.deepEqual(activityCounts(project), {
+    runningSubagents: 0, runningScripts: 0, heavy: 0, background: 0,
+  });
+  writeState(heavy, JSON.stringify({ active: [{ pid: "bad" }, null, { pid: DEAD_PID }] }));
+  writeState(bg, JSON.stringify({ jobs: [{ state: "running", pid: "bad" }, null, { state: "running", pid: DEAD_PID, startTime: 1 }] }));
+  assert.deepEqual(activityCounts(project), {
+    runningSubagents: 0, runningScripts: 0, heavy: 0, background: 0,
+  });
+  mkdirSync(join(project, ".pi", "workforce", "issues"), { recursive: true });
+  writeFileSync(join(project, ".pi", "workforce", "issues", "broken.json"), "{not json");
+  assert.equal(activityCounts(project).runningSubagents, 0);
+});
+
+test("running spawn rows are counted across every session and issue", { concurrency: false }, (t) => {
+  const { project } = isolated(t);
+  const first = createIssue(project, "session-one", "Delegate one");
+  startSpawn(project, "session-one", first.issue.id, { id: "spawn-1", agent: "worker",
+    description: "still running", state: "running", childSession: "spawn-1" });
+  startSpawn(project, "session-one", first.issue.id, { id: "spawn-2", agent: "worker",
+    description: "finished", state: "running", childSession: "spawn-2" });
+  finishSpawn(project, "session-one", first.issue.id, "spawn-2", "returned");
+  const second = createIssue(project, "session-one", "Delegate two");
+  startSpawn(project, "session-one", second.issue.id, { id: "spawn-3", agent: "worker",
+    description: "also running", state: "running", childSession: "spawn-3" });
+  const other = createIssue(project, "session-two", "Delegate elsewhere");
+  startSpawn(project, "session-two", other.issue.id, { id: "spawn-4", agent: "worker",
+    description: "third running", state: "running", childSession: "spawn-4" });
+  assert.equal(activityCounts(project).runningSubagents, 3);
+});
+
+test("heavy active tickets and background running jobs count live processes only", { concurrency: false }, (t) => {
+  const { project, heavy, bg } = isolated(t);
+  const started = processStartTime(process.pid);
+  writeState(heavy, {
+    version: 1,
+    active: [
+      { id: "live", pid: process.pid, state: "active" },
+      { id: "live-minimal", pid: process.pid },
+      { id: "dead", pid: DEAD_PID, state: "active" },
+      { id: "bad", pid: 0, state: "active" },
+      { id: "queued", pid: process.pid, state: "queued" },
+    ],
+    queue: [{ id: "waiting", pid: process.pid, state: "queued" }],
+    notices: [],
+  });
+  writeState(bg, {
+    version: 1,
+    jobs: [
+      { id: "live", pid: process.pid, startTime: started, state: "running" },
+      { id: "no-start", pid: process.pid, startTime: null, state: "running" },
+      { id: "reused", pid: process.pid, startTime: started + 1, state: "running" },
+      { id: "dead", pid: DEAD_PID, startTime: 1, state: "running" },
+      { id: "done", pid: process.pid, startTime: started, state: "done" },
+    ],
+    notices: [],
+  });
+  assert.deepEqual(activityCounts(project), {
+    runningSubagents: 0,
+    runningScripts: 4,
+    heavy: 2,
+    background: 2,
+  });
+});
+
+test("render and status lines show running subagent and script counts", { concurrency: false }, (t) => {
+  const { project } = isolated(t);
+  const work = createIssue(project, "session-one", "Render activity");
+  const activity = { runningSubagents: 2, runningScripts: 1, heavy: 1, background: 0 };
+  const view = { ...work, activity };
+  const expected = "Running: 2 subagents, 1 script (1 heavy, 0 background)";
+  assert.equal(renderWidget(view).some((line) => line === expected), true);
+  assert.equal(renderWidget({ ...work, activity, queueRows: [] }).some((line) => line === expected), true);
+  assert.match(renderSystemSection(view), /Running: 2 subagents, 1 script \(1 heavy, 0 background\)/);
+  assert.match(renderSystemSection({ ...work, activity, queueRows: [] }),
+    /Running: 2 subagents, 1 script \(1 heavy, 0 background\)/);
+  assert.equal(renderStatusLine("i4", 6, activity), "i4: 6 open · 2 agents · 1 script");
+  assert.equal(renderStatusLine("i4", 6, { runningSubagents: 1, runningScripts: 0, heavy: 0, background: 0 }),
+    "i4: 6 open · 1 agent · 0 scripts");
+  assert.equal(renderStatusLine("i4", 6), "i4: 6 open");
+  // Existing callers without activity keep the old widget shape.
+  assert.equal(renderWidget(work).some((line) => line.startsWith("Running:")), false);
+});

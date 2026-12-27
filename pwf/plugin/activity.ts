@@ -1,0 +1,127 @@
+/** Current running activity: subagent spawn rows and advisory script sidecars. Host-package-free. */
+import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadAllSessionLedgers } from "./issues.ts";
+
+export interface ActivityCounts {
+  runningSubagents: number;
+  runningScripts: number;
+  heavy: number;
+  background: number;
+}
+
+function readState(file: string): any {
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function pidNumber(value: unknown): number | undefined {
+  const pid = typeof value === "number" ? value
+    : typeof value === "string" && /^\d+$/.test(value) ? Number(value) : NaN;
+  return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+}
+
+function pidAlive(value: unknown): boolean {
+  const pid = pidNumber(value);
+  if (pid === undefined) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error: any) {
+    return error?.code === "EPERM";
+  }
+}
+
+/** Field 22 of /proc/<pid>/stat, matching the sidecars' startTime sampler. */
+function processStartTime(pid: number): number | undefined {
+  try {
+    const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const close = raw.lastIndexOf(")");
+    if (close < 0) return undefined;
+    const tail = raw.slice(close + 2).trim().split(/\s+/);
+    if (tail.length <= 19) return undefined;
+    const value = Number(tail[19]);
+    return Number.isInteger(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function backgroundAlive(job: any): boolean {
+  const pid = pidNumber(job?.pid);
+  if (pid === undefined || !pidAlive(pid)) return false;
+  const current = processStartTime(pid);
+  if (current === undefined) return false;
+  if (job.startTime === undefined || job.startTime === null) return true;
+  const expected = Number(job.startTime);
+  return Number.isFinite(expected) && current === expected;
+}
+
+function runningSubagents(cwd: string): number {
+  try {
+    let count = 0;
+    for (const ledger of loadAllSessionLedgers(cwd).values()) {
+      const issues = Array.isArray(ledger?.issues) ? ledger.issues : [];
+      for (const issue of issues) {
+        const spawns = Array.isArray(issue?.spawns) ? issue.spawns : [];
+        for (const spawn of spawns) {
+          if (spawn && spawn.state === "running") count += 1;
+        }
+      }
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+function heavyDirectory(): string {
+  return process.env.WORKFORCE_HEAVY_DIR || join(tmpdir(), "workforce-heavy");
+}
+
+function backgroundDirectory(): string {
+  return process.env.WORKFORCE_BG_DIR || join(tmpdir(), "workforce-bg");
+}
+
+function activeHeavyTickets(): number {
+  try {
+    const state = readState(join(heavyDirectory(), "state.json"));
+    const active = Array.isArray(state?.active) ? state.active : [];
+    return active.filter((ticket: any) =>
+      ticket && typeof ticket === "object" &&
+      (ticket.state === undefined || ticket.state === "active") &&
+      pidAlive(ticket.pid)).length;
+  } catch {
+    return 0;
+  }
+}
+
+function runningBackgroundJobs(): number {
+  try {
+    const state = readState(join(backgroundDirectory(), "state.json"));
+    const jobs = Array.isArray(state?.jobs) ? state.jobs : [];
+    return jobs.filter((job: any) =>
+      job && typeof job === "object" && job.state === "running" && backgroundAlive(job)).length;
+  } catch {
+    return 0;
+  }
+}
+
+export function activityCounts(cwd: string): ActivityCounts {
+  const heavy = activeHeavyTickets();
+  const background = runningBackgroundJobs();
+  return {
+    runningSubagents: runningSubagents(cwd),
+    runningScripts: heavy + background,
+    heavy,
+    background,
+  };
+}
+
+export const countActivity = activityCounts;

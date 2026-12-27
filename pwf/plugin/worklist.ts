@@ -1,4 +1,5 @@
 /** Shared work-list rendering for RPC widgets and next-run system context. */
+import type { ActivityCounts } from "./activity.ts";
 import { type AskFile, openCount } from "./asks.ts";
 import type { IssueSummary } from "./issues.ts";
 import { headLines, type QueueRow } from "./queue.ts";
@@ -9,10 +10,28 @@ export interface WorkView {
   asks: AskFile;
   carried?: CarriedRow[];
   queueRows?: QueueRow[];
+  activity?: ActivityCounts;
 }
 interface IssueSummaryWithState extends IssueSummary { state?: string; items?: any[] }
 
 export const SHORT_ASK_MAX = 120;
+
+function countLabel(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+export function renderActivityLine(activity: ActivityCounts): string {
+  return `Running: ${countLabel(activity.runningSubagents, "subagent", "subagents")}, ` +
+    `${countLabel(activity.runningScripts, "script", "scripts")} ` +
+    `(${activity.heavy} heavy, ${activity.background} background)`;
+}
+
+export function renderStatusLine(issueId: string, open: number, activity?: ActivityCounts): string {
+  const base = `${issueId}: ${open} open`;
+  if (!activity) return base;
+  return `${base} · ${countLabel(activity.runningSubagents, "agent", "agents")} · ` +
+    countLabel(activity.runningScripts, "script", "scripts");
+}
 export function shortAsk(value: unknown): string {
   const text = String(value || "").replace(/\s+/g, " ").trim();
   return text.length > SHORT_ASK_MAX ? text.slice(0, SHORT_ASK_MAX - 3) + "..." : text;
@@ -41,7 +60,11 @@ function shownRows(work: WorkView): any[] {
 }
 
 export function renderWidget(work: WorkView): string[] {
-  if (Array.isArray(work.queueRows)) return renderVisibleList(work).split("\n");
+  if (Array.isArray(work.queueRows)) {
+    const lines = renderVisibleList(work).split("\n");
+    if (work.activity) lines.splice(1, 0, renderActivityLine(work.activity));
+    return lines;
+  }
   const count = openCount(work.asks);
   const lines = [`Workforce ${work.issue.id}: ${count} open`];
   const rows = shownRows(work);
@@ -54,6 +77,7 @@ export function renderWidget(work: WorkView): string[] {
     lines.push(`[ ] ${row.status}  ${row.issue ? `${row.issue}: ` : ""}${shortAsk(row.ask)}`);
   }
   if (lines.length === 1) lines.push("No open asks");
+  if (work.activity) lines.splice(1, 0, renderActivityLine(work.activity));
   return lines;
 }
 
@@ -64,6 +88,7 @@ export function renderSystemSection(work: WorkView): string {
       "Track these asks without closing them on reply prose alone.",
       "done/answered requires a ledger, gate, or jury evidence reference.",
       renderVisibleList(work),
+      ...(work.activity ? [renderActivityLine(work.activity)] : []),
     ].join("\n");
   }
   const shown = shownRows(work);
@@ -79,6 +104,7 @@ export function renderSystemSection(work: WorkView): string {
     "Track these asks without closing them on reply prose alone.",
     "done/answered requires a ledger, gate, or jury evidence reference.",
     rows || "- No asks",
+    ...(work.activity ? [renderActivityLine(work.activity)] : []),
   ].join("\n");
 }
 

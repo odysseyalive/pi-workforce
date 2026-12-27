@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { activityCounts } from "./activity.ts";
 import { discoverAgents } from "./agents.ts";
 import { openCount } from "./asks.ts";
 import { blueprintAskItems, currentBlueprintSteps } from "./blueprint.ts";
@@ -25,7 +26,7 @@ import { claimTrips, gateTrips, loadThresholds, seat, sampleRate } from "./seati
 import { unfinished } from "./stop.ts";
 import { initialLoopState, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
 import { HEAD, WAITING, fileRows, rowKey, signature, workable } from "./queue.ts";
-import { renderCommand, renderSystemSection, renderVisibleList, renderWidget } from "./worklist.ts";
+import { renderCommand, renderStatusLine, renderSystemSection, renderVisibleList, renderWidget } from "./worklist.ts";
 import { renderStop as renderWidenStop } from "./widenline.ts";
 import { renderVisible as renderJuryVisible } from "./juryline.ts";
 import { groundingLine } from "./stoplines.ts";
@@ -122,7 +123,8 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       currentIssue.set(session, work.issue.id);
       const queue = queueForSession(ctx.cwd, session, work.issue.id);
-      const view = { ...work, carried: carriedFor(ctx.cwd, session, work.issue.id), queueRows: queue.rows };
+      const activity = activityCounts(ctx.cwd);
+      const view = { ...work, carried: carriedFor(ctx.cwd, session, work.issue.id), queueRows: queue.rows, activity };
       _event.systemPromptOptions.sections["workforce"] = renderSystemSection(view)
         + "\nUse the question tool when human input is required; a question stops the work-list loop."
         + "\n" + checklistPrompt(ctx.cwd, session, work.issue.id);
@@ -145,7 +147,7 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       if (ctx.hasUI) {
         ctx.ui.setWidget("workforce", renderWidget(view));
-        ctx.ui.setStatus("workforce", `${work.issue.id}: ${openCount(work.asks)} open`);
+        ctx.ui.setStatus("workforce", renderStatusLine(work.issue.id, openCount(work.asks), activity));
       }
     } catch (error) { degrade(ctx, "before_agent_start", error); }
   });
@@ -451,11 +453,15 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       try {
         const work = loadLatestWork(ctx.cwd, sessionId(ctx));
-        const view = work ? { ...work, carried: carriedFor(ctx.cwd, sessionId(ctx), work.issue.id) } : work;
+        const activity = work ? activityCounts(ctx.cwd) : undefined;
+        const view = work ? { ...work, carried: carriedFor(ctx.cwd, sessionId(ctx), work.issue.id), activity } : work;
         const lines = renderCommand(view);
         if (ctx.hasUI) {
           ctx.ui.notify(lines.join("\n"), "info");
-          if (view) ctx.ui.setWidget("workforce", renderWidget(view));
+          if (view) {
+            ctx.ui.setWidget("workforce", renderWidget(view));
+            ctx.ui.setStatus("workforce", renderStatusLine(view.issue.id, openCount(view.asks), activity));
+          }
         } else process.stderr.write(lines.join("\n") + "\n");
       } catch (error) { degrade(ctx, "workforce_command", error); }
     },
