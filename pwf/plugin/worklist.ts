@@ -1,7 +1,7 @@
 /** Shared work-list rendering for RPC widgets and next-run system context. */
 import type { ActivityCounts } from "./activity.ts";
-import { type AskFile, openCount } from "./asks.ts";
-import type { IssueSummary } from "./issues.ts";
+import type { AskFile } from "./asks.ts";
+import { openCountFor, type IssueSummary } from "./issues.ts";
 import { headLines, type QueueRow } from "./queue.ts";
 import type { LiveAgentSnapshot } from "./subagent.ts";
 
@@ -271,7 +271,7 @@ export function renderWidget(work: WorkView, width?: number): string[] {
     if (agentLines.length) lines.splice(work.activity ? 2 : 1, 0, ...agentLines);
     return lines;
   }
-  const count = openCount(work.asks);
+  const count = openCountFor(work.issue, work.asks);
   const lines = [`Workforce ${work.issue.id}: ${count} open`];
   const rows = shownRows(work);
   for (const item of rows) {

@@ -106,7 +106,7 @@ test("work-list widget and loop continuation refresh live", { concurrency: false
   assert.equal(lastWidget()?.name, "workforce");
   assert.ok(Array.isArray(lastWidget()?.value));
   assert.match(lastWidget().value.join("\n"), /WORK LIST/);
-  assert.match(String(lastStatus()?.value), new RegExp(`^${issueId}: 0 open`));
+  assert.match(String(lastStatus()?.value), new RegExp(`^${issueId}: 1 open`));
 
   const sections: Record<string, string> = {};
   const widgetsBeforeStart = host.widgets.length;

@@ -16,7 +16,7 @@ import { delegationReminder, file_change, inChildSession, isCountedTool, isSubag
 import { blockingSenses, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck } from "./gate.ts";
 import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
-import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedFor, checklistPrompt, createIssue, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markReminderDue, queueForSession, recordAnswerReply, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
+import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedFor, checklistPrompt, createIssue, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markReminderDue, openCountFor, queueForSession, recordAnswerReply, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
 import { composePrompt, continuationReason, runJuror, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerDegraded, ledgerInput, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
@@ -207,7 +207,7 @@ export default function workforce(pi: ExtensionAPI): void {
           ctx.ui.setStatus("workforce", undefined);
         } else {
           ctx.ui.setWidget("workforce", renderWidget(view));
-          ctx.ui.setStatus("workforce", renderStatusLine(view.issue.id, openCount(view.asks), view.activity));
+          ctx.ui.setStatus("workforce", renderStatusLine(view.issue.id, openCountFor(view.issue, view.asks), view.activity));
         }
       }
       return view;
@@ -763,6 +763,7 @@ export default function workforce(pi: ExtensionAPI): void {
           JSON.stringify({ issue: row.issue, ...(row.session ? { session: row.session } : {}),
             ask: row.ask, status: "done", proof: "<commit, file or run>" }) + ")",
         reply, running, done: loop.count, cap: loop.cap, enabled: true, planned: loop.planned,
+        resumePrompt: loop.prompt || work.asks?.prompt || issue.ask || "",
       });
       if (closedWithNoWork) {
         loop.planned = "";

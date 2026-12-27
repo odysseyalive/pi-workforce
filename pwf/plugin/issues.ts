@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
 import { classifyPrompt, type Sense, type TaskKind } from "./classify.ts";
-import { ASKS_RULES, absorbCarried, absorbFile, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, pruneFile, readFile as readChecklist, reminderLine, untitledIssues, wantsChecklist } from "./checklist.ts";
+import { ASKS_RULES, absorbCarried, absorbFile, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, pruneFile, readFile as readChecklist, reminderLine, untouchedFallbackCount, untitledIssues, wantsChecklist } from "./checklist.ts";
 import { fileRows, queueRows, quiet } from "./queue.ts";
 import { peerFrom, peerShownWords, peerWords, shownPeerBody, type PeerInfo } from "./peer.ts";
 import {
@@ -83,9 +83,7 @@ function emptyIndex(): IssueIndex {
 function summaryOf(issue: IssueRecord, _asks: AskFile): IssueSummary {
   const items = issue.items ?? [];
   const written = items.filter((item) => !item.channel && item.fallback !== true);
-  const fallbackOpen = items.filter((item) => item.fallback === true &&
-    !item.channel && item.ask && !itemDone(item));
-  const countFallback = written.length === 0 && !fromAgent(issue) && fallbackOpen.length > 0;
+  const countFallback = untouchedFallbackCount(issue);
   const openWritten = openCount({ items } as AskFile);
   return {
     id: issue.id,
@@ -93,10 +91,16 @@ function summaryOf(issue: IssueRecord, _asks: AskFile): IssueSummary {
     sha256: issue.sha256,
     chars: issue.chars,
     state: issue.state,
-    askCount: written.length || (countFallback ? fallbackOpen.length : 0),
-    openCount: countFallback ? fallbackOpen.length : openWritten,
+    askCount: written.length || countFallback,
+    openCount: countFallback || openWritten,
     updatedAt: issue.updatedAt,
   };
+}
+
+/** Open rows shown for an issue: written checklist rows, or its untouched fallback row. */
+export function openCountFor(issue: any, asks: AskFile): number {
+  const written = openCount(asks);
+  return written > 0 ? written : untouchedFallbackCount(issue);
 }
 
 function oneLine(text: string): string {

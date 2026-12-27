@@ -237,6 +237,15 @@ test("every row that can be worked is closed, and none is lost", { timeout: 6000
       }
       const text = turn.text;
       rounds += 1;
+      const resumed = /Your earlier request has not been started: (.*)\. Write its items and do it\./.exec(text);
+      if (resumed) {
+        const asks = readAsks();
+        asks.items = [{ ask: resumed[1], status: "open" }];
+        fs.writeFileSync(currentLog(), JSON.stringify(asks, null, 2) + "\n");
+        absorbSessionChecklist(cwd, ME, currentIssueId);
+        reply = "Checklist written.";
+        continue;
+      }
       const planned = /what the user asked for \((.*)\) and what you/.exec(text);
       if (planned) { reply = "Plan: check " + planned[1] + "."; continue; }
       const work = /The ask you planned is: (.*?)\. Do it now/.exec(text);

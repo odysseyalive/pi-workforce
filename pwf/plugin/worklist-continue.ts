@@ -106,6 +106,14 @@ export function shouldContinue(options: ContinuationOptions & any): SourceContin
       };
     }
     const mark = opts.mark || (() => "");
+    if (queue[0].untouched || (queue[0].item?.fallback === true && queue[0].status !== "tracked")) {
+      const request = String(opts.resumePrompt || queue[0].ask || "");
+      return {
+        continue: true, rows: names, item: queue[0], row: queue[0].ask, phase: "work",
+        reason: "Your earlier request has not been started: " + request +
+          ". Write its items and do it.",
+      };
+    }
     if (queue[0].status === "tracked") {
       const shown = opts.shown || (() => true);
       const batch = queue.filter((row, at) => row.status === "tracked" && (!at || shown(row)))

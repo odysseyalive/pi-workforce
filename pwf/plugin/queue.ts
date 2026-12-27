@@ -1,5 +1,5 @@
 /** One queue of every open row: five shown, a true count, and the workable order. */
-import { askCut, fromAgent, itemDone, statusWord, TRACKED } from "./checklist.ts";
+import { askCut, fromAgent, itemDone, statusWord, TRACKED, untouchedFallback } from "./checklist.ts";
 
 export const HEAD = 5;
 export const QUIET_MS = 24 * 60 * 60 * 1000;
@@ -38,6 +38,7 @@ export interface QueueRow {
   rank: number;
   at: string;
   order: number;
+  untouched?: boolean;
 }
 
 export function shortAsk(value: unknown): string {
@@ -86,12 +87,16 @@ export function queueRows(ledger: QueueLedger, options: any = {}): QueueRow[] {
       for (const item of issue.items || []) {
         if (!item || item.channel || !item.ask || itemDone(item) || !free(item)) continue;
         if (item.fallback === true && session && fromAgent(issue)) continue;
-        const status = item.fallback === true ? TRACKED : statusWord(item) || "open";
+        const untouched = !session && issue.id === options.current &&
+          item.fallback === true && untouchedFallback(issue, item);
+        const status = untouched ? "open"
+          : item.fallback === true ? TRACKED : statusWord(item) || "open";
         rows.push({
           session: session || null, issue: issue.id, ask: item.ask, status, item,
-          label: statusOf(item, issue),
+          label: untouched ? "open" : statusOf(item, issue),
           rank: rankOf(issue, item, status, Boolean(session), options.current, options.liveSpawnIds),
           at: String(item.at || issue.createdAt || issue.opened_at || ""), order: rows.length,
+          ...(untouched ? { untouched: true } : {}),
         });
       }
     }
@@ -147,7 +152,7 @@ export function fileRows(rows: QueueRow[], issueID: string | null | undefined): 
   const own = (row: QueueRow) => !row.session && row.issue === issueID;
   const head = rows.slice(0, HEAD);
   return {
-    items: head.filter((row) => own(row) && row.status !== TRACKED).map((row) => ({
+    items: head.filter((row) => own(row) && row.status !== TRACKED && !row.untouched).map((row) => ({
       ask: row.ask, status: row.status, ...(row.item.from ? { from: row.item.from } : {}),
     })),
     carried: head.filter((row) => !own(row)).map(carriedRow),

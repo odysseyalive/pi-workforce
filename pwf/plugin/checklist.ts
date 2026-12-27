@@ -64,6 +64,26 @@ export function statusWord(item: ChecklistRow | null | undefined): string {
 export function itemDone(item: ChecklistRow | null | undefined): boolean {
   return DONE_STATUSES.includes(statusWord(item));
 }
+function untouchedFallbackRow(row: ChecklistRow | null | undefined): boolean {
+  if (!row || row.fallback !== true || row.channel || !row.ask) return false;
+  if (itemDone(row) || row.asked || row.tries || row.proof) return false;
+  const word = statusWord(row);
+  return !word || word === "open";
+}
+/** Count the current user issue's untouched fallback row(s): no written row and no agent.
+ * Those rows are shown as open and workable until the session writes its own items. */
+export function untouchedFallbackCount(issue: any): number {
+  if (!issue || fromAgent(issue)) return 0;
+  if (Array.isArray(issue.spawns) && issue.spawns.length) return 0;
+  const rows = (Array.isArray(issue.items) ? issue.items : [])
+    .filter((item: any) => item && !item.channel && item.ask);
+  if (!rows.length || !rows.every(untouchedFallbackRow)) return 0;
+  return rows.length;
+}
+export function untouchedFallback(issue: any, item?: any): boolean {
+  if (!untouchedFallbackCount(issue)) return false;
+  return item ? untouchedFallbackRow(item) : true;
+}
 export function itemKey(item: ChecklistRow | null | undefined): string {
   return createHash("sha256").update(String((item && item.ask) || "").slice(0, CARRY_ASK))
     .digest("hex").slice(0, 16);
@@ -299,7 +319,8 @@ export function carryLine(filePath: string, count: number): string {
 export const ASKS_RULES =
   "Write the asks checklist in a tool call of its own before any other tool call. It holds " +
   "{\"issue\", \"prompt\", \"title\", \"items\", \"carried\"}, and its \"items\" " +
-  "start empty. Each separate ask is one item, {\"ask\": <a short plain paraphrase of that ask>, " +
+  "must already hold the row for this request on the first write; never write it with empty " +
+  "\"items\": []. Each separate ask is one item, {\"ask\": <a short plain paraphrase of that ask>, " +
   "\"status\": \"open\"}; break a long or multi-part request into one row per separate thing to " +
   "do, rather than copying the whole request into one row. The work list shows each row as " +
   "its status followed by that shortened paraphrase. Give the issue a short \"title\" of a few words. " +
