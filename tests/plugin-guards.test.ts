@@ -449,6 +449,57 @@ test("protected bash writes require a protected target and ignore read-only redi
   assert.match(blocked?.reason ?? "", /P03_GUARD_PROTECTED_WRITE/);
 });
 
+test("read-only python commands pass the protected write guard while redirected writes block", { concurrency: false }, async (t) => {
+  for (const command of [
+    "python3 script.py --config .claude/settings.json",
+    "python3 script.py --config .opencode/plugin.ts",
+    "python3 script.py --config .claude/settings.json >/dev/null 2>&1",
+    "python3 -c 'print(1 > 2)' --config .claude/settings.json",
+    "python3 -c 'print(1 >= 2)' --config .claude/settings.json",
+    "python3 -c 'print(\"a > b\")' --config .claude/settings.json",
+    "python3 -c 'print(\"a -> b\")' --config .opencode/plugin.ts",
+    "python3 -c 'print(\"> .claude/settings.json\")' --config .claude/settings.json",
+    "python3 -c 'print(\"< .opencode/plugin.ts\")'",
+    "python3 -c 'import pathlib; print(pathlib.Path(\".claude/settings.json\").read_text())'",
+    "python3 -c 'print(1 > 2); print(\"-> .claude/settings.json\")'",
+    "python - <<'PY'\nprint('x > .claude/settings.json')\nPY",
+    "script.py --config .claude/settings.json",
+  ]) {
+    assert.equal(isProtectedBashWrite(command), undefined, command);
+  }
+  for (const [command, pattern] of [
+    ["python3 -c 'print(\"x\")' > .claude/settings.json", /protected/],
+    ["python3 script.py >> .claude/settings.json", /protected/],
+    ["python3 script.py > \".claude/settings.json\"", /protected/],
+    ["python3 script.py > .opencode/plugin.ts", /protected/],
+    ["python3 script.py >> .opencode/plugin.ts", /protected/],
+    ["python3 script.py > CLAUDE.md", /CLAUDE/],
+    ["python3 script.py >> CLAUDE.md", /CLAUDE/],
+    ["python3 script.py > .pi/workforce/owners/new.json", /protected/],
+    ["python3 script.py >> .pi/workforce/issues/index.json", /protected/],
+    ["python3 script.py > .pi/workforce/installed.tsv", /protected/],
+    ["python3 script.py > .pi/workforce/directives.md", /protected/],
+    ["python3 script.py 2> .claude/error.log", /protected/],
+    ["python3 script.py 2>&1 | tee .claude/log.txt", /protected/],
+    ["python3 -c 'print(1 > 2)' --config .claude/settings.json > .claude/out.txt", /protected/],
+  ] as const) {
+    assert.match(isProtectedBashWrite(command) ?? "", pattern, command);
+  }
+  const root = isolated(t);
+  const harness = guardHarness(root, "session-protected-python");
+  const allowed = await harness.handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-python-readonly",
+    input: { command: "python3 -c 'print(1 > 2)' --config .claude/settings.json" },
+  }, harness.ctx);
+  assert.equal(allowed, undefined);
+  const blocked = await harness.handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-python-write",
+    input: { command: "python3 -c 'print(\"x\")' > .claude/settings.json" },
+  }, harness.ctx);
+  assert.equal(blocked?.block, true);
+  assert.match(blocked?.reason ?? "", /P03_GUARD_PROTECTED_WRITE/);
+});
+
 test("heavy prefilter only handles candidate commands and records advisory tickets", { concurrency: false }, (t) => {
   const root = isolated(t);
   assert.equal(isHeavyCommand("ffmpeg -i in.mp4 out.mp4"), true);
