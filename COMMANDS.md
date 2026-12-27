@@ -65,6 +65,10 @@ Load a versioned `.pi/workforce/jobs/**/items.json` into the current issue. Sour
 
 Load the current section's open Markdown checklist rows from a project file, stopping before `HUMAN GATE`.
 
+## `/subagent-stop [spawnId]` inside Pi
+
+Lists running background subagents with no argument, or stops one background subagent by its spawn id (from the `subagent` tool result). Stops only that child; `session_shutdown` stops all background children.
+
 ## `/org`
 
 Shows discovered project/user agent handbooks, tools, readonly, and spawn flags. Role routing lines are also included in the run system section.

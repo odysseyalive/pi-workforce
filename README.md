@@ -201,6 +201,11 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   and unchanged for the other agents; children warn at about 80% of the cap. Write/test agents
   (readonly false) load the project's `AGENTS.md`, while read-only agents keep
   `--no-context-files`.
+- In UI sessions (TUI/RPC), top-level `subagent` calls run in the background and return at once
+  with the spawn id, even while queued for a slot; when the child ends its result is delivered
+  with `pi.sendMessage` (steer + triggerTurn), and turns end quietly while a child runs. Use
+  `/subagent-stop [spawnId]` to list or stop one running agent. No-UI (JSON/print) sessions and
+  nested children keep blocking calls; `session_shutdown` stops background children.
 - Heavy shell commands wait in a machine-wide queue (`wf-heavy`) until a slot is acquired, then
   run; by default they auto-background through `wf-heavy run` so waiting for a slot never blocks
   the session. Detection is shell-aware and matches heavy commands only at command positions

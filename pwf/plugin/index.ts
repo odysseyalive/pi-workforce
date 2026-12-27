@@ -333,6 +333,12 @@ export default function workforce(pi: ExtensionAPI): void {
       const issue = loadIssue(ctx.cwd, session, issueId);
       // Pi fires turn_end after every model response; only a finished reply is judged.
       if (Array.isArray((event as any).toolResults) && (event as any).toolResults.length > 0) return;
+      const running = issue.spawns.filter((spawn) => spawn.state === "running").length;
+      if (running > 0) {
+        // A background child is still working; its result will wake the session when it ends.
+        refreshWorkforceUi(ctx, session, issueId);
+        return { entries: event.entries };
+      }
       markReminderDue(ctx.cwd, session, issueId);
       const key = `${session}.${issueId}`;
       const numericCounts: Record<string, number> = Object.fromEntries(
@@ -356,7 +362,6 @@ export default function workforce(pi: ExtensionAPI): void {
         content: stopLine, display: true });
       const gateSkipped = skipGateTurn.delete(session);
       const loop = loops.get(session);
-      const running = issue.spawns.filter((spawn) => spawn.state === "running").length;
       const promise = unfinished(reply, { running });
       if (promise) {
         refreshWorkforceUi(ctx, session, issueId);

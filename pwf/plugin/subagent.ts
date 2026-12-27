@@ -353,9 +353,132 @@ export interface SubagentToolOptions {
   onActivityChange?: (ctx: any, session: string, reason: string) => void;
 }
 
+export const SUBAGENT_RESULT_CUSTOM_TYPE = "workforce-subagent-result";
+
+interface BackgroundAgentEntry {
+  spawnId: string;
+  agent: string;
+  controller: AbortController;
+  cwd: string;
+  ownerSession: string;
+  issueId: string;
+  stopReason?: "user" | "shutdown";
+  finished: boolean;
+  promise: Promise<void>;
+}
+
 export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOptions = {}): void {
   const slots = new SlotPool(subagentLimit());
   const nestedSlots = new SlotPool(nestedSubagentLimit());
+  const backgroundAgents = new Map<string, BackgroundAgentEntry>();
+  let shuttingDown = false;
+  const shutdownWaitMs = 2000;
+  const stopWaitMs = 2000;
+
+  const notifyCommand = (ctx: any, message: string, kind: "info" | "warning" = "info") => {
+    try {
+      if (ctx?.hasUI && typeof ctx.ui?.notify === "function") ctx.ui.notify(message, kind);
+      else process.stderr.write(message + "\n");
+    } catch (error) {
+      process.stderr.write(`Workforce subagent command notify degraded: ${error instanceof Error ? error.message : String(error)}\n`);
+    }
+  };
+
+  const deliverBackgroundResult = (entry: BackgroundAgentEntry, result: ChildResult, limit: number) => {
+    if (shuttingDown || entry.stopReason === "shutdown") return;
+    const stopped = entry.stopReason === "user" && result.status === "aborted";
+    const content = stopped
+      ? `Subagent ${entry.agent} (${entry.spawnId}) stopped by user.`
+      : `Subagent ${entry.agent} (${entry.spawnId}) ${result.status}.\n${formatSubagentOutput(result)}`;
+    const details = {
+      ...result,
+      spawnId: entry.spawnId,
+      id: entry.spawnId,
+      agent: entry.agent,
+      status: result.status,
+      limit,
+      background: true,
+      ...(stopped ? { stopped: true } : {}),
+    };
+    const sendMessage = (pi as any).sendMessage;
+    if (typeof sendMessage !== "function") {
+      process.stderr.write(`Workforce subagent result delivery degraded: pi.sendMessage unavailable for ${entry.spawnId}\n`);
+      return;
+    }
+    const fail = (error: unknown) => {
+      process.stderr.write(`Workforce subagent result delivery failed for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}\n`);
+    };
+    try {
+      const pending = sendMessage.call(pi, {
+        customType: SUBAGENT_RESULT_CUSTOM_TYPE,
+        content,
+        display: true,
+        details,
+      }, { triggerTurn: !stopped, deliverAs: "steer" });
+      if (pending && typeof pending.catch === "function") pending.catch(fail);
+    } catch (error) {
+      fail(error);
+    }
+  };
+
+  if (typeof (pi as any).registerCommand === "function") {
+    (pi as any).registerCommand("subagent-stop", {
+      description: "List running background subagents, or stop one with /subagent-stop <spawnId>",
+      handler: async (args: string, ctx: any) => {
+        const id = String(args ?? "").trim().split(/\s+/).filter(Boolean)[0] ?? "";
+        if (!id) {
+          const rows = [...backgroundAgents.values()].map((entry) => `- ${entry.spawnId} (${entry.agent})`);
+          notifyCommand(ctx, rows.length ? `Running background subagents:\n${rows.join("\n")}` : "No background subagents are running.");
+          return;
+        }
+        const entry = backgroundAgents.get(id);
+        if (!entry) {
+          notifyCommand(ctx, `No running background subagent with id ${id}`, "warning");
+          return;
+        }
+        entry.stopReason = "user";
+        try { entry.controller.abort(); } catch { /* abort is best effort */ }
+        await Promise.race([
+          entry.promise.catch(() => undefined),
+          new Promise((resolve) => setTimeout(resolve, stopWaitMs)),
+        ]);
+        if (!entry.finished && entry.stopReason !== "shutdown") {
+          try {
+            finishSpawn(entry.cwd, entry.ownerSession, entry.issueId, entry.spawnId, "handoff", "stopped by user");
+          } catch (error) {
+            process.stderr.write(`Workforce subagent stop cleanup degraded for ${id}: ${error instanceof Error ? error.message : String(error)}\n`);
+          }
+        }
+        notifyCommand(ctx, `Stopped background subagent ${id}.`);
+      },
+    });
+  }
+
+  if (typeof (pi as any).on === "function") {
+    pi.on("session_shutdown", async () => {
+      shuttingDown = true;
+      const entries = [...backgroundAgents.values()];
+      for (const entry of entries) {
+        entry.stopReason = "shutdown";
+        try { entry.controller.abort(); } catch { /* abort is best effort */ }
+      }
+      if (entries.length) {
+        await Promise.race([
+          Promise.allSettled(entries.map((entry) => entry.promise.catch(() => undefined))),
+          new Promise((resolve) => setTimeout(resolve, shutdownWaitMs)),
+        ]);
+      }
+      for (const entry of entries) {
+        if (!entry.finished) {
+          entry.stopReason = "shutdown";
+          try { entry.controller.abort(); } catch { /* abort is best effort */ }
+        }
+      }
+      backgroundAgents.clear();
+      shuttingDown = false;
+    });
+  }
+
   pi.registerTool({
     name: "subagent",
     label: "Subagent",
@@ -385,33 +508,116 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       if (!work) return { content: [{ type: "text", text: "SUBAGENT_UNAVAILABLE: no parent issue" }], details: {}, isError: true };
       const spawnId = `wf-${Date.now()}-${randomBytes(4).toString("hex")}`;
       const sidecar = agentSlotsSidecar(ctx.cwd);
-      let release: (() => void | Promise<void>) | undefined;
       let limit = slots.limit;
-      try {
+
+      const acquireSlot = async (taskSignal: AbortSignal | undefined): Promise<() => void | Promise<void>> => {
         if (depth > 0) {
           // A nested child must not wait on a machine slot its own ancestor holds.
-          release = await nestedSlots.acquire(signal);
+          const release = await nestedSlots.acquire(taskSignal);
           limit = nestedSlots.limit;
-        } else if (sidecar) {
+          return release;
+        }
+        if (sidecar) {
           try {
             const handle = await waitForAgentSlot(ctx.cwd, sidecar, {
-              pid: process.pid, session: ownerSession, spawnId, signal,
+              pid: process.pid, session: ownerSession, spawnId, signal: taskSignal,
               onLimit: (value) => { limit = value; },
             });
             limit = handle.limit;
-            release = handle.release;
+            return handle.release;
           } catch (error) {
-            if (signal?.aborted || (error instanceof Error && error.message === "aborted")) throw error;
+            if (taskSignal?.aborted || (error instanceof Error && error.message === "aborted")) throw error;
             const reason = error instanceof Error ? error.message : String(error);
             process.stderr.write(`Workforce subagent slots degraded: wf-agents sidecar failed (${reason}); using per-process SlotPool\n`);
-            release = await slots.acquire(signal);
+            const release = await slots.acquire(taskSignal);
             limit = slots.limit;
+            return release;
           }
-        } else {
-          process.stderr.write("Workforce subagent slots degraded: wf-agents sidecar unavailable; using per-process SlotPool\n");
-          release = await slots.acquire(signal);
-          limit = slots.limit;
         }
+        process.stderr.write("Workforce subagent slots degraded: wf-agents sidecar unavailable; using per-process SlotPool\n");
+        const release = await slots.acquire(taskSignal);
+        limit = slots.limit;
+        return release;
+      };
+
+      const prompt = params.canary ? `P2_CANARY ${agent.name}\n${params.prompt}` : params.prompt;
+
+      if (ctx?.hasUI === true && depth === 0) {
+        const controller = new AbortController();
+        const childRequest: ChildRequest = {
+          cwd: ctx.cwd, agentDir: agentDir(),
+          sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
+          model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
+          agent, prompt, spawnId, parentSession: ownerSession, signal: controller.signal,
+        };
+        const entry: BackgroundAgentEntry = {
+          spawnId, agent: agent.name, controller,
+          cwd: ctx.cwd, ownerSession, issueId: work.issue.id,
+          finished: false, promise: Promise.resolve(),
+        };
+        backgroundAgents.set(spawnId, entry);
+        try {
+          startSpawn(ctx.cwd, ownerSession, work.issue.id, { id: spawnId, agent: agent.name,
+            description: params.description, state: "running", childSession: spawnId });
+        } catch (error) {
+          backgroundAgents.delete(spawnId);
+          throw error;
+        }
+        notifyActivity("subagent-started");
+        entry.promise = (async () => {
+          let release: (() => void | Promise<void>) | undefined;
+          let result: ChildResult | undefined;
+          try {
+            try {
+              release = await acquireSlot(controller.signal);
+            } catch (error) {
+              if (controller.signal.aborted || (error instanceof Error && error.message === "aborted")) {
+                result = { status: "aborted", spawnId, finalText: "", exitCode: null,
+                  error: "cancelled while waiting for a subagent slot" };
+              } else {
+                throw error;
+              }
+            }
+            if (!result) {
+              notifyActivity("subagent-acquired");
+              result = await runChild(childRequest);
+            }
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            result = { status: "failed", spawnId, finalText: "", exitCode: null, error: reason };
+          }
+          if (!result) {
+            result = { status: "failed", spawnId, finalText: "", exitCode: null, error: "background child produced no result" };
+          }
+          try {
+            finishSpawn(ctx.cwd, ownerSession, work.issue.id, spawnId,
+              result.status === "completed" ? "returned" : "handoff",
+              result.error ?? result.partialNote);
+          } catch (error) {
+            process.stderr.write(`Workforce subagent spawn finish degraded for ${spawnId}: ${error instanceof Error ? error.message : String(error)}\n`);
+          }
+          if (release) {
+            try {
+              await release();
+            } catch (error) {
+              process.stderr.write(`Workforce subagent slot release degraded: ${error instanceof Error ? error.message : String(error)}\n`);
+            }
+          }
+          notifyActivity("subagent-released");
+          entry.finished = true;
+          backgroundAgents.delete(spawnId);
+          deliverBackgroundResult(entry, result, limit);
+        })();
+        return {
+          content: [{ type: "text", text: `Subagent ${agent.name} started in background as ${spawnId} ` +
+            `(status: running). Use /subagent-stop ${spawnId} to stop it.` }],
+          details: { status: "running", spawnId, id: spawnId, agent: agent.name, background: true, limit },
+        };
+      }
+
+      let release: (() => void | Promise<void>) | undefined;
+      try {
+        release = await acquireSlot(signal);
       } catch (error) {
         if (signal?.aborted || (error instanceof Error && error.message === "aborted")) {
           return { content: [{ type: "text", text: "SUBAGENT_ABORTED: cancelled while waiting for a subagent slot" }],
@@ -427,7 +633,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         const result = await runChild({ cwd: ctx.cwd, agentDir: agentDir(),
           sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
           model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
-          agent, prompt: params.canary ? `P2_CANARY ${agent.name}\n${params.prompt}` : params.prompt,
+          agent, prompt,
           spawnId, parentSession: ownerSession, signal });
         finishSpawn(ctx.cwd, ownerSession, work.issue.id, spawnId,
           result.status === "completed" ? "returned" : "handoff",

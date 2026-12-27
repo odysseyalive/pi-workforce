@@ -77,6 +77,24 @@ class Rpc:
             self.send(response)
         return record
 
+    def poll_read(self, timeout=0.05):
+        deadline = time.monotonic() + timeout
+        while b"\n" not in self._buffer:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            ready, _, _ = select.select([self.process.stdout], [], [], remaining)
+            if not ready:
+                return None
+            chunk = os.read(self.process.stdout.fileno(), 65536)
+            if not chunk:
+                return None
+            self._buffer += chunk
+        line, self._buffer = self._buffer.split(b"\n", 1)
+        record = json.loads(line.decode("utf-8"))
+        self.records.append(record)
+        return record
+
     def call(self, command):
         self.counter += 1
         request_id = "%s-%d" % (self.name, self.counter)

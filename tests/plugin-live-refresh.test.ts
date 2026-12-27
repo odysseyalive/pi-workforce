@@ -6,6 +6,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, wr
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadIssue, loadLatestWork } from "../pwf/plugin/issues.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 registerHooks({
@@ -157,26 +158,37 @@ test("subagent slot acquire/release refreshes running counts while the child is 
   const host = await createHost(project, "ses-live-subagent");
   await host.emit("input", { source: "user", text: "Please implement live subagent counts" });
 
-  let settled = false;
-  const call = host.tools.get("subagent").execute(
-    "call-hold", { agent: "worker", prompt: "hold", description: "hold test" },
-    undefined, undefined, host.ctx);
-  call.then(() => { settled = true; }, () => { settled = true; });
-  t.after(() => {
-    if (existsSync(root)) writeFileSync(release, "go\n");
-    return call.catch(() => undefined);
-  });
+  let completed = false;
+  try {
+    const result = await host.tools.get("subagent").execute(
+      "call-hold", { agent: "worker", prompt: "hold", description: "hold test" },
+      undefined, undefined, host.ctx);
+    assert.equal(result.details.status, "running", "UI subagent returns at once in the background");
+    assert.ok(result.details.spawnId);
+    assert.equal(result.details.id, result.details.spawnId);
+    assert.match(result.content[0].text, new RegExp(result.details.spawnId));
+    assert.match(result.content[0].text, /\/subagent-stop/);
 
-  await waitFor(() => existsSync(starts) && widgetText(host).includes("Running: 1 subagent, 0 scripts")
-    && /· 1 agent ·/.test(statusText(host)), 4000, "1 running subagent in widget/status");
-  assert.equal(settled, false, "child is still running when the live count shows 1");
-  assert.equal(existsSync(release), false);
+    await waitFor(() => existsSync(starts) && widgetText(host).includes("Running: 1 subagent, 0 scripts")
+      && /· 1 agent ·/.test(statusText(host)), 4000, "1 running subagent in widget/status");
+    assert.equal(existsSync(release), false);
 
-  writeFileSync(release, "go\n");
-  const result = await call;
-  assert.equal(result.details.status, "completed");
-  assert.match(widgetText(host), /Running: 0 subagents, 0 scripts/);
-  assert.match(statusText(host), /· 0 agents · 0 scripts$/);
+    writeFileSync(release, "go\n");
+    await waitFor(() => {
+      const work = loadLatestWork(project, "ses-live-subagent");
+      const row = work && loadIssue(project, "ses-live-subagent", work.issue.id).spawns
+        .find((spawn) => spawn.id === result.details.spawnId);
+      return Boolean(row && row.state === "returned");
+    }, 4000, "background subagent returned");
+    await waitFor(() => widgetText(host).includes("Running: 0 subagents, 0 scripts")
+      && /· 0 agents · 0 scripts$/.test(statusText(host)), 4000, "background subagent released");
+    completed = true;
+  } finally {
+    if (!completed && existsSync(root)) {
+      writeFileSync(release, "go\n");
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
 });
 
 test("periodic refresh runs only while a tool/background is active and clears on shutdown", { concurrency: false, timeout: 10000 }, async (t) => {

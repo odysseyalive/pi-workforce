@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import time
 
 import phase1a as harness
 
@@ -64,11 +65,50 @@ def main():
         state = project / ".pi" / "workforce"
         sub_env = dict(base_env, PI_WORKFORCE_GATE="off", PI_WORKFORCE_LOOP="off", PI_WORKFORCE_JURY="off")
         sub = rpc("phase2-sub", sub_env, "rpc-sub")
+
+        def wait_issue_done(iid, min_spawns=1, timeout=30):
+            path = state / "issues" / ("phase2-sub.%s.json" % iid)
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if path.exists():
+                    try:
+                        data = json.loads(path.read_text(encoding="utf-8"))
+                    except Exception:
+                        data = None
+                    if data:
+                        spawns = data.get("spawns", [])
+                        if len(spawns) >= min_spawns and not any(row.get("state") == "running" for row in spawns):
+                            # Let the background result delivery and any triggered turn settle.
+                            settle = time.monotonic() + 0.25
+                            while time.monotonic() < settle:
+                                sub.poll_read(0.05)
+                            idle_deadline = time.monotonic() + 10
+                            while time.monotonic() < idle_deadline:
+                                response = sub.call({"type": "get_state"})
+                                info = response.get("data", {})
+                                if not info.get("isStreaming") and not info.get("pendingMessageCount"):
+                                    sub.poll_read(0.1)
+                                    again = sub.call({"type": "get_state"})
+                                    info2 = again.get("data", {})
+                                    if not info2.get("isStreaming") and not info2.get("pendingMessageCount"):
+                                        return data
+                                time.sleep(0.05)
+                            return data
+                sub.poll_read(0.1)
+            raise AssertionError("background spawn did not finish: %s" % iid)
+
         try:
             sub.call({"type": "set_model", "provider": "pwf-scripted", "modelId": "scripted-b"})
             sub.call({"type": "set_thinking_level", "level": "high"})
-            for prompt in ["P2_SUBAGENT", "P2_CANARY_SPAWN", "P2_LEAD_SPAWN", "P2_TRY_SPAWN_SPAWN", "P2_STEPPER_SPAWN"]:
+            for prompt, iid, min_spawns in [
+                ("P2_SUBAGENT", "i1", 1),
+                ("P2_CANARY_SPAWN", "i2", 1),
+                ("P2_LEAD_SPAWN", "i3", 2),
+                ("P2_TRY_SPAWN_SPAWN", "i4", 1),
+                ("P2_STEPPER_SPAWN", "i5", 1),
+            ]:
                 sub.prompt(prompt)
+                wait_issue_done(iid, min_spawns)
             sub_code = sub.close()
         finally:
             if sub.process.poll() is None:

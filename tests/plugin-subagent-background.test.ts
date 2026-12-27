@@ -1,0 +1,364 @@
+// UI background subagents: immediate return, result delivery, slot queueing, stop, shutdown, quiet turn_end.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  absorbSessionChecklist, createIssue, loadIssue, loadLatestWork, startSpawn, writeQueueFile,
+} from "../pwf/plugin/issues.ts";
+
+const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "typebox") {
+      return { url: "data:text/javascript," + encodeURIComponent(TYPEBOX_STUB), shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+function isolated(t: any) {
+  const keys = new Set<string>([
+    "HOME", "PI_CODING_AGENT_DIR", "PATH",
+    "WORKFORCE_SUBAGENTS_DIR", "PWF_TEST_STARTS", "PWF_TEST_RELEASE",
+    "PWF_TEST_PID_DIR", "PWF_TEST_ARGV",
+  ]);
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("PI_WORKFORCE_") || key === "PWF_WORKFORCE_EXTENSION") keys.add(key);
+  }
+  const saved = new Map<string, string | undefined>();
+  for (const key of keys) saved.set(key, process.env[key]);
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("PI_WORKFORCE_") || key === "PWF_WORKFORCE_EXTENSION") delete process.env[key];
+  }
+  const root = mkdtempSync(join(tmpdir(), "pwf-subagent-bg-"));
+  const home = join(root, "home");
+  const agent = join(root, "agent");
+  const project = join(root, "project");
+  const subagents = join(root, "subagents");
+  for (const directory of [home, agent, project, subagents]) mkdirSync(directory, { recursive: true });
+  process.env.HOME = home;
+  process.env.PI_CODING_AGENT_DIR = agent;
+  process.env.WORKFORCE_SUBAGENTS_DIR = subagents;
+  process.env.PI_WORKFORCE_BG = "off";
+  t.after(() => {
+    for (const [key, value] of saved) restoreEnv(key, value);
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { root, home, agent, project, subagents };
+}
+
+async function waitFor(check: () => boolean, timeoutMs = 4000, label = "condition"): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+function installAgent(agentDir: string, name: string, extra = ""): void {
+  const agents = join(agentDir, "workforce", "agents");
+  mkdirSync(agents, { recursive: true });
+  writeFileSync(join(agents, `${name}.md`),
+    `---\nname: ${name}\ndescription: test ${name}\ntools: [read]\nspawn: false\nreadonly: true\n${extra}---\nWork.\n`);
+}
+
+function installFakePi(root: string): void {
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "pi"), [
+    "#!/bin/sh",
+    "prompt=\"\"",
+    "for arg in \"$@\"; do prompt=\"$arg\"; done",
+    "if [ -n \"$PWF_TEST_ARGV\" ]; then printf '%s\\n' \"$*\" >> \"$PWF_TEST_ARGV\"; fi",
+    "if [ -n \"$PWF_TEST_STARTS\" ]; then printf '%s\\n' \"$prompt\" >> \"$PWF_TEST_STARTS\"; fi",
+    "if [ -n \"$PWF_TEST_PID_DIR\" ]; then printf '%s' \"$$\" > \"$PWF_TEST_PID_DIR/$$.pid\"; fi",
+    "if [ \"$prompt\" = \"hold\" ]; then",
+    "  while [ ! -f \"$PWF_TEST_RELEASE\" ]; do sleep 0.02; done",
+    "fi",
+    "if [ \"$prompt\" = \"sleep\" ]; then sleep 0.35; fi",
+    "printf '%s\\n' '{\"type\":\"session\",\"id\":\"child-bg\"}'",
+    "printf '%s\\n' \"{\\\"type\\\":\\\"message_end\\\",\\\"message\\\":{\\\"role\\\":\\\"assistant\\\",\\\"content\\\":[{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"BG_OUTPUT:$prompt\\\"}]}}\"",
+    "printf '%s\\n' '{\"type\":\"agent_settled\",\"aborted\":false}'",
+  ].join("\n") + "\n", { mode: 0o755 });
+  process.env.PATH = bin + ":" + (process.env.PATH || "");
+}
+
+function installSlotSidecar(project: string): void {
+  const bin = join(project, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  copyFileSync(join(process.cwd(), "pwf", "bin", "wf-agents"), join(bin, "wf-agents"));
+  chmodSync(join(bin, "wf-agents"), 0o755);
+}
+
+async function createSubagentHost(project: string, session: string, options: { hasUI?: boolean; sendMessage?: boolean } = {}) {
+  const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
+  const tools = new Map<string, any>();
+  const commands = new Map<string, any>();
+  const messages: Array<{ message: any; options: any }> = [];
+  const pi: any = {
+    on(name: string, handler: (event: any, ctx: any) => any) {
+      const list = handlers.get(name) ?? [];
+      list.push(handler);
+      handlers.set(name, list);
+    },
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand(name: string, command: any) { commands.set(name, command); },
+    sendUserMessage: async () => {},
+  };
+  if (options.sendMessage !== false) {
+    pi.sendMessage = (message: any, sendOptions: any) => {
+      messages.push({ message, options: sendOptions });
+    };
+  }
+  const ctx: any = {
+    cwd: project, hasUI: options.hasUI !== false, mode: "rpc",
+    model: { provider: "stub", id: "model" }, thinkingLevel: "off",
+    sessionManager: { getSessionId: () => session },
+    ui: { notify() {}, setWidget() {}, setStatus() {}, select: async () => undefined, input: async () => undefined },
+    abort: async () => {},
+  };
+  const { registerSubagentTool } = await import("../pwf/plugin/subagent.ts");
+  registerSubagentTool(pi);
+  return { pi, ctx, tools, commands, messages, handlers };
+}
+
+test("background subagent returns promptly, delivers result with steer, returns row, releases slot", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project, subagents } = isolated(t);
+  installAgent(agent, "worker");
+  installFakePi(root);
+  installSlotSidecar(project);
+  createIssue(project, "session-bg", "Delegate background work");
+  const host = await createSubagentHost(project, "session-bg");
+  const started = Date.now();
+  const result = await host.tools.get("subagent").execute("call-bg",
+    { agent: "worker", prompt: "sleep", description: "background sleep" },
+    undefined, undefined, host.ctx);
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 250, `background tool returned promptly, took ${elapsed}ms`);
+  assert.equal(result.details.status, "running");
+  assert.ok(result.details.spawnId);
+  assert.equal(result.details.id, result.details.spawnId);
+  assert.match(result.content[0].text, new RegExp(result.details.spawnId));
+  assert.match(result.content[0].text, /\/subagent-stop/);
+  const spawnId = result.details.spawnId;
+
+  await waitFor(() => host.messages.length === 1, 6000, "background result delivery");
+  const delivered = host.messages[0];
+  assert.equal(delivered.message.customType, "workforce-subagent-result");
+  assert.equal(delivered.message.display, true);
+  assert.match(delivered.message.content, /worker/);
+  assert.match(delivered.message.content, new RegExp(spawnId));
+  assert.match(delivered.message.content, /completed/);
+  assert.match(delivered.message.content, /BG_OUTPUT:sleep/);
+  assert.equal(delivered.message.details.status, "completed");
+  assert.equal(delivered.message.details.spawnId, spawnId);
+  assert.equal(delivered.message.details.agent, "worker");
+  assert.equal(delivered.options.triggerTurn, true);
+  assert.equal(delivered.options.deliverAs, "steer");
+
+  const row = loadIssue(project, "session-bg", "i1").spawns.find((spawn) => spawn.id === spawnId);
+  assert.equal(row?.state, "returned");
+  const slotState = JSON.parse(readFileSync(join(subagents, "state.json"), "utf8"));
+  assert.equal(slotState.active.length, 0, "slot is released after the background child ends");
+});
+
+test("no-UI and depth>0 subagent calls stay blocking and never send a message", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "worker");
+  installAgent(agent, "lead", "spawn: true\n");
+  installFakePi(root);
+  createIssue(project, "session-block", "Blocking behavior");
+
+  const noUi = await createSubagentHost(project, "session-block", { hasUI: false });
+  const noUiResult = await noUi.tools.get("subagent").execute("call-noui",
+    { agent: "worker", prompt: "no-ui", description: "blocking no ui" },
+    undefined, undefined, noUi.ctx);
+  assert.equal(noUiResult.details.status, "completed");
+  assert.match(noUiResult.content[0].text, /BG_OUTPUT:no-ui/);
+  assert.equal(noUi.messages.length, 0);
+
+  process.env.PI_WORKFORCE_CHILD = "lead";
+  process.env.PI_WORKFORCE_DEPTH = "1";
+  const nested = await createSubagentHost(project, "session-block", { hasUI: true });
+  const nestedResult = await nested.tools.get("subagent").execute("call-nested",
+    { agent: "worker", prompt: "nested", description: "blocking depth" },
+    undefined, undefined, nested.ctx);
+  assert.equal(nestedResult.details.status, "completed");
+  assert.match(nestedResult.content[0].text, /BG_OUTPUT:nested/);
+  assert.equal(nested.messages.length, 0);
+});
+
+test("background call returns while queued for a slot, then completes after the first", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "worker");
+  installFakePi(root);
+  process.env.PI_WORKFORCE_SUBAGENTS = "1";
+  const starts = join(root, "starts.txt");
+  const release = join(root, "release");
+  process.env.PWF_TEST_STARTS = starts;
+  process.env.PWF_TEST_RELEASE = release;
+  createIssue(project, "session-queue", "Queue background children");
+  const host = await createSubagentHost(project, "session-queue");
+  const run = (prompt: string) => host.tools.get("subagent").execute("call-" + prompt,
+    { agent: "worker", prompt, description: "queue " + prompt }, undefined, undefined, host.ctx);
+
+  const first = await run("hold");
+  assert.equal(first.details.status, "running");
+  await waitFor(() => existsSync(starts) && readFileSync(starts, "utf8").includes("hold\n"), 4000, "first child started");
+  const beforeSecond = Date.now();
+  const second = await run("second");
+  const secondElapsed = Date.now() - beforeSecond;
+  assert.ok(secondElapsed < 250, `queued background call returned promptly, took ${secondElapsed}ms`);
+  assert.equal(second.details.status, "running");
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.deepEqual(readFileSync(starts, "utf8").trim().split("\n"), ["hold"]);
+  const queuedRows = loadIssue(project, "session-queue", "i1").spawns;
+  assert.equal(queuedRows.length, 2);
+  assert.ok(queuedRows.every((row) => row.state === "running"));
+
+  writeFileSync(release, "go\n");
+  await waitFor(() => host.messages.length === 2, 6000, "both background results");
+  const contents = host.messages.map((entry) => entry.message.content).join("\n");
+  assert.match(contents, /BG_OUTPUT:hold/);
+  assert.match(contents, /BG_OUTPUT:second/);
+  assert.deepEqual(readFileSync(starts, "utf8").trim().split("\n"), ["hold", "second"]);
+  const rows = loadIssue(project, "session-queue", "i1").spawns;
+  assert.ok(rows.every((row) => row.state === "returned"));
+});
+
+test("/subagent-stop lists and stops one child, and session_shutdown stops running background children", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "worker");
+  installFakePi(root);
+  const release = join(root, "release");
+  const starts = join(root, "starts.txt");
+  const pids = join(root, "pids");
+  mkdirSync(pids, { recursive: true });
+  process.env.PWF_TEST_RELEASE = release;
+  process.env.PWF_TEST_STARTS = starts;
+  process.env.PWF_TEST_PID_DIR = pids;
+  createIssue(project, "session-stop", "Stop background children");
+  const host = await createSubagentHost(project, "session-stop");
+  const notifications: string[] = [];
+  host.ctx.ui.notify = (message: string) => { notifications.push(message); };
+  const run = (prompt: string) => host.tools.get("subagent").execute("call-" + prompt,
+    { agent: "worker", prompt, description: "stop " + prompt }, undefined, undefined, host.ctx);
+
+  const first = await run("hold");
+  const id = first.details.spawnId;
+  await waitFor(() => listPids(pids).length > 0, 4000, "stopped child pid");
+  const childPid = listPids(pids)[0];
+  assert.ok(childPid > 0);
+  await host.commands.get("subagent-stop").handler("", host.ctx);
+  assert.match(notifications.at(-1) ?? "", new RegExp(id));
+  await host.commands.get("subagent-stop").handler(id, host.ctx);
+  assert.match(notifications.at(-1) ?? "", /Stopped/);
+  const stoppedRow = loadIssue(project, "session-stop", "i1").spawns.find((row) => row.id === id);
+  assert.equal(stoppedRow?.state, "handoff");
+  assert.throws(() => process.kill(childPid, 0));
+  assert.equal(host.messages.length, 1, "a stopped child delivers at most a short notice");
+  assert.equal(host.messages[0].options.triggerTurn, false);
+  assert.match(host.messages[0].message.content, /stopped/i);
+
+  // Two running background children are all stopped by session_shutdown without messages.
+  host.messages.length = 0;
+  const beforeShutdownMessages = host.messages.length;
+  const shutdownIds: string[] = [];
+  for (const prompt of ["hold", "hold"]) {
+    // fresh fake pids are captured under the same directory
+    const started = await run(prompt);
+    shutdownIds.push(started.details.spawnId);
+  }
+  await waitFor(() => readdirCount(pids) >= 3, 5000, "two shutdown children started");
+  const shutdownPids = listPids(pids).filter((pid) => pid !== childPid);
+  assert.equal(shutdownPids.length, 2);
+  const shutdown = host.handlers.get("session_shutdown") ?? [];
+  for (const handler of shutdown) await handler({}, host.ctx);
+  for (const pid of shutdownPids) assert.throws(() => process.kill(pid, 0));
+  for (const stoppedId of shutdownIds) {
+    const row = loadIssue(project, "session-stop", "i1").spawns.find((entry) => entry.id === stoppedId);
+    assert.ok(row && row.state !== "running");
+  }
+  assert.equal(host.messages.length, beforeShutdownMessages, "no message is sent during session_shutdown");
+});
+
+function listPids(dir: string): number[] {
+  return readdirNames(dir).map((name) => Number(name.replace(/\.pid$/, ""))).filter((pid) => pid > 0);
+}
+function readdirNames(dir: string): string[] {
+  try { return readdirSync(dir); } catch { return []; }
+}
+function readdirCount(dir: string): number {
+  return readdirNames(dir).length;
+}
+
+test("turn_end with a running spawn row ends quietly and refreshes the UI", { concurrency: false, timeout: 10000 }, async (t) => {
+  const { agent, project } = isolated(t);
+  installAgent(agent, "worker");
+  const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
+  const widgets: Array<{ name: string; value: any }> = [];
+  const session = "session-quiet";
+  const ctx: any = {
+    cwd: project, hasUI: true, mode: "rpc",
+    model: { provider: "stub", id: "stub" }, thinkingLevel: "off",
+    sessionManager: { getSessionId: () => session },
+    ui: {
+      notify() {},
+      setWidget(name: string, value: any) { widgets.push({ name, value }); },
+      setStatus() {},
+      select: async () => undefined, input: async () => undefined,
+    },
+    abort: async () => {},
+  };
+  const pi: any = {
+    on(name: string, handler: (event: any, ctx: any) => any) {
+      const list = handlers.get(name) ?? [];
+      list.push(handler);
+      handlers.set(name, list);
+    },
+    registerTool() {},
+    registerCommand() {},
+    sendUserMessage: async () => {},
+  };
+  const { default: workforce } = await import("../pwf/plugin/index.ts");
+  workforce(pi);
+  const emit = async (name: string, event: any) => {
+    let result: any;
+    for (const handler of handlers.get(name) ?? []) {
+      const value = await handler(event, ctx);
+      if (value !== undefined) result = value;
+    }
+    return result;
+  };
+
+  await emit("input", { source: "user", text: "Implement the quiet turn feature" });
+  const work = loadLatestWork(project, session)!;
+  const asksPath = join(project, ".pi", "workforce", "asks", `${session}.${work.issue.id}.json`);
+  const asks = JSON.parse(readFileSync(asksPath, "utf8"));
+  asks.items = [{ ask: "Wire the quiet turn", status: "open" }];
+  writeFileSync(asksPath, JSON.stringify(asks, null, 2) + "\n");
+  absorbSessionChecklist(project, session, work.issue.id);
+  writeQueueFile(project, session, work.issue.id);
+  startSpawn(project, session, work.issue.id, { id: "bg-running", agent: "worker",
+    description: "still running", state: "running", childSession: "bg-running" });
+
+  const widgetsBefore = widgets.length;
+  const event: any = {
+    message: { role: "assistant", content: [{ type: "text", text: "I'll do it now." }] },
+    entries: [], toolResults: [],
+  };
+  const result = await emit("turn_end", event);
+  assert.ok(widgets.length > widgetsBefore, "turn_end refreshed the UI");
+  assert.notEqual(result?.continue, true);
+  const entries = result?.entries ?? event.entries;
+  const custom = (entries as any[]).filter((entry) => entry?.type === "custom_message");
+  assert.deepEqual(custom, [], "no promise, gate, jury, or work-list continuation while a child runs");
+});
