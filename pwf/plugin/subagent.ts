@@ -237,8 +237,9 @@ export function latestToolFromEvent(event: any): string | undefined {
 }
 
 export const BACKGROUND_AGENT_GUIDANCE =
-  "Do not check on this subagent (no polling, sleep, pgrep, or reading its session files): " +
-  "its result arrives by itself. Do other work or end your turn.";
+  "Do not check on this subagent while it is still running (no polling, sleep, pgrep, or reading its " +
+  "session files): its result arrives by itself. Check its result once, after it has arrived; while it " +
+  "is still running, do not repeat its checks and do not poll. Do other work or end your turn.";
 
 export const DELEGATION_GUIDANCE =
   "Delegate work instead of doing it in the main session: delegate code to coder, tests to tester, " +
@@ -247,8 +248,10 @@ export const DELEGATION_GUIDANCE =
   "The main session plans, hands off, checks results, and answers, keeping only conclusions from the " +
   "subagents. Give each subagent a scoped brief with the paths and context it needs. When delegating " +
   "several independent tasks, send all subagent calls in one message so they run in parallel. " +
-  "After dispatching a background subagent, do not check on it (no polling, sleep, pgrep, or reading " +
-  "session files): its result arrives by itself. Do other work or end your turn.";
+  "After dispatching a background subagent, do not check on it while it is still running (no polling, " +
+  "sleep, pgrep, or reading session files): its result arrives by itself. Check a subagent result once, " +
+  "after it has arrived; while it is still running, do not repeat its checks and do not poll. Do other " +
+  "work or end your turn.";
 
 function invocation(args: string[]): { command: string; args: string[] } {
   return { command: "pi", args };

@@ -126,6 +126,9 @@ function assertDelegationGuidance(text: string): void {
   assert.match(text, /one message/i);
   assert.match(text, /parallel/i);
   assert.match(text, /do not check/i);
+  assert.match(text, /check a subagent result once, after it has arrived/i);
+  assert.match(text, /while it is still running[^.\n]*do not repeat its checks/i);
+  assert.match(text, /do not poll/i);
   assert.match(text, /polling/i);
   assert.match(text, /sleep/i);
   assert.match(text, /pgrep/i);
@@ -144,6 +147,20 @@ test("delegation guidance tells main not to poll background agents", { concurren
   assert.match(DELEGATION_GUIDANCE, /looking at one to three named files stays in the main session/i);
   assert.match(DELEGATION_GUIDANCE, /code[^.\n]*\bcoder\b/i);
   assert.match(DELEGATION_GUIDANCE, /code work is still delegated/i);
+  assert.match(DELEGATION_GUIDANCE, /check a subagent result once, after it has arrived/i);
+  assert.match(DELEGATION_GUIDANCE, /while it is still running[^.\n]*do not repeat its checks/i);
+  assert.match(DELEGATION_GUIDANCE, /do not poll/i);
+});
+
+test("background agent guidance checks the result once after arrival without polling", { concurrency: false }, async () => {
+  const { BACKGROUND_AGENT_GUIDANCE } = await import("../pwf/plugin/subagent.ts");
+  assert.match(BACKGROUND_AGENT_GUIDANCE, /do not check on this subagent while it is still running/i);
+  assert.match(BACKGROUND_AGENT_GUIDANCE, /no polling, sleep, pgrep, or reading its session files/i);
+  assert.match(BACKGROUND_AGENT_GUIDANCE, /result arrives by itself/i);
+  assert.match(BACKGROUND_AGENT_GUIDANCE, /check its result once, after it has arrived/i);
+  assert.match(BACKGROUND_AGENT_GUIDANCE, /while it is still running[^.\n]*do not repeat its checks/i);
+  assert.match(BACKGROUND_AGENT_GUIDANCE, /do not poll/i);
+  assert.match(BACKGROUND_AGENT_GUIDANCE, /other work or end your turn/i);
 });
 
 test("subagent tool description says when to delegate and to batch independent calls", { concurrency: false }, async (t) => {
