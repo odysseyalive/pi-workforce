@@ -85,6 +85,34 @@ def format_percent(value):
     if numeric.is_integer():
         return str(int(numeric))
     return str(numeric)
+def cpu_threshold():
+    try:
+        value = float(os.environ.get("WORKFORCE_HEAVY_CPU_LOAD", "0.9"))
+    except (TypeError, ValueError):
+        value = 0.9
+    if not math.isfinite(value) or value < 0:
+        value = 0.9
+    return value
+
+
+def cpu_load_state():
+    cpus = max(1, os.cpu_count() or 1)
+    path = Path(os.environ.get("WORKFORCE_LOADAVG_FILE", "/proc/loadavg"))
+    try:
+        raw = path.read_text(encoding="utf-8", errors="ignore").split()
+        load1 = float(raw[0])
+        if not math.isfinite(load1) or load1 < 0:
+            raise ValueError("invalid load")
+        return {"loadavg": load1, "loadPerThread": load1 / cpus, "cpus": cpus,
+                "loadSource": "file" if "WORKFORCE_LOADAVG_FILE" in os.environ else "proc"}
+    except Exception:
+        return {"loadavg": None, "loadPerThread": None, "cpus": cpus, "loadSource": "unknown"}
+
+
+def format_load(value):
+    if value is None:
+        return "unknown"
+    return "%.2f" % float(value)
 
 
 def lane_is_gpu(args):
@@ -99,14 +127,16 @@ def gpu_unknown(args, gpu_percent, gpu_source):
     return lane_is_gpu(args) and (gpu_percent is None or gpu_source == "unknown")
 
 
-def acquired_message(args, ticket_id, gpu_percent, gpu_source):
+def acquired_message(args, ticket_id, gpu_percent, gpu_source, cpu_state=None):
     message = "Heavy slot acquired for session %s (%s)" % (args.session, ticket_id)
     if gpu_unknown(args, gpu_percent, gpu_source):
         message += "; GPU load unknown (gpuSource %s); continuing without GPU gate" % gpu_source
+    if not lane_is_gpu(args) and cpu_state is not None and cpu_state.get("loadPerThread") is None:
+        message += "; CPU load unknown (loadSource %s); continuing without CPU load gate" % cpu_state.get("loadSource", "unknown")
     return message
 
 
-def admission_block(state, args, gpu_percent):
+def admission_block(state, args, gpu_percent, cpu_state=None):
     active = len(state["active"])
     if active >= limit():
         return "heavy_slot", "Heavy slot busy (%d/%d)" % (active, limit()), "waiting for slot"
@@ -121,6 +151,15 @@ def admission_block(state, args, gpu_percent):
         if gpu_active >= gpu_cap:
             return ("gpu_lane", "GPU lane busy (%d/%d active)" % (gpu_active, gpu_cap),
                     "waiting for GPU lane slot")
+    else:
+        threshold = cpu_threshold()
+        load_per_thread = cpu_state.get("loadPerThread") if cpu_state else None
+        if load_per_thread is not None and load_per_thread >= threshold:
+            return ("cpu_load",
+                    "CPU load busy (%s load / %s threads = %s/thread >= %s/thread)" % (
+                        format_load(cpu_state.get("loadavg")), cpu_state.get("cpus"),
+                        format_load(load_per_thread), format_load(threshold)),
+                    "waiting for CPU load below %s/thread" % format_load(threshold))
     return None
 
 
@@ -130,11 +169,15 @@ def queued_message(args, block, position):
     return "%s; session %s queued at position %d (%s)" % (reason, args.session, position, wait)
 
 
-def response_base(state, gpu_percent, gpu_source):
+def response_base(state, gpu_percent, gpu_source, cpu_state=None):
+    cpu_state = cpu_state or {"loadavg": None, "loadPerThread": None, "cpus": max(1, os.cpu_count() or 1), "loadSource": "unknown"}
     return {"active": len(state["active"]), "limit": limit(),
             "gpuPercent": gpu_percent, "gpuSource": gpu_source,
             "gpuActive": active_gpu_count(state), "gpuLimit": gpu_limit(),
-            "gpuThreshold": gpu_threshold()}
+            "gpuThreshold": gpu_threshold(),
+            "loadavg": cpu_state.get("loadavg"), "loadPerThread": cpu_state.get("loadPerThread"),
+            "cpus": cpu_state.get("cpus"), "loadSource": cpu_state.get("loadSource"),
+            "loadThreshold": cpu_threshold()}
 
 
 def pid_alive(pid):
@@ -203,19 +246,20 @@ def new_ticket(args, state_name, request_id=None):
 
 def perform_acquire(state, args, request_id):
     gpu_percent, gpu_source = sample_gpu_percent()
-    base = response_base(state, gpu_percent, gpu_source)
+    cpu_state = cpu_load_state()
+    base = response_base(state, gpu_percent, gpu_source, cpu_state)
     if request_id:
         for ticket in state["active"]:
             if ticket.get("requestId") == request_id:
                 notice = add_notice(state, "heavy_acquired",
-                    acquired_message(args, ticket["id"], gpu_percent, gpu_source))
+                    acquired_message(args, ticket["id"], gpu_percent, gpu_source, cpu_state))
                 result = dict(base)
                 result.update({"acquired": True, "ticket": ticket, "notice": notice, "reused": True})
                 return result
         for index, ticket in enumerate(state["queue"]):
             if ticket.get("requestId") != request_id:
                 continue
-            block = admission_block(state, args, gpu_percent)
+            block = admission_block(state, args, gpu_percent, cpu_state)
             if block is None:
                 state["queue"].pop(index)
                 ticket["state"] = "active"
@@ -225,7 +269,7 @@ def perform_acquire(state, args, request_id):
                     ticket["startTime"] = start_time(args.pid)
                 state["active"].append(ticket)
                 notice = add_notice(state, "heavy_acquired",
-                    acquired_message(args, ticket["id"], gpu_percent, gpu_source))
+                    acquired_message(args, ticket["id"], gpu_percent, gpu_source, cpu_state))
                 result = dict(base)
                 result.update({"acquired": True, "ticket": ticket, "notice": notice,
                                "promoted": True, "active": len(state["active"]),
@@ -237,12 +281,12 @@ def perform_acquire(state, args, request_id):
             result = dict(base)
             result.update({"acquired": False, "ticket": ticket, "position": position, "notice": notice})
             return result
-    block = admission_block(state, args, gpu_percent)
+    block = admission_block(state, args, gpu_percent, cpu_state)
     if block is None:
         ticket = new_ticket(args, "active", request_id)
         state["active"].append(ticket)
         notice = add_notice(state, "heavy_acquired",
-            acquired_message(args, ticket["id"], gpu_percent, gpu_source))
+            acquired_message(args, ticket["id"], gpu_percent, gpu_source, cpu_state))
         result = dict(base)
         result.update({"acquired": True, "ticket": ticket, "notice": notice,
                        "active": len(state["active"]), "gpuActive": active_gpu_count(state)})
@@ -282,6 +326,21 @@ def command_release(args):
     return with_lock(operation)
 
 
+def wait_timeout_ms():
+    raw = os.environ.get("WORKFORCE_HEAVY_WAIT_TIMEOUT_MS")
+    if raw is None or raw.strip() == "":
+        raw = os.environ.get("PI_WORKFORCE_HEAVY_WAIT_TIMEOUT_MS")
+    if raw is None or raw.strip() == "":
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    return value
+
+
 def command_run(args):
     """Wait for a heavy slot, run one command with output to a log, release, propagate status."""
     request_id = getattr(args, "request_id", None) or ("run-" + uuid.uuid4().hex[:16])
@@ -305,11 +364,28 @@ def command_run(args):
         return perform_acquire(state, acquire_args, request_id)
 
     ticket_id = None
+    queued_id = None
+    started = time.time()
+    timeout_ms = wait_timeout_ms()
     while True:
         result = with_lock(acquire_once)
+        if result.get("ticket", {}).get("id"):
+            queued_id = result["ticket"]["id"]
         if result.get("acquired") and result.get("ticket", {}).get("id"):
             ticket_id = result["ticket"]["id"]
             break
+        if timeout_ms is not None and (time.time() - started) * 1000 >= timeout_ms:
+            if queued_id:
+                try:
+                    command_release(argparse.Namespace(id=queued_id))
+                except Exception:
+                    pass
+            log_path = Path(args.log)
+            if log_path.parent and str(log_path.parent) not in ("", "."):
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+            with log_path.open("ab") as handle:
+                handle.write(("Workforce heavy wait timed out after %dms; job not started\n" % int(timeout_ms)).encode("utf-8"))
+            return 75
         time.sleep(poll_seconds)
 
     log_path = Path(args.log)
@@ -371,7 +447,8 @@ def sample_gpu_percent():
 def sample_load():
     result = {"timestamp": now_iso(), "source": "proc", "available": False}
     try:
-        result["loadavg"] = [float(x) for x in Path("/proc/loadavg").read_text().split()[:3]]
+        load_path = Path(os.environ.get("WORKFORCE_LOADAVG_FILE", "/proc/loadavg"))
+        result["loadavg"] = [float(x) for x in load_path.read_text().split()[:3]]
         result["available"] = True
     except Exception as error:
         result["error"] = str(error)
@@ -408,6 +485,11 @@ def sample_load():
     gpu_percent, gpu_source = sample_gpu_percent()
     result["gpuPercent"] = gpu_percent
     result["gpuSource"] = gpu_source
+    cpu_state = cpu_load_state()
+    result["loadPerThread"] = cpu_state.get("loadPerThread")
+    result["cpus"] = cpu_state.get("cpus")
+    result["loadSource"] = cpu_state.get("loadSource")
+    result["loadThreshold"] = cpu_threshold()
     result["escalatePercent"] = int(os.environ.get("ESCALATE_PERCENT", "90"))
     return result
 
@@ -452,11 +534,15 @@ def main():
         def inspect(state):
             prune_dead(state)
             gpu_percent, gpu_source = sample_gpu_percent()
+            cpu_state = cpu_load_state()
             return {"active": state["active"], "queue": state["queue"],
                     "notices": state["notices"][-20:], "limit": limit(),
                     "gpuPercent": gpu_percent, "gpuSource": gpu_source,
                     "gpuActive": active_gpu_count(state), "gpuLimit": gpu_limit(),
-                    "gpuThreshold": gpu_threshold()}
+                    "gpuThreshold": gpu_threshold(),
+                    "loadavg": cpu_state.get("loadavg"), "loadPerThread": cpu_state.get("loadPerThread"),
+                    "cpus": cpu_state.get("cpus"), "loadSource": cpu_state.get("loadSource"),
+                    "loadThreshold": cpu_threshold()}
         result = with_lock(inspect)
     else:
         parser.print_help()

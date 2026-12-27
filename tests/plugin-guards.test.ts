@@ -9,7 +9,7 @@ import { extractBackgroundLog, extractBackgroundPid, isBackgroundCommand, wrapBa
 import { dispatchBlockReason } from "../pwf/plugin/dispatch.ts";
 import { evaluateBrowserProof, evaluateEvidence, isBrowserProofTool } from "../pwf/plugin/evaluators.ts";
 import { isFetchCommand, isProtectedBashWrite, isTestCommand, needsStdinWarning, protectedPathReason, registerGuards } from "../pwf/plugin/guards.ts";
-import { commandDigest, heavyAdvisory, heavyLane, isHeavyCommand, releaseAdvisory } from "../pwf/plugin/heavy.ts";
+import { commandDigest, heavyAdvisory, heavyLane, isHeavyCommand, releaseAdvisory, waitForHeavySlot } from "../pwf/plugin/heavy.ts";
 import { readMemory } from "../pwf/plugin/memory.ts";
 import { parsePeerEnvelope, peerFrom, peerWords } from "../pwf/plugin/peer.ts";
 
@@ -20,6 +20,10 @@ function isolated(t: any): string {
     WORKFORCE_HEAVY_GPU_JOBS: process.env.WORKFORCE_HEAVY_GPU_JOBS,
     WORKFORCE_HEAVY_GPU_PERCENT: process.env.WORKFORCE_HEAVY_GPU_PERCENT,
     WORKFORCE_BG_DIR: process.env.WORKFORCE_BG_DIR,
+    WORKFORCE_LOADAVG_FILE: process.env.WORKFORCE_LOADAVG_FILE,
+    WORKFORCE_HEAVY_CPU_LOAD: process.env.WORKFORCE_HEAVY_CPU_LOAD,
+    WORKFORCE_HEAVY_WAIT_TIMEOUT_MS: process.env.WORKFORCE_HEAVY_WAIT_TIMEOUT_MS,
+    PI_WORKFORCE_HEAVY_WAIT_TIMEOUT_MS: process.env.PI_WORKFORCE_HEAVY_WAIT_TIMEOUT_MS,
     PI_WORKFORCE_HEAVY: process.env.PI_WORKFORCE_HEAVY,
     PI_WORKFORCE_BG: process.env.PI_WORKFORCE_BG };
   const root = mkdtempSync(join(tmpdir(), "pwf-guard-test-"));
@@ -28,15 +32,23 @@ function isolated(t: any): string {
   process.env.WORKFORCE_HEAVY_DIR = join(root, "heavy");
   process.env.WORKFORCE_HEAVY_JOBS = "1";
   process.env.WORKFORCE_BG_DIR = join(root, "bg");
+  const lowLoad = join(root, "load-low");
+  writeFileSync(lowLoad, "0.0 0.0 0.0 1/1 1\n");
+  process.env.WORKFORCE_LOADAVG_FILE = lowLoad;
   delete process.env.PI_WORKFORCE_HEAVY;
   delete process.env.PI_WORKFORCE_BG;
   delete process.env.WORKFORCE_GPU_SYSFS;
   delete process.env.WORKFORCE_HEAVY_GPU_JOBS;
   delete process.env.WORKFORCE_HEAVY_GPU_PERCENT;
+  delete process.env.WORKFORCE_HEAVY_CPU_LOAD;
+  delete process.env.WORKFORCE_HEAVY_WAIT_TIMEOUT_MS;
+  delete process.env.PI_WORKFORCE_HEAVY_WAIT_TIMEOUT_MS;
   t.after(() => {
     for (const key of ["HOME", "PI_CODING_AGENT_DIR", "WORKFORCE_HEAVY_DIR", "WORKFORCE_HEAVY_JOBS",
       "WORKFORCE_GPU_SYSFS", "WORKFORCE_HEAVY_GPU_JOBS", "WORKFORCE_HEAVY_GPU_PERCENT",
-      "WORKFORCE_BG_DIR", "PI_WORKFORCE_HEAVY", "PI_WORKFORCE_BG"] as const) {
+      "WORKFORCE_BG_DIR", "WORKFORCE_LOADAVG_FILE", "WORKFORCE_HEAVY_CPU_LOAD",
+      "WORKFORCE_HEAVY_WAIT_TIMEOUT_MS", "PI_WORKFORCE_HEAVY_WAIT_TIMEOUT_MS",
+      "PI_WORKFORCE_HEAVY", "PI_WORKFORCE_BG"] as const) {
       const value = previous[key];
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
@@ -525,6 +537,54 @@ test("background heavy call reowns its ticket to the background pid until the jo
     if (sleeper.exitCode === null && sleeper.signalCode === null) sleeper.kill("SIGKILL");
     await exited();
   }
+});
+
+test("heavy wait is CPU load-aware, cancelable, and optionally timed out", { concurrency: false, timeout: 10000 }, async (t) => {
+  const root = isolated(t);
+  const bin = join(root, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  copyFileSync(join(process.cwd(), "pwf", "bin", "wf-heavy"), join(bin, "wf-heavy"));
+  chmodSync(join(bin, "wf-heavy"), 0o755);
+  const loadFile = join(root, "load-now");
+  writeFileSync(loadFile, "999.0 0.0 0.0 1/1 1\n");
+  process.env.WORKFORCE_LOADAVG_FILE = loadFile;
+  process.env.WORKFORCE_HEAVY_CPU_LOAD = "0.5";
+  const notices: string[] = [];
+  let settled = false;
+  const waiting = waitForHeavySlot(root, {
+    session: "cpu-wait", command: "ffmpeg -i x", pid: process.pid, requestId: "req-cpu-wait",
+    pollIntervalMs: 40, onQueued: (info) => notices.push(info.notice),
+  });
+  waiting.then(() => { settled = true; }, () => { settled = true; });
+  await waitFor(() => notices.some((notice) => /CPU load busy/i.test(notice)));
+  assert.equal(settled, false);
+  writeFileSync(loadFile, "0.0 0.0 0.0 1/1 1\n");
+  const handle = await waiting;
+  assert.equal(handle.acquired, true);
+  await handle.release();
+
+  // Esc/abort cancels the wait and removes its queued row.
+  writeFileSync(loadFile, "999.0 0.0 0.0 1/1 1\n");
+  const controller = new AbortController();
+  const cancelled = waitForHeavySlot(root, {
+    session: "cpu-cancel", command: "ffmpeg -i y", pid: process.pid, requestId: "req-cpu-cancel",
+    pollIntervalMs: 30, signal: controller.signal,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 160));
+  controller.abort();
+  await assert.rejects(cancelled, /aborted/i);
+
+  // Optional bounded wait: blocks the guarded command instead of running it.
+  process.env.WORKFORCE_HEAVY_WAIT_TIMEOUT_MS = "120";
+  const harness = guardHarness(root, "cpu-timeout");
+  const blocked = await harness.handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-cpu-timeout", input: { command: "ffmpeg -i z" },
+  }, harness.ctx);
+  assert.equal(blocked?.block, true);
+  assert.match(blocked?.reason ?? "", /P03_HEAVY_WAIT_TIMEOUT/);
+  delete process.env.WORKFORCE_HEAVY_WAIT_TIMEOUT_MS;
+  const state = JSON.parse(readFileSync(join(process.env.WORKFORCE_HEAVY_DIR!, "state.json"), "utf8"));
+  assert.deepEqual(state.queue, []);
 });
 
 test("memory is optional, valid arrays load, and malformed degrades loudly", { concurrency: false }, (t) => {

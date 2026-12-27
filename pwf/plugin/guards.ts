@@ -159,6 +159,9 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
               return { block: true, reason: "P03_HEAVY_ABORTED: cancelled while waiting for a heavy slot" };
             }
             const reason = error instanceof Error ? error.message : String(error);
+            if (reason.startsWith("heavy wait timeout")) {
+              return { block: true, reason: `P03_HEAVY_WAIT_TIMEOUT: ${reason}` };
+            }
             handle = {
               acquired: false, degraded: true, queued: false,
               notice: `Workforce heavy sidecar degraded (${reason}); continuing without heavy queue.`,

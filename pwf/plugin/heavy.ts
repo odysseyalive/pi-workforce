@@ -342,6 +342,11 @@ export interface HeavyAcquireResponse {
   gpuActive?: number;
   gpuLimit?: number;
   gpuThreshold?: number;
+  loadavg?: number | null;
+  loadPerThread?: number | null;
+  cpus?: number;
+  loadSource?: string;
+  loadThreshold?: number;
 }
 
 export interface HeavyAdvisory {
@@ -471,7 +476,15 @@ export interface HeavyWaitRequest extends HeavyAcquireRequest {
   toolCallId?: string;
   sidecar?: string;
   pollIntervalMs?: number;
+  timeoutMs?: number;
   onQueued?: (info: { position: number; active: number; limit: number; notice: string }) => void;
+}
+
+export function heavyWaitTimeoutMs(env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const raw = env.WORKFORCE_HEAVY_WAIT_TIMEOUT_MS ?? env.PI_WORKFORCE_HEAVY_WAIT_TIMEOUT_MS;
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 export interface HeavySlotHandle {
@@ -482,6 +495,8 @@ export interface HeavySlotHandle {
   notice: string;
   gpuPercent?: number | null;
   gpuSource?: string;
+  loadPerThread?: number | null;
+  loadSource?: string;
   release: () => Promise<void>;
 }
 
@@ -506,12 +521,16 @@ export async function waitForHeavySlot(
   }
   const requestId = request.requestId ?? heavyRequestId(request.session, request.toolCallId ?? request.command, request.command);
   const pollMs = request.pollIntervalMs ?? DEFAULT_POLL_MS;
+  const timeoutMs = request.timeoutMs ?? heavyWaitTimeoutMs();
+  const started = Date.now();
   let queued = false;
   let queueNotice = "";
   let queuedTicketId: string | undefined;
+  const timedOut = () => timeoutMs !== undefined && Date.now() - started >= timeoutMs;
   try {
     for (;;) {
       if (request.signal?.aborted) throw new Error("aborted");
+      if (timedOut()) throw new Error(`heavy wait timeout after ${timeoutMs}ms; job not started`);
       const result = await acquireHeavySlot(cwd, sidecar, { ...request, requestId });
       if (request.signal?.aborted) throw new Error("aborted");
       if (result.acquired && result.ticket?.id) {
@@ -528,7 +547,8 @@ export async function waitForHeavySlot(
           released = true;
           await releaseHeavySlot(cwd, sidecar, ticketId);
         };
-        return { acquired: true, queued, ticketId, notice, gpuPercent: result.gpuPercent, gpuSource: result.gpuSource, release };
+        return { acquired: true, queued, ticketId, notice, gpuPercent: result.gpuPercent, gpuSource: result.gpuSource,
+          loadPerThread: result.loadPerThread, loadSource: result.loadSource, release };
       }
       const position = result.position ?? 1;
       const active = result.active ?? 0;
@@ -542,6 +562,7 @@ export async function waitForHeavySlot(
         request.onQueued?.({ position, active, limit, notice: busyNotice });
       }
       if (request.signal?.aborted) throw new Error("aborted");
+      if (timedOut()) throw new Error(`heavy wait timeout after ${timeoutMs}ms; job not started`);
       try {
         await abortableDelay(pollMs, request.signal);
       } catch (error) {
@@ -553,7 +574,16 @@ export async function waitForHeavySlot(
     }
   } catch (error) {
     if (request.signal?.aborted || (error instanceof Error && error.message === "aborted")) {
+      if (queuedTicketId) {
+        try { await releaseHeavySlot(cwd, sidecar, queuedTicketId); } catch { /* best effort */ }
+      }
       throw new Error("aborted");
+    }
+    if (error instanceof Error && error.message.startsWith("heavy wait timeout")) {
+      if (queuedTicketId) {
+        try { await releaseHeavySlot(cwd, sidecar, queuedTicketId); } catch { /* best effort */ }
+      }
+      throw error;
     }
     if (queuedTicketId) {
       try { await releaseHeavySlot(cwd, sidecar, queuedTicketId); } catch { /* best effort */ }

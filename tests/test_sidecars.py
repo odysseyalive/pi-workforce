@@ -35,6 +35,10 @@ class SidecarTests(unittest.TestCase):
         self.env.pop("PI_WORKFORCE_SUBAGENTS", None)
         self.env.pop("WORKFORCE_SUBAGENTS", None)
         self.env.pop("WORKFORCE_GPU_SYSFS", None)
+        self.env.pop("WORKFORCE_LOADAVG_FILE", None)
+        self.env.pop("WORKFORCE_HEAVY_CPU_LOAD", None)
+        self.env.pop("WORKFORCE_HEAVY_WAIT_TIMEOUT_MS", None)
+        self.env.pop("PI_WORKFORCE_HEAVY_WAIT_TIMEOUT_MS", None)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -320,6 +324,79 @@ class SidecarTests(unittest.TestCase):
         self.assertIsNone(status["gpuPercent"])
         self.assertEqual(status["gpuSource"], "unknown")
         self.assertEqual(status["gpuActive"], 1)
+
+    def test_heavy_cpu_load_gate_and_unknown_fallback(self):
+        high = self.root / "load-high"
+        low = self.root / "load-low"
+        high.write_text("999.0 0.0 0.0 1/1 1\n", encoding="utf-8")
+        low.write_text("0.0 0.0 0.0 1/1 1\n", encoding="utf-8")
+        base = dict(self.env, WORKFORCE_HEAVY_CPU_LOAD="0.5")
+        busy_env = dict(base, WORKFORCE_LOADAVG_FILE=str(high), WORKFORCE_HEAVY_DIR=str(self.root / "h-busy"))
+        blocked = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "cpu", "--digest", "d1",
+                           "--pid", str(os.getpid())], busy_env)
+        self.assertFalse(blocked["acquired"])
+        self.assertEqual(blocked["ticket"]["state"], "queued")
+        self.assertIn("CPU load busy", blocked["notice"]["message"])
+        self.assertEqual(blocked["loadSource"], "file")
+        self.assertGreater(blocked["loadPerThread"], 0.5)
+        # GPU lane ignores CPU load and is admitted when its GPU reading is low.
+        gpu_root = self.root / "drm-low"
+        dev = gpu_root / "card0" / "device"
+        dev.mkdir(parents=True)
+        (dev / "gpu_busy_percent").write_text("5\n", encoding="utf-8")
+        gpu = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "gpu", "--digest", "d2",
+                       "--lane", "gpu", "--pid", str(os.getpid())],
+                      dict(busy_env, WORKFORCE_GPU_SYSFS=str(gpu_root), WORKFORCE_HEAVY_DIR=str(self.root / "h-gpu")))
+        self.assertTrue(gpu["acquired"])
+        self.assertNotIn("CPU load busy", gpu["notice"]["message"])
+        # Lowering load lets the CPU job acquire; missing load gate reports unknown and allows.
+        low_env = dict(base, WORKFORCE_LOADAVG_FILE=str(low), WORKFORCE_HEAVY_DIR=str(self.root / "h-low"))
+        allowed = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "cpu", "--digest", "d3",
+                           "--pid", str(os.getpid())], low_env)
+        self.assertTrue(allowed["acquired"])
+        missing_env = dict(base, WORKFORCE_LOADAVG_FILE=str(self.root / "no-such-load"),
+                           WORKFORCE_HEAVY_DIR=str(self.root / "h-missing"))
+        unknown = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "cpu", "--digest", "d4",
+                           "--pid", str(os.getpid())], missing_env)
+        self.assertTrue(unknown["acquired"])
+        self.assertEqual(unknown["loadSource"], "unknown")
+        self.assertIn("CPU load unknown", unknown["notice"]["message"])
+        sample = run_cli([sys.executable, str(HEAVY), "sample"], dict(missing_env, WORKFORCE_GPU_SYSFS=str(self.root / "no-drm")))
+        self.assertIsNone(sample["loadPerThread"])
+        self.assertEqual(sample["loadSource"], "unknown")
+        self.assertIn("loadThreshold", sample)
+
+    def test_heavy_run_waits_for_cpu_load_and_optional_timeout(self):
+        high = self.root / "load-high2"
+        low = self.root / "load-low2"
+        low.write_text("0.0 0.0 0.0 1/1 1\n", encoding="utf-8")
+        high.write_text("999.0 0.0 0.0 1/1 1\n", encoding="utf-8")
+        log = self.root / "run.log"
+        env = dict(self.env, WORKFORCE_HEAVY_DIR=str(self.root / "h-run"),
+                   WORKFORCE_LOADAVG_FILE=str(high), WORKFORCE_HEAVY_CPU_LOAD="0.5",
+                   WORKFORCE_HEAVY_WAIT_TIMEOUT_MS="150")
+        timed = subprocess.run([sys.executable, str(HEAVY), "run", "--session", "run", "--digest", "d",
+                                "--log", str(log), "--command", "printf SHOULD_NOT_RUN"],
+                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10, check=False)
+        self.assertEqual(timed.returncode, 75)
+        self.assertIn("timed out", log.read_text(encoding="utf-8"))
+        self.assertNotIn("SHOULD_NOT_RUN", log.read_text(encoding="utf-8"))
+        status = run_cli([sys.executable, str(HEAVY), "status"], env)
+        self.assertEqual(status["active"], [])
+        self.assertEqual(status["queue"], [])
+
+    def test_heavy_sampler_and_status_include_cpu_load(self):
+        low = self.root / "load-low3"
+        low.write_text("1.6 0.5 0.2 1/1 1\n", encoding="utf-8")
+        env = dict(self.env, WORKFORCE_LOADAVG_FILE=str(low), WORKFORCE_HEAVY_CPU_LOAD="0.75")
+        sample = run_cli([sys.executable, str(HEAVY), "sample"], {**env, "WORKFORCE_GPU_SYSFS": str(self.root / "none")})
+        self.assertEqual(sample["loadSource"], "file")
+        self.assertAlmostEqual(sample["loadavg"][0], 1.6)
+        self.assertAlmostEqual(sample["loadThreshold"], 0.75)
+        self.assertIsNotNone(sample["loadPerThread"])
+        status = run_cli([sys.executable, str(HEAVY), "status"], env)
+        self.assertAlmostEqual(status["loadavg"], 1.6)
+        self.assertIn("loadPerThread", status)
 
     def test_agents_acquire_limit_release_and_limit_env(self):
         env = dict(self.env, PI_WORKFORCE_SUBAGENTS="1", WORKFORCE_SUBAGENTS="8")
