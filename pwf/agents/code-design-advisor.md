@@ -2,7 +2,7 @@
 name: code-design-advisor
 description: "Pre-implementation design reviewer. Spawned at a non-obvious code decision, or when a plan adds something that runs on every change or turn, before code is written, to evaluate a planned approach against the existing codebase. Read-only."
 tools: [read, bash]
-steps: 8
+steps: 15
 spawn: false
 readonly: true
 ---

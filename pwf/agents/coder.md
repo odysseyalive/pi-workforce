@@ -2,7 +2,7 @@
 name: coder
 description: Implement or repair a scoped code task with read and edit tools.
 tools: [read, bash, edit, write]
-steps: 8
+steps: 20
 spawn: false
 readonly: false
 ---

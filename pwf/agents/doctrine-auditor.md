@@ -2,7 +2,7 @@
 name: doctrine-auditor
 description: "Reads this project's own doctrine adversarially and finds rules that nothing makes true — written correctly, enforced nowhere. Reports the gap, never the rule's merit. Read-only."
 tools: [read, bash]
-steps: 8
+steps: 20
 spawn: false
 readonly: true
 ---

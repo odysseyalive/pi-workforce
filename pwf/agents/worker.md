@@ -2,7 +2,7 @@
 name: worker
 description: Execute a scoped implementation or inspection task and return concrete evidence.
 tools: [read, bash]
-steps: 5
+steps: 20
 spawn: false
 readonly: false
 ---

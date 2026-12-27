@@ -2,7 +2,7 @@
 name: deadcode-gardener
 description: "Post-write code reviewer. Unbiased evaluation of a diff or codebase for dead code, duplication, and complexity, with strict confidence tiering. Proposes fixes; only HIGH-confidence, guard-cleared dead code is auto-fix eligible."
 tools: [read, bash, edit, write]
-steps: 8
+steps: 20
 spawn: false
 readonly: false
 ---

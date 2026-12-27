@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { canSpawn, discoverAgents, parseAgent, stepCapReached } from "../pwf/plugin/agents.ts";
 import { finishSpawn, loadIssue, createIssue, startSpawn } from "../pwf/plugin/issues.ts";
 import { DEFAULT_SUBAGENT_LIMIT, SlotPool, subagentLimit } from "../pwf/plugin/limits.ts";
@@ -49,6 +50,23 @@ test("agent handbooks parse tools/steps and reject model or thinking overrides",
   assert.throws(() => parseAgent(tooMany), /steps must be 1..25/);
   const missing = handbook(join(root, "agents"), "nofm", "plain text");
   assert.throws(() => parseAgent(missing), /frontmatter missing/);
+});
+
+test("shipped agent handbooks carry raised step caps", () => {
+  const dir = fileURLToPath(new URL("../pwf/agents", import.meta.url));
+  const files = readdirSync(dir).filter((name) => name.endsWith(".md"));
+  assert.ok(files.length > 0, "shipped agent handbooks exist");
+  const caps = new Map<string, number>();
+  for (const file of files) {
+    const agent = parseAgent(join(dir, file));
+    assert.equal(typeof agent.steps, "number", `${file} declares steps`);
+    assert.ok(agent.steps! >= 1 && agent.steps! <= 25, `${file} steps within 1..25`);
+    assert.ok(agent.steps! > 8, `${file} steps must be raised above 8`);
+    caps.set(agent.name, agent.steps!);
+  }
+  assert.ok((caps.get("reviewer") ?? 0) >= 20, "reviewer cap raised to at least 20");
+  assert.ok((caps.get("juror") ?? 0) >= 15, "juror cap raised to at least 15");
+  assert.ok((caps.get("researcher") ?? 0) >= 20, "researcher cap raised to at least 20");
 });
 
 test("project handbooks override shipped user handbooks", { concurrency: false }, (t) => {

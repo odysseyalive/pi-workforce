@@ -2,7 +2,7 @@
 name: writer
 description: Draft or revise documentation and prose for a scoped request.
 tools: [read, write, edit]
-steps: 5
+steps: 15
 spawn: false
 readonly: false
 ---

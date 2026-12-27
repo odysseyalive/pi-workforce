@@ -2,7 +2,7 @@
 name: advisor
 description: Provide a read-only recommendation or risk review from available context.
 tools: [read]
-steps: 3
+steps: 15
 spawn: false
 readonly: true
 ---

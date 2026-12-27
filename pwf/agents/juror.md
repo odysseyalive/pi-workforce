@@ -2,7 +2,7 @@
 name: juror
 description: Judge a claim against the evidence a turn actually produced. Read-only, no edits, no delegation. Seated by the jury, never by the user directly.
 tools: [read, bash]
-steps: 3
+steps: 15
 spawn: false
 readonly: true
 ---

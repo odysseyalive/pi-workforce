@@ -2,7 +2,7 @@
 name: researcher
 description: Inspect local project material and summarize findings for a scoped question.
 tools: [read, grep, find, ls]
-steps: 6
+steps: 25
 spawn: false
 readonly: true
 ---
