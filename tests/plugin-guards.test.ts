@@ -9,7 +9,7 @@ import { backgroundGraceMs, extractBackgroundLog, extractBackgroundPid, isBackgr
 import { dispatchBlockReason } from "../pwf/plugin/dispatch.ts";
 import { evaluateBrowserProof, evaluateEvidence, isBrowserProofTool } from "../pwf/plugin/evaluators.ts";
 import { isFetchCommand, isProtectedBashWrite, isTestCommand, needsStdinWarning, protectedPathReason, registerGuards } from "../pwf/plugin/guards.ts";
-import { commandDigest, heavyAdvisory, heavyLane, isHeavyCommand, releaseAdvisory, waitForHeavySlot } from "../pwf/plugin/heavy.ts";
+import { commandDigest, heavyAdvisory, heavyLane, isHeavyCommand, isHeavyReleaseCommand, releaseAdvisory, waitForHeavySlot } from "../pwf/plugin/heavy.ts";
 import { readMemory } from "../pwf/plugin/memory.ts";
 import { parsePeerEnvelope, peerFrom, peerWords } from "../pwf/plugin/peer.ts";
 
@@ -212,6 +212,74 @@ test("bash commands setting or exporting PI_WORKFORCE_HEAVY are refused in main 
         const input = { command };
         const result = await harness.handlers.get("tool_call")!({
           toolName: "bash", toolCallId: `call-heavy-bypass-allowed-${label}-${index}`, input,
+        }, harness.ctx);
+        assert.equal(result, undefined, `${label}: ${command}`);
+        assert.equal(input.command, command, `${label}: ${command}`);
+      }
+    } finally {
+      if (label === "child") delete process.env.PI_WORKFORCE_CHILD;
+    }
+  }
+});
+
+test("bash commands that manually release a heavy queue ticket are refused in main and child sessions", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  const blocked = [
+    "wf-heavy release --id h-123",
+    "wf-heavy release",
+    "/usr/local/bin/wf-heavy release --id h-123",
+    "./.pi/workforce/bin/wf-heavy release --id h-123",
+    "sudo wf-heavy release --id h-123",
+    "env FOO=1 wf-heavy release --id h-123",
+    "FOO=1 wf-heavy release --id h-123",
+    "echo ok && wf-heavy release --id h-123",
+    "python3 .pi/workforce/bin/wf-heavy release --id h-123",
+    "python3 /tmp/workforce/wf-heavy release --id h-123",
+    "python3 -u /tmp/workforce/wf-heavy release --id h-123",
+    "sudo python3 /tmp/workforce/wf-heavy release --id h-123",
+    "exec wf-heavy release --id h-123",
+    "bash -c 'wf-heavy release --id h-123'",
+    "sh -c \"cd /tmp && /opt/wf-heavy release --id h-123\"",
+  ];
+  const allowed = [
+    "wf-heavy run --id h-123 -- ffmpeg -i in.mp4 out.mp4",
+    "wf-heavy acquire --session s --digest d --label l --lane cpu --pid 1",
+    "wf-heavy reown --id h-123 --pid 2",
+    "wf-heavy status",
+    "wf-heavy --help",
+    "echo \"wf-heavy release --id h-123\"",
+    "printf '%s\\n' 'wf-heavy release --id h-123'",
+    "grep 'wf-heavy release' file",
+    "cat <<'EOF'\nwf-heavy release --id h-123\nEOF",
+    "printf ok # wf-heavy release --id h-123",
+    "bash -c 'echo wf-heavy release --id h-123'",
+    "python3 -c 'print(\"wf-heavy release --id h-123\")'",
+    "python3 script.py wf-heavy release",
+    "python3 - <<'PY'\nprint('wf-heavy release --id h-123')\nPY",
+  ];
+  for (const command of blocked) assert.equal(isHeavyReleaseCommand(command), true, command);
+  for (const command of allowed) assert.equal(isHeavyReleaseCommand(command), false, command);
+  const main = guardHarness(root, "session-heavy-release-main");
+  const child = guardHarness(root, "session-heavy-release-child", true);
+  for (const [label, harness] of [["main", main], ["child", child]] as const) {
+    if (label === "child") process.env.PI_WORKFORCE_CHILD = "coder";
+    try {
+      for (const [index, command] of blocked.entries()) {
+        const input = { command };
+        const result = await harness.handlers.get("tool_call")!({
+          toolName: "bash", toolCallId: `call-heavy-release-${label}-${index}`, input,
+        }, harness.ctx);
+        assert.equal(result?.block, true, `${label}: ${command}`);
+        assert.match(result?.reason ?? "", /P03_HEAVY_GUARD/, command);
+        assert.match(result?.reason ?? "", /wf-heavy release/, command);
+        assert.match(result?.reason ?? "", /plugin/i, command);
+        assert.match(result?.reason ?? "", /release/i, command);
+        assert.equal(input.command, command, "blocked command must not be rewritten");
+      }
+      for (const [index, command] of allowed.entries()) {
+        const input = { command };
+        const result = await harness.handlers.get("tool_call")!({
+          toolName: "bash", toolCallId: `call-heavy-release-allowed-${label}-${index}`, input,
         }, harness.ctx);
         assert.equal(result, undefined, `${label}: ${command}`);
         assert.equal(input.command, command, `${label}: ${command}`);

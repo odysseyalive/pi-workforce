@@ -5,7 +5,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { backgroundGraceMs, backgroundNotifyMs, createBackgroundLogPath, extractBackgroundLog, extractBackgroundPid, formatBackgroundNotice, isBackgroundCommand, isLongScriptCommand, registerBackgroundJob, sampleBackgroundState, stripBackgroundSuffix, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand, wrapHeavyDetachedQueueCommand, wrapHeavyForegroundCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
 import { inPlaceEditTargets, pythonWriteTargets } from "./dispatch-guard.ts";
-import { commandDigest, commandInvocations, heavyLane, heavyRequestId, isHeavyBypassCommand, isHeavyCommand, isManualChildPiCommand, isTestCommand, shellScriptTargets, sidecarPath } from "./heavy.ts";
+import { commandDigest, commandInvocations, heavyLane, heavyRequestId, isHeavyBypassCommand, isHeavyCommand, isHeavyReleaseCommand, isManualChildPiCommand, isTestCommand, shellScriptTargets, sidecarPath } from "./heavy.ts";
 import { applyZoneCommand } from "./timezone.ts";
 
 export { isTestCommand };
@@ -860,6 +860,13 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
           reason: "P03_HEAVY_GUARD: refusing to set or export PI_WORKFORCE_HEAVY in a bash command to bypass " +
             "the heavy queue; let heavy commands wait in the queue, and use the Workforce plugin control " +
             "(not a bash environment override) when heavy queueing must be disabled for a session.",
+        };
+      }
+      if (isHeavyReleaseCommand(command)) {
+        return {
+          block: true,
+          reason: "P03_HEAVY_GUARD: refusing to run wf-heavy release from bash; only the Workforce plugin " +
+            "releases heavy slots in its own lifecycle. Let the plugin release the queue ticket for the job it started.",
         };
       }
       if (isFetchCommand(command) && process.env.PI_WORKFORCE_FETCH_BYPASS !== "1") {

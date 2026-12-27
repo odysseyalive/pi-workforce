@@ -420,6 +420,75 @@ export function isHeavyBypassCommand(command: string): boolean {
   return isHeavyBypassDepth(command, 0);
 }
 
+const WF_HEAVY = "wf-heavy";
+const WF_HEAVY_RELEASE = "release";
+
+function pythonRunsWfHeavyRelease(args: string[]): boolean {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!arg) continue;
+    if (arg === "--") {
+      const script = args[index + 1];
+      const subcommand = args[index + 2];
+      return Boolean(script && subcommand) && commandName(script) === WF_HEAVY &&
+        subcommand.toLowerCase() === WF_HEAVY_RELEASE;
+    }
+    if (arg === "-c" || arg.startsWith("-c") || arg === "-m" || arg.startsWith("-m")) return false;
+    if (arg === "-W" || arg === "-X" || arg === "--check-hash-based-pycs") {
+      index++;
+      continue;
+    }
+    if (arg.startsWith("-")) continue;
+    return commandName(arg) === WF_HEAVY &&
+      (args[index + 1] ?? "").toLowerCase() === WF_HEAVY_RELEASE;
+  }
+  return false;
+}
+
+function wfHeavyReleaseInvocation(name: string, args: string[], depth: number): boolean {
+  const base = commandName(name);
+  if (base === WF_HEAVY) {
+    return (args[0] ?? "").toLowerCase() === WF_HEAVY_RELEASE;
+  }
+  if (/^python(?:\d+(?:\.\d+)*)?$/.test(base)) {
+    return pythonRunsWfHeavyRelease(args);
+  }
+  if (SHELL_INTERPRETERS.has(base)) {
+    const code = shellCodeArgument(args);
+    if (code !== undefined && depth < 3) return isHeavyReleaseDepth(code, depth + 1);
+    return false;
+  }
+  if (base === "exec") {
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index];
+      if (arg === "--") {
+        if (index + 1 < args.length) {
+          return wfHeavyReleaseInvocation(args[index + 1], args.slice(index + 2), depth);
+        }
+        return false;
+      }
+      if (arg.startsWith("-")) {
+        if (arg === "-a" && index + 1 < args.length) index++;
+        continue;
+      }
+      return wfHeavyReleaseInvocation(arg, args.slice(index + 1), depth);
+    }
+  }
+  return false;
+}
+
+function isHeavyReleaseDepth(command: string, depth: number): boolean {
+  for (const invocation of commandInvocations(command)) {
+    if (wfHeavyReleaseInvocation(invocation.name, invocation.args, depth)) return true;
+  }
+  return false;
+}
+
+/** A bash command that manually invokes `wf-heavy release` (only the plugin may release slots). */
+export function isHeavyReleaseCommand(command: string): boolean {
+  return isHeavyReleaseDepth(command, 0);
+}
+
 export interface ShellInvocation {
   name: string;
   raw: string;
