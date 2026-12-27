@@ -4,6 +4,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { extractBackgroundPid, isBackgroundCommand, registerBackgroundJob, sampleBackground, wrapBackgroundCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
 import { heavyAdvisory, isHeavyCommand, releaseAdvisory } from "./heavy.ts";
+import { applyZoneCommand } from "./timezone.ts";
 
 const PROTECTED_SEGMENTS = new Set([".claude", ".opencode"]);
 const PROTECTED_PATHS = new Set([".pi/workforce/installed.tsv", ".pi/workforce/directives.md"]);
@@ -65,6 +66,10 @@ export function registerGuards(pi: ExtensionAPI): void {
     }
     if (event.toolName === "bash" || event.toolName === "powershell") {
       let command = String((event.input as any)?.command ?? "");
+      if (process.env.PI_WORKFORCE_TZ !== "off") {
+        const zoned = applyZoneCommand(ctx.cwd, command);
+        if (zoned !== command) { (event.input as any).command = zoned; command = zoned; }
+      }
       const protectedReason = isProtectedBashWrite(command);
       if (protectedReason) return { block: true, reason: `P03_GUARD_PROTECTED_WRITE: ${protectedReason}` };
       if (isFetchCommand(command) && process.env.PI_WORKFORCE_FETCH_BYPASS !== "1") {

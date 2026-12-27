@@ -184,8 +184,10 @@ def main():
         issue_path = state / "issues" / "phase1a.i1.json"
         asks = json.loads(asks_path.read_text(encoding="utf-8"))
         issue = json.loads(issue_path.read_text(encoding="utf-8"))
-        checks.append(("two separate asks", [item["ask"] for item in asks["items"]] == ["Inspect fixture", "Report result"]))
-        checks.append(("prose does not close asks", all(item["status"] == "open" for item in asks["items"])))
+        checks.append(("checklist opens empty and issue keeps a fallback pointer",
+                       asks["items"] == [] and issue["items"][0].get("fallback") is True
+                       and "Inspect fixture" in issue["items"][0]["ask"] and "Report result" in issue["items"][0]["ask"]))
+        checks.append(("prose does not close asks", all(item["status"] == "open" for item in issue["items"])))
         expected_hash = hashlib.sha256(PROMPT.encode("utf-8")).hexdigest()
         checks.append(("exact prompt checksum and chars", issue["sha256"] == expected_hash and issue["chars"] == len(PROMPT)))
 

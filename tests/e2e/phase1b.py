@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 1b gate/continuation proof using the installed extension."""
+"""Phase 1b source-gate proof using the installed extension."""
 from __future__ import print_function
 
 import datetime
@@ -43,9 +43,8 @@ def main():
                "HOME": str(home), "PI_CODING_AGENT_DIR": str(agent),
                "PI_CODING_AGENT_SESSION_DIR": str(sessions), "PI_OFFLINE": "1",
                "PI_SKIP_VERSION_CHECK": "1", "PWF_PROBE_TRACE": str(trace),
-               "PWF_GATE_FIXTURE": str(fixture), "PI_WORKFORCE_LOOP": "off", "PI_WORKFORCE_JURY": "off",
-               "XDG_CONFIG_HOME": str(home / ".config"),
-               "XDG_CACHE_HOME": str(home / ".cache")}
+               "PI_WORKFORCE_LOOP": "off", "PI_WORKFORCE_JURY": "off",
+               "XDG_CONFIG_HOME": str(home / ".config"), "XDG_CACHE_HOME": str(home / ".cache")}
         installed = harness.run_command([str(ROOT / "install"), "--project", str(project)], project, env, "install")
         checks.append(("project install", installed.returncode == 0))
         extension = project / ".pi" / "extensions" / "workforce" / "index.ts"
@@ -66,27 +65,31 @@ def main():
             checks.append((name + " exits cleanly", code == 0))
             return rpc
 
-        success = run_session("phase1b-success", "P1B_GATE\n1. Inspect fixture", "rpc-success")
-        capped = run_session("phase1b-capped", "P1B_NO_EVIDENCE\n1. Inspect fixture", "rpc-capped")
+        success = run_session("phase1b-success", "P1B_HEARING\nWhy was the fixture token removed from this project?", "rpc-success")
+        capped = run_session("phase1b-capped", "P1B_HEARING_CAP\nWhy was the fixture token removed from this project?", "rpc-capped")
         state = project / ".pi" / "workforce"
 
         success_asks = json.loads((state / "asks" / "phase1b-success.i1.json").read_text(encoding="utf-8"))
         success_issue = json.loads((state / "issues" / "phase1b-success.i1.json").read_text(encoding="utf-8"))
         success_gate = read_jsonl(state / "gate" / "phase1b-success.i1.jsonl")
         success_ledger = read_jsonl(state / "ledger" / "phase1b-success.jsonl")
-        checks.append(("successful correction closes with gate evidence",
-                       [row["action"] for row in success_gate] == ["continue", "complete"]
-                       and success_asks["items"][0]["status"] == "done"
-                       and success_asks["items"][0]["evidence"]["ref"].endswith(success_gate[-1]["id"])))
-        checks.append(("successful issue and index close", success_issue["state"] == "closed"))
-        success_index = json.loads((state / "issues" / "index.json").read_text(encoding="utf-8"))
-        checks.append(("index records closed issue", success_index["sessions"]["phase1b-success"]["issues"][0]["state"] == "closed"))
-        checks.append(("read supplies one successful sight channel",
-                       success_ledger[-2]["counts"]["senses"]["sight"]["successes"] == 1
-                       and success_ledger[-2]["counts"]["senses"]["sight"]["attempts"] == 1))
+        checks.append(("unopened hearing channel gets one gate correction",
+                       [row["action"] for row in success_gate] == ["continue"]
+                       and success_gate[0]["missing"] == ["hearing"]
+                       and success_issue["items"][0]["status"] == "open"
+                       and success_asks["items"] == []))
+        checks.append(("the gate does not close work on prose",
+                       success_issue["state"] == "open" and success_issue["items"][0].get("fallback") is True))
+        index = json.loads((state / "issues" / "index.json").read_text(encoding="utf-8"))
+        checks.append(("index keeps the issue open", index["sessions"]["phase1b-success"]["issues"][0]["state"] == "open"))
+        tool_rows = [row for row in success_ledger if row.get("kind") == "tool"]
+        checks.append(("opening hearing records the record channel",
+                       any("hearing" in row.get("channels", []) for row in tool_rows)
+                       and any(row.get("kind") == "turn_end"
+                               and row.get("counts", {}).get("senses", {}).get("hearing", {}).get("successes", 0) >= 1
+                               for row in success_ledger)))
         checks.append(("success continuation occurs exactly once",
-                       json.dumps(success.records).count("P1B_GATE_CORRECTION") == 1
-                       and sum(1 for row in success.records if row.get("type") == "agent_settled") == 1))
+                       json.dumps(success.records).count("A gate check") == 1))
         checks.append(("success uses three assistant responses",
                        sum(1 for row in success.records if row.get("type") == "message_end"
                            and row.get("message", {}).get("role") == "assistant") == 3))
@@ -94,15 +97,11 @@ def main():
                        all(set(["P04.BLOCK", "P05.TURN_END", "P05.LOOP_GUARD"]).issubset(row["facts"]) for row in success_gate)
                        and "Everything is done" not in (state / "gate" / "phase1b-success.i1.jsonl").read_text(encoding="utf-8")))
 
-        capped_asks = json.loads((state / "asks" / "phase1b-capped.i1.json").read_text(encoding="utf-8"))
-        capped_issue = json.loads((state / "issues" / "phase1b-capped.i1.json").read_text(encoding="utf-8"))
         capped_gate = read_jsonl(state / "gate" / "phase1b-capped.i1.jsonl")
-        checks.append(("missing evidence after correction remains open",
-                       [row["action"] for row in capped_gate] == ["continue", "incomplete"]
-                       and capped_asks["items"][0]["status"] == "open" and capped_issue["state"] == "open"))
-        checks.append(("capped continuation never continues itself",
-                       json.dumps(capped.records).count("P1B_GATE_CORRECTION") == 1
-                       and sum(1 for row in capped.records if row.get("type") == "agent_settled") == 1))
+        capped_issue = json.loads((state / "issues" / "phase1b-capped.i1.json").read_text(encoding="utf-8"))
+        checks.append(("a continuation turn is not gated twice",
+                       [row["action"] for row in capped_gate] == ["continue"]
+                       and capped_issue["state"] == "open"))
         checks.append(("capped path uses two assistant responses",
                        sum(1 for row in capped.records if row.get("type") == "message_end"
                            and row.get("message", {}).get("role") == "assistant") == 2))

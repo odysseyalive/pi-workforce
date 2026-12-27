@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Payload parity: the OpenCode skills, commands, references, and helpers are shipped."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+import sys
+sys.path.insert(0, str(ROOT / "pwf" / "bin"))
+import workforce_install
+
+SKILLS = [
+    "app-demo", "blueprint", "build-as-you-go", "code-evaluator", "decompile",
+    "handoff", "notebooklm-prep", "reconcile-memory", "records-code-map",
+    "security-evaluator", "shared-artifact", "text-eval", "timezone", "ui-design",
+    "working-files",
+]
+COMMANDS = [
+    "app-demo", "blueprint", "build-as-you-go", "code-eval", "decompile", "handoff",
+    "notebooklm-prep", "owf", "reconcile-memory", "records-code-map",
+    "security-evaluator", "shared-artifact", "text-eval", "timezone", "ui-design",
+    "workforce", "working-files", "wrap",
+]
+REFERENCES = [
+    "cost", "enforcement", "evaluators", "handbook", "juror-prompt", "senses",
+    "verification", "work-list",
+]
+
+
+class PayloadParityTests(unittest.TestCase):
+    def test_all_source_skills_commands_and_references_exist(self):
+        for name in SKILLS:
+            self.assertTrue((ROOT / "pwf" / "skills" / name / "SKILL.md").is_file(), name)
+        for name in COMMANDS:
+            self.assertTrue((ROOT / "pwf" / "commands" / (name + ".md")).is_file(), name)
+        for name in REFERENCES:
+            self.assertTrue((ROOT / "pwf" / "references" / (name + ".md")).is_file(), name)
+        for helper in ("wf-code-eval", "wf-map"):
+            self.assertTrue((ROOT / "pwf" / "bin" / helper).is_file(), helper)
+        self.assertTrue((ROOT / "pwf" / "skills" / "text-eval" / "bin" / "wf-text-scan").is_file())
+        self.assertTrue((ROOT / "pwf" / "skills" / "decompile" / "bin" / "wf-decompile-id").is_file())
+        self.assertTrue((ROOT / "pwf" / "skills" / "code-evaluator" / "references" / "guards.md").is_file())
+
+    def test_source_skill_procedures_and_row_splitting_are_carried(self):
+        handoff = (ROOT / "pwf" / "skills" / "handoff" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("## Pick up", handoff)
+        self.assertIn("Never one summary row", handoff)
+        self.assertIn("one entry per separate thing", handoff)
+        blueprint = (ROOT / "pwf" / "skills" / "blueprint" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("current stage's open items", blueprint)
+        self.assertIn("One row per open item", blueprint)
+        for skill in ("handoff", "blueprint", "working-files"):
+            text = (ROOT / "pwf" / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("../../references/work-list.md", text, skill)
+        work_list = (ROOT / "pwf" / "references" / "work-list.md").read_text(encoding="utf-8")
+        self.assertIn(".pi/workforce/asks/", work_list)
+        self.assertIn("never one row for the block", work_list)
+
+    def test_none_of_the_payload_selects_a_model_or_effort(self):
+        for path in list((ROOT / "pwf" / "agents").glob("*.md")) + [
+                ROOT / "pwf" / "skills" / name / "SKILL.md" for name in SKILLS]:
+            head = path.read_text(encoding="utf-8").split("\n---\n", 1)[0]
+            for field in ("model:", "thinking:", "effort:"):
+                self.assertNotIn(field, head, "%s selects %s" % (path, field))
+
+    def test_install_ships_the_prompts_and_skills(self):
+        with tempfile.TemporaryDirectory(prefix="pwf-payload-") as tmp:
+            root = Path(tmp)
+            self.assertEqual(workforce_install.install(root / "project"), 0)
+            prompts = list((root / "project" / ".pi" / "prompts").glob("*.md"))
+            self.assertEqual(len(prompts), len(COMMANDS))
+            skills = list((root / "project" / ".pi" / "skills").glob("*/SKILL.md"))
+            self.assertEqual(len(skills), 28)
+            self.assertTrue((root / "project" / ".pi" / "prompts" / "wrap.md").is_file())
+            self.assertTrue((root / "project" / ".pi" / "prompts" / "code-eval.md").is_file())
+            self.assertTrue((root / "project" / ".pi" / "skills" / "text-eval" / "references" / "text-tells.md").is_file())
+
+    def test_thresholds_and_task_kinds_carry_the_source_tables(self):
+        thresholds = json.loads((ROOT / "pwf" / "data" / "thresholds.json").read_text(encoding="utf-8"))
+        self.assertEqual(thresholds["samples"]["blind"], 20)
+        self.assertEqual(thresholds["samples"]["audit"], 5)
+        self.assertTrue(thresholds["jury"]["enabled"])
+        kinds = json.loads((ROOT / "pwf" / "data" / "task-kinds.json").read_text(encoding="utf-8"))
+        names = [row["name"] for row in kinds["kinds"]]
+        self.assertEqual(names, ["history", "world", "behaviour", "judgment", "existence", "incident", "work"])
+        self.assertEqual(kinds["jury_only"], ["work"])
+
+
+if __name__ == "__main__":
+    unittest.main()

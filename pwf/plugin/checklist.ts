@@ -1,0 +1,457 @@
+// Source-derived checklist functions from opencode-workforce/owf/plugin/asks.js.
+// The per-message file is written by the session; forward marks are absorbed into the issue record.
+import { createHash } from "node:crypto";
+
+export const CARRY_ASK = 200;
+export const TITLE_MAX = 60;
+export const MAX_CARRIED = 40;
+export const CHECKLIST_MIN_WORDS = 12;
+export const TRACKED = "tracked";
+const NO_REPLY = /^\s*\[agent-msg\s[^\]]*\]\s*\(no reply\)\s+\S+ finished the turn\b/i;
+const INJECTED = /^\s*(?:Base directory for this skill|Caveat:|This session is being continued|Another Claude session sent a message|Stop hook feedback|\d+ background agents? (?:was|were) stopped|\[Cross-session (?:idle|delivery) notice\]|<(?:[a-z-]+-message|system-reminder|task-notification)\b)/i;
+const SLASH_COMMAND = /^\s*\/[A-Za-z][\w:.-]*(?=\s|$)/;
+const PICK_UP_REQUEST = /^\s*(?:please\s+|can\s+you\s+|could\s+you\s+|let'?s\s+)?(?:pick\s+up|continue|resume|carry\s+on)\b[^.!?]*\b(?:hand-?\s?off|where\s+we\s+left\s+off)\b/i;
+const TRACK_REQUEST = /^\s*(?:please\s+|can\s+you\s+|can\s+we\s+|could\s+you\s+|would\s+you\s+|let'?s\s+)?(?:add|put|record|track|list|keep|show)\b[^.!?]*\b(?:work\s*-?\s*list|worklist|list|items?|asks|queue)\b/i;
+export const DONE_STATUSES = [
+  "done", "complete", "completed", "closed", "fixed", "shipped", "answered",
+  "dropped", "withdrawn", "cancelled", "canceled", "n/a", "not needed", "superseded",
+];
+
+export interface ChecklistRow {
+  ask: string;
+  status?: string;
+  issue?: string | null;
+  session?: string | null;
+  fallback?: boolean;
+  from?: string | null;
+  channel?: string;
+  continues?: string;
+  [key: string]: unknown;
+}
+export interface ChecklistFile {
+  issue: string;
+  prompt: string;
+  title: string;
+  items: ChecklistRow[];
+  carried: ChecklistRow[];
+  titles: Record<string, string>;
+}
+export interface ChecklistLedger {
+  sessionID?: string;
+  updated?: string | null;
+  issues: Array<{
+    id: string;
+    state: string;
+    title?: string;
+    prompt?: string;
+    ask?: string;
+    items?: ChecklistRow[];
+    updated?: string | null;
+    done_at?: Record<string, string | null>;
+    closed_at?: string | null;
+    [key: string]: unknown;
+  }>;
+  [key: string]: unknown;
+}
+
+export function askCut(text: unknown): string {
+  return String(text || "").replace(/\s+/g, " ").trim().slice(0, CARRY_ASK).trim();
+}
+export function statusWord(item: ChecklistRow | null | undefined): string {
+  return String(item && typeof item.status === "string" ? item.status : "")
+    .trim().toLowerCase().replace(/\.+$/, "");
+}
+export function itemDone(item: ChecklistRow | null | undefined): boolean {
+  return DONE_STATUSES.includes(statusWord(item));
+}
+export function itemKey(item: ChecklistRow | null | undefined): string {
+  return createHash("sha256").update(String((item && item.ask) || "").slice(0, CARRY_ASK))
+    .digest("hex").slice(0, 16);
+}
+export function stampItem(issue: NonNullable<ChecklistLedger["issues"][number]>, item: ChecklistRow,
+  at?: string | null): void {
+  const times = issue.done_at && typeof issue.done_at === "object" ? issue.done_at : {};
+  const key = itemKey(item);
+  if (itemDone(item)) {
+    if (!times[key]) times[key] = at || null;
+  } else {
+    delete times[key];
+  }
+  if (Object.keys(times).length) issue.done_at = times;
+  else delete issue.done_at;
+}
+export function bareID(value: unknown): string {
+  const text = String(value || "");
+  const match = /^(?:.*\.)?(i[0-9]{1,9})$/.exec(text);
+  return match ? match[1] : text;
+}
+export function pathFor(root: string, sessionId: string, issueId: string): string {
+  const safe = String(sessionId || "unknown").replace(/[^A-Za-z0-9._-]/g, "_");
+  const id = String(issueId || "i1").replace(/[^A-Za-z0-9._-]/g, "_");
+  return String(root || "").replace(/\/+$/, "") + "/" + safe + "." + id + ".json";
+}
+export function openFile(issueId: string, prompt: string, carried: ChecklistRow[] = []) {
+  return { version: 1, issue: issueId, prompt: askCut(prompt), title: "", items: [],
+    carried: carried || [] };
+}
+export function readFile(text: string): ChecklistFile | null {
+  let data: any;
+  try { data = JSON.parse(text); } catch { return null; }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const out: ChecklistFile = {
+    issue: typeof data.issue === "string" ? bareID(data.issue) : "",
+    prompt: askCut(data.prompt),
+    title: askCut(data.title),
+    items: [], carried: [], titles: {},
+  };
+  for (const item of Array.isArray(data.items) ? data.items : []) {
+    if (!item || typeof item !== "object") continue;
+    const ask = askCut(item.ask);
+    if (!ask) continue;
+    out.items.push({
+      ask,
+      status: String(item.status || "open").trim().toLowerCase() || "open",
+      issue: typeof item.issue === "string" ? bareID(item.issue) : null,
+      fallback: item.fallback === true,
+      from: typeof item.from === "string" ? item.from.slice(0, CARRY_ASK) : null,
+    });
+  }
+  for (const row of Array.isArray(data.carried) ? data.carried : []) {
+    if (!row || typeof row !== "object") continue;
+    const ask = askCut(row.ask);
+    if (!ask) continue;
+    out.carried.push({
+      ask,
+      status: String(row.status || "open").trim().toLowerCase() || "open",
+      issue: typeof row.issue === "string" ? bareID(row.issue) : null,
+      session: typeof row.session === "string" ? row.session : null,
+    });
+  }
+  if (data.titles && typeof data.titles === "object" && !Array.isArray(data.titles)) {
+    for (const key of Object.keys(data.titles)) {
+      if (!/^i[0-9]{1,9}$/.test(key)) continue;
+      const title = askCut(data.titles[key]).slice(0, TITLE_MAX).trim();
+      if (title) out.titles[key] = title;
+    }
+  }
+  return out;
+}
+export function absorbTitles(ledger: ChecklistLedger, titles: Record<string, string>): boolean {
+  let changed = false;
+  for (const key of Object.keys(titles || {})) {
+    const issue = (ledger.issues || []).find((item) => item && item.id === key);
+    if (!issue || issue.state === "closed" || issue.title) continue;
+    issue.title = titles[key].slice(0, TITLE_MAX).trim();
+    changed = true;
+  }
+  return changed;
+}
+export function absorbCarried(ledger: ChecklistLedger, rows: ChecklistRow[] | undefined,
+  opts: { at?: string | null } = {}): boolean {
+  let changed = false;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (row.session && row.session !== ledger.sessionID) continue;
+    const issue = (ledger.issues || []).find((item) => item && item.id === row.issue);
+    if (!issue || issue.state === "closed") continue;
+    const item = (issue.items || []).find((entry) => !entry.channel &&
+      !(entry.fallback === true && statusWord(row) === TRACKED) && entry.ask === row.ask &&
+      statusWord(entry) !== statusWord(row) && (itemDone(row) || !itemDone(entry)));
+    if (!item) continue;
+    if (item.fallback === true && !itemDone(row)) delete item.fallback;
+    item.status = row.status;
+    stampItem(issue, item, opts.at);
+    issue.updated = opts.at || issue.updated;
+    changed = true;
+  }
+  return changed;
+}
+export function foreignCarried(rows: ChecklistRow[] | undefined, sessionId: string): Record<string, ChecklistRow[]> {
+  const out: Record<string, ChecklistRow[]> = {};
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || !row.session || row.session === sessionId) continue;
+    (out[row.session] ||= []).push(row);
+  }
+  return out;
+}
+export function absorbFile(ledger: ChecklistLedger, issueId: string, file: ChecklistFile,
+  opts: { at?: string | null } = {}): boolean {
+  if (!ledger || !issueId || !file) return false;
+  const issue = (ledger.issues || []).find((row) => row && row.id === issueId);
+  if (!issue) return false;
+  const known = new Set((ledger.issues || []).map((row) => row && row.id));
+  const fallbacks = new Set((issue.items || []).filter((item) => item.fallback === true)
+    .map((item) => item.ask));
+  let changed = false;
+  if (file.title && file.title !== issue.title) {
+    issue.title = file.title.slice(0, TITLE_MAX).trim();
+    changed = true;
+  }
+  if (file.items.length) {
+    const all = (issue.items || []).filter((item) => item.channel);
+    const byAsk = new Map<string, ChecklistRow>();
+    const fileHasWork = file.items.some((row) => row.fallback !== true);
+    for (const item of (issue.items || [])) {
+      if (item.channel) continue;
+      if (fileHasWork && item.fallback === true) continue;
+      all.push(item);
+      byAsk.set(String(item.ask || "").trim(), item);
+    }
+    for (const row of file.items) {
+      const key = String(row.ask || "").trim();
+      const prior = byAsk.get(key);
+      if (prior) {
+        const older = issue.state === "closed" && itemDone(prior) && !itemDone(row);
+        if (prior.status !== row.status && !older) {
+          prior.status = row.status;
+          changed = true;
+        }
+        stampItem(issue, prior, opts.at);
+        continue;
+      }
+      const entry: ChecklistRow = { ask: row.ask, status: row.status };
+      if (row.from) entry.from = row.from;
+      if (row.fallback === true && fallbacks.has(row.ask)) entry.fallback = true;
+      if (row.issue && row.issue !== issueId && known.has(row.issue)) entry.continues = row.issue;
+      all.push(entry);
+      byAsk.set(key, entry);
+      stampItem(issue, entry, opts.at);
+    }
+    issue.items = all;
+    changed = true;
+    if (issue.state === "closed" && all.some((item) => !item.channel &&
+      item.fallback !== true && !itemDone(item))) {
+      issue.state = "open";
+      delete issue.closed_at;
+    }
+  }
+  if (absorbCarried(ledger, file.carried, opts)) changed = true;
+  if (absorbTitles(ledger, file.titles)) changed = true;
+  if (changed) {
+    issue.updated = opts.at || issue.updated;
+    ledger.updated = opts.at || ledger.updated;
+  }
+  return changed;
+}
+export function carry(ledger: ChecklistLedger, options: { skip?: string; max?: number } = {}): ChecklistRow[] {
+  const limit = Number(options.max) > 0 ? Number(options.max) : MAX_CARRIED;
+  const rows: ChecklistRow[] = [];
+  const tracked: ChecklistRow[] = [];
+  const issues = ledger?.issues || [];
+  for (let index = issues.length - 1; index >= 0; index -= 1) {
+    const issue = issues[index];
+    if (!issue || issue.state !== "open" || issue.id === options.skip) continue;
+    for (const item of issue.items || []) {
+      if (item.channel) continue;
+      if (item.fallback === true) {
+        if (itemDone(item) || !item.ask) continue;
+      } else if (!itemDone(item)) {
+        // keep unfinished session rows
+      } else continue;
+      (item.fallback === true ? tracked : rows).push({ issue: issue.id, ask: item.ask,
+        status: item.fallback === true ? TRACKED : (statusWord(item) || "open"),
+        title: issue.title });
+    }
+  }
+  return rows.concat(tracked).slice(0, limit);
+}
+export function carryFile(carried: ChecklistRow[]) {
+  return { version: 1, issue: "", prompt: "", title: "", items: [], carried: carried || [] };
+}
+export function carryLine(filePath: string, count: number): string {
+  return "Asks checklist for this message: " + filePath + ". It carries " + count +
+    " still-open item(s) from this session's earlier issues and opens none of its own. " +
+    "Mark one done, answered or dropped when this turn finishes it, and leave the rest.";
+}
+export const ASKS_RULES =
+  "Write the asks checklist in a tool call of its own before any other tool call. It holds " +
+  "{\"issue\", \"prompt\", \"title\", \"items\", \"carried\"}, and its \"items\" " +
+  "start empty. Each separate ask is one item, {\"ask\": <the ask>, \"status\": " +
+  "\"open\"}. Give the issue a short \"title\" of a few words. A finished item is " +
+  "\"done\", or \"answered\" when the work was answering it; one the user withdrew " +
+  "or sent by mistake is \"dropped\". An open-ended instruction with no finish " +
+  "condition is \"standing\". Update the statuses as the work goes, and add an ask " +
+  "found along the way. A subagent that holds only some rows has a line " +
+  "\"Issue: <issue id> items 2, 3\" of its own in its prompt, counted from 1 in the " +
+  "list as last shown, so only those rows read as its work. " +
+  "Then show that list to the user as the first text of your reply, before any " +
+  "other tool call: the file is the list, so print its title and the OPEN items " +
+  "with their status, and keep it in view as the rows change. A finished row is " +
+  "dropped from the list once its status is written; do not print it again.";
+export function headLine(filePath: string, options: { issue?: string; rules?: boolean;
+  carried?: ChecklistRow[]; untitled?: string[] } = {}): string {
+  const parts: string[] = [];
+  parts.push("Asks checklist for this message: " + filePath + ". Its issue is \"" +
+    (options.issue || "i1") + "\"; write it first.");
+  if (options.rules !== false) parts.push(ASKS_RULES);
+  if (options.carried && options.carried.length) {
+    parts.push("\"carried\" holds " + options.carried.length + " still-open item(s) from this " +
+      "session's earlier issues, each naming its own issue id. Mark one done, " +
+      "answered or dropped when this turn finishes or withdraws it and leave the " +
+      "rest as they are; a carried row's status is written back onto the issue it " +
+      "names.");
+  }
+  if (options.carried && options.carried.filter((row) => row.status !== TRACKED).length >= 3) {
+    parts.push("With this many items open they are partitioned rather than worked one after " +
+      "another: grouped by the files or areas they touch, the groups that share no " +
+      "file go to parallel subagents now, each told which files it owns; only groups " +
+      "that overlap wait. Heavy shell jobs (full test suites, builds, browser or 3D " +
+      "runs) take turns through one queue for the whole computer by themselves.");
+  }
+  if (options.untitled && options.untitled.length) {
+    parts.push("No title yet on " + options.untitled.join(", ") + ": give each a few words in " +
+      "\"titles\": {\"<id>\": \"<title>\"}.");
+  }
+  return parts.join(" ");
+}
+export function restoreCarried(file: any, rows: ChecklistRow[]): any {
+  if (!file || !Array.isArray(rows) || !rows.length) return file;
+  if (Array.isArray(file.carried) && file.carried.length) return file;
+  file.carried = rows.map((row) => ({ issue: row.issue, ask: row.ask, status: row.status || "open" }));
+  return file;
+}
+export function pruneFile(file: any): any {
+  if (!file || !Array.isArray(file.items)) return file;
+  const kept = file.items.filter((item: ChecklistRow) => !itemDone(item));
+  if (kept.length === file.items.length) return file;
+  return Object.assign({}, file, { items: kept });
+}
+export function closePointer(issue: ChecklistLedger["issues"][number] | undefined, at?: string | null): boolean {
+  if (!issue) return false;
+  const items = issue.items || [];
+  const real = items.some((item) => item && item.fallback !== true && !item.channel && !itemDone(item));
+  const pointer = items.find((item) => item && item.fallback === true && !itemDone(item));
+  if (!real || !pointer) return false;
+  pointer.status = "done";
+  issue.updated = at || issue.updated;
+  return true;
+}
+export function untitledIssues(ledger: ChecklistLedger, skip?: string): string[] {
+  return (ledger?.issues || []).filter((issue) => issue &&
+    issue.state === "open" && issue.id !== skip && !issue.title &&
+    (issue.items || []).some((item) => !item.channel && item.fallback !== true))
+    .map((issue) => issue.id);
+}
+export function fromAgent(issue: any): boolean {
+  return Boolean(issue && (issue.peer || issue.child));
+}
+
+export function opensIssue(prompt: string): boolean {
+  const text = String(prompt || "");
+  if (NO_REPLY.test(text)) return false;
+  if (/^\s*\[agent-msg\s+from=([^\s\]]+)/i.test(text)) return true;
+  return Boolean(text.trim()) && !INJECTED.test(text);
+}
+
+export function wantsChecklist(prompt: string): boolean {
+  const text = String(prompt || "");
+  return Boolean(/^\s*\[agent-msg\s+from=([^\s\]]+)/i.test(text)) ||
+    text.trim().split(/\s+/).filter(Boolean).length >= CHECKLIST_MIN_WORDS ||
+    SLASH_COMMAND.test(text) || PICK_UP_REQUEST.test(text) || TRACK_REQUEST.test(text);
+}
+
+export function briefLine(filePath: string, issueId: string, count = 0): string {
+  return "Asks checklist for this message: " + filePath + ". It is recorded as \"" + issueId +
+    "\". When this turn settles it, add {\"ask\": <the ask>, \"status\": \"answered\"} (or " +
+    "\"done\", \"dropped\") to \"items\"; if it asks for work, add one \"open\" item per ask." +
+    (count ? " \"carried\" holds " + count + " still-open item(s) from earlier messages: mark " +
+      "the ones this turn settles." : "");
+}
+
+export function reminderLine(ledger: ChecklistLedger): string {
+  const due = (ledger?.issues || []).filter((issue) => issue && issue.state === "open" &&
+    (issue as any).reminder === "due" && (issue.items || []).some((item) =>
+      item.fallback === true && !itemDone(item)));
+  for (const issue of due) (issue as any).reminder = "told";
+  return due.length ? " No status was written for " + due.map((issue) => issue.id).join(", ") +
+    ": mark it in \"carried\" if it is settled." : "";
+}
+export function lateItems(ledger: ChecklistLedger, issueId: string, rows: ChecklistRow[],
+  opts: { at?: string | null } = {}): number {
+  const issue = (ledger.issues || []).find((row) => row && row.id === issueId);
+  if (!issue || issue.state === "closed") return 0;
+  let landed = 0;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || !itemDone(row)) continue;
+    const want = String(row.status || "").trim().slice(0, 40);
+    for (const item of issue.items || []) {
+      if (!item || item.channel || item.fallback === true || itemDone(item)) continue;
+      if (String(item.ask || "").slice(0, CARRY_ASK) !== String(row.ask || "").slice(0, CARRY_ASK)) continue;
+      item.status = want;
+      stampItem(issue, item, opts.at);
+      landed += 1;
+    }
+  }
+  if (landed) issue.updated = opts.at || issue.updated;
+  return landed;
+}
+export function lateMarks(ledger: ChecklistLedger, files: Array<ChecklistFile | null>,
+  opts: { at?: string | null } = {}): number {
+  let landed = 0;
+  for (const file of files || []) {
+    if (!file) continue;
+    if (!file.issue) {
+      if (absorbCarried(ledger, file.carried, opts)) landed += 1;
+      continue;
+    }
+    if (absorbCarried(ledger, file.carried, opts)) landed += 1;
+    if (lateItems(ledger, file.issue, file.items, opts)) landed += 1;
+    if (absorbTitles(ledger, file.titles)) landed += 1;
+  }
+  return landed;
+}
+export function landFile(ledger: ChecklistLedger, issueId: string, file: ChecklistFile,
+  opts: { at?: string | null } = {}): boolean {
+  if (!ledger || !file) return false;
+  if (!issueId) return lateMarks(ledger, [file], opts) > 0;
+  const issue = (ledger.issues || []).find((row) => row && row.id === issueId);
+  if (!issue || issue.state === "closed") return false;
+  const written = (issue.items || []).some((item) => item && !item.channel && item.fallback !== true);
+  const changed = written ? lateMarks(ledger, [file], opts) > 0
+    : absorbFile(ledger, issueId, file, opts);
+  closePointer(issue, opts.at);
+  return changed;
+}
+
+// The ASKS count, ported from wf-task-tag.count_asks and wf-widen.asks_line.
+export const WORD_NUM: Record<string, number> = { two: 2, three: 3, four: 4, five: 5 };
+export const STATED_COUNT = /(^|[^\w])(two|three|four|five|\d+)\s+(?:things?|issues?|questions?|parts?|items?|points?)\b/i;
+export const ORDINAL = /\b(number\s+(two|three|four|2|3|4)|second(ly)?\b|third(ly)?\b)/i;
+export const ENUMERATED = /^\s{0,3}(\d+[.)]|[-*])\s+\S/gm;
+export const SECTION_FAMILIES = [/^#{1,6}\s+\S/gm, /^\*\*[^*\n]{2,60}\*\*/gm, /^\s{0,3}\d+[.)]\s+\S/gm];
+
+export function countAsks(prompt: string): { count: number; how: string } {
+  const text = String(prompt || "");
+  if (/^\s*(?:Base directory for this skill|Caveat:|This session is being continued|Another Claude session sent a message|Stop hook feedback|\d+ background agents? (?:was|were) stopped|\[Cross-session (?:idle|delivery) notice\]|<(?:[a-z-]+-message|system-reminder|task-notification)\b)/i.test(text)) {
+    return { count: 1, how: "injected preamble, not the user's ask" };
+  }
+  const stated = STATED_COUNT.exec(text);
+  if (stated) {
+    const raw = String(stated[2]).toLowerCase();
+    const n = WORD_NUM[raw] ?? parseInt(raw, 10);
+    if (n >= 2 && n <= 9) return { count: n, how: "the user stated it: " + stated[0].trim() };
+  }
+  const listed = (text.match(ENUMERATED) || []).length;
+  if (listed >= 2) return { count: listed, how: listed + " enumerated lines" };
+  if (ORDINAL.test(text)) return { count: 2, how: "ordinal marker present; a floor" };
+  return { count: 1, how: "no explicit enumeration" };
+}
+
+export function sectionCount(reply: string): number {
+  const text = String(reply || "");
+  return SECTION_FAMILIES.reduce((best, rx) => {
+    const hits = (text.match(rx) || []).length;
+    return hits > best ? hits : best;
+  }, 0);
+}
+
+export function asksLine(prompt: string, reply: string): string {
+  const text = String(reply || "");
+  if (!text.trim()) return "";
+  const { count, how } = countAsks(prompt);
+  if (count < 2) return "";
+  const got = sectionCount(text);
+  if (got >= count) return "";
+  return "ASKS: the prompt made " + count + " request(s) (" + how + ") and this reply carries " +
+    got + " section(s). One heading per thing asked, in the order raised; each answered, or " +
+    "named as not answered.";
+}

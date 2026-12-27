@@ -64,11 +64,14 @@ pi-workforce/bin/pwf audit --project /path/to/your/project
 After a `--user` install, verify with `pi-workforce/bin/pwf verify --user`. From inside the
 clone itself, `--project .` works too.
 
-The install ships fifteen skills you can use at once: workforce, worktree, evidence,
-subagent, jury, handoff, blueprint, guards, heavy-queue, peer-message, memory, org, audit,
-verify, and provenance. It also adds ten general-purpose agents (lead, worker, juror, coder,
-designer, writer, advisor, researcher, reviewer, and tester) for a project that has not hired
-anyone yet. None of them names a model or thinking level; all inherit the Pi session. If you
+The install ships 28 skills: the 15 OpenCode Workforce work skills (app-demo, blueprint,
+build-as-you-go, code-evaluator, decompile, handoff, notebooklm-prep, reconcile-memory,
+records-code-map, security-evaluator, shared-artifact, text-eval, timezone, ui-design,
+working-files) and the Pi support skills (workforce, worktree, evidence, subagent, jury,
+guards, heavy-queue, peer-message, memory, org, audit, verify, provenance). It also adds 13
+general-purpose agents (lead, worker, juror, coder, designer, writer, advisor, researcher,
+reviewer, tester, code-design-advisor, deadcode-gardener, and doctrine-auditor) for a project
+that has not hired anyone yet. None of them names a model or thinking level; all inherit the Pi session. If you
 already have an agent with one of those names, or you edit one of these, yours is kept and the
 rest of the install continues. The org engine is in the same payload: `pwf audit survey`
 reports the project's inventory, `pwf audit design` proposes role coverage, `pwf hire` writes
@@ -166,12 +169,13 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
 
 - Automatic background discovery covers shell commands ending in `&`; other detached jobs use
   the explicit `wf-bg-watch add|sample|status` sidecar API.
-- Evaluator and e2e-proof-mcp browser-proof helpers exist in `pwf/plugin/evaluators.ts` for
-  deterministic checks; the extension gate directly counts successful tool channels and does
-  not call those helpers. Live browser execution uses the configured e2e-proof-mcp tools, and
-  absent proof is reported as UNAVAILABLE.
-- The gate accepts any successful tool call of the right kind, not a named passing check;
-  writing a real check in each handbook is a discipline, not an automatic guarantee.
+- Evaluator catalogs and helpers install with the skills; `pwf/plugin/evaluators.ts` remains a
+  deterministic helper used by tests. The gate counts successful tool channels. Live browser
+  execution uses the configured e2e-proof-mcp tools, and absent proof is reported as UNAVAILABLE.
+- The gate checks channel evidence and the source docket rules; a channel count is a floor, and
+  writing a real check in each handbook remains a discipline. The jury is on by default and
+  seats from the docket, claim trips, and blind/audit samples; `PI_WORKFORCE_JURY=off` silences
+  it.
 - `/workforce` RPC completion is measured by its `notify` content; a command response was not
   observed in the compatibility run.
 - Heavy-job notices advise and queue. They never kill, pause, or throttle an agent, and there is

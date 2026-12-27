@@ -8,7 +8,7 @@ No runtime code was imported from the semantic source or runtime donor. Phase 1a
 | Exact SHA-256 and character count | Native Phase 1a | Closing or resuming the wrong user ask | `tests/plugin-state.test.ts`; E2E checksum check |
 | Separate numbered/bulleted ask rows | Native Phase 1a | Hiding several requests in one generic checklist item | `tests/plugin-state.test.ts`; E2E two-ask check |
 | Evidence-only `done`/`answered` transition | Native Phase 1a | A model marking work complete on its own prose | `tests/plugin-state.test.ts`; E2E prose-closure check |
-| Atomic owned JSON and no-follow reads | Native Phase 1a | Partial writes, symlink substitution, silent hand-edit loss | `tests/plugin-state.test.ts` |
+| Atomic owned JSON and no-follow reads | Native Phase 1a | Half-written files, symlink substitution, silent hand-edit loss | `tests/plugin-state.test.ts` |
 | Nonwaiting writer lock | Native Phase 1a | Concurrent index/state overwrite without making light commands wait | `tests/plugin-state.test.ts` |
 | Digest-only JSONL ledger | Native Phase 1a | Full prompts, file contents, or replies leaking into telemetry | `tests/plugin-state.test.ts`; E2E ledger checks |
 | Raw input → issue → widget/system section | Native use of Pi carriers | Invisible or session-mismatched work | `P01.RAW`, `P02.SECTION`, `P03.RPC_WIDGET`, `P03.WIDGET_LINES`; E2E RPC/restart checks |
@@ -32,3 +32,19 @@ No runtime code was imported from the semantic source or runtime donor. Phase 1a
 | Release census and assets | Native Phase 4 finish | Missing license/docs/assets or forbidden model fields/paths | `tests/test_release.py`; `tools/audit_rules.py` |
 
 The `/workforce` RPC command-response behavior remains an open observation recorded in `COMMANDS.md` and `tests/e2e/evidence/failures.jsonl`; it is not used as an enforcement assumption.
+
+## OpenCode 0.6.0 parity rows (2026-12-27)
+
+| Mechanism | Origin | Defect it prevents | Proof |
+|---|---|---|---|
+| Source skill and command payload | opencode-workforce 0.6.0 `owf/skills` and `owf/commands` | Work skills, catalogs, commands, and helper scripts missing from the port | `tests/test_payload_parity.py`; installed prompt/skill checks |
+| Source references and evaluator catalogs | opencode-workforce 0.6.0 `owf/references` and skill references | Reduced 3-line references and no code/text/security/UI evaluation catalogs | `tests/test_payload_parity.py`; skill payload validation |
+| `pwf release` and `/wrap` | `bin/owf cmd_release` and `owf/commands/wrap.md` | Releases had no version census or changelog cut from commits | `tests/test_release_cli.py` |
+| Source task-kind classifier and gate | `owf/plugin/classify.js`, `gate.js` | Closure-word gate and 4-sense approximation instead of the 7-kind/6-sense docket | `tests/plugin-classify-source.test.ts`, `tests/plugin-classify-fixture.test.ts`, `tests/plugin-gate-source.test.ts`; Phase 1b E2E |
+| Source seating and claim trips | `owf/plugin/seating.js` | Jury never seated from docket, blind/audit samples, or claims | `tests/plugin-seating.test.ts` |
+| Source jury contract and read-only juror | `owf/plugin/jury.js`, `owf/agents/owf-juror.md` | No-tools after-gate-correction juror that could not inspect evidence | `tests/plugin-subagent.test.ts`, `tests/e2e/evidence/phase2/result.json` |
+| Empty checklist, fallback pointer, and carry | `owf/plugin/asks.js`, `issues.js` | Verbatim ask row pre-seeded and never replaced; earlier agent work dropped | `tests/plugin-request-rows.test.ts`; Phase 1a/1c E2E |
+| Peer cleaning, `re` metadata, and repeat folding | `owf/plugin/asks.js`, `issues.js` | Agent requests leaked transport text and opened duplicate issues | `tests/plugin-request-rows.test.ts`; `tests/plugin-guards.test.ts`; Phase 3 E2E |
+| Handoff CLI (`check`/`render`/`load`) and session job discovery | `owf/audit/handoff.py`, `owf/plugin/heal.js` | Handoff rows not split or loaded, tracked handoffs not refused, jobs unseen | `tests/test_handoff_cli.py`; `tests/plugin-workflow.test.ts` |
+| Project timezone file | `owf/plugin/tz.js` (Pi project-local adaptation) | Commands and turns ignored the project's time zone | `tests/plugin-timezone.test.ts` |
+| ASKS count and plan/promise continuation guards | `owf/plugin/asks.js`, `gate.js`, `stop.js` | Multi-request replies and promised work ended without one continuation | `tests/plugin-gate-source.test.ts`, `tests/plugin-request-rows.test.ts`; Phase 1c E2E |

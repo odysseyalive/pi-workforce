@@ -147,6 +147,13 @@ export function writeOwnedText(cwd: string, target: string, text: string, source
   writeOwner(cwd, target, source);
 }
 
+/** Update ownership after an authorized session edit (used only for checklist files). */
+export function writeOwnedJsonAdopting(cwd: string, target: string, value: unknown, source: string): void {
+  if (existsSync(target)) assertRegularNoFollow(target);
+  atomicWriteJson(target, value);
+  writeOwner(cwd, target, source);
+}
+
 /** Append one bounded JSONL record without copying prompt/tool content into state. */
 export function appendOwnedJsonl(cwd: string, target: string, value: unknown, source: string): void {
   assertOwnedWritable(cwd, target);

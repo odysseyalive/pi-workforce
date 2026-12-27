@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""`pwf release` writes the version and the note, and never rewrites a note.
+
+9.5. The failure to catch is a release command that overwrites a changelog someone edited,
+or that reports a write it did not make. Every case runs in a copy, never in this tree.
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+OWF = os.path.join(ROOT, "bin", "pwf")
+def run(*args):
+    proc = subprocess.Popen([sys.executable, OWF] + list(args),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            universal_newlines=True)
+    out, err = proc.communicate()
+    return proc.returncode, out, err
+
+
+def read(path):
+    with open(path, "r") as handle:
+        return handle.read()
+
+
+class Release(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="owf-release-")
+        with open(os.path.join(self.root, "VERSION"), "w") as handle:
+            handle.write("0.1.0\n")
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def write_note(self, version, text):
+        os.makedirs(os.path.join(self.root, "changes"), exist_ok=True)
+        with open(os.path.join(self.root, "changes", version + ".md"), "w") as handle:
+            handle.write(text)
+
+    def test_a_dry_run_writes_nothing(self):
+        before = read(os.path.join(self.root, "VERSION"))
+        code, out, err = run("release", "0.2.0", "--root", self.root, "--dry-run")
+        self.assertEqual(0, code, err)
+        self.assertIn("nothing written", out)
+        self.assertEqual(before, read(os.path.join(self.root, "VERSION")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "changes")))
+
+    def test_a_release_writes_the_version_and_the_note_only(self):
+        code, out, err = run("release", "0.2.0", "--root", self.root)
+        self.assertEqual(0, code, err)
+        self.assertEqual("0.2.0\n", read(os.path.join(self.root, "VERSION")))
+        note = read(os.path.join(self.root, "changes", "0.2.0.md"))
+        self.assertIn("# 0.2.0", note)
+        self.assertIn("## What changed", note)
+        # RESUME.md was deleted as a superseded artifact; a release must not recreate it.
+        self.assertFalse(os.path.exists(os.path.join(self.root, "RESUME.md")))
+
+    def test_an_existing_note_is_not_rewritten(self):
+        self.write_note("0.2.0", "# 0.2.0\n\nMine, edited by hand.\n")
+        code, out, err = run("release", "0.2.0", "--root", self.root)
+        self.assertEqual(0, code, err)
+        self.assertIn("keep", out)
+        self.assertIn("Mine, edited by hand.", read(
+            os.path.join(self.root, "changes", "0.2.0.md")))
+
+    def test_a_bad_version_is_refused(self):
+        for bad in ("1.2", "v1.2.3", "1.2.3-rc1", ""):
+            code, out, err = run("release", bad, "--root", self.root)
+            self.assertEqual(2, code, bad)
+        self.assertEqual("0.1.0\n", read(os.path.join(self.root, "VERSION")))
+
+    def test_the_payload_lists_the_command(self):
+        code, out, err = run("release", "--help")
+        self.assertEqual(0, code, err)
+        self.assertIn("pwf release", out)
+
+
+class Bump(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="owf-bump-")
+        subprocess.Popen(["git", "init", "-q", self.root]).wait()
+        with open(os.path.join(self.root, "VERSION"), "w") as handle:
+            handle.write("0.1.0\n")
+        self.commit("stage the marker")
+        with open(os.path.join(self.root, "a.txt"), "w") as handle:
+            handle.write("a\n")
+        self.commit("fix: the thing that was broken")
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def commit(self, message):
+        subprocess.Popen(["git", "-C", self.root, "add", "-A"]).wait()
+        subprocess.Popen(["git", "-C", self.root, "-c", "user.name=t",
+                          "-c", "user.email=t@example.com", "commit", "-q", "-m",
+                          message]).wait()
+
+    def test_each_bump_increments_the_right_part(self):
+        for bump, want in (("patch", "0.1.1"), ("minor", "0.2.0"),
+                           ("major", "1.0.0")):
+            with open(os.path.join(self.root, "VERSION"), "w") as handle:
+                handle.write("0.1.0\n")
+            code, out, err = run("release", "--bump", bump, "--root", self.root)
+            self.assertEqual(0, code, err)
+            self.assertEqual(want + "\n", read(os.path.join(self.root, "VERSION")))
+
+    def test_the_note_is_written_from_the_commit_subjects(self):
+        code, out, err = run("release", "--bump", "patch", "--root", self.root)
+        self.assertEqual(0, code, err)
+        note = read(os.path.join(self.root, "changes", "0.1.1.md"))
+        self.assertIn("fix: the thing that was broken", note)
+        self.assertIn("## What changed", note)
+        self.assertIn("## What it cost", note)
+
+    def test_a_bad_bump_is_refused(self):
+        code, out, err = run("release", "--bump", "sideways", "--root", self.root)
+        self.assertEqual(2, code)
+        self.assertEqual("0.1.0\n", read(os.path.join(self.root, "VERSION")))
+
+
+class Wrap(unittest.TestCase):
+    def test_the_command_exists_and_drives_the_release(self):
+        path = os.path.join(ROOT, "pwf", "commands", "wrap.md")
+        self.assertTrue(os.path.isfile(path))
+        with open(path, "r") as handle:
+            text = handle.read()
+        for marker in ("release --review", "release --bump", "npm test",
+                       "Never push", "bin/pwf"):
+            self.assertIn(marker, text)
+
+
+class Dispatcher(unittest.TestCase):
+    def test_help_lists_release(self):
+        code, out, err = run("--help")
+        self.assertEqual(0, code, err)
+        self.assertIn("release", out)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

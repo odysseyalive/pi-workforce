@@ -118,10 +118,11 @@ def main():
         state = project / ".pi" / "workforce"
         asks = json.loads((state / "asks" / "phase3.i7.json").read_text(encoding="utf-8"))
         issue = json.loads((state / "issues" / "phase3.i7.json").read_text(encoding="utf-8"))
-        checks.append(("peer envelope becomes a peer work row",
-                       asks["items"][0]["ask"] == "Peer asks to inspect fixture"
-                       and asks["items"][0].get("from") == "peer:peer-agent"
-                       and issue["sha256"] and asks["prompt"] == envelope))
+        checks.append(("peer envelope opens a cleaned peer issue with a fallback row",
+                       asks["items"] == [] and issue.get("peer", {}).get("from") == "peer-agent"
+                       and issue["items"][0].get("fallback") is True
+                       and "Peer asks to inspect fixture" in issue["items"][0]["ask"]
+                       and asks["prompt"].startswith("From peer-agent:") and issue["sha256"]))
         requests = [row.get("systemPrompt", "") for row in read_jsonl(trace) if row.get("kind") == "request"]
         checks.append(("memory notice reaches system prompt", any("Remember invariant P3" in p for p in requests)))
         checks.append(("background completion notice reaches next system prompt",

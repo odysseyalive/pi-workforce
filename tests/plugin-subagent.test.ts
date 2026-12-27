@@ -79,7 +79,7 @@ test("depth ceiling and parent spawn permission are explicit", () => {
 
 test("verdict parsing and seating are conservative", () => {
   assert.deepEqual(parseVerdict('```json\n{"ok":"no","reason":"x"}\n```'),
-    { ok: "no", reason: "x", notes: "" });
+    { ok: "no", reason: "x", notes: "none" });
   assert.equal(parseVerdict('{"ok":"maybe"}'), undefined);
   assert.equal(parseVerdict("plain prose"), undefined);
   assert.equal(shouldSeat({ kinds: ["judgment"] }, false), true);

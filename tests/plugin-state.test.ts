@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAskFile, splitAsks, transitionAsk } from "../pwf/plugin/asks.ts";
+import { createAskFile, transitionAsk } from "../pwf/plugin/asks.ts";
 import { createIssue, loadAskFile } from "../pwf/plugin/issues.ts";
 import { emptyChannels, ledgerInput, ledgerTurnEnd } from "../pwf/plugin/ledger.ts";
 import { paths, readJsonFile, sha256, writeOwnedJson } from "../pwf/plugin/state.ts";
@@ -22,13 +22,10 @@ function isolated(t: any): string {
   return root;
 }
 
-test("numbered asks become separate open rows", { concurrency: false }, () => {
+test("the checklist opens empty and the issue keeps a fallback pointer", { concurrency: false }, () => {
   const file = createAskFile("i1", "Preamble\n1. Inspect fixture\n2. Report result");
-  assert.deepEqual(file.items, [
-    { ask: "Inspect fixture", status: "open" },
-    { ask: "Report result", status: "open" },
-  ]);
-  assert.equal(splitAsks("One unmarked ask").length, 1);
+  assert.deepEqual(file.items, []);
+  assert.equal(file.title, "");
 });
 
 test("done and answered reject prose-only closure", { concurrency: false }, () => {
@@ -45,7 +42,9 @@ test("issue, asks, index, and ledger preserve digests without prompt leakage", {
   const work = createIssue(root, "session-one", prompt);
   assert.equal(work.issue.sha256, sha256(prompt));
   assert.equal(work.issue.chars, prompt.length);
-  assert.equal(work.asks.items.length, 2);
+  assert.equal(work.asks.items.length, 0);
+  assert.equal(work.issue.items.length, 1);
+  assert.equal(work.issue.items[0].fallback, true);
   ledgerInput(root, "session-one", "interactive", prompt, work.issue.id);
   ledgerTurnEnd(root, "session-one", work.issue.id, "Everything is done", 0, emptyChannels());
 

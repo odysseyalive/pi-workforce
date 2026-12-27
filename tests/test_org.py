@@ -37,7 +37,7 @@ class OrgCliTests(unittest.TestCase):
     def test_roster_chart_hire_and_shipped_handbooks(self):
         self.setup_project()
         agents = list((self.project / ".pi" / "agents").glob("*.md"))
-        self.assertEqual(len(agents), 10)
+        self.assertEqual(len(agents), 13)
         for path in agents:
             text = path.read_text(encoding="utf-8")
             for forbidden in ("\nmodel:", "\nthinking:", "\neffort:"):
@@ -61,7 +61,7 @@ class OrgCliTests(unittest.TestCase):
         bad = self.run_pwf("hire", "--name", "Bad Name", "--description", "x")
         self.assertNotEqual(bad.returncode, 0)
         skills = list((self.project / ".pi" / "skills").glob("*/SKILL.md"))
-        self.assertEqual(len(skills), 15)
+        self.assertEqual(len(skills), 28)
         for path in skills:
             text = path.read_text(encoding="utf-8")
             self.assertTrue(text.startswith("---\nname: "))
@@ -115,13 +115,15 @@ class OrgCliTests(unittest.TestCase):
         self.assertEqual(forced.returncode, 0)
         ratchet = self.run_pwf("ratchet")
         self.assertEqual(ratchet.returncode, 0, ratchet.stderr.decode())
-        path = self.project / ".pi" / "workforce" / "ratchet.json"
-        data = json.loads(path.read_text(encoding="utf-8"))
-        data["current"]["platform"]["pass"] = 999
-        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertIn("NO BASELINE", ratchet.stdout.decode())
+        captured = self.run_pwf("ratchet", "--capture")
+        self.assertEqual(captured.returncode, 0, captured.stderr.decode())
+        baseline = self.project / ".pi" / "workforce" / "pass-baseline.md"
+        self.assertTrue(baseline.exists())
+        (self.project / ".pi" / "settings.json").write_text("{not json", encoding="utf-8")
         regressed = self.run_pwf("ratchet")
         self.assertNotEqual(regressed.returncode, 0)
-        self.assertIn("RATCHET FAIL", regressed.stdout.decode())
+        self.assertIn("REGRESSION", regressed.stdout.decode())
 
     def test_conform_fails_on_tampered_payload(self):
         self.setup_project()

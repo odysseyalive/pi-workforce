@@ -2,25 +2,47 @@
 import { type AskFile, openCount } from "./asks.ts";
 import type { IssueSummary } from "./issues.ts";
 
+export interface CarriedRow { issue?: string | null; ask: string; status: string }
 export interface WorkView {
-  issue: IssueSummary;
+  issue: IssueSummary | IssueSummaryWithState;
   asks: AskFile;
+  carried?: CarriedRow[];
+}
+interface IssueSummaryWithState extends IssueSummary { state?: string; items?: any[] }
+
+function rowDone(row: any): boolean {
+  return ["done", "answered", "dropped"].includes(String(row?.status || ""));
+}
+function shownRows(work: WorkView): any[] {
+  const written = work.asks.items.filter((item) => !item.fallback && !rowDone(item));
+  if (written.length) return written;
+  const record = Array.isArray((work.issue as any).items) ? (work.issue as any).items : [];
+  return record.filter((item: any) => item.fallback && !rowDone(item));
 }
 
 export function renderWidget(work: WorkView): string[] {
   const count = openCount(work.asks);
   const lines = [`Workforce ${work.issue.id}: ${count} open`];
-  for (const item of work.asks.items) {
-    if (["done", "answered", "dropped"].includes(item.status)) continue;
+  const rows = shownRows(work);
+  for (const item of rows) {
     const marker = item.status === "working" ? ">" : item.status === "blocked" ? "!" : "[ ]";
     lines.push(`${marker} ${item.ask}${item.reason ? ` — ${item.reason}` : ""}`);
+  }
+  for (const row of work.carried ?? []) {
+    if (["done", "answered", "dropped", "standing", "superseded"].includes(row.status)) continue;
+    lines.push(`[ ] ${row.issue ? `${row.issue}: ` : ""}${row.ask}`);
   }
   if (lines.length === 1) lines.push("No open asks");
   return lines;
 }
 
 export function renderSystemSection(work: WorkView): string {
-  const rows = work.asks.items.map((item) => `- ${item.ask} [${item.status}]`).join("\n");
+  const shown = shownRows(work);
+  const rows = shown
+    .map((item) => `- ${item.ask} [${item.status}]`)
+    .concat((work.carried ?? []).map((item) =>
+      `- ${item.issue ? `${item.issue}: ` : ""}${item.ask} [${item.status}]`))
+    .join("\n");
   return [
     `Issue ${work.issue.id} (${work.issue.sha256})`,
     "Track these asks without closing them on reply prose alone.",
@@ -36,4 +58,14 @@ export function renderCommand(work: WorkView | undefined): string[] {
     `Prompt sha256 ${work.issue.sha256}; chars ${work.issue.chars}`,
     ...renderWidget(work),
   ];
+}
+
+export function renderVisibleList(work: WorkView): string {
+  const header = `WORK LIST  ${work.issue.id}  ${work.issue.title || (work.asks.title || "untitled")}  working`;
+  const rows = shownRows(work).map((item) => `  ${item.status}  ${item.ask}`);
+  const carried = (work.carried ?? []).filter((row) =>
+    !["done", "answered", "dropped", "standing", "superseded"].includes(row.status))
+    .map((row) => `  ${row.status}  ${row.issue ? `${row.issue}: ` : ""}${row.ask}`);
+  if (carried.length) rows.push("STILL OPEN FROM EARLIER MESSAGES", ...carried);
+  return [header, ...(rows.length ? rows : ["  open  (no rows yet)"])].join("\n");
 }

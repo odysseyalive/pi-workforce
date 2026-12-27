@@ -1,64 +1,167 @@
-/** Deterministic task and tool-channel classification. No model is consulted. */
-export const SENSES = ["sight", "touch", "hearing", "taste"] as const;
-export type Sense = typeof SENSES[number];
-export type TaskKind = "inspection" | "modification" | "research" | "verification" | "judgment" | "conversation";
+/** Deterministic task and tool-channel classification, ported from opencode-workforce. */
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
+export const SENSES = ["sight", "hearing", "taste", "touch"] as const;
+export type Sense = typeof SENSES[number];
+export type TaskKind = string;
+
+export interface KindHit {
+  kind: string;
+  sense: Sense;
+  why: string;
+  juryOnly: boolean;
+}
 export interface Classification {
-  kinds: TaskKind[];
+  injected: boolean;
+  kinds: KindHit[];
   senses: Sense[];
 }
 
-const RULES: Array<{ kind: Exclude<TaskKind, "conversation">; sense?: Sense; pattern: RegExp }> = [
-  { kind: "judgment", pattern: /\b(?:approve|approval|decide|decision|judgment|risk|production|security|legal|financial)\b/i },
-  { kind: "verification", sense: "taste", pattern: /\b(?:test|tests|testing|verify|verification|validate|validation|probe|prove|proof|check|checks)\b/i },
-  { kind: "modification", sense: "touch", pattern: /\b(?:edit|write|modify|fix|implement|create|change|update|delete|remove|install|refactor|build)\b/i },
-  { kind: "research", sense: "hearing", pattern: /\b(?:search|research|web|online|fetch|browse|latest|news|documentation|docs)\b/i },
-  { kind: "inspection", sense: "sight", pattern: /\b(?:read|inspect|review|examine|look|list|show|find|grep|map|survey|audit|see)\b/i },
-];
+export interface CompiledKind {
+  name: string;
+  sense: Sense;
+  why: string;
+  juryOnly: boolean;
+  headOnly: boolean;
+  re: RegExp;
+}
+export interface CompiledTable {
+  head: number;
+  kinds: CompiledKind[];
+  filters: Record<string, RegExp>;
+}
 
-export function classifyPrompt(prompt: string): Classification {
-  const kinds: TaskKind[] = [];
+function flagsOf(letters: string): string {
+  return Array.from(String(letters || "")).filter((c) => "ism".includes(c)).join("");
+}
+
+export function compileTable(table: any): CompiledTable {
+  if (!table || !Array.isArray(table.kinds)) throw new Error("classify: task-kind table has no kinds");
+  const compiled = table.kinds.map((kind: any) => ({
+    name: String(kind.name),
+    sense: String(kind.sense) as Sense,
+    why: String(kind.why ?? ""),
+    juryOnly: (table.jury_only ?? []).includes(kind.name),
+    headOnly: (table.head_only ?? []).includes(kind.name),
+    re: new RegExp(kind.pattern, flagsOf(kind.flags)),
+  }));
+  const filters: Record<string, RegExp> = {};
+  for (const [name, block] of Object.entries(table.filters ?? {})) {
+    const b = block as any;
+    filters[name] = new RegExp(b.pattern, flagsOf(b.flags));
+  }
+  return { head: typeof table.head === "number" ? table.head : 400, kinds: compiled, filters };
+}
+
+let defaultTable: CompiledTable | undefined;
+
+export function loadTable(): CompiledTable {
+  if (defaultTable) return defaultTable;
+  const candidates: string[] = [];
+  if (process.env.PI_WORKFORCE_TASK_KINDS) candidates.push(process.env.PI_WORKFORCE_TASK_KINDS);
+  candidates.push(fileURLToPath(new URL("../data/task-kinds.json", import.meta.url)));
+  candidates.push(fileURLToPath(new URL("../../workforce/data/task-kinds.json", import.meta.url)));
+  if (process.cwd()) candidates.push(join(process.cwd(), ".pi", "workforce", "data", "task-kinds.json"));
+  if (process.env.PI_CODING_AGENT_DIR) {
+    candidates.push(join(process.env.PI_CODING_AGENT_DIR, "workforce", "data", "task-kinds.json"));
+  }
+  for (const path of candidates) {
+    try {
+      if (existsSync(path)) {
+        defaultTable = compileTable(JSON.parse(readFileSync(path, "utf8")));
+        return defaultTable;
+      }
+    } catch (error) {
+      process.stderr.write(`classify: cannot read ${path}: ${error instanceof Error ? error.message : String(error)}\n`);
+    }
+  }
+  throw new Error(`classify: task-kinds.json not found (tried ${candidates.join(", ")})`);
+}
+
+export function classifyPrompt(prompt: string, table: CompiledTable = loadTable()): Classification {
+  const text = typeof prompt === "string" ? prompt : "";
+  if (table.filters.injected && table.filters.injected.test(text)) {
+    return { injected: true, kinds: [], senses: [] };
+  }
+  const asking = table.filters.asking ? table.filters.asking.test(text) : false;
+  const head = Array.from(text).slice(0, table.head).join("");
+  const hits: KindHit[] = [];
+  for (const kind of table.kinds) {
+    const subject = kind.headOnly ? head : text;
+    if (!kind.re.test(subject)) continue;
+    if (kind.name === "world" && !asking) continue;
+    hits.push({ kind: kind.name, sense: kind.sense, why: kind.why, juryOnly: kind.juryOnly });
+  }
   const senses: Sense[] = [];
-  for (const rule of RULES) {
-    if (rule.pattern.test(prompt)) {
-      kinds.push(rule.kind);
-      if (rule.sense && !senses.includes(rule.sense)) senses.push(rule.sense);
-    }
+  for (const hit of hits) {
+    if (hit.sense && !senses.includes(hit.sense)) senses.push(hit.sense);
   }
-  return { kinds: kinds.length ? kinds : ["conversation"], senses };
+  return { injected: false, kinds: hits, senses };
 }
 
-function hasAny(text: string, pattern: RegExp): boolean {
-  return pattern.test(text);
+export function kindsOf(classification: Classification): string[] {
+  return classification.kinds.map((hit) => hit.kind);
 }
 
-/** Map finalized tool metadata to senses; arguments are inspected but never stored here. */
+export function hitForKind(kind: string, table: CompiledTable = loadTable()): KindHit | undefined {
+  const found = table.kinds.find((item) => item.name === kind);
+  if (!found) return undefined;
+  return { kind: found.name, sense: found.sense, why: found.why, juryOnly: found.juryOnly };
+}
+
+// Tool-channel accounting, ported from ledger.js classify with Pi's tool spellings.
+const RECORD_CMD = /\bgit\s+(?:log|show|blame|diff)\b|\bchanges\/|\bchangelog\b/i;
+const SET_CMD = new RegExp(
+  "\\b(?:find|ls|tree|comm|diff)\\b" +
+  "|\\bgit\\s+ls-files\\b" +
+  "|\\bgrep\\b[^|;\\n]*?\\s-[A-Za-z]*[lcnro]" +
+  "|\\brg\\b[^|;\\n]*?\\s-[A-Za-z]*[lc]" +
+  "|\\bwc\\s+-l\\b", "i");
+const WRITE_CMD = new RegExp(
+  "\\bgit\\s+(?:commit|apply|checkout|reset|rm|mv|add)\\b" +
+  "|\\b(?:sed|perl)\\b[^|;\\n]*\\s-i\\b" +
+  "|\\b(?:tee|mv|rm|cp|mkdir|touch|chmod)\\b" +
+  "|>\\s*[\\w./-]+" +
+  "|<<\\s*.?[A-Z]{2,}", "i");
+const RECORD_PATH = /(?:^|\/)(?:changelog|changes|decisions?|adr)(?:\/|\.|$)/i;
+
 export function channelsForTool(toolName: string, args: unknown): Sense[] {
-  const name = toolName.toLowerCase();
-  const senses = new Set<Sense>();
-  if (/(?:web_?search|search)/.test(name)) senses.add("hearing");
-  if (/(?:web_?fetch|fetch|read|grep|find|^ls$|page)/.test(name)) {
-    senses.add("sight");
-    if (/(?:web_?fetch|fetch)/.test(name)) senses.add("hearing");
+  const name = String(toolName || "").toLowerCase();
+  const a = (args && typeof args === "object" ? args : {}) as any;
+  const senses: Sense[] = [];
+  const push = (sense: Sense) => { if (!senses.includes(sense)) senses.push(sense); };
+  if (name === "read") {
+    push("sight");
+    if (typeof a.path === "string" && RECORD_PATH.test(a.path)) push("hearing");
+  } else if (name === "grep" || name === "find") {
+    push("taste");
+  } else if (name === "glob" || name === "list" || name === "ls") {
+    push("taste");
+  } else if (name === "webfetch" || name === "web_fetch" || name === "fetch") {
+    push("hearing");
+  } else if (name === "websearch" || name === "web_search" || name === "search") {
+    push("hearing");
+  } else if (name === "task" || name === "subagent" || name === "agent") {
+    push("hearing");
+  } else if (name === "shell" || name === "bash" || name === "powershell") {
+    const command = typeof a.command === "string" ? a.command : "";
+    push("touch");
+    if (RECORD_CMD.test(command)) push("hearing");
+    if (SET_CMD.test(command)) push("taste");
+  } else if (name === "edit" || name === "write" || name === "patch") {
+    // A write is not a sense; it is recorded apart from channel counts.
+  } else if (name.startsWith("mcp__e2e_proof_mcp__") || name.startsWith("e2e-proof")) {
+    if (/web_fetch|fetch|browser|page/.test(name)) push("hearing");
+    if (/read|snapshot|screenshot|browser/.test(name)) push("sight");
   }
-  if (/^(?:edit|write)$/.test(name)) senses.add("touch");
-  if (/(?:test|probe)/.test(name)) senses.add("taste");
+  return SENSES.filter((sense) => senses.includes(sense));
+}
 
-  if (name === "bash" || name === "powershell") {
-    const command = String((args as any)?.command ?? "");
-    if (hasAny(command, /(?:^|[;&|]\s*)(?:cat|rg|grep|find|ls|pwd|sed|awk|head|tail|less|git\s+(?:status|diff|show|log))\b/i)) {
-      senses.add("sight");
-    }
-    if (hasAny(command, /(?:>>?|\b(?:mkdir|rmdir|rm|mv|cp|touch|chmod|chown|ln|install|npm\s+install|pnpm\s+install|yarn\s+add|git\s+(?:add|commit|checkout|restore|reset)|sed\s+-i)\b)/i)) {
-      senses.add("touch");
-    }
-    if (hasAny(command, /\b(?:pytest|unittest|node\s+--test|npm\s+(?:run\s+)?test|pnpm\s+(?:run\s+)?test|yarn\s+test|bun\s+test|go\s+test|cargo\s+test|make\s+test|ctest|prove)\b/i)) {
-      senses.add("taste");
-    }
-    if (hasAny(command, /\b(?:curl|wget|gh\s+api)\b/i)) {
-      senses.add("hearing");
-      senses.add("sight");
-    }
-  }
-  return SENSES.filter((sense) => senses.has(sense));
+export function isWriteTool(toolName: string): boolean {
+  const name = String(toolName || "").toLowerCase();
+  if (name === "edit" || name === "write" || name === "patch") return true;
+  if (name === "shell" || name === "bash" || name === "powershell") return true;
+  return false;
 }

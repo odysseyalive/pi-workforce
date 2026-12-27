@@ -4,7 +4,8 @@ Read `plan/pi-workforce.md` in full before acting. It is the build plan, invaria
 
 ## Where things stand
 
-- **Phases 0–5 are implemented on Pi 1.10.0.** Phase 0 probes (P00–P10) remain green: 35 measured PASS facts, 0 FAIL, 2 explicit UNAVAILABLE limits. See `pwf/platform.md` and `tests/probes/evidence/`.
+- **Source-of-truth correction (2026-12-27): this is a port of `~/lab/opencode-workforce` 0.6.0, and its mechanisms must not be redesigned.** The existing phases are Pi host implementation evidence, not semantic parity proof. Read `plan/opencode-parity.md`; its confirmed command, work-tree, handoff, blueprint, gate, and continuation deviations are open.
+- **Phases 0–5 are implemented on Pi 1.10.0.** Source-parity reconciliation for the skill/command payload, senses/gate/seating/jury runtime, request decomposition, and agent/peer work-list rows is implemented on 2026-12-27; see `plan/opencode-parity.md` § Reconciliation closure. Phase 0 probes (P00–P10) remain green: 35 measured PASS facts, 0 FAIL, 2 explicit UNAVAILABLE limits. See `pwf/platform.md` and `tests/probes/evidence/`.
 - **Phase 1:** project/user installer, ownership-checked atomic work tree, deterministic channels, one-correction gate, question UI, handoff/blueprint, 25-cap plan/work loop. Evidence: `tests/e2e/evidence/phase1a`, `phase1b`, `phase1c`.
 - **Phase 2:** child spawner, handbook discovery, inherited model/thinking, depth/tool scoping, spawn rows, read-only juror/no cap, canary, step cap. Evidence: `tests/e2e/evidence/phase2/result.json`.
 - **Phase 3:** advisory `wf-heavy`/`wf-bg-watch` sidecars, protected-path/fetch/bash guards, dispatch guard for declared roles/depth, automatic `&` background wrapping/registration/sampling, memory notices, peer envelopes. Evidence: `tests/e2e/evidence/phase3/result.json` (15 checks).
@@ -14,7 +15,7 @@ Read `plan/pi-workforce.md` in full before acting. It is the build plan, invaria
 - Known limits: automatic background discovery covers shell commands ending in `&`; Phase 2 evaluator/browser proof helpers are deterministic, not live browser execution; `/workforce` RPC still relies on `notify` content as completion evidence, not an assumed response.
 - Read `README.md`, `COMMANDS.md`, and `pwf/provenance.md` for commands and limits. Reproduce Phase 0 with `PYTHONDONTWRITEBYTECODE=1 python3 tests/probes/run.py` then `report.py`.
 - Reproduce Phase 0 with `PYTHONDONTWRITEBYTECODE=1 python3 tests/probes/run.py` followed by `PYTHONDONTWRITEBYTECODE=1 python3 tests/probes/report.py`. See `tests/probes/README.md`.
-- The semantic source is `~/lab/claude-workforce` (version pinned in the plan); the runtime donor is `~/lab/opencode-workforce`. Read them when a mechanism needs porting, but do not modify either and do not import their runtime code.
+- The behavioral source of truth is `~/lab/opencode-workforce` (version pinned in the plan). `~/lab/claude-workforce` is upstream provenance carried by OpenCode Workforce, not a competing semantic source. Read them when a mechanism needs porting, but do not modify either and do not import their runtime code.
 
 ## Rules that must survive a lost context
 

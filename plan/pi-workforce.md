@@ -4,7 +4,12 @@
 Written 2026-12-26 after reviewing `~/lab/claude-workforce` (1.122.1) and
 `~/lab/opencode-workforce` (0.6.0).*
 
-**Build status: Phases 0–5 complete on Pi 1.10.0 (v1.0.0).** All P00–P10 probes pass, with 35
+**Parity status: reconciled 2026-12-27.** The skill/command payload, source classifier/gate/seating/jury runtime, request decomposition, and agent/peer work-list rows are ported and covered by Pi tests (`plan/opencode-parity.md` § Reconciliation closure). Earlier 2026-12-27 rows were corrected by that work; this is a port of `opencode-workforce` 0.6.0,
+including its mechanisms. The existing phases prove a Pi implementation and its own tests, not
+semantic parity. `plan/opencode-parity.md` is the active deviation tracker; its rows must close
+before the port is called complete.
+
+**Host implementation status: Phases 0–5 exist on Pi 1.10.0 (v1.0.0).** All P00–P10 probes pass, with 35
 measured PASS facts, 0 FAIL, and 2 explicit UNAVAILABLE limits. Evidence includes TypeScript
 unit tests, installer/sidecar/org/legacy/release Python tests, installed-extension E2E proofs
 for Phases 1–3, release assets, payload data/references, and census tooling. See `pwf/platform.md`,
@@ -13,9 +18,11 @@ for Phases 1–3, release assets, payload data/references, and census tooling. S
 
 ## What this is
 
-A Pi-native port of Workforce. The semantic source is `claude-workforce`; the runtime donor is
-`opencode-workforce`, because OpenCode is the closest host shape (a single session model, a
-plugin runtime with turn/tool/prompt events, no Claude Code agent directory). Nothing is run
+A Pi-native port of `opencode-workforce`. The OpenCode implementation, skills, and tests are
+the behavioral source of truth. OpenCode is also the closest host shape (a single session model,
+a plugin runtime with turn/tool/prompt events, no Claude Code agent directory). Claude Workforce
+is upstream provenance carried by OpenCode Workforce, not an alternative semantic source. Host
+API and native-path adaptations are permitted; mechanism redesigns are not. Nothing is run
 through a compatibility layer: no file under `~/.claude/`, `.claude/`, `~/.config/opencode/`, or
 `.opencode/` is written, and no Claude-shaped payload is synthesized at runtime.
 

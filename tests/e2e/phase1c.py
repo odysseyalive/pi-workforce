@@ -58,11 +58,33 @@ def main():
                 loop.close()
         checks.append(("loop RPC exits cleanly", loop_code == 0))
         loop_json = json.dumps(loop.records)
-        checks.append(("plan then work each continue once", loop_json.count("P1C_PLAN") == 1 and loop_json.count("P1C_WORK") == 1))
-        checks.append(("loop cap stops after two continuations",
+        checks.append(("plan then work each continue once",
+                       loop_json.count("PLAN THIS ASK AND DO NOT WORK IT YET") == 1
+                       and loop_json.count("The ask you planned is:") == 1))
+        checks.append(("loop cap presents a choice and the reply handoff settles",
                        sum(1 for row in loop.records if row.get("type") == "message_end"
-                           and row.get("message", {}).get("role") == "assistant") == 3
-                       and any("cap 2 reached" in row.get("message", "") for row in loop.records)))
+                           and row.get("message", {}).get("role") == "assistant") == 4
+                       and "present the user with the choice" in loop_json
+                       and "Should I continue with the list, or stop?" in loop_json))
+
+        tools = harness.Rpc(args_for("phase1c-tools"), project, env, "rpc-tools")
+        try:
+            tools.prompt("P1C_TOOLS\n1. Keep working")
+            tools_code = tools.close()
+        finally:
+            if tools.process.poll() is None:
+                tools.close()
+        results = [index for index, row in enumerate(tools.records) if row.get("type") == "message_end"
+                   and row.get("message", {}).get("role") == "toolResult"]
+        nudges = [index for index, row in enumerate(tools.records) if row.get("type") == "entry_appended"
+                  and row.get("entry", {}).get("type") == "custom_message"]
+        checks.append(("tool rounds do not spend the loop cap",
+                       tools_code == 0 and len(results) == 3 and bool(nudges) and nudges[0] > results[-1]))
+        checks.append(("an unanswered cap choice is sent once, then the loop stops",
+                       len(nudges) == 3
+                       and "present the user with the choice" in json.dumps(tools.records[nudges[-1]])
+                       and any("plan/work cap 2 reached" in row.get("message", "") for row in tools.records
+                               if row.get("method") == "notify")))
 
         question = harness.Rpc(args_for("phase1c-question"), project, env, "rpc-question")
         try:
@@ -75,7 +97,7 @@ def main():
         checks.append(("question select round-trips Beta",
                        any(row.get("method") == "select" for row in question.records)
                        and any("User answered: Beta" in json.dumps(row) for row in question.records)))
-        checks.append(("question stops plan/work loop", "P1C_PLAN" not in json.dumps(question.records)))
+        checks.append(("question stops plan/work loop", "PLAN THIS ASK AND DO NOT WORK IT YET" not in json.dumps(question.records)))
 
         headless = harness.run_command(args_for("phase1c-headless", "json") + ["P1C_QUESTION"],
                                        project, env, "json-question")
@@ -84,7 +106,8 @@ def main():
         jobs = project / ".pi" / "workforce" / "jobs" / "handoff-e2e"
         jobs.mkdir(parents=True)
         (jobs / "items.json").write_text(json.dumps({"version": 1, "items": [
-            {"id": "resume-1", "kind": "resume", "ask": "Resume saved task"}]}), encoding="utf-8")
+            {"id": "resume-1", "title": "Resume saved task", "kind": "resume", "ask": "Resume saved task",
+             "done_when": "the saved task finishes", "resume": "bash resume.sh"}]}), encoding="utf-8")
         (jobs / "JOB.md").write_text("# Workforce handoff\n", encoding="utf-8")
         plan = project / "plan"
         plan.mkdir()
@@ -109,7 +132,7 @@ def main():
         checks.append(("workforce update command runs", updates_ok))
         asks = json.loads((project / ".pi" / "workforce" / "asks" / "phase1c-workflow.i1.json").read_text(encoding="utf-8"))
         texts = [row["ask"] for row in asks["items"]]
-        checks.append(("handoff adds persisted resume row", "Resume saved task" in texts))
+        checks.append(("handoff adds persisted resume row", "Resume: Resume saved task" in texts))
         checks.append(("blueprint adds only pre-gate rows", "First blueprint step" in texts
                        and "Second blueprint step" in texts and "After gate" not in texts))
 

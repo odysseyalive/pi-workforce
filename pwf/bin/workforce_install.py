@@ -11,6 +11,9 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+PAYLOAD = Path(__file__).resolve().parents[1]
+if str(PAYLOAD) not in sys.path:
+    sys.path.insert(0, str(PAYLOAD))
 MANIFEST = ROOT / "manifest.txt"
 OWNERSHIP = Path(".pi") / "workforce" / "installed.tsv"
 USER_OWNERSHIP = Path("workforce") / "installed.tsv"
@@ -67,6 +70,8 @@ def target_for(project, source, user=False):
         target = prefix / "extensions" / "workforce" / relative
     elif path.parts[:2] == ("pwf", "skills"):
         target = prefix / "skills" / Path(*path.parts[2:])
+    elif path.parts[:2] == ("pwf", "commands"):
+        target = (Path("prompts") if user else prefix / "prompts") / Path(*path.parts[2:])
     elif path.parts[:2] == ("pwf", "agents"):
         if user:
             target = Path("workforce") / "agents" / Path(*path.parts[2:])
@@ -320,14 +325,77 @@ def install_cli(argv=None):
         return 1
 
 
+def run_audit_module(command, argv):
+    translated = ["--root" if value == "--project" else value for value in argv]
+    if command == "personnel":
+        from audit import ledger
+        return ledger.main(translated)
+    if command == "checkrun":
+        from audit import checkrun
+        return checkrun.run(translated)
+    if command == "skill-match":
+        from audit import skill_match
+        return skill_match.run(translated)
+    if command == "passages":
+        from audit import passages
+        return passages.run(translated)
+    if command == "ratchet":
+        from audit import ratchet
+        return ratchet.run(translated)
+    if command == "census":
+        from audit import census
+        return census.main(translated)
+    raise ValueError("unknown audit module: %s" % command)
+
+
 def command_cli(argv=None):
     if argv is None:
         argv = sys.argv[1:]
+    if argv and argv[0] == "release":
+        import release_engine
+        return release_engine.run(argv[1:])
+    if argv and argv[0] == "handoff":
+        import handoff_engine
+        return handoff_engine.run(argv[1:])
+    if argv and argv[0] in {"version", "--version", "-v"}:
+        print("pwf %s" % ((ROOT / "VERSION").read_text(encoding="utf-8").strip()
+                          if (ROOT / "VERSION").exists() else "unknown"))
+        return 0
+    if argv and argv[0] == "update":
+        import workforce_update
+        return workforce_update.main(argv[1:])
+    if argv and argv[0] in {"doctor", "flags", "jury", "hooks", "lint", "preflight", "map"}:
+        import host_engine
+        return host_engine.run(argv[0], argv[1:])
+    if argv and argv[0] in {"personnel", "checkrun", "skill-match", "passages", "ratchet", "census"}:
+        return run_audit_module(argv[0], argv[1:])
+    if argv and argv[0] == "hire":
+        if "--name" in argv[1:] or not any(value in argv[1:] for value in ("--root", "--project")):
+            import org_engine
+            return org_engine.org_cli(argv)
+        translated = ["--root" if value == "--project" else value for value in argv[1:]]
+        from audit import hire
+        return hire.run(translated)
+    if argv and argv[0] == "org":
+        if any(value in ("chart", "roster") for value in argv[1:]):
+            import org_engine
+            return org_engine.org_cli(argv)
+        translated = ["--root" if value == "--project" else value for value in argv[1:]]
+        from audit import org
+        return org.run(translated)
+    if argv and argv[0] == "roster" and "--json" not in argv[1:]:
+        translated = ["--root" if value == "--project" else value for value in argv[1:]]
+        from audit import roster
+        return roster.run(translated)
     if argv and argv[0] in {"roster", "org", "issues", "ledger", "checksums", "audit",
-                             "conform", "companion", "ratchet", "stamp", "hire", "legacy"}:
+                             "conform", "companion", "stamp", "hire", "legacy", "retire"}:
         import org_engine
         return org_engine.org_cli(argv)
-    parser = argparse.ArgumentParser(prog="pwf", description="Pi Workforce project utility")
+    if argv and argv[0] in {"bridge", "convert"}:
+        import org_engine
+        return org_engine.org_cli(["legacy"] + argv[1:])
+    parser = argparse.ArgumentParser(prog="pwf", description="Pi Workforce project utility",
+                                             epilog="commands: version verify install uninstall update doctor release handoff roster org issues ledger flags jury checksums audit conform companion ratchet stamp hire retire lint preflight hooks map personnel checkrun skill-match passages census legacy")
     subparsers = parser.add_subparsers(dest="command")
     for name in ["verify", "install", "uninstall"]:
         sub = subparsers.add_parser(name)

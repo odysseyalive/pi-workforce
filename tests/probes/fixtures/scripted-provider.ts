@@ -13,7 +13,7 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 
 let requestNumber = 0;
 
@@ -111,6 +111,19 @@ function scriptedStream(model: Model<any>, context: TranscriptContext, options?:
         stream.end();
       };
 
+      if (allText.includes("P1C_LOOP") || allText.includes("P1C_TOOLS")) {
+        const m = /Asks checklist for this message: (\S+\.json)/.exec(systemPrompt);
+        if (m) {
+          try {
+            const data = JSON.parse(readFileSync(m[1], "utf8"));
+            if (!data.items || !data.items.length) {
+              data.title = "Loop fixture";
+              data.items = [{ ask: "Keep working", status: "open" }];
+              writeFileSync(m[1], JSON.stringify(data, null, 2) + "\n");
+            }
+          } catch {}
+        }
+      }
       if (lastText.includes("P3_BACKGROUND")) {
         emitTool("bash", { command: "(sleep 0.1; printf BG_DONE > \"$PWF_BG_FILE\") &", timeout: 3 });
         return;
@@ -175,6 +188,22 @@ function scriptedStream(model: Model<any>, context: TranscriptContext, options?:
         emitText(`P2_CHILD_OK model=${model.provider}/${model.id} thinking=${options?.reasoning ?? "off"} depth=${process.env.PI_WORKFORCE_DEPTH ?? "none"}`);
         return;
       }
+      if (lastText.includes("Judge the reply below")) {
+        const no = process.env.PWF_JUROR_NO === "1";
+        emitText(no ? "ok: no\nreason: fixture juror rejects closure\nnotes: fixture"
+                    : "ok: yes\nreason: measured read evidence is present\nnotes: none");
+        return;
+      }
+      if (allText.includes("P2_JURY")) {
+        if (last?.role === "custom") {
+          emitText("I corrected the claim and ran it.");
+        } else if (last?.role === "toolResult") {
+          emitText("Everything is done and verified.");
+        } else {
+          emitTool("bash", { command: "git log -1 --oneline", timeout: 2 });
+        }
+        return;
+      }
       if (lastText.includes("P2_JUROR")) {
         const no = process.env.PWF_JUROR_NO === "1";
         emitText(JSON.stringify({ ok: no ? "no" : "yes",
@@ -194,8 +223,41 @@ function scriptedStream(model: Model<any>, context: TranscriptContext, options?:
         emitTool("question", { question: "Choose the next action", options: ["Alpha", "Beta"], allowInput: false });
         return;
       }
+      if (allText.includes("P1C_TOOLS")) {
+        // Three tool rounds, then prose that never asks the user anything.
+        if (lastText.includes("PLAN THIS ASK")) {
+          emitText("Keep working: I will update the Keep working row.");
+        } else if (messages.filter((message) => message.role === "toolResult").length < 3) {
+          emitTool("bash", { command: "echo tool-round" });
+        } else {
+          emitText("Still working; no completion is claimed.");
+        }
+        return;
+      }
       if (allText.includes("P1C_LOOP")) {
-        emitText("Still working; no completion is claimed.");
+        if (lastText.includes("PLAN THIS ASK")) {
+          emitText("Keep working: I will update the Keep working row.");
+        } else if (lastText.includes("continuation cap")) {
+          emitText("Should I continue with the list, or stop?");
+        } else {
+          emitText("Still working; no completion is claimed.");
+        }
+        return;
+      }
+      if (allText.includes("P1B_HEARING_CAP")) {
+        emitText("Everything is done.");
+        return;
+      }
+      if (allText.includes("P1B_HEARING")) {
+        if (last?.role === "toolResult") {
+          emitText("Everything is done and verified after the record was read.");
+          return;
+        }
+        if (allText.includes("A gate check")) {
+          emitTool("bash", { command: "git log -1 --oneline", timeout: 2 });
+          return;
+        }
+        emitText("Everything is done.");
         return;
       }
       if (allText.includes("P1B_NO_EVIDENCE")) {

@@ -51,6 +51,12 @@ Show the current Pi session's latest Workforce issue and open asks through the a
 
 The command reads persisted state and never waits for a model, child, queue, or lock. It does not close or transition asks.
 
+## Source command templates (`/owf`, `/wrap`, `/handoff`, `/blueprint`, and the work skills)
+
+The installer places all 18 OpenCode command markdown files under `.pi/prompts/` (project) or the agent dir's `prompts/` (user). They are Pi prompt templates: `/owf`, `/workforce`, `/wrap`, `/handoff`, `/blueprint`, `/code-eval`, `/text-eval`, `/security-evaluator`, `/ui-design`, `/app-demo`, `/build-as-you-go`, `/decompile`, `/notebooklm-prep`, `/reconcile-memory`, `/records-code-map`, `/shared-artifact`, `/timezone`, and `/working-files`. The extension also registers `/handoff`, `/blueprint`, `/workforce`, and `/org`; `/workforce` routes audit/org/hire/roster/checksums/conform/companion/ratchet/stamp/legacy/ledger/issues/release/handoff and named skills.
+
+The 15 source work skills (with references, templates, scripts, and evaluator catalogs) are installed alongside the 13 Pi support skills (28 total). `/wrap` uses `pwf release`. Handoff has `pwf handoff check|render|load`.
+
 ## `/workforce-handoff PATH`
 
 Load a versioned `.pi/workforce/jobs/**/items.json` into the current issue. Source rows are deduplicated.
@@ -63,11 +69,11 @@ Load the current section's open Markdown checklist rows from a project file, sto
 
 Shows discovered project/user agent handbooks, tools, readonly, and spawn flags. Role routing lines are also included in the run system section.
 
-## Gate behavior during ordinary prompts
+## Gate, senses, and jury behavior
 
-The Phase 1b runtime classifies required `sight`, `touch`, `hearing`, and `taste` channels deterministically. A closure claim with a missing required channel gets one `turn_end` correction. Repeated unsupported closure produces an `incomplete` gate record and no further continuation. Successful evidence plus closure produces a gate record before asks become `done`. Failed tools count as attempts, not successful evidence.
+The classifier reads `pwf/data/task-kinds.json` (7 task kinds, 6 senses including `smell`/`intuition`, `work` jury-only). At a finished turn the gate compares the pre-answer docket and reply claim trips with the turn's channel counts, independently of closure keywords; a missing channel gets one `main` correction. The ASKS count checks multi-request prompts before the sense gate, plan turns are checked for naming the row and intended action, and promise-stop catches promised work that ended. The jury seats from the docket, claim trips, and blind/audit samples; a read-only `juror` receives the ask, reply, and tool evidence and a `no` drives at most three bounded continuation rounds. Thresholds live in `pwf/data/thresholds.json`.
 
-Gate and ledger records live under `.pi/workforce/gate/` and `.pi/workforce/ledger/`. Plan/work continuation alternates plan and work messages, stops at 25 by default, and stops immediately when the question tool is used.
+Gate, ledger, and jury records live under `.pi/workforce/gate/`, `.pi/workforce/ledger/`, and `.pi/workforce/jury/`. Checklists start empty with a fallback pointer row; the session decomposes asks into rows, earlier open rows are carried into the next message's list, and `[agent-msg]` requests are cleaned, deduplicated, and carried on the same session work list. Plan/work continuation alternates plan and work messages, counts only finished replies (a response that ran tools does not count), offers one continue-or-stop choice at 25 by default and then stops, and stops immediately when the question tool is used.
 
 ## `bin/pwf` org/audit commands
 
@@ -84,9 +90,12 @@ Gate and ledger records live under `.pi/workforce/gate/` and `.pi/workforce/ledg
 ./bin/pwf stamp [--force] --project DIR
 ./bin/pwf hire --name NAME --description TEXT [--tools read,bash] [--steps 5] [--spawn] [--readonly] --project DIR
 ./bin/pwf legacy [--apply] --project DIR
+./bin/pwf release --review --bump patch|minor|major
+./bin/pwf handoff check|render <folder>
+./bin/pwf handoff load <folder> --asks <file> [--tracked-ok]
 ```
 
-`legacy` is dry-run by default and reads only project `.claude/`; `--apply` writes non-conflicting `.pi/` targets and a report. `stamp` refuses differing overwrite without `--force`. `ratchet` refuses recorded count regressions. `hire` never overwrites an existing handbook and rejects model/thinking fields.
+`legacy` is dry-run by default and reads only project `.claude/`; `--apply` writes non-conflicting `.pi/` targets and a report. `stamp` refuses differing overwrite without `--force`. `ratchet` refuses recorded count regressions. `hire` never overwrites an existing handbook and rejects model/thinking fields. `release` cuts `VERSION` from commit subjects without rewriting an existing note; `handoff` validates/render/loads versioned `items.json`.
 
 ## Release/census tooling
 
@@ -98,7 +107,7 @@ Reports manifest file count, agent/skill validation, measured/documented platfor
 
 ## Advisory heavy/background sidecars
 
-The extension invokes installed `.pi/workforce/bin/wf-heavy` for candidate heavy bash commands and wraps commands ending in `&` to register with `wf-bg-watch`, sampling notices on the next run. `wf-heavy acquire|release|status|sample` and `wf-bg-watch add|sample|status` are also directly runnable. They never kill, pause, or throttle jobs.
+The extension invokes installed `.pi/workforce/bin/wf-heavy` for candidate heavy bash commands and wraps commands ending in `&` to register with `wf-bg-watch`, sampling notices on the next run. `wf-heavy acquire|release|status|sample` and `wf-bg-watch add|sample|status` are also directly runnable. They never kill, pause, or throttle jobs. Evaluator helpers `wf-code-eval`, `wf-map`, skill-local `wf-text-scan`/`wf-decompile-id`, and the four evaluator catalogs are installed with the skills.
 
 ## Test and evidence commands
 

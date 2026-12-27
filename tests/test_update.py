@@ -73,6 +73,43 @@ class UpdateTests(unittest.TestCase):
                       (self.agent / "extensions" / "workforce" / "worklist.ts").read_text(encoding="utf-8"))
         self.assertEqual(workforce_install.verify(self.agent, user=True), 0)
 
+    def run_check(self):
+        helper = self.project / ".pi" / "workforce" / "bin" / "workforce_update.py"
+        env = dict(self.env, PI_WORKFORCE_REPO_DIR=str(self.checkout))
+        return subprocess.run([sys.executable, str(helper), "--check", "--project", str(self.project)],
+                              env=env, cwd=str(self.project), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=30, check=False)
+
+    def test_update_check_accepts_current_install_and_writes_nothing(self):
+        self.install_project()
+        ownership = self.project / ".pi" / "workforce" / "installed.tsv"
+        before = ownership.read_bytes()
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stdout.decode() + result.stderr.decode())
+        self.assertIn(b"up to date", result.stdout)
+        self.assertEqual(before, ownership.read_bytes())
+
+    def test_update_check_detects_source_change_under_same_version(self):
+        self.install_project()
+        source = self.checkout / "pwf" / "plugin" / "worklist.ts"
+        source.write_text(source.read_text(encoding="utf-8") + "\n// check-marker\n", encoding="utf-8")
+        installed = self.project / ".pi" / "extensions" / "workforce" / "worklist.ts"
+        before = installed.read_bytes()
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1, result.stdout.decode() + result.stderr.decode())
+        self.assertIn(b"would change", result.stdout)
+        self.assertNotIn(b"check-marker", before)
+        self.assertEqual(before, installed.read_bytes())
+
+    def test_update_check_detects_installed_hand_edit(self):
+        self.install_project()
+        installed = self.project / ".pi" / "extensions" / "workforce" / "worklist.ts"
+        installed.write_text(installed.read_text(encoding="utf-8") + "\n// hand edit\n", encoding="utf-8")
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"would change", result.stdout)
+        self.assertIn("hand edit", installed.read_text(encoding="utf-8"))
+
     def test_update_never_creates_missing_install(self):
         helper_source = ROOT / "pwf" / "bin" / "workforce_update.py"
         env = dict(self.env, PI_WORKFORCE_REPO_DIR=str(self.checkout))

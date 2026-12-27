@@ -10,7 +10,7 @@ import { evaluateBrowserProof, evaluateEvidence, isBrowserProofTool } from "../p
 import { isFetchCommand, isProtectedBashWrite, needsStdinWarning, protectedPathReason } from "../pwf/plugin/guards.ts";
 import { commandDigest, heavyAdvisory, isHeavyCommand, releaseAdvisory } from "../pwf/plugin/heavy.ts";
 import { readMemory } from "../pwf/plugin/memory.ts";
-import { parsePeerEnvelope } from "../pwf/plugin/peer.ts";
+import { parsePeerEnvelope, peerFrom, peerWords } from "../pwf/plugin/peer.ts";
 
 function isolated(t: any): string {
   const previous = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
@@ -120,16 +120,13 @@ test("background wrapping and evaluators are deterministic", () => {
   assert.match(evaluateBrowserProof(["read"]).checks[0].detail ?? "", /UNAVAILABLE/);
 });
 
-test("peer envelopes become work rows without changing the exact issue prompt", () => {
-  const envelope = "[agent-msg from=peer-1 depth=2] Inspect the fixture";
-  assert.deepEqual(parsePeerEnvelope(envelope), { from: "peer-1", depth: "2", body: "Inspect the fixture" });
+test("peer envelopes are cleaned and the issue keeps peer metadata", () => {
+  const envelope = "[agent-msg from=peer-1 depth=2 re=abcd1234/i3] Inspect the fixture. run the shell command: agent-say --from me peer-1 \"<your reply>\"";
+  assert.equal(parsePeerEnvelope(envelope)?.from, "peer-1");
   assert.equal(parsePeerEnvelope("normal user prompt"), undefined);
-  const file = createAskFile("i1", envelope);
-  assert.equal(file.prompt, envelope);
-  assert.equal(file.items.length, 1);
-  assert.equal(file.items[0].ask, "Inspect the fixture");
-  assert.equal(file.items[0].from, "peer:peer-1");
-  assert.equal(file.title, "Inspect the fixture");
-  const normal = createAskFile("i2", "Normal ask");
-  assert.equal(normal.items[0].from, undefined);
+  assert.deepEqual(peerFrom(envelope), { from: "peer-1", re: "abcd1234/i3" });
+  assert.equal(peerWords(envelope), "From peer-1: Inspect the fixture.");
+  const file = createAskFile("i1", "From peer-1: Inspect the fixture");
+  assert.deepEqual(file.items, []);
+  assert.equal(file.prompt, "From peer-1: Inspect the fixture");
 });

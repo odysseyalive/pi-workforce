@@ -137,7 +137,7 @@ def main():
         gate_env = dict(base_env, PI_WORKFORCE_LOOP="off")
         jury = rpc("phase2-jury", gate_env, "rpc-jury")
         try:
-            jury.prompt("P2_GATE\n1. Inspect fixture")
+            jury.prompt("P2_JURY\nShould we ship this on Friday?")
             jury_code = jury.close()
         finally:
             if jury.process.poll() is None:
@@ -146,20 +146,22 @@ def main():
         jury_rows = read_jsonl(state / "jury" / "phase2-jury.i1.jsonl")
         jury_issue = issue("phase2-jury", "i1")
         jury_asks = json.loads((state / "asks" / "phase2-jury.i1.json").read_text(encoding="utf-8"))
-        checks.append(("jury yes closes after gate correction",
-                       len(jury_rows) == 1 and jury_rows[0]["ok"] == "yes"
-                       and jury_issue["state"] == "closed"
-                       and jury_asks["items"][0]["status"] == "done"))
+        checks.append(("jury yes records a sourced verdict and keeps work open",
+                       len(jury_rows) == 1 and jury_rows[0]["verdict"]["ok"] == "yes"
+                       and bool(jury_rows[0]["verdict"]["reason"])
+                       and jury_issue["state"] == "open"
+                       and jury_asks["items"] == []))
         juror_request = next((r for r in read_jsonl(trace) if r.get("kind") == "request"
-                              and "P2_JUROR" in json.dumps(r.get("messages", []))), None)
-        checks.append(("juror runs with no tools and inherited model",
-                       bool(juror_request and juror_request.get("tools") == []
+                              and "Judge the reply below" in json.dumps(r.get("messages", []))), None)
+        checks.append(("juror runs read-only with inherited model",
+                       bool(juror_request and "read" in juror_request.get("tools", [])
+                            and "edit" not in juror_request.get("tools", [])
                             and juror_request.get("model") == "pwf-scripted/scripted-a")))
 
         no_env = dict(gate_env, PWF_JUROR_NO="1")
         nojury = rpc("phase2-juryno", no_env, "rpc-juryno")
         try:
-            nojury.prompt("P2_GATE\n1. Inspect fixture")
+            nojury.prompt("P2_JURY\nShould we ship this on Friday?")
             nojury_code = nojury.close()
         finally:
             if nojury.process.poll() is None:
@@ -169,8 +171,8 @@ def main():
         no_issue = issue("phase2-juryno", "i1")
         no_asks = json.loads((state / "asks" / "phase2-juryno.i1.json").read_text(encoding="utf-8"))
         checks.append(("jury no is capped at three rounds and keeps asks open",
-                       len(no_rows) == 3 and all(row["ok"] == "no" for row in no_rows)
-                       and no_issue["state"] == "open" and no_asks["items"][0]["status"] == "open"))
+                       len(no_rows) == 3 and all(row["verdict"]["ok"] == "no" for row in no_rows)
+                       and no_issue["state"] == "open" and no_asks["items"] == []))
 
         verify = harness.run_command([str(ROOT / "bin" / "pwf"), "verify", "--project", str(project)],
                                      project, base_env, "verify")

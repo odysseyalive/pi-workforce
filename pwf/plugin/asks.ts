@@ -1,5 +1,4 @@
 /** Checklist schema and evidence-only status transitions. */
-import { parsePeerEnvelope } from "./peer.ts";
 import { sha256, STATE_VERSION } from "./state.ts";
 
 export const ASK_STATUSES = ["open", "working", "done", "answered", "dropped", "standing", "blocked"] as const;
@@ -12,10 +11,15 @@ export interface EvidenceRef {
 
 export interface AskItem {
   ask: string;
-  status: AskStatus;
+  status: AskStatus | string;
   from?: string;
   reason?: string;
   evidence?: EvidenceRef;
+  fallback?: boolean;
+  channel?: string;
+  issue?: string | null;
+  continues?: string;
+  [key: string]: unknown;
 }
 
 export interface AskFile {
@@ -53,18 +57,15 @@ export function makeTitle(prompt: string): string {
   return first.length > 72 ? first.slice(0, 69) + "..." : first;
 }
 
-export function createAskFile(issue: string, prompt: string): AskFile {
-  const peer = parsePeerEnvelope(prompt);
-  const source = peer ? peer.body : prompt;
+/** Source openFile lifecycle: the checklist starts empty; the session writes its own rows. */
+export function createAskFile(issue: string, prompt: string, carried: AskItem[] = []): AskFile {
   return {
     version: STATE_VERSION,
     issue,
-    prompt,
-    title: makeTitle(source),
-    items: splitAsks(source).map((ask) => peer
-      ? { ask, status: "open" as const, from: `peer:${peer.from}` }
-      : { ask, status: "open" as const }),
-    carried: [],
+    prompt: prompt.replace(/\s+/g, " ").trim().slice(0, 200),
+    title: "",
+    items: [],
+    carried,
   };
 }
 
@@ -83,7 +84,8 @@ export function transitionAsk(item: AskItem, status: AskStatus, evidence?: Evide
 }
 
 export function openCount(file: AskFile): number {
-  return file.items.filter((item) => ["open", "working", "blocked"].includes(item.status)).length;
+  return file.items.filter((item) => !item.fallback && !item.channel &&
+    ["open", "working", "blocked"].includes(item.status)).length;
 }
 
 export function askDigest(file: AskFile): string {
