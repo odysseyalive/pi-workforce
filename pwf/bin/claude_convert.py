@@ -85,7 +85,15 @@ SENSITIVE_KEY_RX = re.compile(
     r"(?i)(?:secret|token|password|passwd|api[_-]?key|apikey|authorization|cookie|"
     r"credential|private[_-]?key|access[_-]?key|bearer)")
 SENSITIVE_FLAG_RX = re.compile(
-    r"(?i)^--?(?:.*(?:token|secret|password|passwd|api[_-]?key|apikey|auth|key|bearer).*)$")
+    r"(?i)^--?(?:.*(?:token|secret|password|passwd|api[_-]?key|apikey|auth|key|bearer|"
+    r"credential|cookie|signature|sig).*)$")
+SENSITIVE_NAME_RX = re.compile(
+    r"(?i)(?:^|[^a-z0-9])(?:secret|token|password|passwd|pwd|api[_-]?key|apikey|"
+    r"authorization|auth|cookie|credential|private[_-]?key|access[_-]?key|bearer|key|"
+    r"sig|signature)(?:[^a-z0-9]|$)")
+SECRET_WORD_RX = re.compile(
+    r"(?i)(?:^|[^a-z0-9])(?:token|secret|password|passwd|api[_-]?key|apikey|"
+    r"authorization|cookie|credential|auth|signature|sig|key|bearer)(?:[^a-z0-9]|$)")
 TOKEN_VALUE_RX = re.compile(
     r"(?i)(?:bearer\s+\S+|(?:sk|pk|rk|ghp|gho|ghs|ghu|glpat|xox[baprs]|AIza)[-_A-Za-z0-9]{8,}|"
     r"[A-Za-z0-9_\-]{24,})")
@@ -965,13 +973,72 @@ class SecretRedactor(object):
         return placeholder
 
 
+def _name_is_sensitive(name):
+    text = str(name or "").strip()
+    if not text:
+        return False
+    if SENSITIVE_KEY_RX.search(text) or SENSITIVE_NAME_RX.search(text):
+        return True
+    return bool(SENSITIVE_FLAG_RX.match("--" + text.lstrip("-")))
+
+
+def _looks_tokenish(value):
+    text = str(value or "").strip()
+    if len(text) < 6 or re.search(r"[\s/\\]", text):
+        return False
+    has_alpha = bool(re.search(r"[A-Za-z]", text))
+    has_lower = bool(re.search(r"[a-z]", text))
+    has_upper = bool(re.search(r"[A-Z]", text))
+    has_digit = bool(re.search(r"\d", text))
+    return has_alpha and (has_digit or (has_lower and has_upper))
+
+
 def _looks_like_url_secret(value):
     if not isinstance(value, str):
         return False
     if URL_SECRET_RX.search(value):
         return True
-    if re.search(r"(?i)(?:token|secret|password|passwd|api[_-]?key|apikey|auth|key)",
-                 value):
+    if SECRET_WORD_RX.search(value):
+        return True
+    if "://" in value:
+        after = value.split("://", 1)[1]
+        authority = re.match(r"^[^/?#]*", after)
+        if authority:
+            if "@" in authority.group(0):
+                return True
+            for host_part in re.split(r"[.:]", authority.group(0)):
+                if _looks_tokenish(host_part):
+                    return True
+        if "?" in value or "#" in value:
+            return True
+        pathish = after.split("/", 1)[1] if "/" in after else ""
+        for segment in re.split(r"[/?#&=]", pathish):
+            if _looks_tokenish(segment) or len(segment.strip()) >= 8:
+                return True
+    return False
+
+
+def _text_looks_secret(value):
+    """Conservative detector for secret-like text in messages, hooks, and values."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if not text or PLACEHOLDER_RX.match(text):
+        return False
+    if TOKEN_VALUE_RX.search(text) or URL_SECRET_RX.search(text):
+        return True
+    if _looks_tokenish(text):
+        return True
+    if "://" in text and _looks_like_url_secret(text):
+        return True
+    for match in re.finditer(
+            r"(?i)(?:^|[\s;&|,(])([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(\S+)", text):
+        name, raw_value = match.group(1), match.group(2).strip("'\"")
+        if _name_is_sensitive(name) and not PLACEHOLDER_RX.match(raw_value):
+            return True
+    if re.search(
+            r"(?i)(?:^|\s)--?[A-Za-z0-9_-]*(?:token|secret|password|passwd|"
+            r"api[_-]?key|apikey|auth|key|bearer)[A-Za-z0-9_-]*(?:\s+|=)\S+", text):
         return True
     return False
 
@@ -992,15 +1059,23 @@ def _arg_is_secret_value(flag, value):
         return False
     if PLACEHOLDER_RX.match(value.strip()):
         return False
-    if flag and SENSITIVE_FLAG_RX.match(flag):
+    if flag and (SENSITIVE_FLAG_RX.match(flag) or _name_is_sensitive(flag)):
         return True
     if TOKEN_VALUE_RX.search(value):
         return True
     if _looks_like_url_secret(value):
         return True
-    if re.search(r"(?i)^(?:token|secret|password|passwd|api[_-]?key|apikey|key|auth)=", value):
+    if _looks_tokenish(value):
+        return True
+    if _text_looks_secret(value):
         return True
     return False
+
+
+def _record_secrets(redactor, report_secrets):
+    for item in redactor.variables:
+        if item not in report_secrets:
+            report_secrets.append(item)
 
 
 def sanitize_mcp_config(config, report_secrets):
@@ -1019,10 +1094,17 @@ def sanitize_mcp_config(config, report_secrets):
     out["mcpServers"] = {}
     for server_name in servers:
         server = servers[server_name]
-        if not isinstance(server, dict):
-            out["mcpServers"][server_name] = server
-            continue
         redactor = SecretRedactor(server_name)
+        if not isinstance(server, dict):
+            if isinstance(server, str) and PLACEHOLDER_RX.match(server.strip()):
+                out["mcpServers"][server_name] = redactor.placeholder_for_existing(
+                    server.strip(), "mcpServers.%s" % server_name, "server")
+            else:
+                out["mcpServers"][server_name] = redactor.new_variable(
+                    server_name + "_CONFIG", "mcpServers.%s" % server_name, "server",
+                    "non-object server configuration treated as secret")
+            _record_secrets(redactor, report_secrets)
+            continue
         clean = {}
         preferred = ["env", "headers", "url", "args"]
         ordered_fields = [f for f in preferred if f in server]
@@ -1030,48 +1112,109 @@ def sanitize_mcp_config(config, report_secrets):
         for field in ordered_fields:
             value = server[field]
             path_base = "mcpServers.%s.%s" % (server_name, field)
-            if field == "env" and isinstance(value, dict):
-                env = {}
-                for env_key in value:
-                    env_val = value[env_key]
-                    path = path_base + "." + env_key
-                    if isinstance(env_val, str) and PLACEHOLDER_RX.match(env_val.strip()):
-                        env[env_key] = redactor.placeholder_for_existing(
-                            env_val.strip(), path, "env")
+            if field == "env":
+                if isinstance(value, dict):
+                    env = {}
+                    for env_key in value:
+                        env_val = value[env_key]
+                        path = path_base + "." + env_key
+                        if isinstance(env_val, str) and PLACEHOLDER_RX.match(env_val.strip()):
+                            env[env_key] = redactor.placeholder_for_existing(
+                                env_val.strip(), path, "env")
+                        else:
+                            env[env_key] = redactor.new_variable(
+                                env_key, path, "env", "literal env value treated as secret")
+                    clean[field] = env
+                elif isinstance(value, str) and PLACEHOLDER_RX.match(value.strip()):
+                    clean[field] = redactor.placeholder_for_existing(
+                        value.strip(), path_base, "env")
+                else:
+                    clean[field] = redactor.new_variable(
+                        server_name + "_ENV", path_base, "env",
+                        "malformed env value treated as secret")
+            elif field == "headers":
+                if isinstance(value, dict):
+                    headers = {}
+                    for header_key in value:
+                        header_val = value[header_key]
+                        path = path_base + "." + header_key
+                        if isinstance(header_val, str) and PLACEHOLDER_RX.match(header_val.strip()):
+                            headers[header_key] = redactor.placeholder_for_existing(
+                                header_val.strip(), path, "headers")
+                        elif not isinstance(header_val, str) or _looks_like_header_secret(
+                                header_key, header_val):
+                            headers[header_key] = redactor.new_variable(
+                                header_key, path, "headers",
+                                "literal header value treated as secret")
+                    clean[field] = headers
+                elif isinstance(value, str) and PLACEHOLDER_RX.match(value.strip()):
+                    clean[field] = redactor.placeholder_for_existing(
+                        value.strip(), path_base, "headers")
+                else:
+                    clean[field] = redactor.new_variable(
+                        server_name + "_HEADERS", path_base, "headers",
+                        "malformed headers value treated as secret")
+            elif field == "args":
+                if not isinstance(value, list):
+                    if isinstance(value, str) and PLACEHOLDER_RX.match(value.strip()):
+                        clean[field] = redactor.placeholder_for_existing(
+                            value.strip(), path_base, "args")
                     else:
-                        env[env_key] = redactor.new_variable(
-                            env_key, path, "env", "literal env value treated as secret")
-                clean[field] = env
-            elif field == "headers" and isinstance(value, dict):
-                headers = {}
-                for header_key in value:
-                    header_val = value[header_key]
-                    path = path_base + "." + header_key
-                    if isinstance(header_val, str) and PLACEHOLDER_RX.match(header_val.strip()):
-                        headers[header_key] = redactor.placeholder_for_existing(
-                            header_val.strip(), path, "headers")
-                    elif not isinstance(header_val, str) or _looks_like_header_secret(
-                            header_key, header_val):
-                        headers[header_key] = redactor.new_variable(
-                            header_key, path, "headers", "literal header value treated as secret")
-                clean[field] = headers
-            elif field == "args" and isinstance(value, list):
-                args = []
-                pending_flag = None
-                for idx, arg in enumerate(value):
-                    path = "%s[%d]" % (path_base, idx)
-                    if isinstance(arg, str):
+                        clean[field] = redactor.new_variable(
+                            server_name + "_ARGS", path_base, "args",
+                            "malformed args value treated as secret")
+                else:
+                    args = []
+                    pending_flag = None
+                    for idx, arg in enumerate(value):
+                        path = "%s[%d]" % (path_base, idx)
+                        if not isinstance(arg, str):
+                            args.append(_sanitize_generic(arg, server_name, path,
+                                                          redactor.variables))
+                            pending_flag = None
+                            continue
                         if PLACEHOLDER_RX.match(arg.strip()):
-                            args.append(redactor.placeholder_for_existing(arg.strip(), path, "args"))
+                            args.append(redactor.placeholder_for_existing(
+                                arg.strip(), path, "args"))
                             pending_flag = None
                             continue
                         eq = re.match(r"^(--?[A-Za-z][A-Za-z0-9_-]*)=(.*)$", arg)
-                        if eq and _arg_is_secret_value(eq.group(1), eq.group(2)):
-                            placeholder = redactor.new_variable(
-                                eq.group(1).lstrip("-"), path, "args",
-                                "literal argument value treated as secret")
-                            args.append(eq.group(1) + "=" + placeholder)
+                        if eq:
+                            flag, eq_value = eq.group(1), eq.group(2)
+                            if PLACEHOLDER_RX.match(eq_value.strip()):
+                                placeholder = redactor.placeholder_for_existing(
+                                    eq_value.strip(), path, "args")
+                                args.append(flag + "=" + placeholder)
+                            elif _arg_is_secret_value(flag, eq_value):
+                                placeholder = redactor.new_variable(
+                                    flag.lstrip("-"), path, "args",
+                                    "literal argument value treated as secret")
+                                args.append(flag + "=" + placeholder)
+                            else:
+                                args.append(arg)
                             pending_flag = None
+                            continue
+                        assign = re.match(r"^([A-Za-z_][A-Za-z0-9_.-]*)=(.*)$", arg)
+                        if assign:
+                            assign_name, assign_value = assign.group(1), assign.group(2)
+                            if PLACEHOLDER_RX.match(assign_value.strip()):
+                                placeholder = redactor.placeholder_for_existing(
+                                    assign_value.strip(), path, "args")
+                                args.append(assign_name + "=" + placeholder)
+                            elif (_name_is_sensitive(assign_name) or
+                                  _arg_is_secret_value(None, assign_value)):
+                                placeholder = redactor.new_variable(
+                                    assign_name, path, "args",
+                                    "literal argument value treated as secret")
+                                args.append(assign_name + "=" + placeholder)
+                            else:
+                                args.append(arg)
+                            pending_flag = None
+                            continue
+                        flag_only = re.match(r"^(--?[A-Za-z][A-Za-z0-9_-]*)$", arg)
+                        if flag_only:
+                            args.append(arg)
+                            pending_flag = arg
                             continue
                         if _arg_is_secret_value(pending_flag, arg):
                             hint = pending_flag.lstrip("-") if pending_flag else (
@@ -1081,50 +1224,58 @@ def sanitize_mcp_config(config, report_secrets):
                             pending_flag = None
                             continue
                         args.append(arg)
-                        pending_flag = arg if re.match(r"^--?[A-Za-z][A-Za-z0-9_-]*$", arg) else None
-                    else:
-                        args.append(_sanitize_generic(arg, server_name, path,
-                                                      redactor.variables))
                         pending_flag = None
-                clean[field] = args
-            elif field == "url" and isinstance(value, str):
-                if PLACEHOLDER_RX.match(value.strip()):
+                    clean[field] = args
+            elif field == "url":
+                if isinstance(value, str):
+                    if PLACEHOLDER_RX.match(value.strip()):
+                        clean[field] = redactor.placeholder_for_existing(
+                            value.strip(), path_base, "url")
+                    elif _looks_like_url_secret(value) or TOKEN_VALUE_RX.search(value):
+                        clean[field] = redactor.new_variable(
+                            server_name + "_URL", path_base, "url",
+                            "literal secret in url treated as secret")
+                    else:
+                        clean[field] = value
+                elif isinstance(value, str) and PLACEHOLDER_RX.match(value.strip()):
                     clean[field] = redactor.placeholder_for_existing(
                         value.strip(), path_base, "url")
-                elif _looks_like_url_secret(value):
+                else:
                     clean[field] = redactor.new_variable(
                         server_name + "_URL", path_base, "url",
-                        "literal secret in url treated as secret")
+                        "non-string url treated as secret")
+            elif isinstance(value, (dict, list)):
+                clean[field] = _sanitize_generic(value, server_name, path_base,
+                                                 redactor.variables)
+            elif isinstance(value, str):
+                if PLACEHOLDER_RX.match(value.strip()):
+                    if _name_is_sensitive(field):
+                        clean[field] = redactor.placeholder_for_existing(
+                            value.strip(), path_base, field)
+                    else:
+                        clean[field] = value
+                elif _name_is_sensitive(field) or _text_looks_secret(value):
+                    clean[field] = redactor.new_variable(
+                        field, path_base, field,
+                        "sensitive field value treated as secret")
                 else:
                     clean[field] = value
-            elif field == "url":
-                clean[field] = redactor.new_variable(
-                    server_name + "_URL", path_base, "url",
-                    "non-string url treated as secret")
-            elif isinstance(value, (dict, list)):
-                clean[field] = _sanitize_generic(value, server_name, path_base, redactor.variables)
-                for item in redactor.variables:
-                    if item not in report_secrets:
-                        report_secrets.append(item)
-            elif isinstance(value, str) and SENSITIVE_KEY_RX.search(field):
-                if PLACEHOLDER_RX.match(value.strip()):
-                    clean[field] = redactor.placeholder_for_existing(
-                        value.strip(), path_base, field)
-                else:
-                    clean[field] = redactor.new_variable(
-                        field, path_base, field, "sensitive field value treated as secret")
             else:
                 clean[field] = value
         out["mcpServers"][server_name] = clean
-        for item in redactor.variables:
-            if item not in report_secrets:
-                report_secrets.append(item)
+        _record_secrets(redactor, report_secrets)
     return out
 
 
 def _sanitize_generic(value, server_name, path, secrets_out):
     redactor = SecretRedactor(server_name)
     redactor.variables = secrets_out
+    redactor.used = set(item.get("variable") for item in secrets_out
+                        if isinstance(item, dict) and item.get("variable"))
+
+    def looks_secret(text):
+        return (_text_looks_secret(text) or _looks_tokenish(text)
+                or bool(SECRET_WORD_RX.search(str(text or ""))))
 
     def walk(node, prefix):
         if isinstance(node, dict):
@@ -1132,17 +1283,28 @@ def _sanitize_generic(value, server_name, path, secrets_out):
             for key in node:
                 child = node[key]
                 child_path = prefix + "." + str(key) if prefix else str(key)
-                if isinstance(child, str) and SENSITIVE_KEY_RX.search(str(key)):
+                if isinstance(child, str):
                     if PLACEHOLDER_RX.match(child.strip()):
-                        out[key] = redactor.placeholder_for_existing(child.strip(), child_path, "generic")
-                    else:
+                        if _name_is_sensitive(str(key)):
+                            out[key] = redactor.placeholder_for_existing(
+                                child.strip(), child_path, "generic")
+                        else:
+                            out[key] = child
+                    elif _name_is_sensitive(str(key)) or looks_secret(child):
                         out[key] = redactor.new_variable(
-                            str(key), child_path, "generic", "sensitive value treated as secret")
+                            str(key), child_path, "generic",
+                            "sensitive value treated as secret")
+                    else:
+                        out[key] = child
                 else:
                     out[key] = walk(child, child_path)
             return out
         if isinstance(node, list):
             return [walk(item, "%s[%d]" % (prefix, idx)) for idx, item in enumerate(node)]
+        if isinstance(node, str) and looks_secret(node):
+            return redactor.new_variable(
+                server_name + "_VALUE", prefix, "generic",
+                "secret-like value treated as secret")
         return node
 
     return walk(value, path)
@@ -1153,11 +1315,19 @@ def _sanitize_generic(value, server_name, path, secrets_out):
 
 class Converter(object):
     def __init__(self, project, apply=False, accept_instructions=False,
-                 accept_org_chart=False):
+                 accept_org_chart=False, accept_agents_md=False,
+                 copy_handoffs=None):
         self.project = os.path.abspath(str(project))
         self.apply = bool(apply)
-        self.accept_instructions = bool(accept_instructions)
+        self.accept_agents_md = bool(accept_instructions or accept_agents_md)
+        self.accept_instructions = self.accept_agents_md
         self.accept_org_chart = bool(accept_org_chart)
+        if copy_handoffs is None:
+            copy_handoffs = []
+        elif isinstance(copy_handoffs, str):
+            copy_handoffs = [copy_handoffs]
+        self.copy_handoffs = set(
+            str(name).strip() for name in copy_handoffs if str(name).strip())
         self.classified = {}
         self.report = {
             "version": 1,
@@ -1193,6 +1363,9 @@ class Converter(object):
         self._context_files = {}     # rel -> {text, meta, entry}
         self._rule_entries = []      # entries + text for proposal
         self._proposal_agents_text = ""
+        self._proposed_agents_addition = ""
+        self._agent_profiles = []
+        self._handoff_names_seen = set()
         self._converted_skills = set()
         self._converted_agents = set()
         self._workforce_org_chart_seen = False
@@ -1654,8 +1827,13 @@ class Converter(object):
                 "reason": "moved to one body line because Pi agent frontmatter has no skills field"})
         front = dump_frontmatter(out_fields, flatten_keys=("description",))
         full_body = body_prefix + body
+        profile = {"name": str(out_fields["name"]),
+                   "description": flatten_whitespace(out_fields.get("description", ""))}
+        if not any(item.get("name") == profile["name"] for item in self._agent_profiles):
+            self._agent_profiles.append(profile)
         entry = {"kind": "agent", "fieldChanges": field_changes,
-                 "sourceText": text, "sourceMeta": meta, "bodyText": full_body}
+                 "sourceText": text, "sourceMeta": meta, "bodyText": full_body,
+                 "name": profile["name"], "description": profile["description"]}
         if self.plan_write("agent", source, target, front + full_body, mode_of(source), entry):
             self._pending_text.append({
                 "entry": entry, "source": source, "target": target,
@@ -1892,7 +2070,7 @@ class Converter(object):
                         if command is None:
                             command = hook.get("prompt", "")
                         command_text = str(command)
-                        if TOKEN_VALUE_RX.search(command_text):
+                        if _text_looks_secret(command_text):
                             command_text = "<redacted: command contains a secret-like value>"
                         entry = {
                             "file": rel,
@@ -2020,6 +2198,12 @@ class Converter(object):
                                 "reason": "not an open handoff-* folder; not carried"}, path)
                     continue
                 self._process_handoff(folder, name)
+        for requested in sorted(self.copy_handoffs - self._handoff_names_seen):
+            self.add_warning({
+                "kind": "handoff-not-found",
+                "handoff": requested,
+                "message": ("--copy-handoff %s named no handoff-* folder under "
+                            ".claude/workforce/jobs; nothing copied" % requested)})
 
     def _process_org_chart(self, source):
         self._workforce_org_chart_seen = True
@@ -2042,6 +2226,7 @@ class Converter(object):
         self.add_needs(entry, source)
 
     def _process_handoff(self, folder, name):
+        self._handoff_names_seen.add(name)
         job_md = os.path.join(folder, "JOB.md")
         items_json = os.path.join(folder, "items.json")
         if os.path.islink(job_md) or os.path.islink(items_json):
@@ -2066,6 +2251,11 @@ class Converter(object):
         is_open = bool(re.search(r"(?m)^handoff:\s*open\s*$", job_text))
         valid, why = self._handoff_valid(folder)
         if not is_open:
+            if name in self.copy_handoffs:
+                self.add_warning({
+                    "kind": "handoff-not-open", "handoff": name,
+                    "message": ("--copy-handoff %s named a handoff that is not open; "
+                                "it was not copied" % name)})
             for kind, path in walk_no_follow(folder):
                 if kind in ("file", "symlink"):
                     self.add_not_carried({
@@ -2074,6 +2264,11 @@ class Converter(object):
                         path)
             return
         if not valid:
+            if name in self.copy_handoffs:
+                self.add_warning({
+                    "kind": "handoff-invalid", "handoff": name,
+                    "message": ("--copy-handoff %s named an open handoff that did not "
+                                "validate: %s; it was not copied" % (name, why))})
             for kind, path in walk_no_follow(folder):
                 if kind in ("file", "symlink"):
                     self.add_needs({
@@ -2081,8 +2276,41 @@ class Converter(object):
                         "reason": "open handoff did not validate: %s; not carried" % why},
                         path)
             return
-        # Copy every file in the open handoff folder, rewriting paths into the folder.
         target_root = os.path.join(self.project, ".pi", "workforce", "jobs", name)
+        if name not in self.copy_handoffs:
+            reason = (
+                "open handoff needs a decision and is not copied by default: copying it "
+                "would create two copies of the same open handoff, and a Claude and a Pi "
+                "session could both pick it up. Re-run with --copy-handoff %s to copy "
+                "this handoff. The source folder stays untouched and still counts as open "
+                "in Claude." % name)
+            for kind, path in walk_no_follow(folder):
+                if kind == "dir":
+                    continue
+                self.add_needs({
+                    "kind": "handoff" if kind == "file" else "handoff-file",
+                    "handoff": name,
+                    "stillOpenInClaude": True,
+                    "copyOption": "--copy-handoff %s" % name,
+                    "reason": reason,
+                }, path)
+            self.report["handoffs"].append({
+                "folder": name,
+                "source": os.path.join(folder),
+                "sourceRelative": self._rel(folder),
+                "target": target_root,
+                "targetRelative": self._rel(target_root),
+                "files": 0,
+                "copied": False,
+                "needsDecision": True,
+                "stillOpenInClaude": True,
+                "copyOption": "--copy-handoff %s" % name,
+                "note": ("needs a decision; not copied by default. Name it with "
+                         "--copy-handoff %s to copy it. The source folder stays "
+                         "unchanged and still counts as open in Claude." % name),
+            })
+            return
+        # Named opt-in: copy every file, rewriting paths into the handoff folder.
         copied = 0
         for kind, path in walk_no_follow(folder):
             if kind == "dir":
@@ -2111,11 +2339,13 @@ class Converter(object):
                 new_text = old_text
                 # fix .claude/workforce paths that point into this handoff folder
                 escaped = re.escape(name)
-                new_text = re.sub(
-                    r"\$\{CLAUDE_PROJECT_DIR\}/\.claude/workforce/jobs/" + escaped
-                    + r"(?![A-Za-z0-9_.-])",
-                    "${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/jobs/" + name,
-                    new_text)
+                for var_prefix in (r"\$\{CLAUDE_PROJECT_DIR\}",
+                                   r"\$CLAUDE_PROJECT_DIR"):
+                    new_text = re.sub(
+                        var_prefix + r"/\.claude/workforce/jobs/" + escaped
+                        + r"(?![A-Za-z0-9_.-])",
+                        "${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/jobs/" + name,
+                        new_text)
                 new_text = re.sub(
                     r"(?<![A-Za-z0-9_.-])\.claude/workforce/jobs/" + escaped
                     + r"(?![A-Za-z0-9_.-])",
@@ -2141,9 +2371,12 @@ class Converter(object):
             "target": target_root,
             "targetRelative": self._rel(target_root),
             "files": copied,
+            "copied": True,
+            "needsDecision": False,
             "stillOpenInClaude": True,
-            "note": ("source stays unchanged and still counts as open in Claude; the copy "
-                     "has .claude/workforce paths pointing into the handoff fixed to .pi"),
+            "note": ("copied by explicit --copy-handoff request; source stays unchanged "
+                     "and still counts as open in Claude; the copy has "
+                     ".claude/workforce paths pointing into the handoff fixed to .pi"),
         })
 
     def _handoff_valid(self, folder):
@@ -2279,6 +2512,7 @@ class Converter(object):
                 full = (full + "\n\n" if full else "") + proposed_add.rstrip("\n")
             full = full.rstrip("\n") + ("\n" if full else "")
             self._proposal_agents_text = full
+            self._proposed_agents_addition = proposed_add
             if proposed_add:
                 self.report["proposedAgentsMd"] = full
                 self.report["proposedAgentsAddition"] = proposed_add
@@ -2413,21 +2647,24 @@ class Converter(object):
                         break
 
     def build_org_chart_proposal(self):
-        if not self._workforce_org_chart_seen or self._org_chart_entry is None:
-            return
         rows = []
-        for converted in self.report["converted"]:
-            if converted.get("kind") != "agent":
-                continue
-            # parse out name/description from planned content or source entry
-            name = converted.get("name")
-            desc = converted.get("description")
-            if not name:
-                source_name = os.path.basename(converted.get("source", ""))
-                name = os.path.splitext(source_name)[0]
-            if desc is None:
-                desc = ""
-            rows.append((name, desc))
+        if self._agent_profiles:
+            for profile in self._agent_profiles:
+                rows.append((profile.get("name", ""), profile.get("description", "")))
+        else:
+            for converted in self.report["converted"]:
+                if converted.get("kind") != "agent":
+                    continue
+                name = converted.get("name")
+                desc = converted.get("description")
+                if not name:
+                    source_name = os.path.basename(converted.get("source", ""))
+                    name = os.path.splitext(source_name)[0]
+                if desc is None:
+                    desc = ""
+                rows.append((name, desc))
+        if not rows and not self._workforce_org_chart_seen:
+            return
         lines = ["# Org Chart", "", "## Roles", "",
                  "| Role | Department | Tier | Description | Verification |",
                  "|---|---|---|---|---|"]
@@ -2438,10 +2675,13 @@ class Converter(object):
         if not rows:
             lines.append("| none | | | | |")
         proposal = "\n".join(lines) + "\n"
-        self._org_chart_entry["proposedRolesTable"] = proposal
-        self._org_chart_entry["proposedText"] = proposal
-        self._org_chart_entry["piFormat"] = "Pi chart uses ## Roles (Claude uses ## Roster)"
         self.proposed_org_chart = proposal
+        self.report["proposedOrgChart"] = proposal
+        if self._org_chart_entry is not None:
+            self._org_chart_entry["proposedRolesTable"] = proposal
+            self._org_chart_entry["proposedText"] = proposal
+            self._org_chart_entry["piFormat"] = (
+                "Pi chart uses ## Roles (Claude uses ## Roster)")
 
     def finalize_agent_proposals(self):
         # add names/descriptions to converted agent entries for org chart proposal
@@ -2506,14 +2746,22 @@ class Converter(object):
     def apply_writes(self):
         json_path = os.path.join(self.project, REPORT_JSON)
         previous_created = []
+        previous_modified = []
         if os.path.isfile(json_path) and not os.path.islink(json_path):
             try:
                 with open(json_path, "r", encoding="utf-8") as handle:
                     previous = json.load(handle)
                 if isinstance(previous.get("created"), list):
                     previous_created = previous["created"]
+                if isinstance(previous.get("modifiedFiles"), list):
+                    previous_modified = previous["modifiedFiles"]
             except Exception:
                 previous_created = []
+                previous_modified = []
+        prior_modified_by_target = {}
+        for item in previous_modified:
+            if isinstance(item, dict) and item.get("target"):
+                prior_modified_by_target[item["target"]] = item
         for plan in self._planned:
             target = plan["target"]
             entry = plan["entry"]
@@ -2548,7 +2796,9 @@ class Converter(object):
                 self.report["created"].append(old)
                 current_targets.add(rel)
         # Optional accepted instructions merge (only on explicit flag)
-        if self.accept_instructions and self._proposal_agents_text:
+        current_modified_targets = set()
+        if (self.accept_instructions and self._proposal_agents_text
+                and self._proposed_agents_addition.strip()):
             existing_path = self._agents_path
             if existing_path and os.path.isfile(existing_path) and not os.path.islink(existing_path):
                 with open(existing_path, "rb") as handle:
@@ -2562,12 +2812,27 @@ class Converter(object):
                     if not os.path.exists(backup_abs):
                         atomic_write_bytes(backup_abs, old_bytes, 0o600)
                     atomic_write_bytes(existing_path, new_bytes, mode_of(existing_path))
+                    prior = prior_modified_by_target.get("AGENTS.md")
+                    original_sha = old_sha
+                    if prior and prior.get("backup") == backup_rel.replace(os.sep, "/"):
+                        original_sha = prior.get("originalSha256", old_sha)
                     self.report["modifiedFiles"].append({
                         "target": "AGENTS.md",
                         "sha256": sha_bytes(new_bytes),
-                        "originalSha256": old_sha,
+                        "originalSha256": original_sha,
                         "backup": backup_rel.replace(os.sep, "/"),
                     })
+                    current_modified_targets.add("AGENTS.md")
+        # Keep earlier modified-file backups in the undo set across repeat runs.
+        for old in previous_modified:
+            if not isinstance(old, dict):
+                continue
+            rel = old.get("target")
+            if not rel or rel in current_modified_targets:
+                continue
+            if not any(item.get("target") == rel
+                       for item in self.report["modifiedFiles"]):
+                self.report["modifiedFiles"].append(old)
         # Optional accepted org chart proposal (never overwrite existing)
         if self.accept_org_chart and getattr(self, "proposed_org_chart", None):
             target = os.path.join(self.project, ".pi", "workforce", "org-chart.md")
@@ -2577,6 +2842,12 @@ class Converter(object):
                 self.report["created"].append({
                     "kind": "org-chart", "target": rel_to(target, self.project),
                     "sha256": sha_bytes(data), "mode": "0644"})
+            else:
+                self.add_warning({
+                    "kind": "org-chart-exists",
+                    "target": ".pi/workforce/org-chart.md",
+                    "message": ("existing .pi/workforce/org-chart.md is never overwritten; "
+                                "the proposed Roles table was not written")})
 
     def readable_report(self, report=None):
         report = report or self.report
@@ -2639,9 +2910,15 @@ class Converter(object):
             lines.extend(["", "## Handoffs"])
             for item in report["handoffs"]:
                 lines.append("- %s: %s" % (item.get("folder"), item.get("note", "")))
+        if report.get("proposedOrgChart"):
+            lines.extend(["", "## Proposed org chart (Pi ## Roles; written with "
+                          "--accept-org-chart only if no chart exists)",
+                          "```markdown", report["proposedOrgChart"].rstrip("\n"), "```"])
         if report.get("proposedAgentsMd"):
-            lines.extend(["", "## Proposed AGENTS.md (only written if you agree)",
-                          "```markdown", report["proposedAgentsMd"].rstrip("\n"), "```"])
+            addition = report.get("proposedAgentsAddition") or report["proposedAgentsMd"]
+            lines.extend(["", "## Proposed AGENTS.md addition (only written if you agree "
+                          "with --accept-agents-md)",
+                          "```markdown", addition.rstrip("\n"), "```"])
         lines.append("")
         return "\n".join(lines) + "\n"
 
@@ -2659,9 +2936,24 @@ class Converter(object):
 # public API + undo + CLI
 
 def convert_project(project, apply=False, accept_instructions=False,
-                    accept_org_chart=False):
-    return Converter(project, apply=apply, accept_instructions=accept_instructions,
-                     accept_org_chart=accept_org_chart).run()
+                    accept_org_chart=False, accept_agents_md=False,
+                    copy_handoffs=None, copy_handoff=None):
+    names = []
+    if copy_handoffs is not None:
+        if isinstance(copy_handoffs, str):
+            names.append(copy_handoffs)
+        else:
+            names.extend(copy_handoffs)
+    if copy_handoff is not None:
+        if isinstance(copy_handoff, str):
+            names.append(copy_handoff)
+        else:
+            names.extend(copy_handoff)
+    return Converter(project, apply=apply,
+                     accept_instructions=accept_instructions,
+                     accept_agents_md=accept_agents_md,
+                     accept_org_chart=accept_org_chart,
+                     copy_handoffs=names).run()
 
 
 def convert(project, apply=False, **kwargs):
@@ -2683,6 +2975,7 @@ def undo_project(project):
         "missing": [],
         "restored": [],
         "unsafe": [],
+        "conflicts": [],
         "reportRemoved": False,
     }
     if os.path.islink(report_path) or not os.path.isfile(report_path):
@@ -2709,6 +3002,9 @@ def undo_project(project):
             continue
         if sha_file(target) != item.get("sha256"):
             result["keptEdited"].append(rel)
+            result["conflicts"].append({
+                "target": rel,
+                "reason": ("edited since apply; kept as-is (not restored from backup)")})
             continue
         if not backup or os.path.islink(backup) or not os.path.isfile(backup):
             result["missing"].append(rel)
@@ -2720,6 +3016,21 @@ def undo_project(project):
             os.unlink(backup)
         except OSError:
             pass
+        # prune empty backup directories under .pi
+        directory = os.path.dirname(backup)
+        pi_root = os.path.join(project, ".pi")
+        while directory == pi_root or directory.startswith(pi_root + os.sep):
+            if os.path.islink(directory) or not os.path.isdir(directory):
+                break
+            try:
+                if os.listdir(directory):
+                    break
+                os.rmdir(directory)
+            except OSError:
+                break
+            if directory == pi_root:
+                break
+            directory = os.path.dirname(directory)
         result["restored"].append(rel)
     for item in reversed(report.get("created", [])):
         rel = str(item.get("target", ""))
@@ -2814,22 +3125,33 @@ def convert_cli(argv=None):
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--undo", action="store_true")
     parser.add_argument("--accept-instructions", action="store_true",
-                        help="on --apply, merge the proposed instructions into AGENTS.md")
+                        help="alias for --accept-agents-md")
+    parser.add_argument("--accept-agents-md", action="store_true",
+                        help="on --apply, merge the proposed instructions into AGENTS.md "
+                             "(never writes CLAUDE.md)")
     parser.add_argument("--accept-org-chart", action="store_true",
                         help="on --apply, write the proposed Roles table if no chart exists")
+    parser.add_argument("--copy-handoff", action="append", default=[], metavar="NAME",
+                        help="on --apply, copy the named open Claude handoff (repeatable; "
+                             "open handoffs are not copied by default)")
     parser.add_argument("--text", action="store_true", help="print the readable report")
     args = parser.parse_args(argv)
     if args.undo:
         result = undo_project(args.project)
         if args.text:
-            print("undo removed %d, kept edited %d, missing %d" % (
-                len(result["removed"]), len(result["keptEdited"]), len(result["missing"])))
+            print("undo removed %d, restored %d, kept edited %d, missing %d" % (
+                len(result["removed"]), len(result["restored"]),
+                len(result["keptEdited"]), len(result["missing"])))
+            for path in result.get("keptEdited", []):
+                print("- kept edited (conflict): %s" % path)
         else:
             print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     report = convert_project(args.project, apply=args.apply,
                              accept_instructions=args.accept_instructions,
-                             accept_org_chart=args.accept_org_chart)
+                             accept_agents_md=args.accept_agents_md,
+                             accept_org_chart=args.accept_org_chart,
+                             copy_handoffs=args.copy_handoff)
     if args.text:
         print(Converter(args.project, apply=args.apply).readable_report(report), end="")
     else:

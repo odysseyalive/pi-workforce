@@ -295,29 +295,80 @@ class ContextTests(ConvertTestBase):
         write(self.claude("rules/js.md"), "# Rule: no jquery\n")
         claude_before = sha(self.project / "CLAUDE.md")
         agents_before = sha(self.project / "AGENTS.md")
-        report = self.convert(apply=True)
-        self.assertEqual(claude_before, sha(self.project / "CLAUDE.md"))
-        self.assertEqual(agents_before, sha(self.project / "AGENTS.md"))
-        claude_entry = [x for x in report["needsDecision"]
+        # Dry run shows only what AGENTS.md would gain and writes nothing.
+        code, out, err = self.run_cli()
+        self.assertEqual(0, code, err)
+        self.assertFalse((self.project / ".pi").exists())
+        dry = json.loads(out)
+        self.assertTrue(dry["dryRun"])
+        addition = dry["proposedAgentsAddition"]
+        self.assertIn("Use tabs.", addition)
+        self.assertIn("# Rule: no jquery", addition)
+        self.assertNotIn("Shared line.", addition)
+        self.assertNotIn("Run make test.", addition)
+        claude_entry = [x for x in dry["needsDecision"]
                         if x.get("sourceRelative") == "CLAUDE.md"][0]
         self.assertIn("never sees CLAUDE.md", claude_entry["reason"])
         self.assertIn("Use tabs.", claude_entry["proposedAddition"])
         self.assertNotIn("Shared line.", claude_entry["proposedAddition"])
         self.assertNotIn("Run make test.", claude_entry["proposedAddition"])
-        rule = [x for x in report["needsDecision"]
+        rule = [x for x in dry["needsDecision"]
                 if x.get("sourceRelative") == ".claude/rules/js.md"][0]
         self.assertIn("# Rule: no jquery", rule["proposedText"])
         self.assertNotIn("Run make test.\n# Rule", rule["proposedAgentsMd"])
-        # Accepting the proposal writes AGENTS.md only; undo restores its old text.
-        self.convert(apply=True, accept_instructions=True)
+        # Apply without an opt-in never changes either instructions file.
+        code, out, err = self.run_cli("--apply")
+        self.assertEqual(0, code, err)
+        self.assertEqual(claude_before, sha(self.project / "CLAUDE.md"))
+        self.assertEqual(agents_before, sha(self.project / "AGENTS.md"))
+        # Explicit --accept-agents-md writes AGENTS.md only (never CLAUDE.md).
+        code, out, err = self.run_cli("--apply", "--accept-agents-md")
+        self.assertEqual(0, code, err)
         merged = (self.project / "AGENTS.md").read_text()
         self.assertIn("# Shop", merged)
         self.assertIn("# Rule: no jquery", merged)
         self.assertEqual(1, merged.count("Shared line."))
         self.assertEqual(claude_before, sha(self.project / "CLAUDE.md"))
+        # A later default run still remembers the backup so undo works.
+        code, out, err = self.run_cli("--apply")
+        self.assertEqual(0, code, err)
+        self.assertIn("Use tabs.", (self.project / "AGENTS.md").read_text())
         undo = legacy_bridge.undo_project(str(self.project))
         self.assertIn("AGENTS.md", undo["restored"])
         self.assertEqual(agents_before, sha(self.project / "AGENTS.md"))
+        self.assertFalse((self.project / ".pi").exists())
+
+    def test_agents_md_addition_dedupes_existing_section_heading(self):
+        write(self.project / "CLAUDE.md", "# Agents\nNew rule.\n")
+        write(self.project / "AGENTS.md", "# Agents\nOld rule.\n")
+        report = self.convert()
+        addition = report["proposedAgentsAddition"]
+        self.assertNotIn("# Agents", addition)
+        self.assertIn("New rule.", addition)
+        self.assertNotIn("Old rule.", addition)
+
+    def test_agents_md_edited_since_apply_is_kept_and_reported(self):
+        write(self.project / "CLAUDE.md", "# Shop\nUse tabs.\n")
+        write(self.project / "AGENTS.md", "# Agents\nRun make test.\n")
+        claude_before = sha(self.project / "CLAUDE.md")
+        code, out, err = self.run_cli("--apply", "--accept-agents-md")
+        self.assertEqual(0, code, err)
+        merged_before_edit = (self.project / "AGENTS.md").read_text()
+        self.assertIn("Use tabs.", merged_before_edit)
+        (self.project / "AGENTS.md").write_text(merged_before_edit + "Local edit.\n")
+        code, undo_out, err = self.run_cli("--undo")
+        self.assertEqual(0, code, err)
+        undo = json.loads(undo_out)
+        self.assertIn("AGENTS.md", undo["keptEdited"])
+        self.assertTrue(any(c.get("target") == "AGENTS.md"
+                            for c in undo.get("conflicts", [])))
+        kept = (self.project / "AGENTS.md").read_text()
+        self.assertIn("Use tabs.", kept)
+        self.assertIn("Local edit.", kept)
+        self.assertEqual(claude_before, sha(self.project / "CLAUDE.md"))
+        saved = json.loads((self.project / ".pi" / "workforce" /
+                            "convert-report.json").read_text())
+        self.assertIn("AGENTS.md", saved["undo"]["keptEdited"])
 
 
 class McpTests(ConvertTestBase):
@@ -376,6 +427,134 @@ class McpTests(ConvertTestBase):
         report = json.loads(out)
         mcp = [x for x in report["needsDecision"] if x["kind"] == "mcp"][0]
         self.assertIn("invalid JSON", mcp["reason"])
+
+    def _assert_no_secret_anywhere(self, secrets, outputs=()):
+        artifacts = list(outputs)
+        for path in (self.project / ".pi").rglob("*"):
+            if path.is_file():
+                artifacts.append(path.read_text(errors="ignore"))
+        joined = "\n".join(artifacts)
+        for secret in secrets:
+            self.assertNotIn(secret, joined, secret)
+
+    def test_secret_variants_never_in_output_reports_or_artifacts(self):
+        vals = {
+            "env": "envshort-secret-918273",
+            "header": "headershort-secret-223344",
+            "flag": "argshort-secret-556677",
+            "eqflag": "eqsecret-short-889900",
+            "assign": "assignsecret-short-445566",
+            "query": "querysecret-short-778899",
+            "url": "urluser-secret-112233",
+            "path": "abcdefghijklmnopqrstuvwx123456",
+            "field": "fieldsecret-value-998877",
+            "token": "longtokenvalueABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        }
+        write(self.project / ".mcp.json", json.dumps({
+            "mcpServers": {
+                "shop": {
+                    "command": "node",
+                    "args": ["mcp.js", "--token", vals["flag"],
+                             "--api-key=" + vals["eqflag"],
+                             "API_TOKEN=" + vals["assign"],
+                             "https://example.test/mcp?q=" + vals["query"]],
+                    "env": {"A": vals["env"], "KEEP": "${KEEP_TOKEN}"},
+                    "headers": {"X-Custom": vals["header"],
+                                "Authorization": "Bearer " + vals["header"]},
+                    "url": "https://example.test/path/" + vals["path"],
+                    "apiKey": vals["field"],
+                    "unknown": vals["token"],
+                },
+                "plain": {"command": "node", "args": ["plain.js"],
+                          "env": {"OTHER": "${OTHER_TOKEN}"}},
+            }
+        }))
+        source_before = tree_hashes(self.project)
+        code, dry_out, dry_err = self.run_cli("--text")
+        self.assertEqual(0, code, dry_err)
+        self.assertFalse((self.project / ".pi").exists())
+        self._assert_no_secret_anywhere(vals.values(), outputs=[dry_out, dry_err])
+        code, out, err = self.run_cli("--apply", "--text")
+        self.assertEqual(0, code, err)
+        self._assert_no_secret_anywhere(vals.values(), outputs=[out, err])
+        self.assertEqual(source_before, tree_hashes(self.project, include_pi=False))
+        data = json.loads((self.project / ".pi" / "mcp.json").read_text())
+        shop = data["mcpServers"]["shop"]
+        self.assertEqual(shop["env"]["A"], "${A}")
+        self.assertEqual(shop["env"]["KEEP"], "${KEEP_TOKEN}")
+        self.assertEqual(shop["args"][0], "mcp.js")
+        self.assertEqual(shop["args"][1], "--token")
+        self.assertTrue(shop["args"][2].startswith("${"))
+        self.assertTrue(shop["args"][3].startswith("--api-key=${API"))
+        self.assertTrue(shop["args"][4].startswith("API_TOKEN=${API_TOKEN"))
+        self.assertTrue(shop["args"][5].startswith("${SHOP_ARG_6"))
+        self.assertTrue(shop["headers"]["X-Custom"].startswith("${"))
+        self.assertTrue(shop["url"].startswith("${SHOP_URL"))
+        self.assertTrue(shop["apiKey"].startswith("${"))
+        self.assertTrue(shop["unknown"].startswith("${"))
+        self.assertEqual(data["mcpServers"]["plain"]["env"]["OTHER"], "${OTHER_TOKEN}")
+        report = json.loads((self.project / ".pi" / "workforce" /
+                             "convert-report.json").read_text())
+        variable_names = {x["variable"] for x in report["variablesToSet"]}
+        self.assertIn("A", variable_names)
+        self.assertIn("KEEP_TOKEN", variable_names)
+
+    def test_malformed_mcp_structures_never_leak_secret(self):
+        secrets = [
+            "SERVER-SECRET-111", "ENV-SECRET-222", "HEADERS-SECRET-333",
+            "ARGS-SECRET-444", "FIELD-SECRET-555", "TOP-SECRET-666",
+            "LIST-SECRET-777",
+        ]
+        write(self.project / ".mcp.json", json.dumps({
+            "mcpServers": {
+                "badserver": secrets[0],
+                "badenv": {"command": "node", "env": secrets[1]},
+                "badheaders": {"command": "node", "headers": [secrets[2]]},
+                "badargs": {"command": "node", "args": "--token " + secrets[3]},
+                "badfield": {"command": "node",
+                             "callback": "https://u:" + secrets[4] + "@example.test/mcp"},
+                "badlist": {"command": "node", "extra": [secrets[6]]},
+            },
+            "topsecret": secrets[5],
+        }))
+        code, out, err = self.run_cli("--apply", "--text")
+        self.assertEqual(0, code, err)
+        self._assert_no_secret_anywhere(secrets, outputs=[out, err])
+        self.assertTrue((self.project / ".pi" / "mcp.json").is_file())
+
+    def test_malformed_mcp_and_settings_json_errors_never_leak_secret(self):
+        secrets = ["BROKEN-MCP-SECRET-111", "BROKEN-SETTINGS-SECRET-222"]
+        write(self.project / ".mcp.json",
+              '{"mcpServers": {"x": {"env": {"TOKEN": "%s"}}' % secrets[0])
+        write(self.claude("settings.json"),
+              '{"hooks": {"PreToolUse": [{"command": "%s"' % secrets[1])
+        code, dry_out, dry_err = self.run_cli("--text")
+        self.assertEqual(0, code, dry_err)
+        self._assert_no_secret_anywhere(secrets, outputs=[dry_out, dry_err])
+        code, out, err = self.run_cli("--apply", "--text")
+        self.assertEqual(0, code, err)
+        self._assert_no_secret_anywhere(secrets, outputs=[out, err])
+        report = json.loads((self.project / ".pi" / "workforce" /
+                             "convert-report.json").read_text())
+        reasons = [x.get("reason", "") for x in report["needsDecision"]]
+        self.assertTrue(any("invalid JSON" in reason for reason in reasons))
+
+    def test_hook_command_secret_redacted_in_output_and_report(self):
+        secrets = ["HOOK-ASSIGN-SECRET-111", "HOOK-FLAG-SECRET-222"]
+        write(self.claude("settings.json"), json.dumps({
+            "hooks": {
+                "PreToolUse": [{"matcher": "Bash", "hooks": [
+                    {"type": "command", "command": "echo TOKEN=" + secrets[0]},
+                    {"type": "command", "command": "curl --token " + secrets[1]},
+                ]}]
+            }
+        }))
+        code, out, err = self.run_cli("--apply", "--text")
+        self.assertEqual(0, code, err)
+        self._assert_no_secret_anywhere(secrets, outputs=[out, err])
+        report = json.loads((self.project / ".pi" / "workforce" /
+                             "convert-report.json").read_text())
+        self.assertTrue(all("<redacted" in h["command"] for h in report["hooks"]))
 
 
 class SettingsTests(ConvertTestBase):
@@ -442,8 +621,8 @@ class BodyTests(ConvertTestBase):
 
 
 class WorkforceTests(ConvertTestBase):
-    def test_open_handoff_copied_org_chart_needs_decision_and_other_items_listed(self):
-        handoff = self.claude("workforce/jobs/handoff-20261228-010203")
+    def _open_handoff(self, name, notes=None):
+        handoff = self.claude("workforce/jobs/" + name)
         write(handoff / "JOB.md",
               "goal: ship it\nhandoff: open\n\n## Stopped at handoff\n- none\n")
         write(handoff / "items.json", json.dumps({
@@ -451,7 +630,14 @@ class WorkforceTests(ConvertTestBase):
             "items": [{"id": "one", "title": "Do the thing", "kind": "open",
                        "ask": "Do it", "done_when": "done"}]
         }))
-        write(handoff / "notes.md", "See .claude/workforce/jobs/handoff-20261228-010203/JOB.md\n")
+        if notes is not None:
+            write(handoff / "notes.md", notes)
+        return handoff
+
+    def test_open_handoff_default_needs_decision_no_copy_and_other_items(self):
+        handoff = self._open_handoff(
+            "handoff-20261228-010203",
+            "See .claude/workforce/jobs/handoff-20261228-010203/JOB.md\n")
         write(self.claude("workforce/jobs/handoff-closed/JOB.md"),
               "goal: old\nhandoff: closed\n")
         write(self.claude("workforce/jobs/handoff-closed/items.json"),
@@ -463,16 +649,25 @@ class WorkforceTests(ConvertTestBase):
               "---\nname: tester\ndescription: Runs tests\n---\nBody\n")
         write(self.project / ".pi" / "workforce" / "org-chart.md",
               "# Existing Pi Chart\n")
-        before_handoff = tree_hashes(self.claude("workforce/jobs/handoff-20261228-010203"))
+        before_handoff = tree_hashes(handoff)
         report = self.convert(apply=True)
         copied = self.project / ".pi" / "workforce" / "jobs" / "handoff-20261228-010203"
-        self.assertTrue((copied / "JOB.md").is_file())
-        self.assertTrue((copied / "items.json").is_file())
-        self.assertEqual(before_handoff, tree_hashes(
-            self.claude("workforce/jobs/handoff-20261228-010203")))
-        notes = (copied / "notes.md").read_text()
-        self.assertIn(".pi/workforce/jobs/handoff-20261228-010203/JOB.md", notes)
-        self.assertNotIn(".claude/workforce", notes)
+        self.assertFalse(copied.exists())
+        self.assertFalse(any(x.get("kind") == "handoff-file"
+                             for x in report["converted"]))
+        needs = [x for x in report["needsDecision"]
+                 if x.get("sourceRelative", "").startswith(
+                     ".claude/workforce/jobs/handoff-20261228-010203/")]
+        self.assertTrue(needs)
+        self.assertTrue(all("needs a decision" in x["reason"] for x in needs))
+        self.assertTrue(all("--copy-handoff handoff-20261228-010203" in x["reason"]
+                            for x in needs))
+        self.assertTrue(all(x.get("stillOpenInClaude") for x in needs))
+        self.assertEqual(before_handoff, tree_hashes(handoff))
+        handoff_entry = report["handoffs"][0]
+        self.assertFalse(handoff_entry["copied"])
+        self.assertTrue(handoff_entry["needsDecision"])
+        self.assertTrue(handoff_entry["stillOpenInClaude"])
         # Source still counts as open in Claude.
         self.assertIn("handoff: open", (handoff / "JOB.md").read_text())
         org = [x for x in report["needsDecision"]
@@ -492,8 +687,113 @@ class WorkforceTests(ConvertTestBase):
         roster = [x for x in report["notCarried"]
                   if x.get("sourceRelative") == ".claude/workforce/roster.md"][0]
         self.assertIn("not converted", roster["reason"])
-        self.assertTrue(report["handoffs"])
-        self.assertTrue(report["handoffs"][0]["stillOpenInClaude"])
+
+    def test_named_copy_handoff_opt_in_copies_selected_and_rewrites_paths(self):
+        selected_a = self._open_handoff(
+            "handoff-a",
+            "See .claude/workforce/jobs/handoff-a/JOB.md\n"
+            "and ${CLAUDE_PROJECT_DIR}/.claude/workforce/jobs/handoff-a/JOB.md\n"
+            "and $CLAUDE_PROJECT_DIR/.claude/workforce/jobs/handoff-a/JOB.md\n")
+        not_selected = self._open_handoff(
+            "handoff-b", "See .claude/workforce/jobs/handoff-b/JOB.md\n")
+        selected_c = self._open_handoff("handoff-c")
+        before_a = tree_hashes(selected_a)
+        before_b = tree_hashes(not_selected)
+        before_c = tree_hashes(selected_c)
+        code, out, err = self.run_cli(
+            "--apply", "--copy-handoff", "handoff-a", "--copy-handoff", "handoff-c")
+        self.assertEqual(0, code, err)
+        report = json.loads(out)
+        jobs = self.project / ".pi" / "workforce" / "jobs"
+        self.assertTrue((jobs / "handoff-a" / "JOB.md").is_file())
+        self.assertTrue((jobs / "handoff-a" / "items.json").is_file())
+        self.assertTrue((jobs / "handoff-c" / "JOB.md").is_file())
+        self.assertFalse((jobs / "handoff-b").exists())
+        notes = (jobs / "handoff-a" / "notes.md").read_text()
+        self.assertIn(".pi/workforce/jobs/handoff-a/JOB.md", notes)
+        self.assertNotIn(".claude/workforce", notes)
+        self.assertIn("${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/jobs/handoff-a/JOB.md",
+                      notes)
+        self.assertEqual(before_a, tree_hashes(selected_a))
+        self.assertEqual(before_b, tree_hashes(not_selected))
+        self.assertEqual(before_c, tree_hashes(selected_c))
+        self.assertIn("handoff: open", (selected_a / "JOB.md").read_text())
+        b_needs = [x for x in report["needsDecision"]
+                   if x.get("sourceRelative", "").startswith(
+                       ".claude/workforce/jobs/handoff-b/")]
+        self.assertTrue(b_needs)
+        self.assertTrue(all("--copy-handoff handoff-b" in x["reason"] for x in b_needs))
+        by_folder = {x["folder"]: x for x in report["handoffs"]}
+        self.assertTrue(by_folder["handoff-a"]["copied"])
+        self.assertTrue(by_folder["handoff-c"]["copied"])
+        self.assertFalse(by_folder["handoff-b"]["copied"])
+        self.assertTrue(by_folder["handoff-b"]["needsDecision"])
+        for entry in by_folder.values():
+            self.assertTrue(entry["stillOpenInClaude"])
+
+
+class OrgChartTests(ConvertTestBase):
+    def _agents(self):
+        write(self.claude("agents/tester.md"),
+              "---\nname: tester\ndescription: Runs tests\n---\nBody\n")
+        write(self.claude("agents/reviewer.md"),
+              "---\nname: reviewer\ndescription: Reviews changes\n---\nBody\n")
+
+    def test_org_chart_dry_run_proposal_opt_in_write_and_never_overwrite(self):
+        self._agents()
+        write(self.claude("workforce/org-chart.md"),
+              "# Org Chart\n\n## Roster\n\n| Role | Description |\n|---|---|\n| tester | Tests |\n")
+        code, out, err = self.run_cli()
+        self.assertEqual(0, code, err)
+        self.assertFalse((self.project / ".pi").exists())
+        dry = json.loads(out)
+        proposal = dry["proposedOrgChart"]
+        self.assertIn("## Roles", proposal)
+        self.assertIn("tester", proposal)
+        self.assertIn("Runs tests", proposal)
+        self.assertIn("reviewer", proposal)
+        self.assertIn("Reviews changes", proposal)
+        org = [x for x in dry["needsDecision"]
+               if x.get("sourceRelative") == ".claude/workforce/org-chart.md"][0]
+        self.assertIn("## Roster", org["reason"])
+        self.assertIn("## Roles", org["proposedRolesTable"])
+        self.assertIn("tester", org["proposedRolesTable"])
+        self.assertIn("Runs tests", org["proposedRolesTable"])
+        # Readable dry run also shows the proposal.
+        code, text_out, err = self.run_cli("--text")
+        self.assertEqual(0, code, err)
+        self.assertIn("## Roles", text_out)
+        self.assertIn("tester", text_out)
+        # Apply without opt-in writes no org chart.
+        code, out, err = self.run_cli("--apply")
+        self.assertEqual(0, code, err)
+        self.assertFalse((self.project / ".pi" / "workforce" /
+                          "org-chart.md").exists())
+        # Apply with explicit opt-in writes the proposal, even on a later run.
+        code, out, err = self.run_cli("--apply", "--accept-org-chart")
+        self.assertEqual(0, code, err)
+        chart = self.project / ".pi" / "workforce" / "org-chart.md"
+        self.assertTrue(chart.is_file())
+        chart_text = chart.read_text()
+        self.assertIn("## Roles", chart_text)
+        self.assertIn("tester", chart_text)
+        self.assertIn("Runs tests", chart_text)
+        self.assertIn("reviewer", chart_text)
+        report = json.loads(out)
+        self.assertTrue(any(c.get("kind") == "org-chart"
+                            for c in report["created"]))
+
+    def test_existing_pi_org_chart_is_never_overwritten(self):
+        self._agents()
+        existing = write(self.project / ".pi" / "workforce" / "org-chart.md",
+                         "# Existing Pi Chart\n")
+        code, out, err = self.run_cli("--apply", "--accept-org-chart")
+        self.assertEqual(0, code, err)
+        self.assertEqual("# Existing Pi Chart\n", existing.read_text())
+        report = json.loads(out)
+        self.assertTrue(any(w.get("kind") == "org-chart-exists"
+                            for w in report["warnings"]))
+        self.assertIn("## Roles", report["proposedOrgChart"])
 
 
 class ReportUndoTests(ConvertTestBase):
