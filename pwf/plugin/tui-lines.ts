@@ -5,6 +5,7 @@ import { cutToWidth, visibleWidth } from "./short-text.ts";
 export const STOP_ENTRY_TYPE = "workforce-stop";
 export const JURY_ENTRY_TYPE = "workforce-jury";
 export const WHY_ENTRY_TYPE = "workforce-why";
+export const HANDOFF_ENTRY_TYPE = "workforce-handoff";
 export const JUDGE_STATUS_KEY = "workforce-jury";
 export const MAX_REASON = 400;
 
@@ -119,7 +120,7 @@ export function renderDimEntry(entry: any, _options: any, theme: any): DimLineCo
 
 export function registerTuiLineRenderers(pi: any): void {
   if (!pi || typeof pi.registerEntryRenderer !== "function") return;
-  for (const type of [STOP_ENTRY_TYPE, JURY_ENTRY_TYPE, WHY_ENTRY_TYPE]) {
+  for (const type of [STOP_ENTRY_TYPE, JURY_ENTRY_TYPE, WHY_ENTRY_TYPE, HANDOFF_ENTRY_TYPE]) {
     pi.registerEntryRenderer(type, renderDimEntry);
   }
 }

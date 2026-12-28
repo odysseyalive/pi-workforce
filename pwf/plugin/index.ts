@@ -3,7 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { activityCounts, listSessionScripts } from "./activity.ts";
 import { AGENT_LIST_WIDGET, MAIN_AGENT_ID, createAgentListState, createAgentListWidgetComponent, formatStoppedAgentLine, formatStoppedAgentsLine, renderAgentListLines, syncAgentListState, type AgentListState } from "./agents-ui.ts";
@@ -45,7 +45,7 @@ import { agentSayShowIds } from "./peer.ts";
 import { modelRowName, normalizeAgentDescription, renderCommand, renderSystemSection, renderVisibleList, renderWidget, shortAgentDescription, shortRowText } from "./worklist.ts";
 import { renderStop as renderWidenStop } from "./widenline.ts";
 import { groundingLine } from "./stoplines.ts";
-import { JURY_ENTRY_TYPE, JUDGE_STATUS_KEY, STOP_ENTRY_TYPE, WHY_ENTRY_TYPE, registerTuiLineRenderers, stopEntryData, verdictEntryData, whyEntryData } from "./tui-lines.ts";
+import { HANDOFF_ENTRY_TYPE, JURY_ENTRY_TYPE, JUDGE_STATUS_KEY, STOP_ENTRY_TYPE, WHY_ENTRY_TYPE, registerTuiLineRenderers, stopEntryData, verdictEntryData, whyEntryData } from "./tui-lines.ts";
 
 function assistantText(message: any): string {
   if (!Array.isArray(message?.content)) return "";
@@ -2897,17 +2897,33 @@ export default function workforce(pi: ExtensionAPI): void {
   pi.registerCommand("workforce-handoff", {
     description: "Load a versioned handoff into the current work list",
     handler: async (args, ctx) => {
+      const session = sessionId(ctx);
+      let opened: string | undefined;
       try {
-        const session = sessionId(ctx);
-        const work = loadLatestWork(ctx.cwd, session);
-        if (!work) throw new Error("no current issue");
         const jobs = resolve(paths(ctx.cwd).jobs);
-        const tokens = args.trim().split(/\s+/).filter(Boolean);
-        if (!tokens.length) throw new Error("handoff path required");
-        const rawPath = resolve(ctx.cwd, tokens[0]);
-        const folder = rawPath.endsWith("items.json") ? dirname(rawPath) : rawPath;
+        const tokens = splitQuoted(args.trim());
+        const rawPath = resolve(ctx.cwd, tokens[0] ?? "");
+        const folder = ["items.json", "JOB.md"].includes(basename(rawPath)) ? dirname(rawPath) : rawPath;
         const rel = relative(jobs, folder);
-        if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw new Error("handoff must be inside .pi/workforce/jobs");
+        const inside = Boolean(rel) && !rel.startsWith("..") && !isAbsolute(rel);
+        const named = relative(ctx.cwd, folder);
+        if (!inside || !["items.json", "JOB.md"].some((name) => existsSync(join(folder, name)))) {
+          notify(ctx, `${tokens.length ? `There is no handoff at ${tokens[0]}; type` : "Type"} ` +
+            "/workforce-handoff and the path of a handoff folder in .pi/workforce/jobs.", "warning");
+          return;
+        }
+        if (!existsSync(join(folder, "items.json"))) {
+          notify(ctx, `The handoff in ${named} has no items.json to load; ` +
+            `type "continue from the handoff in ${named}" to pick it up.`, "warning");
+          return;
+        }
+        let work = loadLatestWork(ctx.cwd, session);
+        if (!work || work.issue.state === "closed") {
+          // A command opens no issue of its own, as a typed message does.
+          work = createIssue(ctx.cwd, session, `Continue from the handoff in ${named}`);
+          opened = work.issue.id;
+          currentIssue.set(session, opened);
+        }
         const asksPath = join(paths(ctx.cwd).asks, `${session}.${work.issue.id}.json`);
         const helper = [
           join(ctx.cwd, ".pi", "workforce", "bin", "handoff_engine.py"),
@@ -2918,11 +2934,23 @@ export default function workforce(pi: ExtensionAPI): void {
           { cwd: ctx.cwd, env: process.env, encoding: "utf8", timeout: 60000,
             stdio: ["ignore", "pipe", "pipe"] });
         absorbSessionChecklist(ctx.cwd, session, work.issue.id);
-        notify(ctx, output.trim() || "Workforce handoff loaded");
+        refreshWorkforceUi(ctx, session, work.issue.id);
+        // Pi replaces a notice by the next one, so the line about the model would hide this one.
+        if (tuiMode(ctx)) appendTuiEntry(ctx, HANDOFF_ENTRY_TYPE, { version: 1, kind: "handoff", text: output.trim() });
+        else notify(ctx, output.trim() || "Workforce handoff loaded");
         await handoffModel.loaded(ctx, output);
       } catch (error: any) {
         const detail = error?.stderr ? String(error.stderr).trim() : "";
         if (detail) notify(ctx, detail, "warning"); else degrade(ctx, "workforce_handoff", error);
+      } finally {
+        try {
+          // Nothing was loaded: the request opened for it is no work that is left.
+          const issue = opened && loadIssue(ctx.cwd, session, opened);
+          if (issue && issue.items.every((item) => item.fallback)) {
+            markAskRow(ctx.cwd, session, issue.id, { item: issue.items[0].ask, status: "dropped" });
+            refreshWorkforceUi(ctx, session);
+          }
+        } catch (error) { degrade(ctx, "workforce_handoff", error); }
       }
     },
   });
