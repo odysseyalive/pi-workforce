@@ -2,7 +2,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { activityCounts, listSessionScripts } from "./activity.ts";
@@ -2894,12 +2894,33 @@ export default function workforce(pi: ExtensionAPI): void {
     },
   });
 
+  /** Run `load` with the request that a command puts rows on. A slash command opens none, as a typed
+   * message does: as the first input, or after a finished request, `prompt` opens one. */
+  async function withRequest(ctx: ExtensionContext, prompt: string, load: (issueId: string) => unknown): Promise<void> {
+    const session = sessionId(ctx);
+    const work = loadLatestWork(ctx.cwd, session);
+    if (work && work.issue.state !== "closed") {
+      await load(work.issue.id);
+      return;
+    }
+    const opened = createIssue(ctx.cwd, session, prompt).issue.id;
+    currentIssue.set(session, opened);
+    try { await load(opened); }
+    finally {
+      // Nothing was loaded: the request opened for it is no work that is left.
+      const { items } = loadIssue(ctx.cwd, session, opened);
+      if (items.every((item) => item.fallback)) {
+        markAskRow(ctx.cwd, session, opened, { item: items[0].ask, status: "dropped" });
+        refreshWorkforceUi(ctx, session);
+      }
+    }
+  }
+
   pi.registerCommand("workforce-handoff", {
     description: "Load a versioned handoff into the current work list",
     handler: async (args, ctx) => {
-      const session = sessionId(ctx);
-      let opened: string | undefined;
       try {
+        const session = sessionId(ctx);
         const jobs = resolve(paths(ctx.cwd).jobs);
         const tokens = splitQuoted(args.trim());
         const rawPath = resolve(ctx.cwd, tokens[0] ?? "");
@@ -2917,40 +2938,26 @@ export default function workforce(pi: ExtensionAPI): void {
             `type "continue from the handoff in ${named}" to pick it up.`, "warning");
           return;
         }
-        let work = loadLatestWork(ctx.cwd, session);
-        if (!work || work.issue.state === "closed") {
-          // A command opens no issue of its own, as a typed message does.
-          work = createIssue(ctx.cwd, session, `Continue from the handoff in ${named}`);
-          opened = work.issue.id;
-          currentIssue.set(session, opened);
-        }
-        const asksPath = join(paths(ctx.cwd).asks, `${session}.${work.issue.id}.json`);
         const helper = [
           join(ctx.cwd, ".pi", "workforce", "bin", "handoff_engine.py"),
           join(agentDir(), "workforce", "bin", "handoff_engine.py"),
         ].find((path) => existsSync(path));
         if (!helper) throw new Error("handoff helper unavailable; re-run the installer");
-        const output = execFileSync("python3", [helper, "load", folder, "--asks", asksPath, ...tokens.slice(1)],
-          { cwd: ctx.cwd, env: process.env, encoding: "utf8", timeout: 60000,
-            stdio: ["ignore", "pipe", "pipe"] });
-        absorbSessionChecklist(ctx.cwd, session, work.issue.id);
-        refreshWorkforceUi(ctx, session, work.issue.id);
-        // Pi replaces a notice by the next one, so the line about the model would hide this one.
-        if (tuiMode(ctx)) appendTuiEntry(ctx, HANDOFF_ENTRY_TYPE, { version: 1, kind: "handoff", text: output.trim() });
-        else notify(ctx, output.trim() || "Workforce handoff loaded");
-        await handoffModel.loaded(ctx, output);
+        await withRequest(ctx, `Continue from the handoff in ${named}`, async (issueId) => {
+          const asksPath = join(paths(ctx.cwd).asks, `${session}.${issueId}.json`);
+          const output = execFileSync("python3", [helper, "load", folder, "--asks", asksPath, ...tokens.slice(1)],
+            { cwd: ctx.cwd, env: process.env, encoding: "utf8", timeout: 60000,
+              stdio: ["ignore", "pipe", "pipe"] });
+          absorbSessionChecklist(ctx.cwd, session, issueId);
+          refreshWorkforceUi(ctx, session, issueId);
+          // Pi replaces a notice by the next one, so the line about the model would hide this one.
+          if (tuiMode(ctx)) appendTuiEntry(ctx, HANDOFF_ENTRY_TYPE, { version: 1, kind: "handoff", text: output.trim() });
+          else notify(ctx, output.trim() || "Workforce handoff loaded");
+          await handoffModel.loaded(ctx, output);
+        });
       } catch (error: any) {
         const detail = error?.stderr ? String(error.stderr).trim() : "";
         if (detail) notify(ctx, detail, "warning"); else degrade(ctx, "workforce_handoff", error);
-      } finally {
-        try {
-          // Nothing was loaded: the request opened for it is no work that is left.
-          const issue = opened && loadIssue(ctx.cwd, session, opened);
-          if (issue && issue.items.every((item) => item.fallback)) {
-            markAskRow(ctx.cwd, session, issue.id, { item: issue.items[0].ask, status: "dropped" });
-            refreshWorkforceUi(ctx, session);
-          }
-        } catch (error) { degrade(ctx, "workforce_handoff", error); }
       }
     },
   });
@@ -2959,15 +2966,22 @@ export default function workforce(pi: ExtensionAPI): void {
     description: "Load the current blueprint section's open steps before any human gate",
     handler: async (args, ctx) => {
       try {
-        const work = loadLatestWork(ctx.cwd, sessionId(ctx));
-        if (!work) throw new Error("no current issue");
+        const session = sessionId(ctx);
         const root = resolve(ctx.cwd);
         const file = resolve(ctx.cwd, args.trim());
         const rel = relative(root, file);
-        if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw new Error("blueprint must be inside the project");
+        const inside = Boolean(rel) && !rel.startsWith("..") && !isAbsolute(rel);
+        if (!inside || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
+          notify(ctx, `${args.trim() ? `There is no blueprint at ${args.trim()}; type` : "Type"} ` +
+            "/workforce-blueprint and the path of a blueprint file in this project.", "warning");
+          return;
+        }
         const steps = currentBlueprintSteps(readBytesNoFollow(file).toString("utf8"));
-        const added = appendAskItems(ctx.cwd, sessionId(ctx), work.issue.id, blueprintAskItems(steps, rel));
-        notify(ctx, `Workforce blueprint: ${added} row(s) added`);
+        await withRequest(ctx, `Continue from the blueprint in ${rel}`, (issueId) => {
+          const added = appendAskItems(ctx.cwd, session, issueId, blueprintAskItems(steps, rel));
+          refreshWorkforceUi(ctx, session, issueId);
+          notify(ctx, `Workforce blueprint: ${added} row(s) added`);
+        });
       } catch (error) { degrade(ctx, "workforce_blueprint", error); }
     },
   });

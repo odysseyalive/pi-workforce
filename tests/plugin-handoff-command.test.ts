@@ -1,4 +1,5 @@
-// /workforce-handoff as the user types it: also as the first thing in a session, and with a wrong path.
+// /workforce-handoff and /workforce-blueprint as the user types them: also as the first thing in a
+// session, and with a wrong path.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -82,7 +83,8 @@ async function host(t: any, project: string, mode = "tui") {
   t.after(() => emit("session_shutdown"));
   return { shown, emit,
     of: (kind: string) => shown.filter((entry) => entry.kind === kind).map((entry) => entry.text),
-    load: (args: string) => commands.get("workforce-handoff")(args, ctx) };
+    load: (args: string) => commands.get("workforce-handoff")(args, ctx),
+    blueprint: (args: string) => commands.get("workforce-blueprint")(args, ctx) };
 }
 const openRows = (project: string, issue: string): string[] => loadIssue(project, S, issue).items
   .filter((item: any) => item.status === "open" || item.status === "decision").map((item: any) => item.ask);
@@ -166,4 +168,37 @@ test("a handoff that the helper refuses leaves no open request", alone, async (t
   await h.load(JOB);
   assert.match(h.of("warning").join(), /^pwf handoff: item 1 \(x\)/);
   assert.deepEqual(loadSessionIssues(project, S).filter((issue) => issue.state === "open"), []);
+});
+
+test("a blueprint loads as the first input of a session and after a finished request", alone, async (t) => {
+  const project = isolated(t);
+  mkdirSync(join(project, "plan"));
+  writeFileSync(join(project, "plan/fence.md"), "## Now\n- [ ] Order the wood\n- [ ] Set the posts\nHUMAN GATE: look\n- [ ] Paint it\n");
+  writeFileSync(join(project, "plan/finished.md"), "## Now\n- [x] Order the wood\n");
+  const steps = ["Order the wood", "Set the posts"];
+  const h = await host(t, project);
+  await h.blueprint("plan/finished.md");
+  assert.deepEqual(h.of("info"), ["Workforce blueprint: 0 row(s) added"]);
+  assert.deepEqual(loadSessionIssues(project, S).filter((issue) => issue.state === "open"), []);
+  await h.blueprint("plan/fence.md");
+  assert.deepEqual(h.of("warning"), []);
+  assert.equal(h.of("info").at(-1), "Workforce blueprint: 2 row(s) added");
+  assert.deepEqual(openRows(project, "i2"), steps);
+  assert.match(h.of("list").at(-1)!, /Order the wood[^]*Set the posts/);
+  await h.blueprint("plan/fence.md");
+  assert.equal(h.of("info").at(-1), "Workforce blueprint: 0 row(s) added");
+  assert.deepEqual(openRows(project, "i2"), steps);
+});
+
+test("a wrong blueprint path is answered with one sentence that says what to type", alone, async (t) => {
+  const project = isolated(t);
+  mkdirSync(join(project, "plan"));
+  const h = await host(t, project);
+  const usage = "/workforce-blueprint and the path of a blueprint file in this project.";
+  for (const path of ["", "plan/none.md", "plan", "../other.md"]) {
+    await h.blueprint(path);
+    assert.equal(h.of("warning").at(-1), path ? `There is no blueprint at ${path}; type ${usage}` : `Type ${usage}`);
+  }
+  assert.equal(h.of("warning").length, 4);
+  assert.deepEqual(loadSessionIssues(project, S), []);
 });
