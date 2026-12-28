@@ -1,6 +1,7 @@
 /** OpenCode Workforce work-list continuation semantics plus the transitional Pi wrapper. */
 import type { AskFile } from "./asks.ts";
 import { HEAD, type QueueRow } from "./queue.ts";
+import { modelRowName } from "./short-text.ts";
 
 export const MAX_CONTINUES = 25;
 export const FINISHED = ["done", "complete", "completed", "closed", "fixed", "shipped",
@@ -9,6 +10,7 @@ export const FINISHED = ["done", "complete", "completed", "closed", "fixed", "sh
 
 export interface WorklistRow {
   ask?: string;
+  short?: string;
   status?: string;
   channel?: string;
   fallback?: boolean;
@@ -88,12 +90,14 @@ export function shouldContinue(options: ContinuationOptions & any): SourceContin
     if (!queue.length && !opts.stuck) return { continue: false };
     if (HANDOFF.test(String(opts.reply || "").slice(-400))) return { continue: false };
     const cap = Number(opts.cap) > 0 ? Number(opts.cap) : MAX_CONTINUES;
-    const names = queue.map((item) => String(item.ask));
-    const left = Number(opts.left) || names.length;
+    const fullNames = queue.map((item) => String(item.ask));
+    const names = queue.map((item) => modelRowName(item));
+    const left = Number(opts.left) || fullNames.length;
     if (Number(opts.done || 0) >= cap || opts.stuck) {
-      const waiting = opts.waiting || [];
+      const waiting = (opts.waiting || []).map((item: any) =>
+        typeof item === "string" ? item : modelRowName(item));
       return {
-        continue: true, choice: true, rows: names,
+        continue: true, choice: true, rows: fullNames,
         reason: "The work list still has " + left + " open item(s)" +
           (names.length ? ": " + namedRows(names) : "") + ". " +
           "The continuation cap for this message is reached" +
@@ -109,7 +113,7 @@ export function shouldContinue(options: ContinuationOptions & any): SourceContin
     if (queue[0].untouched || (queue[0].item?.fallback === true && queue[0].status !== "tracked")) {
       const request = String(opts.resumePrompt || queue[0].ask || "");
       return {
-        continue: true, rows: names, item: queue[0], row: queue[0].ask, phase: "work",
+        continue: true, rows: fullNames, item: queue[0], row: queue[0].ask, phase: "work",
         reason: "Your earlier request has not been started: " + request +
           ". Write its items and do it.",
       };
@@ -119,28 +123,29 @@ export function shouldContinue(options: ContinuationOptions & any): SourceContin
       const batch = queue.filter((row, at) => row.status === "tracked" && (!at || shown(row)))
         .slice(0, HEAD);
       return {
-        continue: true, rows: names, batch, phase: "settle",
+        continue: true, rows: fullNames, batch, phase: "settle",
         reason: "These earlier messages from the user have no status. For each: mark it done or " +
           "answered if it was, do it now if it is small, or give it the status \"open\" if it still " +
-          "needs work.\n" + batch.map((row) => "- " + row.ask + mark(row)).join("\n"),
+          "needs work.\n" + batch.map((row) => "- " + modelRowName(row) + mark(row)).join("\n"),
       };
     }
     const runningNote = Number(opts.running) > 0
       ? " A child is still running: name the dependency if this row needs it." : "";
-    const row = names[0];
+    const row = fullNames[0];
+    const rowName = names[0] || modelRowName(queue[0]);
     if (String(opts.planned || "") !== row) {
       return {
-        continue: true, rows: names, item: queue[0], row, phase: "plan",
+        continue: true, rows: fullNames, item: queue[0], row, phase: "plan",
         reason: "The work list has " + left + " open item(s). PLAN THIS ASK AND DO " +
-          "NOT WORK IT YET: in one line, say in plain words what the user asked for (" + row +
+          "NOT WORK IT YET: in one line, say in plain words what the user asked for (" + rowName +
           ") and what you are about to do for it, then stop. No promise opener and no work " +
           "this turn: the gate and jury read this reply at the turn end and can redirect it " +
           "before the work begins." + runningNote,
       };
     }
     return {
-      continue: true, rows: names, item: queue[0], row, phase: "work",
-      reason: "The ask you planned is: " + row + ". Do it now, then say what came back and " +
+      continue: true, rows: fullNames, item: queue[0], row, phase: "work",
+      reason: "The ask you planned is: " + rowName + ". Do it now, then say what came back and " +
         "update its status in the checklist" + mark(queue[0]) + ". Do not start a second ask in this turn: the next " +
         "ask is planned in the next message, so each one is judged before the one after it " +
         "starts. If this ask cannot finish, mark it blocked with why only when the user or the " +
@@ -153,12 +158,13 @@ export function shouldContinue(options: ContinuationOptions & any): SourceContin
   if (!rows.length) return { continue: false };
   if (HANDOFF.test(String(opts.reply || "").slice(-400))) return { continue: false };
   const cap = Number(opts.cap) > 0 ? Number(opts.cap) : MAX_CONTINUES;
-  const names = rows.map((item) => String(item.ask));
+  const fullNames = rows.map((item) => String(item.ask));
+  const names = rows.map((item) => modelRowName(item));
   if (Number(opts.done || 0) >= cap) {
     return {
       continue: true,
       choice: true,
-      rows: names,
+      rows: fullNames,
       reason: "The work list still has " + names.length + " open item(s): " +
         names.join("; ") + ". The continuation cap for this message is reached, so present " +
         "the user with the choice now: continue with the list, or stop. Do not start another " +
@@ -167,15 +173,16 @@ export function shouldContinue(options: ContinuationOptions & any): SourceContin
   }
   const runningNote = Number(opts.running) > 0
     ? " A child is still running: name the dependency if this row needs it." : "";
-  const row = names[0];
+  const row = fullNames[0];
+  const rowName = names[0] || modelRowName(rows[0]);
   if (String(opts.planned || "") !== row) {
     return {
       continue: true,
-      rows: names,
+      rows: fullNames,
       row,
       phase: "plan",
       reason: "The work list has " + names.length + " open item(s). PLAN THIS ASK AND DO " +
-        "NOT WORK IT YET: in one line, say in plain words what the user asked for (" + row +
+        "NOT WORK IT YET: in one line, say in plain words what the user asked for (" + rowName +
         ") and what you are about to do for it, then stop. No promise opener and no work " +
         "this turn: the gate and jury read this reply at the turn end and can redirect it " +
         "before the work begins." + runningNote,
@@ -183,10 +190,10 @@ export function shouldContinue(options: ContinuationOptions & any): SourceContin
   }
   return {
     continue: true,
-    rows: names,
+    rows: fullNames,
     row,
     phase: "work",
-    reason: "The ask you planned is: " + row + ". Do it now, then say what came back and " +
+    reason: "The ask you planned is: " + rowName + ". Do it now, then say what came back and " +
       "update its status in the checklist. Do not start a second ask in this turn: the next " +
       "ask is planned in the next message, so each one is judged before the one after it " +
       "starts. If this ask cannot finish, mark it standing, or present the user with the " +

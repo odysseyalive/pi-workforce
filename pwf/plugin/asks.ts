@@ -11,6 +11,7 @@ export interface EvidenceRef {
 
 export interface AskItem {
   ask: string;
+  short?: string;
   status: AskStatus | string;
   from?: string;
   reason?: string;

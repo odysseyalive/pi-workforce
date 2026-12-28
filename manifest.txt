@@ -115,6 +115,7 @@ pwf/plugin/peer.ts	0644
 pwf/plugin/question.ts	0644
 pwf/plugin/queue.ts	0644
 pwf/plugin/seating.ts	0644
+pwf/plugin/short-text.ts	0644
 pwf/plugin/state.ts	0644
 pwf/plugin/stop.ts	0644
 pwf/plugin/stoplines.ts	0644

@@ -19,6 +19,7 @@ export const DONE_STATUSES = [
 
 export interface ChecklistRow {
   ask: string;
+  short?: string;
   status?: string;
   issue?: string | null;
   session?: string | null;
@@ -176,6 +177,7 @@ export function readFile(text: string): ChecklistFile | null {
     if (!ask) continue;
     out.items.push({
       ask,
+      ...(typeof item.short === "string" && item.short.trim() ? { short: askCut(item.short) } : {}),
       status: String(item.status || "open").trim().toLowerCase() || "open",
       issue: typeof item.issue === "string" ? bareID(item.issue) : null,
       fallback: item.fallback === true,
@@ -191,6 +193,7 @@ export function readFile(text: string): ChecklistFile | null {
     if (!ask) continue;
     out.carried.push({
       ask,
+      ...(typeof row.short === "string" && row.short.trim() ? { short: askCut(row.short) } : {}),
       status: String(row.status || "open").trim().toLowerCase() || "open",
       issue: typeof row.issue === "string" ? bareID(row.issue) : null,
       session: typeof row.session === "string" ? row.session : null,
@@ -229,6 +232,10 @@ export function absorbCarried(ledger: ChecklistLedger, rows: ChecklistRow[] | un
       if (!item || item.channel) continue;
       if (item.fallback === true && statusWord(row) === TRACKED) continue;
       if (askCut(item.ask) !== askCut(row.ask)) continue;
+      if (typeof row.short === "string" && row.short.trim() && item.short !== askCut(row.short)) {
+        item.short = askCut(row.short);
+        touched = true;
+      }
       if (statusWord(item) === statusWord(row)) continue;
       if (!(itemDone(row) || !itemDone(item))) continue;
       if (row.proof) item.proof = row.proof;
@@ -321,12 +328,17 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
           else delete prior.waitingOn;
           changed = true;
         }
+        if (typeof row.short === "string" && row.short.trim() && prior.short !== askCut(row.short)) {
+          prior.short = askCut(row.short);
+          changed = true;
+        }
         if (row.proof) prior.proof = row.proof;
         if (row.reason) prior.reason = row.reason;
         stampItem(issue, prior, opts.at);
         continue;
       }
       const entry: ChecklistRow = { ask: row.ask, status: nextStatus };
+      if (typeof row.short === "string" && row.short.trim()) entry.short = askCut(row.short);
       if (row.from) entry.from = row.from;
       if (row.proof) entry.proof = row.proof;
       if (row.reason) entry.reason = row.reason;
@@ -379,6 +391,7 @@ export function carry(ledger: ChecklistLedger, options: { skip?: string; max?: n
       if (seen.has(key)) continue;
       seen.add(key);
       (item.fallback === true ? tracked : rows).push({ issue: issue.id, ask,
+        ...(typeof item.short === "string" && item.short.trim() ? { short: askCut(item.short) } : {}),
         status: item.fallback === true ? TRACKED : (statusWord(item) || "open"),
         title: issue.title });
     }
@@ -397,10 +410,13 @@ export const ASKS_RULES =
   "Write the asks checklist in a tool call of its own before any other tool call. It holds " +
   "{\"issue\", \"prompt\", \"title\", \"items\", \"carried\"}, and its \"items\" " +
   "must already hold the row for this request on the first write; never write it with empty " +
-  "\"items\": []. Each separate ask is one item, {\"ask\": <a short plain paraphrase of that ask>, " +
+  "\"items\": []. Each separate ask is one item with \"ask\" in the user's words (the loop, " +
+  "gate and jury judge by it) and \"short\" saying what is to be done in 3-7 plain words " +
+  "starting with a verb, with no codes, ids, hashes or paths; for example " +
+  "{\"ask\": \"Rename the loader and update its tests\", \"short\": \"Rename loader and tests\", " +
   "\"status\": \"open\"}; break a long or multi-part request into one row per separate thing to " +
   "do, rather than copying the whole request into one row. The work list shows each row as " +
-  "its status followed by that shortened paraphrase. Give the issue a short \"title\" of a few words. " +
+  "its status followed by the short text. Give the issue a short \"title\" of a few words. " +
   "To change a row's status, use only the workforce_done tool { item, status, proof } to tick " +
   "or add a row; do not edit the asks checklist by hand. " +
   "To finish a row, give status \"done\" and an optional one-line \"proof\"; the plugin attaches " +
@@ -446,7 +462,9 @@ export function headLine(filePath: string, options: { issue?: string; rules?: bo
 export function restoreCarried(file: any, rows: ChecklistRow[]): any {
   if (!file || !Array.isArray(rows) || !rows.length) return file;
   if (Array.isArray(file.carried) && file.carried.length) return file;
-  file.carried = rows.map((row) => ({ issue: row.issue, ask: row.ask, status: row.status || "open" }));
+  file.carried = rows.map((row) => ({ issue: row.issue, ask: row.ask,
+    ...(typeof row.short === "string" && row.short.trim() ? { short: askCut(row.short) } : {}),
+    status: row.status || "open" }));
   return file;
 }
 export function pruneFile(file: any): any {
@@ -506,8 +524,8 @@ export function wantsChecklist(prompt: string): boolean {
 
 export function briefLine(filePath: string, issueId: string, count = 0): string {
   return "Asks checklist for this message: " + filePath + ". It is recorded as \"" + issueId +
-    "\". When this turn settles it, add {\"ask\": <a short plain paraphrase>, \"status\": \"answered\"} (or " +
-    "\"done\", \"dropped\") to \"items\"; if it asks for work, add one \"open\" paraphrased item per ask." +
+    "\". When this turn settles it, add {\"ask\": <the user's words>, \"short\": <3-7 plain words starting with a verb>, \"status\": \"answered\"} (or " +
+    "\"done\", \"dropped\") to \"items\"; if it asks for work, add one \"open\" item per ask." +
     (count ? " \"carried\" holds " + count + " still-open item(s) from earlier messages: mark " +
       "the ones this turn settles." : "");
 }

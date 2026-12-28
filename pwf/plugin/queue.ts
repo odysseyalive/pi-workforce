@@ -1,5 +1,6 @@
 /** One queue of every open row: five shown, a true count, and the workable order. */
 import { agentSpawnIdFor, askCut, fromAgent, itemDone, statusWord, TRACKED, untouchedFallback } from "./checklist.ts";
+import { shortRowText } from "./short-text.ts";
 
 export const HEAD = 5;
 export const QUIET_MS = 24 * 60 * 60 * 1000;
@@ -32,6 +33,7 @@ export interface QueueRow {
   session: string | null;
   issue: string;
   ask: string;
+  short: string;
   status: string;
   item: any;
   label: string;
@@ -122,7 +124,8 @@ export function queueRows(ledger: QueueLedger, options: any = {}): QueueRow[] {
             : item;
         if (wait.released && "waitingOn" in itemRow) delete itemRow.waitingOn;
         rows.push({
-          session: session || null, issue: issue.id, ask: item.ask, status, item: itemRow,
+          session: session || null, issue: issue.id, ask: item.ask, short: shortRowText(itemRow.short, itemRow.ask),
+          status, item: itemRow,
           label: untouched ? "open" : wait.active ? "waiting" : wait.released ? "open" : statusOf(item, issue),
           rank: rankOf(issue, item, status, Boolean(session), options.current, options.liveSpawnIds, wait.active),
           at: String(item.at || issue.createdAt || issue.opened_at || ""), order: rows.length,
@@ -152,7 +155,8 @@ export function signature(rows: QueueRow[]): string {
 
 export function headLines(rows: QueueRow[]): string[] {
   const more = rows.length - HEAD;
-  return rows.slice(0, HEAD).map((row) => row.label + "  " + shortAsk(row.ask))
+  return rows.slice(0, HEAD).map((row) => row.label + "  " +
+    (row.short || shortRowText(row.item?.short, row.ask)))
     .concat(more > 0 ? ["and " + more + " more item" + (more === 1 ? "" : "s")] : []);
 }
 
@@ -163,7 +167,7 @@ export function render(ledger: QueueLedger, options: any = {}): string {
     ? (ledger.issues || []).find((issue) => issue && issue.id === options.current) : null;
   const verdict = current && (options.verdicts || {})[current.id];
   const header = !current ? "WORK LIST" : "WORK LIST  " + current.id + "  " +
-    (current.title || askCut(current.ask).slice(0, 60)) +
+    (current.title || shortRowText(undefined, current.ask)) +
     (current.state === "open" ? "  working" : "  answered") +
     (verdict ? "  " + verdict : "") +
     (current.see && (current.see as any).issue
@@ -171,8 +175,14 @@ export function render(ledger: QueueLedger, options: any = {}): string {
   return [header].concat(headLines(rows).map((line) => "  " + line)).join("\n");
 }
 
+function explicitShort(row: QueueRow): string | undefined {
+  const value = row.item && row.item.short;
+  return typeof value === "string" && value.trim() ? askCut(value) : undefined;
+}
+
 export function carriedRow(row: QueueRow): Record<string, unknown> {
-  return { issue: row.issue, ask: row.ask, status: row.status,
+  const short = explicitShort(row);
+  return { issue: row.issue, ask: row.ask, ...(short ? { short } : {}), status: row.status,
     ...(row.session ? { session: row.session } : {}) };
 }
 
@@ -183,7 +193,8 @@ export function fileRows(rows: QueueRow[], issueID: string | null | undefined): 
   const head = rows.slice(0, HEAD);
   return {
     items: head.filter((row) => own(row) && row.status !== TRACKED && !row.untouched).map((row) => ({
-      ask: row.ask, status: row.status, ...(row.item.from ? { from: row.item.from } : {}),
+      ask: row.ask, ...(explicitShort(row) ? { short: explicitShort(row) } : {}),
+      status: row.status, ...(row.item.from ? { from: row.item.from } : {}),
       ...(row.status === "waiting" && row.item.waitingOn ? { waitingOn: row.item.waitingOn } : {}),
     })),
     carried: head.filter((row) => !own(row)).map(carriedRow),

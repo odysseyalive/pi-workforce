@@ -6,6 +6,7 @@ import { classifyPrompt, type Sense, type TaskKind } from "./classify.ts";
 import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, parseChecklistText, pruneFile, readFile as readChecklist, reminderLine, untouchedFallbackCount, untitledIssues, wantsChecklist } from "./checklist.ts";
 import { asksPathFor, readLastGood, reconstructAskFile, saveLastGood } from "./asks-recovery.ts";
 import { fileRows, queueRows, quiet } from "./queue.ts";
+import { shortRowText } from "./short-text.ts";
 import { peerFrom, peerShownWords, peerWords, shownPeerBody, type PeerInfo } from "./peer.ts";
 import {
   assertOwnedWritable,
@@ -323,6 +324,7 @@ export function carriedFor(cwd: string, sessionId: string, skipId?: string): Ask
   return carryChecklist(ledger, { skip: skipId }).map((row) => ({
     issue: row.issue ?? null,
     ask: row.ask,
+    ...(typeof row.short === "string" && row.short.trim() ? { short: row.short } : {}),
     status: row.status ?? "open",
   })) as AskItem[];
 }
@@ -1019,6 +1021,7 @@ export interface MarkAskResult {
   targetSession: string;
   path: string;
   ask: string;
+  short: string;
   item: string;
   status: string;
   proof?: string;
@@ -1061,25 +1064,45 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
     if (!Array.isArray(data.items)) data.items = [];
     if (!Array.isArray(data.carried)) data.carried = [];
     const norm = (value: unknown) => String(value ?? "").replace(/\s+/g, " ").trim().toLowerCase();
-    let needle = norm(rawItem);
-    if (needle.endsWith("...")) needle = needle.slice(0, -3).trim();
-    const exact = (entry: any) => Boolean(entry && typeof entry === "object" && !entry.channel &&
+    const normalizeNeedle = (value: unknown) => {
+      let text = norm(value);
+      if (text.endsWith("...")) text = text.slice(0, -3).trim();
+      return text;
+    };
+    const needle = normalizeNeedle(rawItem);
+    const exactAsk = (entry: any) => Boolean(entry && typeof entry === "object" && !entry.channel &&
       norm(entry.ask) === needle);
-    const partial = (entry: any) => Boolean(entry && typeof entry === "object" && !entry.channel &&
+    const exactShort = (entry: any) => Boolean(entry && typeof entry === "object" && !entry.channel &&
+      norm(entry.ask) && norm(shortRowText(entry.short, entry.ask)) === needle);
+    const partialAsk = (entry: any) => Boolean(entry && typeof entry === "object" && !entry.channel &&
       norm(entry.ask) && norm(entry.ask).includes(needle));
     let location: MarkAskResult["location"] = "items";
-    let row: any = data.items.find(exact);
+    let row: any = data.items.find(exactAsk);
     if (!row) {
-      const matches = data.items.filter(partial);
+      row = data.carried.find(exactAsk);
+      if (row) location = "carried";
+    }
+    if (!row) {
+      const matches = [
+        ...data.items.filter(exactShort).map((entry: any) => ({ entry, location: "items" as const })),
+        ...data.carried.filter(exactShort).map((entry: any) => ({ entry, location: "carried" as const })),
+      ];
+      if (matches.length === 1) {
+        row = matches[0].entry;
+        location = matches[0].location;
+      } else if (matches.length > 1) {
+        const asks = matches.map((match) => String(match.entry.ask || "")).filter(Boolean);
+        throw new Error(`item "${rawItem}" matches the short text of ${matches.length} rows; ` +
+          `use the full ask text instead: ${asks.join(" | ")}`);
+      }
+    }
+    if (!row) {
+      const matches = data.items.filter(partialAsk);
       if (matches.length === 1) row = matches[0];
     }
     if (!row) {
-      row = data.carried.find(exact);
-      if (row) location = "carried";
-      else {
-        const matches = data.carried.filter(partial);
-        if (matches.length === 1) { row = matches[0]; location = "carried"; }
-      }
+      const matches = data.carried.filter(partialAsk);
+      if (matches.length === 1) { row = matches[0]; location = "carried"; }
     }
     let targetIssue = id;
     let targetSession = session;
@@ -1099,7 +1122,8 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
     if (row.fallback === true) delete row.fallback;
     writeOwnedJsonAdopting(cwd, asksPath, data, "pwf/plugin/issues.ts:workforce_done");
     saveLastGood(cwd, asksPath, JSON.stringify(data, null, 2) + "\n");
-    return { ask: String(row.ask || itemText), targetIssue, targetSession, location };
+    const ask = String(row.ask || itemText);
+    return { ask, short: shortRowText(row.short, ask), targetIssue, targetSession, location };
   });
   // Absorb outside the lock so the mark, carried issue closure, and prune all land at once.
   absorbSessionChecklist(cwd, session, id);
@@ -1116,6 +1140,7 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
     targetSession: result.targetSession,
     path: asksPath,
     ask: result.ask,
+    short: result.short,
     item: rawItem,
     status,
     ...(proof ? { proof } : {}),

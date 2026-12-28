@@ -67,6 +67,15 @@ class Handoff(unittest.TestCase):
         self.assertEqual(["decision"], [r["status"] for r in rows if r["ask"].startswith("Decide")])
         self.assertEqual(2, sum(r["ask"].startswith("Resume") for r in rows))
 
+    def test_each_loaded_row_carries_its_title_as_short(self):
+        code, _, err = self.load()
+        self.assertEqual(0, code, err)
+        rows = self.get(self.asks)["items"]
+        titles = dict((item["id"], item["title"])
+                      for item in self.get(os.path.join(self.folder, "items.json"))["items"])
+        self.assertTrue(all(row.get("short") == titles[row["from"].split("#")[-1]]
+                            for row in rows))
+
     def test_a_second_load_adds_nothing_even_for_a_finished_row(self):
         self.load()
         data = self.get(self.asks)

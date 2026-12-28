@@ -25,10 +25,11 @@ test("duplicate carried rows with different whitespace are deduped and both clos
 
 test("long requests decompose and each row is paraphrased for the list view", () => {
   assert.match(ASKS_RULES, /break a long or multi-part request into one row per separate thing/);
-  assert.match(ASKS_RULES, /short plain paraphrase/);
+  assert.match(ASKS_RULES, /"ask" in the user's words/);
+  assert.match(ASKS_RULES, /"short" saying what is to be done in 3-7 plain words starting with a verb/);
   assert.match(ASKS_RULES, /use only the workforce_done tool \{ item, status, proof \} to tick or add a row; do not edit the asks checklist by hand/);
   assert.match(ASKS_RULES, /never edit owner or issue files/);
-  assert.match(briefLine("/p/x.json", "i2", 0), /paraphrase/);
+  assert.match(briefLine("/p/x.json", "i2", 0), /"short"/);
 });
 
 test("tracked carried fallback rows do not owe continuation", () => {

@@ -34,7 +34,7 @@ import { unfinished } from "./stop.ts";
 import { initialLoopState, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
 import { HEAD, WAITING, fileRows, heldByAgent, rowKey, signature, workable } from "./queue.ts";
 import { agentSayShowIds } from "./peer.ts";
-import { normalizeAgentDescription, renderCommand, renderSystemSection, renderVisibleList, renderWidget, shortAgentDescription } from "./worklist.ts";
+import { modelRowName, normalizeAgentDescription, renderCommand, renderSystemSection, renderVisibleList, renderWidget, shortAgentDescription, shortRowText } from "./worklist.ts";
 import { renderStop as renderWidenStop } from "./widenline.ts";
 import { renderVisible as renderJuryVisible } from "./juryline.ts";
 import { groundingLine } from "./stoplines.ts";
@@ -769,7 +769,7 @@ export default function workforce(pi: ExtensionAPI): void {
         "for the current issue; do not edit the asks checklist by hand.",
     ],
     parameters: Type.Object({
-      item: Type.String({ description: "The row ask to update, or the new row text" }),
+      item: Type.String({ description: "The row's full ask or short text to update, or the new row text" }),
       status: Type.String({ description: "done, answered, dropped, standing, blocked, waiting, open, or working" }),
       proof: Type.Optional(Type.String({ description: "Optional one-line proof or reason" })),
     }),
@@ -818,7 +818,7 @@ export default function workforce(pi: ExtensionAPI): void {
         const closeText = result.closed
           ? ` Issue ${result.targetIssue} closed.`
           : ` ${result.openCount} open.`;
-        const text = `Marked "${result.ask}" ${result.status}${proofText}${carried}.${closeText}`;
+        const text = `Marked "${result.short}" ${result.status}${proofText}${carried}.${closeText}`;
         return {
           content: [{ type: "text", text }],
           details: { status: "ok", ...result },
@@ -1226,7 +1226,7 @@ export default function workforce(pi: ExtensionAPI): void {
           }
           const asksList = targetItems.filter((item: any) =>
             item && !item.channel && (rowOptions.rowAsk || !item.fallback))
-            .map((item: any) => ({ ask: item.ask, status: item.status }));
+            .map((item: any) => ({ ask: item.ask, short: shortRowText(item.short, item.ask), status: item.status }));
           const docket = { senses: decision.seats,
             asks: rowOptions.rowAsk ? asksList : (asksList.length > 1 ? asksList : []) };
           const askText = rowOptions.rowAsk || targetWork.asks?.prompt || targetIssue.ask || "";
@@ -1442,7 +1442,7 @@ export default function workforce(pi: ExtensionAPI): void {
         running: loop.count > 0, wrote,
       });
       const waiting = rows.filter((row: any) => row.rank === WAITING && row.status !== "standing")
-        .map((row: any) => row.ask);
+        .map((row: any) => modelRowName(row));
       const blockedOwn = rows.filter((row: any) => !row.session && row.rank === WAITING &&
         row.status === "blocked");
       const blockedKeys = new Set(blockedOwn.map((row: any) => rowKey(row)));
@@ -1472,14 +1472,15 @@ export default function workforce(pi: ExtensionAPI): void {
         // Hand a blocked row out once more before the session ends; if it still waits on the
         // user or the outside world, main must say so plainly to the user.
         for (const row of freshBlocked) loop.blockedHandled!.push(rowKey(row));
-        const names = freshBlocked.map((row: any) => String(row.ask));
+        const names = freshBlocked.map((row: any) => modelRowName(row));
+        const asks = freshBlocked.map((row: any) => String(row.ask));
         wl = {
           continue: true,
-          rows: names,
+          rows: asks,
           reason: "The work list has blocked item(s) that wait on the user or the outside world: " +
             names.join("; ") + ". No agent is running. This row is handed out once more: if it " +
             "can be done now, do it and mark it done with workforce_done" +
-            names.map((ask) => " (workforce_done { \"item\": " + JSON.stringify(ask) +
+            asks.map((ask) => " (workforce_done { \"item\": " + JSON.stringify(ask) +
               ", \"status\": \"done\", \"proof\": \"<commit, file or run>\" })").join("") +
             "; if it still cannot be done, say so plainly to the user in your " +
             "reply, naming the blocked row and what the user or the outside world must settle. " +
@@ -1491,14 +1492,15 @@ export default function workforce(pi: ExtensionAPI): void {
         // row still does not move, main must name it and why to the user, then the loop stops.
         for (const row of freshPassed) loop.passedHandled!.push(rowKey(row));
         loop.still = 0;
-        const names = freshPassed.map((row: any) => String(row.ask));
+        const names = freshPassed.map((row: any) => modelRowName(row));
+        const asks = freshPassed.map((row: any) => String(row.ask));
         wl = {
           continue: true,
-          rows: names,
+          rows: asks,
           reason: "The work list has open item(s) that did not move when last worked: " +
             names.join("; ") + ". No agent is running. This row is handed out once more: if it " +
             "can be done now, do it and mark it done with workforce_done" +
-            names.map((ask) => " (workforce_done { \"item\": " + JSON.stringify(ask) +
+            asks.map((ask) => " (workforce_done { \"item\": " + JSON.stringify(ask) +
               ", \"status\": \"done\", \"proof\": \"<commit, file or run>\" })").join("") +
             "; if it still does not move, say so plainly to the user in your reply, naming the " +
             "open row and why it did not move. Do not mark it done unless it is done.",

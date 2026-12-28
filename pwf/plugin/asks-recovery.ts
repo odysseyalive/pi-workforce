@@ -148,6 +148,7 @@ export function reconstructAskFile(cwd: string, sessionId: string, issueId: stri
       typeof item.ask === "string" && item.ask.trim())
     .map((item: any) => {
       const out: any = { ask: askCut(item.ask), status: String(item.status || "open") };
+      if (typeof item.short === "string" && item.short.trim()) out.short = askCut(item.short);
       if (typeof item.proof === "string" && item.proof.trim()) out.proof = askCut(item.proof);
       if (typeof item.reason === "string" && item.reason.trim()) out.reason = askCut(item.reason);
       if (typeof item.waitingOn === "string" && item.waitingOn.trim()) out.waitingOn = askCut(item.waitingOn);
@@ -160,6 +161,7 @@ export function reconstructAskFile(cwd: string, sessionId: string, issueId: stri
     carried = rows.map((row: any) => ({
       issue: row.issue ?? null,
       ask: row.ask,
+      ...(typeof row.short === "string" && row.short.trim() ? { short: askCut(row.short) } : {}),
       status: row.status ?? "open",
     }));
   } catch {
