@@ -494,6 +494,19 @@ test("transcript capture keeps start-to-live events, bounds memory, and renders 
   assertLinesFit(lines, 80, "scrolled");
 });
 
+test("a command that a juror may not run shows as refused, not as failed", () => {
+  const transcript = createAgentTranscript({ spawnId: "a1", agent: "juror", task: "Judge" });
+  const result = { content: [{ type: "text", text: "Not run, command \"python3\"." }], details: { status: "refused" } };
+  applyAgentTranscriptEvent(transcript, { type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "python3 x.py" } });
+  applyAgentTranscriptEvent(transcript, { type: "tool_execution_end", toolCallId: "t1", toolName: "bash", result, isError: false });
+  applyAgentTranscriptEvent(transcript, { type: "message_end", message: { role: "toolResult", toolCallId: "t1", ...result, isError: false } });
+  const entry = transcript.entries.find((candidate) => candidate.kind === "tool")!;
+  assert.equal(entry.status, "refused");
+  const text = renderTranscriptLines(transcript, { width: 80, theme: themeStub(), name: "juror", spawnId: "a1" }).join("\n");
+  assert.match(text, /– .*python3 x\.py/);
+  assert.doesNotMatch(text, /✗|✓/);
+});
+
 test("transcript streams tool output and assistant text live, replaces with finals, and folds long results", { concurrency: false }, () => {
   const transcript = createAgentTranscript({ spawnId: "a1", agent: "coder", task: "Stream" });
   applyAgentTranscriptEvent(transcript, {

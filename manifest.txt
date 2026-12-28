@@ -94,6 +94,7 @@ pwf/plugin/approval-guard.ts	0644
 pwf/plugin/asks-recovery.ts	0644
 pwf/plugin/asks.ts	0644
 pwf/plugin/background.ts	0644
+pwf/plugin/bash-refusal.ts	0644
 pwf/plugin/bash-tool.ts	0644
 pwf/plugin/blueprint.ts	0644
 pwf/plugin/checklist.ts	0644

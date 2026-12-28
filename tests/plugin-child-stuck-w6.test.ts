@@ -1,7 +1,7 @@
 // W6: child agents check their own end for a stuck claim, once, under their real tools.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -210,6 +210,24 @@ test("juror and non-child roles never run the child stuck check", { concurrency:
     assert.equal(stuckEntries(result, event).length, 0, JSON.stringify(entry));
     await host.shutdown();
   }
+});
+
+test("a command a juror may not run counts neither as a success nor as a failure", { concurrency: false }, async (t) => {
+  const { project } = isolated(t, "w6-juror-refused");
+  const host = await createChildHost(project, "ses-juror-refused", "juror", ["read", "bash"], { juror: "1" });
+  await host.emit("input", { source: "user", text: "Judge the claim." });
+  for (let index = 0; index < 30; index++) {
+    const call = { toolName: "bash", toolCallId: `r${index}`, input: { command: "python3 x.py" }, args: { command: "python3 x.py" } };
+    const result = { content: [{ type: "text", text: "Not run, command \"python3\"." }], details: { status: "refused" } };
+    assert.equal(await host.emit("tool_result", { ...call, ...result, isError: false }), undefined);
+    await host.emit("tool_execution_end", { ...call, result, isError: false });
+  }
+  const event = turnEnd("I cannot find the matching record.");
+  assert.notEqual((await host.emit("turn_end", event))?.continue, true);
+  assert.equal(stuckEntries(undefined, event).length, 0);
+  // The channel counts, the evidence and the ledger belong to the session that was judged.
+  assert.equal(existsSync(join(project, ".pi", "workforce", "ledger")), false);
+  await host.shutdown();
 });
 
 test("limits, refusals, questions, quotes, code and waiting silence the child check", { concurrency: false }, async (t) => {

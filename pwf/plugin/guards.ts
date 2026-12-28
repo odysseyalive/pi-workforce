@@ -4,6 +4,7 @@ import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "./config.ts";
 import { backgroundGraceMs, backgroundNotifyMs, createBackgroundLogPath, createObservationToken, describeObservedJob, describeProcessJob, detectObservedLeftovers, formatBackgroundNotice, formatRunningScriptNotice, isBackgroundCommand, isLongScriptCommand, parseMarkerTail, registerBackgroundJob, sampleBackgroundState, stripBackgroundSuffix, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand, wrapHeavyDetachedQueueCommand, wrapHeavyForegroundCommand, wrapObservedCommand } from "./background.ts";
+import { answerWithoutRunning } from "./bash-refusal.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
 import { approvalBashReason } from "./approval-guard.ts";
 import { approvalWriteReason } from "./hook-approval.ts";
@@ -457,30 +458,36 @@ function jurorReadOnlyCommandDetail(name: string, args: string[]): string | unde
 
 /** Reason to block a bash command for the read-only juror role. */
 export function jurorBashBlockReason(command: string): string | undefined {
+  const detail = jurorRefusal(command);
+  return detail && `P03_JUROR_GUARD: refusing ${detail}; ${JUROR_READ_ONLY_GUIDANCE}`;
+}
+
+/** What a juror may not run in this command, if anything. */
+function jurorRefusal(command: string): string | undefined {
   const text = String(command ?? "");
   if (!text.trim()) return undefined;
   if (hasJurorShellSubstitution(text)) {
-    return `P03_JUROR_GUARD: refusing shell substitution; ${JUROR_READ_ONLY_GUIDANCE}`;
+    return "shell substitution";
   }
   for (const segment of parseGuardShellCommands(text)) {
     const tokens = segment.tokens;
     const scan = scanBashRedirections(tokens);
     if (scan.targets.length) {
-      return `P03_JUROR_GUARD: refusing output redirection; ${JUROR_READ_ONLY_GUIDANCE}`;
+      return "output redirection";
     }
     const words = tokens.filter((_token, index) => !scan.consumed.has(index)).map((token) => token.value);
     const start = bashCommandStart(words);
     if (start >= words.length) continue;
     if (words.slice(0, start).some((word) => BASH_SHELL_PREFIXES.has(bashCommandName(word)))) {
-      return `P03_JUROR_GUARD: refusing shell command wrapper; ${JUROR_READ_ONLY_GUIDANCE}`;
+      return "shell command wrapper";
     }
     const name = bashCommandName(words[start]);
     const args = words.slice(start + 1);
     if (!JUROR_READ_ONLY_COMMANDS.has(name)) {
-      return `P03_JUROR_GUARD: refusing command "${name}"; ${JUROR_READ_ONLY_GUIDANCE}`;
+      return `command "${name}"`;
     }
     const detail = jurorReadOnlyCommandDetail(name, args);
-    if (detail) return `P03_JUROR_GUARD: refusing command "${name}": ${detail}; ${JUROR_READ_ONLY_GUIDANCE}`;
+    if (detail) return `command "${name}": ${detail}`;
   }
   return undefined;
 }
@@ -1473,8 +1480,10 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
     if (event.toolName === "bash" || event.toolName === "powershell") {
       let command = String((event.input as any)?.command ?? "");
       if (isJurorRole()) {
-        const jurorReason = jurorBashBlockReason(command);
-        if (jurorReason) return { block: true, reason: jurorReason };
+        const refusal = jurorRefusal(command);
+        // A juror reports what it finds; a command it may not run is no error of the session.
+        if (refusal && answerWithoutRunning(pi, event, `Not run, ${refusal}. ${JUROR_READ_ONLY_GUIDANCE}`)) return;
+        if (refusal) return { block: true, reason: jurorBashBlockReason(command)! };
       }
       if (process.env.PI_WORKFORCE_TZ !== "off") {
         const zoned = applyZoneCommand(ctx.cwd, command);

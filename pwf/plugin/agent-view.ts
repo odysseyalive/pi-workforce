@@ -292,7 +292,7 @@ function entryPrefix(entry: any): string {
   if (entry.kind === "assistant") return "assistant> ";
   if (entry.kind === "tool-result") return "result> ";
   if (entry.kind === "status") return "· ";
-  const icon = entry.status === "error" ? "✗" : entry.status === "running" ? "…" : "✓";
+  const icon = entry.status === "error" ? "✗" : entry.status === "refused" ? "–" : entry.status === "running" ? "…" : "✓";
   return `${icon} `;
 }
 
@@ -302,6 +302,7 @@ function entryColor(entry: any): string {
   if (entry.kind === "tool-result") return "dim";
   if (entry.kind === "status") return "dim";
   if (entry.status === "error") return "error";
+  if (entry.status === "refused") return "dim";
   if (entry.status === "running") return "warning";
   return "toolTitle";
 }

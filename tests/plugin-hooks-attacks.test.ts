@@ -659,3 +659,14 @@ test("answers given at the same moment are all kept", async (t) => {
   assert.equal(Object.keys(file.projects).length, 45);
   void project;
 });
+
+test("no PostToolUse hook runs for a command that was not run", async (t) => {
+  const project = isolated(t);
+  write(project, [hook("touch ran", { event: "PostToolUse" })]);
+  const h = host(project);
+  const event = { toolName: "bash", toolCallId: "c", input: { command: "x" }, content: [{ type: "text", text: "Not run" }], isError: false };
+  await h.emit("tool_result", { ...event, details: { status: "refused" } });
+  assert.equal(existsSync(join(project, "ran")), false);
+  await h.emit("tool_result", { ...event, details: {} });
+  assert.equal(existsSync(join(project, "ran")), true);
+});

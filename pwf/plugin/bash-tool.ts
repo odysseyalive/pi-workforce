@@ -1,10 +1,8 @@
 /** Optional short bash description parameter on a built-in bash override. */
 import { Type } from "typebox";
+import { BASH_DESCRIPTION_GUIDANCE, NOT_RUN_FIELD, refusedResult } from "./bash-refusal.ts";
 
-export const BASH_DESCRIPTION_GUIDANCE =
-  "Optional description for any bash command that may run in the background or wait for the heavy queue: " +
-  "three to six plain words starting with a verb that say what the script does, not that it starts in the background, " +
-  "with no codes, ids, hashes, paths or flags, such as \"Run the parser tests\".";
+export { BASH_DESCRIPTION_GUIDANCE };
 
 export type CreateBashTool = (cwd: string) => any;
 
@@ -35,7 +33,8 @@ export function buildBashTool(createBashTool: CreateBashTool, cwd: string): any 
     promptSnippet: base?.promptSnippet ?? "Execute bash commands (ls, grep, find, etc.)",
     promptGuidelines,
     async execute(id: string, params: any, signal: any, onUpdate: any, ctx: any) {
-      const { description: _description, ...execParams } = params ?? {};
+      const { description: _description, [NOT_RUN_FIELD]: notRun, ...execParams } = params ?? {};
+      if (notRun !== undefined) return refusedResult(String(notRun));
       const tool = createBashTool(ctx?.cwd || cwd);
       return tool.execute(id, execParams, signal, onUpdate);
     },

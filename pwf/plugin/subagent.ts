@@ -10,6 +10,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { agentSlotsSidecar, waitForAgentSlot } from "./agent-slots.ts";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
+import { isRefusedResult } from "./bash-refusal.ts";
 import { agentDir } from "./config.ts";
 import { heavyQueuedSessions, SCRIPT_DESCRIPTION_GUIDANCE } from "./heavy.ts";
 import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice, type ModelMode, type ModelModeSource, type ResolvedModelChoice } from "./model-modes.ts";
@@ -582,7 +583,7 @@ export function applyTokenUsageEvent(state: TokenUsageState, event: any): boolea
 }
 
 export type AgentTranscriptEntryKind = "user" | "assistant" | "tool" | "tool-result" | "status";
-export type AgentTranscriptEntryStatus = "running" | "done" | "error";
+export type AgentTranscriptEntryStatus = "running" | "done" | "error" | "refused";
 
 export interface AgentTranscriptEntry {
   id: string;
@@ -947,7 +948,10 @@ export function applyAgentTranscriptEvent(transcript: AgentTranscript,
             changed = true;
           }
         }
-        if (message?.isError && existing.status !== "error") {
+        if (isRefusedResult(message) && existing.status !== "refused") {
+          existing.status = "refused";
+          changed = true;
+        } else if (message?.isError && existing.status !== "error") {
           existing.status = "error";
           changed = true;
         } else if (!message?.isError && existing.status === "running" && existing.result) {
@@ -1009,14 +1013,14 @@ export function applyAgentTranscriptEvent(transcript: AgentTranscript,
     const name = oneLine(event.toolName ?? event.name ?? event.tool) || "tool";
     const textValue = formatToolActivity(name, event.args ?? event.input ?? event.arguments, 400);
     const resultText = resultTextContent(event.result);
-    const isError = Boolean(event.isError);
+    const status = isRefusedResult(event.result) ? "refused" : event.isError ? "error" : "done";
     const existing = toolCallId ? findTool(toolCallId) : undefined;
     const clippedResult = resultText.trim() ? clipTranscriptEntry(resultText, maxEntryChars) : undefined;
     if (existing) {
       const wasRunning = existing.status === "running" || existing.status === undefined;
       const patch: Partial<AgentTranscriptEntry> = {
         toolName: existing.toolName || name,
-        status: isError ? "error" : "done",
+        status,
         timestamp: Date.now(),
       };
       if (!existing.text || existing.text === "tool") patch.text = textValue;
@@ -1034,7 +1038,7 @@ export function applyAgentTranscriptEvent(transcript: AgentTranscript,
     } else {
       transcript.entries.push({
         id: newId(), kind: "tool", toolCallId: toolCallId || undefined,
-        toolName: name, text: textValue, status: isError ? "error" : "done",
+        toolName: name, text: textValue, status,
         ...(clippedResult ? { result: clippedResult } : {}),
         timestamp: Date.now(),
       });

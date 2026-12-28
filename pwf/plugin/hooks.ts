@@ -10,6 +10,7 @@ import { spawn } from "node:child_process";
 import { existsSync, lstatSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { isRefusedResult } from "./bash-refusal.ts";
 import { agentDir } from "./config.ts";
 import { approveCommand, forgetProject, hookDecision, recordedGuards, storeGuards, type GuardRecord } from "./hook-approval.ts";
 import { guardsLostReason, isConversionGone, isWayBack, settingsNotice } from "./hook-list.ts";
@@ -1413,6 +1414,7 @@ export function registerClaudeHooks(pi: ExtensionAPI, given: ClaudeHooksOptions 
     return result;
   });
   api.on("tool_result", async (event: any, ctx: any) => {
+    if (isRefusedResult(event)) return undefined;
     try { return await handlePostToolUse(api, event, ctx, options); }
     catch (error) {
       reportHookFault(ctx, `The Claude hooks and rules for a result could not run: ${oneLineOf(error instanceof Error ? error.message : error)}`);
