@@ -1047,11 +1047,22 @@ test("index opens overlay from list, shares list/drafts, announces main question
     await waitFor(() => reopened.render(80).some((line) => line.includes("VIEW_RESULT"))
       && /finished/.test(reopened.render(80)[0]), 6000, "finished overlay keeps final transcript");
     reopened.handleInput("\x1b"); // editor -> list
-    reopened.handleInput("\x1b[A"); // worker -> main
+    // Step onto main explicitly: another live or finished agent row can sit between
+    // main and the open worker, so one Up does not always reach main.
+    for (let step = 0; step < 8; step++) {
+      if (reopened.render(80).some((line) => /^> [●○] main\b/.test(line))) break;
+      reopened.handleInput("\x1b[A");
+    }
+    assert.ok(reopened.render(80).some((line) => /^> [●○] main\b/.test(line)),
+      "list selection reaches main before closing");
     reopened.handleInput("\r"); // close to main
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await waitFor(() => reopened.disposed, 2000, "overlay closes to main");
     await waitFor(() => uiHarness.text("workforce-agents") === "", 3000,
       "main list clears after closing finished overlay without live agents");
+    const clearedWidget = [...uiHarness.widgets].reverse()
+      .find((entry) => entry.name === "workforce-agents");
+    assert.equal(clearedWidget?.value, undefined,
+      "main list widget is removed after the last agent ends");
     await emit("session_shutdown", { reason: "tests-done" });
     shutdown = true;
   } finally {
