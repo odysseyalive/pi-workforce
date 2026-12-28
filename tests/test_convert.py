@@ -1524,9 +1524,32 @@ class HooksManifestTests(ConvertTestBase):
                 self.assertEqual(1, cc.convert_cli(["--forget-hooks", "--project", str(self.project)]))
             self.assertEqual(["Read(.env)"], self._guards()["deny"])
         with mock.patch.object(hook_approvals, "on_terminal", return_value=True):
+            for answer in (None, False):
+                with mock.patch.object(hook_approvals, "ask_on_terminal", return_value=answer):
+                    self.assertEqual(1, cc.convert_cli(["--forget-hooks", "--project", str(self.project)]))
+                self.assertEqual(["Read(.env)"], self._guards()["deny"])
             self.assertEqual(0, cc.convert_cli(["--forget-hooks", "--project", str(self.project)]))
-        self.assertTrue(self._guards()["givenUp"])
+            self.assertTrue(self._guards()["givenUp"])
+            with mock.patch.object(hook_approvals, "ask_on_terminal", side_effect=AssertionError("nothing to ask about")):
+                self.assertEqual(0, cc.convert_cli(["--forget-hooks", "--project", str(self.project)]))
         self.assertEqual(before, listed.read_bytes())
+
+    @unittest.skipIf(REAL_INSIDE_PI(), "these tests run inside Pi, where nobody can approve")
+    def test_giving_the_guards_up_needs_a_typed_yes_and_says_what_stops(self):
+        write(self.claude("settings.json"), json.dumps({"permissions": {"deny": ["Read(.env)", "Bash(rm:*)"]}, "hooks": {"Stop": [
+            {"hooks": [{"type": "command", "command": "echo one"}]}]}}))
+        with mock.patch.object(hook_approvals, "ask_on_terminal", return_value=None):
+            self.convert(apply=True, accept_hooks=True)
+        for answer in (b"\n", b"y\n", b"yes please\n"):
+            code, screen = self._on_terminal(answer, "--forget-hooks")
+            self.assertEqual(1, code, screen)
+            self.assertIn("Nothing changed", screen)
+            self.assertEqual(["Bash(rm:*)", "Read(.env)"], self._guards()["deny"])
+        self.assertRegex(screen, r"no longer protected by these:\s+deny rule Bash\(rm:\*\)\s+deny rule Read\(\.env\)\s+1 hook\s")
+        self.assertNotIn("will run", screen)
+        code, screen = self._on_terminal(b"yes\n", "--forget-hooks")
+        self.assertEqual(0, code, screen)
+        self.assertTrue(self._guards()["givenUp"])
 
     def test_answers_for_many_projects_at_once_are_all_kept(self):
         code = ("import sys; sys.path.insert(0, %r); import hook_approvals as h\n"

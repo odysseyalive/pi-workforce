@@ -6374,12 +6374,17 @@ def approve_hooks(project):
 
 
 def forget_hooks(project):
-    """pwf convert --forget-hooks: Pi no longer looks for the project's hooks and deny rules."""
+    """pwf convert --forget-hooks: on the user's typed yes, Pi no longer looks for the project's
+    hooks and deny rules."""
     if not hook_approvals.on_terminal():
         # The model could switch the project's guards off with it.
         print("Refused: only you can give the guards of a project up. Run it in a terminal outside Pi.")
         return 1
     name = os.path.realpath(str(project))
+    guards = hook_approvals.known_guards(project)
+    if guards and not hook_approvals.ask_on_terminal(project, guards, give_up=True):
+        print("Nothing changed: you did not type yes.")
+        return 1
     try:
         known = hook_approvals.forget(project)
     except OSError as error:
@@ -7332,7 +7337,8 @@ def convert_cli(argv=None):
                              "terminal outside Pi")
     parser.add_argument("--forget-hooks", action="store_true",
                         help="Pi forgets the hooks and deny rules it knows of the project, for a "
-                             "project whose list is gone for good; changes no file of the project; "
+                             "project whose list is gone for good; says what stops being protected "
+                             "and waits for a typed yes; changes no file of the project; "
                              "needs a terminal outside Pi")
     parser.add_argument("--copy-handoff", action="append", default=[], metavar="NAME",
                         help="on --apply, copy the named open Claude handoff (repeatable; "

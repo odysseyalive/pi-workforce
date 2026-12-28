@@ -195,6 +195,16 @@ def forget(project):
     return True
 
 
+def known_guards(project):
+    """Lines about the guards this project is known to have."""
+    entry = _load()["guards"].get(os.path.realpath(str(project)))
+    if not isinstance(entry, dict) or entry.get("givenUp"):
+        return []
+    hooks = len(entry.get("hooks") or [])
+    return (["deny rule %s" % _visible(raw) for raw in entry.get("deny") or []]
+            + (["%d hook%s" % (hooks, "" if hooks == 1 else "s")] if hooks else []))
+
+
 def guards_known(project):
     entry = _load()["guards"].get(os.path.realpath(str(project)))
     return isinstance(entry, dict) and not entry.get("givenUp")
@@ -298,9 +308,9 @@ def hook_lines(manifest):
     return lines
 
 
-def ask_on_terminal(project, lines):
-    """Show the list on the user's own terminal and wait for a typed yes. True or False is the
-    answer; None means that there is no terminal, as in a command that a model started."""
+def ask_on_terminal(project, lines, give_up=False):
+    """Show the list on the user's own terminal and wait for a typed yes, to run it or to go on
+    without it (`give_up`). True or False is the answer; None means that there is no terminal, as in a command that a model started."""
     try:
         handle = open("/dev/tty", "r+b", buffering=0)
     except OSError:
@@ -315,7 +325,9 @@ def ask_on_terminal(project, lines):
         gone = [line for line in lines if line.startswith("GONE")]
         runs = [line for line in lines if line not in gone]
         parts = []
-        if any(re.match(r"\d+\. ", line) for line in runs):
+        if give_up:
+            parts.append("After a yes, %s is no longer protected by these:" % place)
+        elif any(re.match(r"\d+\. ", line) for line in runs):
             parts.append("Pi will run these commands by itself while you work in %s:" % place)
         elif runs:
             parts.append("Pi runs no hook of %s:" % place)
@@ -323,7 +335,7 @@ def ask_on_terminal(project, lines):
         if gone:
             parts.append("The earlier list of %s had these, and they no longer work after a yes:" % place)
             parts += ["  " + line for line in gone]
-        text = "%s\nType yes to allow it: " % "\n".join(parts)
+        text = "%s\nType yes to %s: " % ("\n".join(parts), "give them up" if give_up else "allow it")
         handle.write(text.encode("ascii", "replace"))
         return handle.readline().strip() == b"yes"
 

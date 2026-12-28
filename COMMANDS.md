@@ -62,7 +62,7 @@ The 15 source work skills (with references, templates, scripts, and evaluator ca
 
 ## `/workforce-handoff PATH`
 
-Load a versioned `.pi/workforce/jobs/**/items.json` into the current issue. Source rows are deduplicated.
+Load a versioned `.pi/workforce/jobs/**/items.json` into the current issue. Source rows are deduplicated. It also works as the first thing you type in a session. PATH is the handoff's folder, its `items.json` or its `JOB.md`, and the loaded rows show on the work list at once.
 
 ### The model of a handoff
 
@@ -74,8 +74,10 @@ The session keeps its model, and one line says why, when:
 
 - the provider has no login, or Pi does not have that model. No similar model is picked instead
 - you chose a model yourself in this session, with `/model`, `Ctrl+P` or `--model` on the command line. An extension or RPC client that sets the model counts as you, because Pi does not tell them apart
-- git tracks the handoff, so it came with the repository
+- git tracks the handoff, so it came with the repository. It counts as that too when git cannot tell, or when its folder is reached through a symlink or lies in a repository of its own
 - the lines cannot be read
+
+A handoff that came with the repository never switches the model. One copied in outside git, from a zip for example, can switch to any provider you are logged in to, at that provider's price.
 
 A handoff without a `model:` line changes nothing. Agents never switch, and `/model-mode` is separate.
 
@@ -323,8 +325,9 @@ deny rules allow. The ways out, in this order:
    hold nothing else: no other program, no variable, no redirection.
 2. Convert again: `pwf convert --apply --accept-hooks --project 'DIR'`.
 3. Accept a shorter list: answer the question that Pi asks with your next message, or use `--approve-hooks`.
-4. Give the guards up: `pwf convert --forget-hooks --project 'DIR'` in a terminal outside Pi. It only drops
-   the record and changes no file of the project; `--undo` also takes the converted agents and skills away.
+4. Give the guards up: `pwf convert --forget-hooks --project 'DIR'` in a terminal outside Pi. It lists
+   the deny rules and the number of hooks that stop protecting the project and waits until you type `yes`.
+   It only drops the record and changes no file of the project; `--undo` also takes the converted agents and skills away.
 
 A new project in the folder of an old one needs none of this: when nothing of the conversion and no
 Claude hook is left, a new session in a window drops the record and says so in one line.
@@ -347,8 +350,9 @@ from approving for you: a shell command it starts has no terminal to type `yes` 
 `--forget-hooks` and `--undo` are refused inside Pi, and so are its writes to the approval file and
 shell commands that change the folder it lies in. Reading there, and naming these options in a text, a
 search or a commit message, is fine. This is no wall. A model that sets out to can still write the file with a
-script of its own, or start a terminal program such as `tmux`. A script that changes later is not
-asked about again; only the list of commands is.
+script of its own, or start a terminal program such as `tmux`. A script that the same command writes and
+runs is looked at; one that is copied or renamed in between, or written by an earlier command, is not. A hook
+script that changes later is not asked about again; only the list of commands is.
 
 The hooks are code, not a rule for the model. When event and matcher match, Pi waits, runs all
 matching commands at the same time (`sh -c`, project folder, `CLAUDE_PROJECT_DIR` set, the event as
