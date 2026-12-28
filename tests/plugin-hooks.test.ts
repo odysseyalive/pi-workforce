@@ -345,6 +345,29 @@ test("fail-closed start failures: 127, 126, spawn error and timeout", async (t) 
   }
 });
 
+test("every refusal and failure line names the script as the settings write it", () => {
+  const script = "$CLAUDE_PROJECT_DIR/.claude/hooks/guard.sh";
+  const entry: any = hook({ id: "hook-1", command: `"${script}" --token abc`, script });
+  const ran = (over: any) => interpretHookResult(entry, {
+    exitCode: 0, signal: null, stdout: "", stderr: "", timedOut: false,
+    stdoutTruncated: false, stderrTruncated: false, ...over,
+  }, "PreToolUse");
+  const deny = (hookSpecificOutput: any) => JSON.stringify({ hookSpecificOutput });
+  for (const over of [
+    { exitCode: 2, stderr: "no" }, { exitCode: 2 }, { exitCode: 127 }, { exitCode: 126 }, { exitCode: 1 },
+    { exitCode: null, timedOut: true }, { exitCode: null, spawnError: "ENOENT" },
+    { stdout: deny({ permissionDecision: "deny" }) }, { stdout: deny({ permissionDecision: "ask" }) },
+    { stdout: JSON.stringify({ decision: "block" }) },
+  ]) {
+    const out = ran(over);
+    assert.match(out.reason ?? out.failureNotice ?? "", /^Claude hook \.claude\/hooks\/guard\.sh \(hook-1\) /, JSON.stringify(over));
+  }
+  entry.script = undefined;
+  const inline = ran({ exitCode: 2, stderr: "no" }).reason ?? "";
+  assert.match(inline, /^Claude hook inline command \(hook-1\) blocked: no/);
+  assert.doesNotMatch(inline, /abc/, "an inline command can hold a secret");
+});
+
 test("permission decisions, ask UI/no-UI, strictest deny>ask>allow and context handling", async (t) => {
   const { project } = isolated(t);
   const jsonHook = (id: string, output: string) => hook({
@@ -438,7 +461,7 @@ test("tool and matcher mappings: edit multi-edit, Agent/Task, MCP, question, Pos
   const editInvocations = editLines.filter((row) => row.tool_name === "Edit");
   const multi = editLines.filter((row) => row.tool_name === "MultiEdit");
   assert.equal(editInvocations.length, 2);
-  assert.deepEqual(editInvocations.map((row) => row.tool_input.old_string), ["one", "two"]);
+  assert.deepEqual(editInvocations.map((row) => row.tool_input.old_string).sort(), ["one", "two"], "hooks run at the same time, in any order");
   assert.deepEqual(editInvocations.map((row) => row.tool_input.file_path), ["a.txt", "a.txt"]);
   assert.equal(multi.length, 1);
   assert.deepEqual(multi[0].tool_input.edits, [

@@ -38,6 +38,8 @@ export interface HookEntry {
   piEvent?: string | null;
   piEvents?: string[];
   command: string;
+  /** The script as the settings write it; absent for an inline command. */
+  script?: string;
   args: string[];
   env: Record<string, string>;
   timeoutSec: number | null;
@@ -118,6 +120,14 @@ function clip(value: string, max = 4000): string {
 
 function oneLineOf(value: unknown, max = 300): string {
   return clip(oneLine(value), max);
+}
+
+/** The script a message about this hook names, with the hook id behind it. An inline command is
+ * not repeated: it can hold a secret. */
+function hookLabel(hook: HookEntry): string {
+  const script = hook.script?.replace(/^\$(?:CLAUDE_PROJECT_DIR|\{CLAUDE_PROJECT_DIR\})\//, "")
+    ?? (hook.args.length ? hook.command : "inline command");
+  return `${script} (${hook.id})`;
 }
 
 export function resolveHookTimeoutSec(hook: { event?: string; timeoutSec?: unknown }): number {
@@ -244,6 +254,7 @@ function normalizeHookEntry(entry: unknown, index: number): HookEntry | null {
     piEvent: typeof entry.piEvent === "string" ? entry.piEvent : null,
     piEvents: Array.isArray(entry.piEvents) ? entry.piEvents.map(String) : undefined,
     command: entry.command,
+    script: typeof entry.script === "string" && entry.script.trim() ? entry.script : undefined,
     args,
     env,
     timeoutSec: timeout,
@@ -751,6 +762,7 @@ function mapPostToolResponse(candidate: ClaudeToolInvocation, event: any): Recor
 }
 
 export function interpretHookResult(hook: HookEntry, result: HookProcessResult, eventName: string): InterpretedHookOutput {
+  const label = hookLabel(hook);
   const parsed = parseHookOutput(result.stdout);
   const out: InterpretedHookOutput = {
     decision: "none",
@@ -761,36 +773,38 @@ export function interpretHookResult(hook: HookEntry, result: HookProcessResult, 
   if (result.timedOut) {
     out.decision = "deny";
     out.failClosed = true;
-    out.reason = `Claude hook ${hook.id} timed out after ${resolveHookTimeoutSec(hook)}s`;
+    out.reason = `Claude hook ${label} timed out after ${resolveHookTimeoutSec(hook)}s`;
     return out;
   }
   if (result.spawnError) {
     out.decision = "deny";
     out.failClosed = true;
-    out.reason = `Claude hook ${hook.id} could not start (${result.spawnError})`;
+    out.reason = `Claude hook ${label} could not start (${result.spawnError})`;
     return out;
   }
   const code = result.exitCode;
   if (code === 126 || code === 127) {
     out.decision = "deny";
     out.failClosed = true;
-    out.reason = `Claude hook ${hook.id} did not start (script missing or not executable; exit ${code})`;
+    const detail = oneLineOf(result.stderr);
+    out.reason = `Claude hook ${label} did not start: the script, or a command in it, is missing or not ` +
+      `executable (exit ${code})${detail ? `: ${detail}` : ""}`;
     return out;
   }
   if (code === 2) {
     out.decision = "deny";
-    out.reason = clip(result.stderr.trim() || `Claude hook ${hook.id} exited 2`, 4000);
-    out.reason = `Claude hook ${hook.id} blocked: ${out.reason}`;
+    out.reason = clip(result.stderr.trim() || "it exited 2", 4000);
+    out.reason = `Claude hook ${label} blocked: ${out.reason}`;
     return out;
   }
   if (code !== 0) {
     const message = oneLineOf(result.stderr || result.stdout || `exit code ${String(code ?? "signal")}`);
     if (hook.onFailure === "block") {
       out.decision = "deny";
-      out.reason = `Claude hook ${hook.id} failed and onFailure is block: ${message}`;
+      out.reason = `Claude hook ${label} failed and onFailure is block: ${message}`;
       return out;
     }
-    out.failureNotice = `Claude hook ${hook.id} failed (exit ${String(code ?? "signal")}): ${message}`;
+    out.failureNotice = `Claude hook ${label} failed (exit ${String(code ?? "signal")}): ${message}`;
     return out;
   }
   if (parsed.plain && plainStdoutVisibleToModel(eventName)) out.plainToModel = parsed.plain.trim();
@@ -802,10 +816,10 @@ export function interpretHookResult(hook: HookEntry, result: HookProcessResult, 
     const decision = hso.permissionDecision;
     if (decision === "deny") {
       out.decision = "deny";
-      out.reason = `Claude hook ${hook.id} denied: ${oneLine(hso.permissionDecisionReason ?? "permission denied")}`;
+      out.reason = `Claude hook ${label} denied: ${oneLine(hso.permissionDecisionReason ?? "permission denied")}`;
     } else if (decision === "ask") {
       out.decision = "ask";
-      out.reason = `Claude hook ${hook.id} needs approval: ${oneLine(hso.permissionDecisionReason ?? "approval required")}`;
+      out.reason = `Claude hook ${label} needs approval: ${oneLine(hso.permissionDecisionReason ?? "approval required")}`;
     } else if (decision === "allow") {
       out.decision = "allow";
     }
@@ -815,7 +829,7 @@ export function interpretHookResult(hook: HookEntry, result: HookProcessResult, 
   }
   if (json.decision === "block" && out.decision !== "deny") {
     out.decision = "deny";
-    out.reason = `Claude hook ${hook.id} blocked: ${oneLine(json.reason ?? "blocked by hook")}`;
+    out.reason = `Claude hook ${label} blocked: ${oneLine(json.reason ?? "blocked by hook")}`;
   }
   return out;
 }
