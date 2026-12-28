@@ -208,6 +208,9 @@ test("a loop work turn judges only the handed-out row and a plan turn seats no j
   assert.equal(jurorCalls(starts).length, callsBeforePlan, "a plan turn never seats the jury");
   assert.equal(customEntries(plan, planEvent).some((entry: any) =>
     entry.customType === "workforce-jury" || entry.customType === "workforce-jury-no"), false);
+  assert.equal(host.notifications.some((entry) =>
+    /^Workforce jury i1: (yes|no)\b/.test(entry.message)), false,
+    "routine verdicts are not shown as user warnings");
   const workEntry = customEntries(plan, planEvent).find((entry: any) =>
     entry.customType === "workforce-loop");
   assert.match(workEntry?.content ?? "", /The ask you planned is: Alpha fixture/);
@@ -266,6 +269,9 @@ test("the jury cap-3 notice appears and is cleared when the ask closes or a new 
   await host.emit("turn_end", turnEnd("Plan again: Alpha fixture. I will implement the Alpha fixture."));
   const callsBeforeCap = jurorCalls(starts).length;
   assert.equal(callsBeforeCap, 4, "one initial yes and three no verdicts ran");
+  assert.equal(host.notifications.filter((entry) =>
+    /^Workforce jury i1: (yes|no)\b/.test(entry.message)).length, 0,
+    "routine yes/no verdicts do not notify the user");
 
   await host.emit("turn_end", turnEnd("Work four."));
   assert.equal(jurorCalls(starts).length, callsBeforeCap, "the capped attempt does not run another juror");

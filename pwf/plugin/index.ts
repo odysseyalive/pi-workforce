@@ -426,6 +426,12 @@ export default function workforce(pi: ExtensionAPI): void {
     return 2000;
   }
 
+  function ownSessionBusy(ctx: ExtensionContext, session: string): boolean {
+    const agents = liveAgents.get(session);
+    if (agents && agents.length > 0) return true;
+    try { return activityCounts(ctx.cwd, session).runningScripts > 0; } catch { return false; }
+  }
+
   function hasLiveActivity(session: string): boolean {
     const tools = activeTools.get(session);
     if (tools && tools.size > 0) return true;
@@ -894,6 +900,7 @@ export default function workforce(pi: ExtensionAPI): void {
       const tryJury = async (targetWork: { issue: any; asks: any }, targetId: string,
         rowOptions: { rowAsk?: string; rowStatus?: string } = {}): Promise<{ continue: boolean; entries: any[] }> => {
         if (juryDisabled) return { continue: false, entries: event.entries };
+        if (ownSessionBusy(ctx, session)) return { continue: false, entries: event.entries };
         const targetIssue = targetWork.issue;
         if (!rowOptions.rowAsk && issueIsAnswered(targetIssue) &&
             (!targetIssue.answerDigest || targetIssue.answerDigest !== replyDigest(reply))) {
@@ -954,8 +961,8 @@ export default function workforce(pi: ExtensionAPI): void {
           const juryText = renderJuryVisible(record);
           if (juryText) event.entries.push({ type: "custom_message", customType: "workforce-jury",
             content: juryText, display: false });
-          if (result.verdict) notify(ctx, `Workforce jury ${targetId}: ${result.verdict.ok} — ${result.verdict.reason}`,
-            result.verdict.ok === "yes" ? "info" : "warning");
+          // Routine verdicts stay in the model-only jury line and record; only the cap-3
+          // user-action notice (setJuryCapNotice) reaches the user.
           if (shouldContinue(result.verdict)) {
             juryRounds.set(session, rounds + 1);
             if (rounds + 1 < 3) {
