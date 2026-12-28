@@ -133,6 +133,62 @@ test("usedSources reads evidence rows and skill expansion messages, keeping git 
   assert.equal(recordOnly.sources.includes("git_log"), false, "reading a record is not git log");
 });
 
+test("reading a skill's SKILL.md with the read tool or cat counts as using that skill", () => {
+  const readTool = usedSources([
+    { name: "read", status: "completed", input: { path: "/tmp/project/.pi/skills/alpha/SKILL.md" } },
+  ]);
+  assert.deepEqual(readTool.skills, ["alpha"]);
+
+  const catShell = usedSources([
+    { name: "bash", status: "completed", input: { command: "cat .pi/skills/beta/SKILL.md" } },
+  ]);
+  assert.deepEqual(catShell.skills, ["beta"]);
+
+  const withSlashSkill = usedSources([
+    { name: "read", input: { path: "skills/gamma/SKILL.md" } },
+  ], [{ role: "user", content: "/skill:alpha use this" }]);
+  assert.deepEqual(withSlashSkill.skills.slice().sort(), ["alpha", "gamma"]);
+
+  const otherFile = usedSources([
+    { name: "read", input: { path: "src/SKILL.md.notes" } },
+    { name: "bash", input: { command: "cat SKILL.md" } },
+  ]);
+  assert.deepEqual(otherFile.skills, [], "only a named skill's SKILL.md counts");
+});
+
+test("available sources reflect the session's tools, agents, and git repository", { concurrency: false }, (t) => {
+  const { project } = isolated(t, "w3-available");
+  const coderOnly = { agents: ["coder"], skills: [], skillEntries: [] };
+  const noAssets = unusedInstruments(coderOnly, { sources: [], agents: [], skills: [] }, {
+    ask: "Investigate the lantern crash.", cwd: project, activeTools: ["read", "bash"],
+  });
+  assert.deepEqual(noAssets.sources, [], "no web tool, no researcher/advisor, no git repo");
+  const lines = unusedNote(noAssets, { hearing: 0, taste: 0 }).join("\n");
+  assert.doesNotMatch(lines, /web search — unused/);
+  assert.doesNotMatch(lines, /web page reader — unused/);
+  assert.doesNotMatch(lines, /researcher — unused/);
+  assert.doesNotMatch(lines, /advisor — unused/);
+  assert.doesNotMatch(lines, /git log — unused/);
+
+  writeAgent(join(project, ".pi"), "researcher");
+  writeAgent(join(project, ".pi"), "code-design-advisor");
+  writeAgent(join(project, ".pi"), "advisor");
+  mkdirSync(join(project, ".git"), { recursive: true });
+  const withAssets = unusedInstruments(
+    { agents: ["coder", "researcher", "code-design-advisor", "advisor"], skills: [], skillEntries: [] },
+    { sources: [], agents: [], skills: [] },
+    { ask: "Investigate the lantern crash.", cwd: project,
+      activeTools: ["read", "bash", "web_search", "web_fetch"] },
+  );
+  assert.deepEqual(withAssets.sources, [
+    "web_search", "web_fetch", "researcher", "code-design-advisor", "advisor", "git_log",
+  ]);
+  const assetLines = unusedNote(withAssets, { hearing: 0, taste: 0 }).join("\n");
+  for (const label of ["web search", "web page reader", "researcher", "code-design-advisor", "advisor", "git log"]) {
+    assert.ok(assetLines.includes(label + " — unused"), label);
+  }
+});
+
 test("fitting skills match by name/description and never dump all installed skills", () => {
   const instruments = {
     agents: ["researcher", "coder"],
@@ -149,7 +205,11 @@ test("fitting skills match by name/description and never dump all installed skil
     { name: "web_search", input: { query: "x" } },
     { name: "subagent", input: { agent: "researcher" } },
   ]);
-  const unused = unusedInstruments(instruments, used, { ask: "Why did the lantern crash?" });
+  const unused = unusedInstruments(instruments, used, {
+    ask: "Why did the lantern crash?",
+    activeTools: ["web_search", "web_fetch"],
+    gitRepo: true,
+  });
   assert.deepEqual(unused.agents, ["coder"]);
   assert.deepEqual(unused.skills, ["lantern-debug"]);
   assert.equal(unused.skillsInstalled, 3);
@@ -157,7 +217,7 @@ test("fitting skills match by name/description and never dump all installed skil
   assert.equal(unused.sources.includes("web_search"), false);
   assert.equal(unused.sources.includes("git_log"), true);
   const afterSkill = unusedInstruments(instruments, { ...used, skills: ["lantern-debug"] },
-    { ask: "Why did the lantern crash?" });
+    { ask: "Why did the lantern crash?", activeTools: ["web_search", "web_fetch"], gitRepo: true });
   assert.deepEqual(afterSkill.skills, [], "a used fitting skill is not named unused");
   assert.equal(afterSkill.skillsFitting, 1);
 });
@@ -219,9 +279,11 @@ test("jury continuationReason uses its unused arg and appends the registry", asy
   assert.match(withChannel, /hearing — no web search, no web fetch, no spawned reader/);
 });
 
-async function createPluginHost(project: string, session: string) {
+async function createPluginHost(project: string, session: string,
+  options: { activeTools?: string[] } = {}) {
   const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
   const tools = new Map<string, any>();
+  const activeTools = options.activeTools ?? [];
   const ctx: any = {
     cwd: project, hasUI: true, mode: "rpc",
     model: { provider: "stub", id: "stub" }, thinkingLevel: "off",
@@ -237,6 +299,7 @@ async function createPluginHost(project: string, session: string) {
     },
     registerTool(tool: any) { tools.set(tool.name, tool); },
     registerCommand() {},
+    getActiveTools: () => activeTools.slice(),
     sendUserMessage: async () => {},
     sendMessage() {},
   };
@@ -282,10 +345,11 @@ test("the gate correction includes the unused instruments registry with fitting 
   writeSkill(join(project, ".pi"), "lantern-notes", "lantern-notes",
     "investigate the lantern crash and batch failures");
   writeSkill(join(project, ".pi"), "ui-design", "ui-design", "design user interfaces and buttons");
+  mkdirSync(join(project, ".git"), { recursive: true });
   process.env.PI_WORKFORCE_GATE = "on";
   process.env.PI_WORKFORCE_JURY = "off";
   const session = "ses-w3-gate";
-  const host = await createPluginHost(project, session);
+  const host = await createPluginHost(project, session, { activeTools: ["read", "bash", "web_search", "web_fetch"] });
   await host.emit("input", { source: "user", text: "Add a button to the page." });
   const path = asksPath(project, session, "i1");
   const asks = JSON.parse(readFileSync(path, "utf8"));
@@ -319,10 +383,11 @@ test("instruments used by the turn are not named unused in the gate correction",
   const { agent, project } = isolated(t, "w3-used");
   writeAgent(agent, "researcher");
   writeAgent(agent, "coder");
+  mkdirSync(join(project, ".git"), { recursive: true });
   process.env.PI_WORKFORCE_GATE = "on";
   process.env.PI_WORKFORCE_JURY = "off";
   const session = "ses-w3-used";
-  const host = await createPluginHost(project, session);
+  const host = await createPluginHost(project, session, { activeTools: ["read", "bash", "web_fetch"] });
   await host.emit("input", { source: "user", text: "Add a button to the page." });
   await host.emit("tool_execution_end", {
     toolCallId: "call-web", toolName: "mcp__any__web_search", isError: false,

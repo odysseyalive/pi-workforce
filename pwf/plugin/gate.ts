@@ -4,11 +4,14 @@
  * and P05.LOOP_GUARD. Tool success accounting cites P04.MUTATE/P04.BLOCK.
  */
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Sense } from "./classify.ts";
 import { appendUnused } from "./instruments.ts";
 import { type ChannelSnapshot, ledgerGate } from "./ledger.ts";
-import { appendOwnedJsonl, paths, safeId, sha256, utcNow, withStateLock } from "./state.ts";
+import { blockerScope, normalizeBlocker } from "./seating.ts";
+export { blockerScope } from "./seating.ts";
+import { appendOwnedJsonl, paths, readBytesNoFollow, safeId, sha256, utcNow, withStateLock } from "./state.ts";
 
 export const GATE_FACTS = ["P04.MUTATE", "P04.BLOCK", "P05.TURN_END", "P05.LOOP_GUARD"] as const;
 export type GateAction = "none" | "continue" | "complete" | "incomplete" | "degraded";
@@ -23,7 +26,13 @@ export const SENSE_HOW: Record<string, string> = {
 };
 
 export interface GateKind { kind: string; sense: string; juryOnly?: boolean }
-export interface GateAsk { injected?: boolean; kinds?: GateKind[]; senses?: string[] }
+export interface GateAsk {
+  injected?: boolean;
+  kinds?: GateKind[];
+  senses?: string[];
+  blocker?: string;
+  blockerScope?: "outside" | "project";
+}
 
 export function blockingSenses(ask: GateAsk | null | undefined): string[] {
   if (!ask || ask.injected) return [];
@@ -42,14 +51,69 @@ export interface GateUnused {
   skillsFitting?: number;
 }
 
+// W4: order unused sources by the blocker's scope. Never name a source the turn already
+// used or that this machine does not have.
+const SOURCE_ORDER_OUTSIDE = ["web_search", "web_fetch", "researcher", "advisor",
+  "code-design-advisor"];
+const SOURCE_ORDER_PROJECT = ["git_log", "record"];
+const AGENT_SOURCES = new Set(["researcher", "advisor", "code-design-advisor"]);
+const SOURCE_ACTION: Record<string, string> = {
+  web_search: "web_search (web search)",
+  web_fetch: "web_fetch (the web page reader)",
+  researcher: "the researcher agent",
+  advisor: "the advisor agent",
+  "code-design-advisor": "the code-design-advisor agent",
+  git_log: "git log (git_log)",
+  record: "the project notes (changes, decisions)",
+};
+const PROJECT_NOTES = "the project notes (changes, decisions)";
+export function blockerSourceNames(blocker: string, unused?: GateUnused): string[] {
+  if (!unused || !Array.isArray(unused.sources)) return [];
+  const available = new Set(unused.sources);
+  const agents = new Set(Array.isArray(unused.agents) ? unused.agents : []);
+  const order = blockerScope(blocker) === "project" ? SOURCE_ORDER_PROJECT : SOURCE_ORDER_OUTSIDE;
+  const out: string[] = [];
+  for (const source of order) {
+    if (!available.has(source)) continue;
+    if (AGENT_SOURCES.has(source) && !agents.has(source)) continue;
+    const label = SOURCE_ACTION[source];
+    if (label) out.push(label);
+  }
+  return out;
+}
+
 export function reasonFor(missing: string[], ask: GateAsk, unused?: GateUnused, counts?: unknown): string {
   const kinds = (ask?.kinds ?? []).map((hit) => hit.kind);
   const channels = missing.map((sense) => `${sense} (${SENSE_HOW[sense] || "open it"})`);
-  const text = "A gate check, not a new request. The ask was tagged " +
-    (kinds.length ? kinds.join(", ") : "with a docket") +
-    ", which is closed by " + channels.join(" and ") +
-    ". This turn recorded none of that. Before you finish, open the channel, or state in " +
-    "one line why it does not apply. This is the only continuation for this turn.";
+  let text: string;
+  if (ask?.blocker) {
+    const blocker = String(ask.blocker).replace(/\s+/g, " ").trim();
+    const quoted = JSON.stringify(blocker.length > 240 ? blocker.slice(0, 237) + "..." : blocker);
+    const scope = ask.blockerScope || blockerScope(blocker);
+    const named = blockerSourceNames(blocker, unused);
+    let targets = named.join(", then ");
+    if (scope === "project" && named.length &&
+        !named.some((name) => name.indexOf("project notes") !== -1) &&
+        named.some((name) => name.indexOf("git log") !== -1)) {
+      targets = targets + ", and " + PROJECT_NOTES;
+    }
+    const action = named.length
+      ? "Open " + targets + " now. "
+      : "Open an unused source for this row now. ";
+    text = "A widen check, not a new request. You reported a blocker: " + quoted + ". " +
+      "It says something cannot be done, tested, found or explained, or the cause is unknown, " +
+      "and no hearing source was opened for this row. " + action +
+      (scope === "outside" && named.length && named[0].includes("web_search")
+        ? "Search the web first. " : "") +
+      "After you check, say what you searched and what it showed, then answer. " +
+      "This is the only continuation for this turn.";
+  } else {
+    text = "A gate check, not a new request. The ask was tagged " +
+      (kinds.length ? kinds.join(", ") : "with a docket") +
+      ", which is closed by " + channels.join(" and ") +
+      ". This turn recorded none of that. Before you finish, open the channel, or state in " +
+      "one line why it does not apply. This is the only continuation for this turn.";
+  }
   return appendUnused(text, unused, counts);
 }
 
@@ -76,6 +140,38 @@ export function decide(input: DecideInput): DecideResult {
   const missing = blockingSenses(ask).filter((sense) => countOf(counts, sense) <= 0);
   if (!missing.length) return { block: false, missing: [] };
   return { block: true, missing, reason: reasonFor(missing, ask || {}, unused, counts) };
+}
+
+// W4: persist the once-per issue+row hash+normalized blocker widening fire under an owned
+// lock. The key hashes the row and normalized blocker; no reply prose is stored.
+export function widenFireKey(kind: string, issueId: string, rowAsk: string, blocker: string): string {
+  const rowHash = sha256(String(rowAsk ?? "")).slice(0, 16);
+  const blockerHash = sha256(normalizeBlocker(blocker)).slice(0, 16);
+  return [kind || "stuck", issueId || "", rowHash, blockerHash].join("|");
+}
+
+export function claimWidenFire(cwd: string, sessionId: string, issueId: string, rowAsk: string,
+  blocker: string, kind = "stuck"): boolean {
+  const key = widenFireKey(kind, issueId, rowAsk, blocker);
+  const target = join(paths(cwd).widen, `${safeId(sessionId)}.jsonl`);
+  return withStateLock(cwd, () => {
+    if (existsSync(target)) {
+      const text = readBytesNoFollow(target).toString("utf8");
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        try {
+          if (JSON.parse(line).key === key) return false;
+        } catch { /* a damaged line does not hide a live key */ }
+      }
+    }
+    const rowHash = sha256(String(rowAsk ?? "")).slice(0, 16);
+    const blockerHash = sha256(normalizeBlocker(blocker)).slice(0, 16);
+    appendOwnedJsonl(cwd, target, {
+      version: 1, key, kind: kind || "stuck", issue: issueId || "",
+      rowHash, blockerHash, timestamp: utcNow(),
+    }, "pwf/plugin/gate.ts:claimWidenFire");
+    return true;
+  });
 }
 
 const PLAN_STOP = new Set(["the", "and", "for", "that", "this", "with", "from", "into",

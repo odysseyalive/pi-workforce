@@ -119,7 +119,9 @@ const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish"])
 const SETUP_COMMANDS = new Set([
   "cd", "echo", "printf", "export", "unset", "true", "false", "pwd", ":", "read",
   "date", "sleep", "mkdir", "touch", "cp", "mv", "rm", "kill", "wait", "agent-say",
+  "[", "[[", "test",
 ]);
+const GIT_NO_CHANNEL = new Set(["commit", "add", "push", "checkout", "switch", "stash", "merge"]);
 const READ_COMMANDS = new Set([
   "cat", "head", "tail", "less", "more", "awk", "gawk", "mawk", "cut", "sort", "uniq",
   "tac", "nl", "strings", "od", "xxd", "hexdump", "stat", "file", "jq",
@@ -439,6 +441,7 @@ function invocationSources(invocation: ShellInvocation, depth: number): ToolSour
       if (hasRecordArg(rest)) out.push({ source: "record", sense: "hearing", name: `git ${sub}`, target: recordArg(rest) });
       return out;
     }
+    if (GIT_NO_CHANNEL.has(sub)) return [];
     return [{ source: "command", sense: "touch", name: "git", target: sub || firstArgTarget(args) }];
   }
   return [{ source: "command", sense: "touch", name: invocation.raw, target: firstArgTarget(args) }];

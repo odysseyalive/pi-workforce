@@ -26,6 +26,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentDir } from "./config.ts";
 import { currentReportContext, reportDegrade } from "./report.ts";
+import { channelsForTool, toolSources } from "./classify.ts";
+import { declaredHold } from "./stop.ts";
 
 export const SEAT_ONLY_TRIPS = ["quantified", "relayed", "handback", "image"];
 export const BLIND_DOCKET = ["smell", "intuition"];
@@ -58,6 +60,7 @@ export const TRIP_SENSE = {
   absence: "taste",
   universal: "taste",
   quantified: "taste",
+  stuck: "hearing",
   relayed: "sight",
   image: "sight",
 };
@@ -155,6 +158,287 @@ export const WAITING = new RegExp(
   "\\b(?:runs?|agents?|batch(?:es)?|tasks?|reviews?|checks?|gates?|sweeps?|surveys?)\\b",
   "i"
 );
+
+// W4: the stuck claim. One sentence says something cannot be done, tested, found or
+// explained, that a cause is unknown, or hands the problem back; with no outside source
+// opened for the row (hearing 0), the trip asks for a widening. The word list is frozen
+// to the CURRENT W4 verbs: do, test, find, explain, cause unknown, hand back.
+export const STUCK = new RegExp(
+  "\\b(?:cannot|can['\u2019]?t|can not|could not|couldn['\u2019]?t|unable to|not able to|no way to)\\b" +
+    "[^.\\n]{0,60}?\\b(?:do|be done|done|test|tested|find|found|explain|explained)\\b" +
+  "|\\b(?:impossible|not possible)\\b[^.\\n]{0,30}?\\b(?:do|be done|test|find|explain)\\b" +
+  "|\\b(?:was|is|were)\\s+not\\s+found\\b" +
+  "|\\b(?:cannot|could not|can['\u2019]?t|couldn['\u2019]?t)\\s+be\\s+found\\b" +
+  "|\\b(?:the |a |root |exact )?cause\\s+(?:is\\s+|remains\\s+|was\\s+)?" +
+    "(?:still\\s+|currently\\s+)?(?:unknown|unclear|not known|not clear|undetermined|unidentified|unexplained)\\b" +
+  "|\\b(?:unknown|unclear|undetermined|unidentified)\\s+(?:root\\s+)?cause\\b" +
+  "|\\bno\\s+(?:known\\s+)?cause\\b" +
+  "|\\b(?:reason|explanation)\\s+(?:is\\s+|remains\\s+)?(?:unknown|unclear|not known)\\b" +
+  "|\\bwhy\\b[^.\\n]{0,60}?\\b(?:is|remains)\\s+(?:unknown|unclear|not known)\\b" +
+  "|\\b(?:over|back)\\s+to\\s+you\\b|\\byour\\s+call\\b|\\bup\\s+to\\s+you\\b" +
+  "|\\bleave\\s+(?:it|this)\\s+(?:to|with)\\s+you\\b|\\bhand(?:ing|ed)?\\s+(?:it\\s+|this\\s+)?" +
+    "back\\b|\\bhand\\s+(?:it|this)\\s+back\\b" +
+  "|\\b(?:needs?|requires?)\\s+(?:your|human|user)\\s+(?:decision|input|action|attention)\\b" +
+  "|\\byou(?:'ll| will)?\\s+(?:need|have)\\s+to\\s+(?:do|test|find|explain|check|look|investigate)\\b" +
+  "|\\bplease\\s+(?:do|test|find|explain|check|investigate)\\b"
+, "i");
+
+// Softer giving up, only when the row asked for a cause.
+export const STUCK_SOFT = new RegExp(
+  "\\b(?:the\\s+|a\\s+|an\\s+|root\\s+)?likely\\s+cause\\b" +
+  "|\\b(?:cannot|can['\u2019]?t|can not|could not|couldn['\u2019]?t|unable to)\\s+" +
+    "(?:tell|determine|say|know|identify)\\s+which\\b" +
+  "|\\bcause\\b[^.\\n]{0,40}\\bnot\\s+recorded\\b" +
+  "|\\bnot\\s+verified\\b"
+, "i");
+const CAUSE_ASK = /\b(?:cause|causes|root[\s-]?cause|why|reason|reasons|explain|explanation|diagnos\w*)\b/i;
+
+const OUTSIDE_BLOCKER = /\b(?:site|website|web|url|http|https|online|internet|library|package|module|version|api|documentation|docs|upstream|browser|cookie|cors|error text|error message|status code|403|401|429|502|503|504)\b/i;
+const PROJECT_BLOCKER = /\b(?:repo|repository|project|file|files|code|script|scripts|test|tests|build|suite|function|module|source|line|lines|commit|branch|git|history|checklist|row|agent|subagent|workspace|tree|manifest|skill|handbook)\b/i;
+
+function textBlockerScope(text: string): "outside" | "project" | undefined {
+  if (OUTSIDE_BLOCKER.test(text)) return "outside";
+  if (PROJECT_BLOCKER.test(text)) return "project";
+  return undefined;
+}
+
+export function blockerScope(blocker: string, context = ""): "outside" | "project" {
+  const text = String(blocker || "");
+  const direct = textBlockerScope(text);
+  if (direct) return direct;
+  return textBlockerScope(String(context || "")) || "outside";
+}
+
+// A limit the user or a peer set; never push past it.
+export const LIMIT_TEXT = new RegExp(
+  "\\b(?:say so and stop there|stop there|do not continue|don't continue|as you asked, stop" +
+  "|that['\u2019]?s enough|stop here|stop now|stop after|do not (?:retry|search|look|continue|investigate)" +
+  "|don['\u2019]?t (?:retry|search|look|continue|investigate)|no (?:further|more) (?:search|attempts?|tries|retries)" +
+  "|quota|rate[- ]?limit(?:ed)?|usage limit|token limit|budget limit|limit reached|at (?:the )?limit" +
+  "|out of (?:quota|budget)|hit (?:a |the )?limit|limit(?:s)? (?:on|of|is|are|to)\\b" +
+  "|max(?:imum)? (?:attempts|turns|searches|retries|tries|of \\d+)" +
+  "|(?:one|two|three|\\d+) (?:attempts?|turns?|searches?|retries?|tries?) (?:only|max|maximum)" +
+  "|without searching|offline|no network|no web)\\b", "i");
+
+// A site refusal or permission error: not a stuck claim to widen past.
+export const REFUSAL_OR_PERMISSION = new RegExp(
+  "\\b(?:401|402|403|429|forbidden|unauthorized|permission denied|access denied" +
+  "|not permitted|refused|blocked by|rate[- ]?limit(?:ed)?|too many requests|quota(?: exceeded)?" +
+  "|EACCES|EPERM|ECONNREFUSED|ENOTFOUND|not allowed|denied by|no access)\\b", "i");
+
+export function hasLimitText(text: unknown): boolean {
+  return LIMIT_TEXT.test(String(text || ""));
+}
+
+export function hasRefusalOrPermission(text: unknown): boolean {
+  return REFUSAL_OR_PERMISSION.test(String(text || ""));
+}
+
+// A bare error code in a blocker ("the intermittent 403") is error text to investigate,
+// not a site refusal. Stuck suppression still catches explicit refusal/permission wording.
+const STUCK_REFUSAL = new RegExp(
+  "\\b(?:forbidden|unauthorized|permission denied|access denied|not permitted|not allowed" +
+  "|denied by|no access|EACCES|EPERM|ECONNREFUSED|ENOTFOUND|too many requests)\\b" +
+  "|\\b(?:cannot|can['\u2019]?t|can not|could not|couldn['\u2019]?t|unable to|failed to)\\b" +
+  "[^.\\n]{0,30}\\b(?:fetch|access|read|load|open|reach|connect|retrieve|download)\\b",
+  "i");
+
+function hasStuckRefusal(text: unknown): boolean {
+  return STUCK_REFUSAL.test(String(text || ""));
+}
+
+export function normalizeBlocker(text: unknown): string {
+  return String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().slice(0, 240) || "unknown";
+}
+
+function resultTextOf(result: any): string {
+  if (typeof result === "string") return result;
+  if (!result || typeof result !== "object") return result == null ? "" : String(result);
+  const parts = Array.isArray(result.content) ? result.content
+    .filter((part: any) => part && typeof part.text === "string").map((part: any) => part.text).join("\n") : "";
+  if (parts) return parts;
+  if (typeof result.text === "string") return result.text;
+  if (typeof result.output === "string") return result.output;
+  const details = result.details;
+  if (details && typeof details === "object") {
+    if (typeof details.text === "string") return details.text;
+    if (typeof details.output === "string") return details.output;
+    if (Array.isArray(details.content)) {
+      const nested = details.content.filter((part: any) => part && typeof part.text === "string")
+        .map((part: any) => part.text).join("\n");
+      if (nested) return nested;
+    }
+  }
+  return "";
+}
+
+function evidenceText(rows: any[]): string {
+  const out: string[] = [];
+  for (const row of rows || []) {
+    if (!row || typeof row !== "object") continue;
+    const output = resultTextOf(row.output !== undefined ? row.output : row.result);
+    if (output) out.push(output);
+  }
+  return out.join("\n");
+}
+
+function researcherUsedWeb(row: any): boolean {
+  let text = "";
+  try { text = JSON.stringify(row); } catch { text = ""; }
+  return /\b(?:web_search|websearch|web_fetch|webfetch)\b|mcp__[A-Za-z0-9_.-]+__web_(?:search|fetch)|https?:\/\//i.test(text);
+}
+
+// Count successful hearing rows only, filtered by the blocker's scope.
+export function evidenceHearingForScope(rows: any[], scope: "outside" | "project"): number {
+  let count = 0;
+  for (const row of rows || []) {
+    if (!row || typeof row !== "object") continue;
+    if (String(row.status || "").toLowerCase() === "error" || row.isError === true) continue;
+    const name = String(row.name ?? row.toolName ?? "");
+    if (!name) continue;
+    const input = row.input ?? row.args ?? row.arguments ?? {};
+    let hit = false;
+    for (const source of toolSources(name, input)) {
+      if (source.sense !== "hearing") continue;
+      if (scope === "outside") {
+        if (source.source === "web_search" || source.source === "web_fetch") { hit = true; break; }
+        if (source.source === "researcher" && researcherUsedWeb(row)) { hit = true; break; }
+      } else {
+        hit = true;
+        break;
+      }
+    }
+    if (hit) count += 1;
+  }
+  return count;
+}
+
+export function evidenceHearing(rows: any[]): number {
+  let count = 0;
+  for (const row of rows || []) {
+    if (!row || typeof row !== "object") continue;
+    if (String(row.status || "").toLowerCase() === "error" || row.isError === true) continue;
+    const name = String(row.name ?? row.toolName ?? "");
+    if (!name) continue;
+    const input = row.input ?? row.args ?? row.arguments ?? {};
+    if (channelsForTool(name, input).includes("hearing")) count += 1;
+  }
+  return count;
+}
+
+function blockerSentence(reply: string, index: number): string {
+  const before = reply.slice(0, index);
+  let start = Math.max(before.lastIndexOf("."), before.lastIndexOf("!"), before.lastIndexOf("?"),
+    before.lastIndexOf("\n"), before.lastIndexOf(";"), before.lastIndexOf(":"));
+  start = start < 0 ? 0 : start + 1;
+  let end = reply.length;
+  for (const stop of [".", "!", "?", "\n"]) {
+    const at = reply.indexOf(stop, index);
+    if (at >= 0 && at + 1 < end) end = at + 1;
+  }
+  return reply.slice(start, end).replace(/^[-*\s]+/, "").replace(/\s+/g, " ").trim().slice(0, 240);
+}
+
+/**
+ * The blocker sentence of a stuck claim, or null. Reuses maskCode, QUOTED, questionOnly,
+ * holdOnly and declaredHold; a limit in incoming text, a site refusal or a permission error
+ * in the reply or evidence, and any scoped hearing opened for the row all suppress it.
+ */
+export function stuckBlocker(input: any): string | null {
+  const source = typeof input === "string" ? { reply: input } : (input || {});
+  const reply = String(source.reply || "");
+  if (!reply.trim()) return null;
+  const evidence = Array.isArray(source.evidence) ? source.evidence : [];
+  const scopeEvidence = Array.isArray(source.scopeEvidence) ? source.scopeEvidence : evidence;
+  const incoming = source.incoming ?? source.testimony ?? "";
+  if (hasLimitText(incoming) || hasLimitText(reply)) return null;
+  if (hasStuckRefusal(reply) || hasStuckRefusal(evidenceText(evidence))) return null;
+  if (questionOnly(reply) || holdOnly(reply)) return null;
+  if (declaredHold(reply, { running: Number(source.running) || 0 })) return null;
+  const masked = maskCode(reply);
+  const unquoted = masked.replace(QUOTED, (match) => " ".repeat(match.length));
+  const hard = STUCK.exec(unquoted);
+  const causeAsked = CAUSE_ASK.test(String(incoming || "")) || CAUSE_ASK.test(String(reply || ""));
+  const soft = causeAsked ? STUCK_SOFT.exec(unquoted) : null;
+  const match = hard && soft
+    ? (hard.index <= soft.index ? hard : soft)
+    : (hard || soft);
+  if (!match) return null;
+  const sentence = blockerSentence(reply, match.index);
+  if (WAITING.test(sentence) || WAITING.test(masked)) {
+    // A sentence that also declares a hold is waiting, not stuck.
+    if (holdOnly(reply) || WAITING.test(sentence)) return null;
+  }
+  const scope = source.blockerScope || blockerScope(sentence, String(incoming || ""));
+  let hearing: number;
+  if (scopeEvidence.length > 0) {
+    hearing = evidenceHearingForScope(scopeEvidence, scope);
+  } else if (source.hearing !== undefined) {
+    hearing = Number(source.hearing);
+  } else {
+    hearing = evidenceHearingForScope(evidence, scope);
+  }
+  if (Number.isFinite(hearing) && hearing > 0) return null;
+  return sentence || "stuck claim";
+}
+
+/**
+ * A failed attempt in a long run: a nonzero shell/test command or a failed/no-result/
+ * unavailable agent. Guard, permission and refusal blocks and limit text are excluded.
+ * Returns a stable key for repeated-attempt counting and the concrete blocker wording.
+ */
+export function failedAttempt(input: any): { key: string; blocker: string } | null {
+  const source = input || {};
+  const toolName = String(source.toolName ?? source.name ?? "").toLowerCase();
+  const args = source.args ?? source.input ?? {};
+  const result = source.result;
+  const isError = source.isError === true;
+  const incoming = source.incoming ?? "";
+  if (hasLimitText(incoming)) return null;
+  const text = resultTextOf(result);
+  if (hasRefusalOrPermission(text) || hasRefusalOrPermission(args?.command ?? "")) return null;
+  if (/\b(?:blocked by workforce|workforce guard|dispatch guard|protected path|not permitted)\b/i.test(text)) return null;
+  if (["bash", "shell", "exec", "terminal"].includes(toolName)) {
+    if (!eventIsFailure(toolName, args, result, text, isError)) return null;
+    const command = String(args?.command ?? args?.cmd ?? "").replace(/\s+/g, " ").trim();
+    if (!command) return null;
+    if (hasLimitText(command)) return null;
+    return { key: "command:" + normalizeBlocker(command), blocker: "command failed: " + command.slice(0, 240) };
+  }
+  if (["subagent", "task", "agent"].includes(toolName)) {
+    const details = result && typeof result === "object" && result.details && typeof result.details === "object"
+      ? result.details : {};
+    const status = String(details.status ?? (result && result.status) ?? "").trim().toLowerCase();
+    const agent = String(args?.agent ?? args?.input?.agent ?? "").trim().toLowerCase() || "agent";
+    const empty = !text.trim() && !(typeof details.finalText === "string" && details.finalText.trim());
+    const failed = ["failed", "error", "unavailable", "no-result", "no_result"].includes(status) ||
+      isError || status === "completed" && empty;
+    if (!failed) return null;
+    const label = status === "completed" && empty ? "no result" : (status || "failed");
+    return { key: "agent:" + normalizeBlocker(label), blocker: "agent " + agent + " " + label };
+  }
+  if (source.test === true || toolName === "test") {
+    if (!eventIsFailure(toolName, args, result, text, isError)) return null;
+    const name = String(args?.test ?? args?.name ?? args?.command ?? "").replace(/\s+/g, " ").trim();
+    if (!name) return null;
+    return { key: "test:" + normalizeBlocker(name), blocker: "test failed: " + name.slice(0, 240) };
+  }
+  return null;
+}
+
+function eventIsFailure(toolName: string, args: any, result: any, text: string, isError: boolean): boolean {
+  if (isError) return true;
+  const details = result && typeof result === "object" && result.details && typeof result.details === "object"
+    ? result.details : (result && typeof result === "object" ? result : {});
+  const exit = details.exitCode ?? details.exit_code ?? (result && (result.exitCode ?? result.exit_code));
+  if (typeof exit === "number" && exit !== 0) return true;
+  if (typeof exit === "string" && /^[1-9][0-9]*$/.test(exit.trim())) return true;
+  if (/(?:^|\n)\s*(?:exit code|exit status)\s*[:=]?\s*[1-9]\d*/i.test(text)) return true;
+  const status = String(details.status ?? "").trim().toLowerCase();
+  if (["bash", "shell", "exec", "terminal", "subagent", "task", "agent"].includes(toolName) &&
+      ["failed", "error", "unavailable", "no-result", "no_result"].includes(status)) return true;
+  return false;
+}
 
 // maskCode blanks fenced and inline code so a quoted command is not read as a claim.
 export function maskCode(text) {
@@ -349,6 +633,16 @@ export function claimTrips(input) {
   if (ABSENCE.test(masked)) trips.push("absence");
   if (UNIVERSAL.test(unquoted)) trips.push("universal");
   if (QUANTIFIED.test(unquoted)) trips.push("quantified");
+  const stuck = stuckBlocker({
+    reply,
+    evidence: source.evidence || [],
+    scopeEvidence: source.scopeEvidence,
+    blockerScope: source.blockerScope,
+    hearing: source.hearing,
+    incoming: source.incoming ?? testimony,
+    running: source.running,
+  });
+  if (stuck) trips.push("stuck");
   if (source.injected && testimony && relayedClaims(reply, testimony).length) {
     trips.push("relayed");
   }
@@ -358,7 +652,7 @@ export function claimTrips(input) {
   }
   const images = imageWork(source.evidence, source.injected ? testimony : "", reply);
   if (images.files.length) trips.push("image");
-  return { trips: trips, images: images };
+  return { trips: trips, images: images, stuck: stuck || null };
 }
 
 // blindRate: the sample is 1 in `blind`, four times as often on a turn that changed the
@@ -402,6 +696,11 @@ export function seat(input) {
     testimony: source.testimony || "",
     injected: injected,
     evidence: source.evidence || [],
+    scopeEvidence: source.scopeEvidence,
+    blockerScope: source.blockerScope,
+    hearing: source.hearing,
+    incoming: source.incoming,
+    running: source.running,
   });
 
   const seats = [];
@@ -468,5 +767,6 @@ export function seat(input) {
     docket: docket,
     sampled: sampled,
     images: claim.images.files.length ? claim.images : null,
+    stuck: claim.stuck || null,
   };
 }

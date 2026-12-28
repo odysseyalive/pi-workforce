@@ -62,6 +62,13 @@ export interface UnusedNoteOptions {
   includeSkills?: boolean;
 }
 
+export interface UnusedOptions {
+  ask?: string;
+  cwd?: string;
+  activeTools?: string[];
+  gitRepo?: boolean;
+}
+
 const FM_RX = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/;
 const FM_FIELD_RX = /^(name|description):\s*(.*)$/gm;
 const TOKEN_RX = /[a-z0-9]+/g;
@@ -313,6 +320,57 @@ export function fittingSkills(instruments: InstrumentList | SkillEntry[], ask: s
   return out;
 }
 
+function isInsideGitRepo(dir: string | undefined): boolean {
+  if (!dir) return false;
+  let current = String(dir);
+  for (;;) {
+    if (existsSync(join(current, ".git"))) return true;
+    const parent = dirname(current);
+    if (!parent || parent === current) return false;
+    current = parent;
+  }
+}
+
+function hasWebToolSource(activeTools: string[], kind: "web_search" | "web_fetch"): boolean {
+  for (const tool of activeTools) {
+    for (const source of toolSources(tool, {})) {
+      if (source.source === kind) return true;
+    }
+  }
+  return false;
+}
+
+/** Sources this session and working tree really have right now. */
+export function availableSources(instruments: InstrumentList | null | undefined,
+  options: UnusedOptions = {}): string[] {
+  const agents = new Set(instruments?.agents || []);
+  const activeTools = Array.isArray(options.activeTools) ? options.activeTools : [];
+  const out: string[] = [];
+  for (const source of KNOWN_SOURCES) {
+    if (source === "web_search" || source === "web_fetch") {
+      if (hasWebToolSource(activeTools, source)) out.push(source);
+      continue;
+    }
+    if (source === "git_log") {
+      const inRepo = options.gitRepo === true ||
+        (options.gitRepo === undefined && isInsideGitRepo(options.cwd));
+      if (inRepo) out.push(source);
+      continue;
+    }
+    if (agents.has(source)) out.push(source);
+  }
+  return out;
+}
+
+function skillNameFromSkillPath(target: unknown): string {
+  if (typeof target !== "string") return "";
+  const cleaned = target.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!/(?:^|\/)skill\.md$/i.test(cleaned)) return "";
+  const dir = cleaned.slice(0, cleaned.length - "SKILL.md".length).replace(/\/+$/, "");
+  if (!dir) return "";
+  return dir.split("/").pop() || "";
+}
+
 function skillNamesInMessage(message: any): string[] {
   const out: string[] = [];
   if (!message || typeof message !== "object") return out;
@@ -377,6 +435,11 @@ export function usedSources(evidence: any[] | any, messages?: any[]): UsedSource
       if (source.source) uniquePush(out.sources, source.source);
       if (SOURCE_LABELS[source.source]) uniquePush(out.sources, source.source);
       if (source.source === "record") uniquePush(out.sources, "record");
+      if (source.source === "read" && (name.toLowerCase() === "read" ||
+          String(source.name || "").toLowerCase() === "cat")) {
+        const skill = skillNameFromSkillPath(source.target);
+        if (skill) uniquePush(out.skills, skill);
+      }
     }
     const lower = name.toLowerCase();
     if (["task", "subagent", "agent"].includes(lower)) {
@@ -393,14 +456,15 @@ export function usedSources(evidence: any[] | any, messages?: any[]): UsedSource
 }
 
 export function unusedInstruments(instruments: InstrumentList, used: UsedSourceSet | string[] | null | undefined,
-  options: { ask?: string } = {}): UnusedInstruments {
+  options: UnusedOptions = {}): UnusedInstruments {
   const found = instruments || { agents: [], skills: [], skillEntries: [] };
   const spent = Array.isArray(used) ? used : (used || { sources: [], agents: [], skills: [] });
   const spentAgents = Array.isArray(spent) ? spent : (spent.agents || []);
   const spentSkills = Array.isArray(spent) ? spent : (spent.skills || []);
   const spentSources = Array.isArray(spent) ? [] : (spent.sources || []);
   const agents = (found.agents || []).filter((name) => spentAgents.indexOf(name) === -1);
-  const sources = KNOWN_SOURCES.filter((source) => spentSources.indexOf(source) === -1);
+  const sources = availableSources(found, options)
+    .filter((source) => spentSources.indexOf(source) === -1);
   const hasAsk = options && Object.prototype.hasOwnProperty.call(options, "ask");
   if (hasAsk) {
     const fitting = fittingSkills(found, String(options.ask || ""));

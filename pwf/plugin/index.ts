@@ -19,7 +19,7 @@ import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts"
 import { agentDir } from "./config.ts";
 import { renderModelModeStatus, setModelMode, type ModelMode, type ModelModeScope } from "./model-modes.ts";
 import { delegationReminder, file_change, inChildSession, isCountedTool, isSubagentTool, INLINE_REASON, REMINDER_EVERY, workItemIdentity, type WorkItemGuardState } from "./dispatch-guard.ts";
-import { blockingSenses, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck } from "./gate.ts";
+import { blockerScope, blockingSenses, claimWidenFire, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck, reasonFor, widenFireKey } from "./gate.ts";
 import { listInstruments, unusedInstruments, usedSources } from "./instruments.ts";
 import { registerBashToolOverride } from "./bash-tool.ts";
 import { registerGuards } from "./guards.ts";
@@ -29,10 +29,10 @@ import { composePrompt, continuationReason, runJuror, shouldContinue, verdictRec
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
 import { registerQuestionTool } from "./question.ts";
-import { bindReportContext, reportDegrade, reportNotice } from "./report.ts";
+import { bindReportContext, currentReportContext, reportDegrade, reportNotice } from "./report.ts";
 import { DELEGATION_GUIDANCE, registerNestedStepCap, registerSubagentTool, type LiveAgentSnapshot } from "./subagent.ts";
 import { appendOwnedJsonl, paths, readBytesNoFollow, safeId, withStateLock } from "./state.ts";
-import { claimTrips, gateTrips, loadThresholds, seat, sampleRate } from "./seating.ts";
+import { claimTrips, evidenceHearing, failedAttempt, gateTrips, hasLimitText, loadThresholds, seat, sampleRate } from "./seating.ts";
 import { unfinished } from "./stop.ts";
 import { initialLoopState, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
 import { HEAD, WAITING, fileRows, heldByAgent, rowKey, signature, workable } from "./queue.ts";
@@ -274,6 +274,9 @@ export default function workforce(pi: ExtensionAPI): void {
   const correctedIssues = new Set<string>();
   const asksSent = new Set<string>();
   const skipGateTurn = new Set<string>();
+  const widenFired = new Map<string, Set<string>>();
+  const rowEvidenceStarts = new Map<string, Map<string, number>>();
+  const failedAttempts = new Map<string, Map<string, number>>();
   const juryRounds = new Map<string, number>();
   const juryRowKeys = new Map<string, string>();
   const juryNotices = new Map<string, { issueId: string; rowAsk?: string; message: string }>();
@@ -287,6 +290,53 @@ export default function workforce(pi: ExtensionAPI): void {
     bindReportContext(ctx);
     return ctx.sessionManager.getSessionId();
   };
+  const activeToolNames = (): string[] => {
+    try {
+      const api: any = pi as any;
+      const names = typeof api.getActiveTools === "function" ? api.getActiveTools() : [];
+      return Array.isArray(names) ? names.map((name: any) => String(name)) : [];
+    } catch { return []; }
+  };
+
+  function claimWidenOnce(ctx: ExtensionContext, session: string, issueId: string,
+    rowAsk: string, blocker: string, kind: string): boolean {
+    const key = widenFireKey(kind, issueId, rowAsk, blocker);
+    const claimed = widenFired.get(session) ?? new Set<string>();
+    widenFired.set(session, claimed);
+    if (claimed.has(key)) return false;
+    try {
+      if (!claimWidenFire(ctx.cwd, session, issueId, rowAsk, blocker, kind)) {
+        claimed.add(key);
+        return false;
+      }
+    } catch (error) { degrade(ctx, "widen_state", error); }
+    claimed.add(key);
+    return true;
+  }
+
+  function currentRowStuckContext(session: string): { issueId: string; rowAsk: string; incoming: string } {
+    const loop = loops.get(session);
+    const issueId = currentIssue.get(session) || "";
+    let rowAsk = "";
+    if (loop && loop.worked) {
+      const parts = String(loop.worked.key || "").split("\n");
+      if (parts.length >= 3) rowAsk = parts.slice(2).join("\n");
+    }
+    if (!rowAsk) rowAsk = loop?.planned || currentItemHints.get(session) || "";
+    const incoming = [currentItemHints.get(session) || "", loop?.prompt || "", rowAsk].filter(Boolean).join("\n");
+    return { issueId, rowAsk, incoming };
+  }
+
+  function unusedForRow(cwd: string, session: string, askText: string): any {
+    let found: any;
+    try { found = listInstruments({ cwd, loadedSkills: loadedSkills.get(session) }); }
+    catch (error) {
+      reportDegrade({ ctx: currentReportContext(), where: "instruments", error });
+      found = { agents: [], skills: [], skillEntries: [] };
+    }
+    const used = usedSources(evidence.get(session) ?? [], skillUseMessages.get(session) ?? []);
+    return unusedInstruments(found, used, { ask: askText, cwd, activeTools: activeToolNames() });
+  }
 
   function currentGuardState(session: string): WorkItemGuardState {
     const loop = loops.get(session);
@@ -908,6 +958,8 @@ export default function workforce(pi: ExtensionAPI): void {
         toolCounts.set(session, 0);
         channels.set(session, emptyChannels());
         evidence.set(session, []);
+        rowEvidenceStarts.set(session, new Map());
+        failedAttempts.set(session, new Map());
         changedTree.set(session, false);
         juryRounds.set(session, 0);
         juryRowKeys.delete(session);
@@ -925,6 +977,8 @@ export default function workforce(pi: ExtensionAPI): void {
       toolCounts.set(session, 0);
       channels.set(session, emptyChannels());
       evidence.set(session, []);
+      rowEvidenceStarts.set(session, new Map());
+      failedAttempts.set(session, new Map());
       changedTree.set(session, false);
       juryRounds.set(session, 0);
       juryRowKeys.delete(session);
@@ -1074,6 +1128,36 @@ export default function workforce(pi: ExtensionAPI): void {
             recordWaitingFromAsks(session, ctx.cwd, target.session, target.issue);
           }
         }
+      }
+      if (!inChildSession()) {
+        try {
+          const row = currentRowStuckContext(session);
+          const args = (event as any).input ?? (event as any).args ?? {};
+          const failure = failedAttempt({
+            toolName: event.toolName, args, result: event, isError: Boolean((event as any).isError),
+            incoming: row.incoming,
+          });
+          if (failure && row.issueId) {
+            const attempts = failedAttempts.get(session) ?? new Map<string, number>();
+            failedAttempts.set(session, attempts);
+            const key = [row.issueId, row.rowAsk, failure.key].join("\u0000");
+            const count = (attempts.get(key) ?? 0) + 1;
+            attempts.set(key, count);
+            if (count >= 2 && claimWidenOnce(ctx, session, row.issueId, row.rowAsk, failure.blocker, "midrun")) {
+              const unused = unusedForRow(ctx.cwd, session, row.rowAsk || row.issueId);
+              const current = channels.get(session) ?? emptyChannels();
+              const counts = Object.fromEntries(SENSES.map((sense) =>
+                [sense, current[sense]?.successes ?? 0]));
+              const instruction = reasonFor(["hearing"], {
+                injected: false, senses: [], kinds: [{ kind: "stuck", sense: "hearing", juryOnly: false }],
+                blocker: failure.blocker,
+                blockerScope: blockerScope(failure.blocker, row.incoming || ""),
+              }, unused, counts);
+              additions.push({ type: "text",
+                text: "Stop hook reported a problem:\n" + instruction });
+            }
+          }
+        } catch (error) { degrade(ctx, "widen_midrun", error); }
       }
       if (isSubagentTool(name)) {
         if (!inChildSession()) currentGuardState(session).dispatched = true;
@@ -1272,6 +1356,17 @@ export default function workforce(pi: ExtensionAPI): void {
         return { row, rowAsk, rowIssue, rowAsks, rowSession, rowIssueId };
       };
       const loop = loops.get(session);
+      const workedNow = workedRowFor(loop);
+      const rowStarts = rowEvidenceStarts.get(session) ?? new Map<string, number>();
+      rowEvidenceStarts.set(session, rowStarts);
+      const rowAskNow = workedNow?.rowAsk || loop?.planned || work.asks?.prompt || issue.ask || "";
+      const rowIdNow = [issueId, rowAskNow].join("\n");
+      if (!rowStarts.has(rowIdNow)) rowStarts.set(rowIdNow, 0);
+      const rowStartNow = rowStarts.get(rowIdNow) ?? 0;
+      const rowEvidenceNow = evidenceRows.slice(rowStartNow);
+      const rowHearingNow = evidenceHearing(rowEvidenceNow);
+      const incomingNow = [issue.ask, work.asks?.prompt, loop?.prompt, rowAskNow]
+        .filter(Boolean).join("\n");
       const foundInstruments = (() => {
         try {
           return listInstruments({ cwd: ctx.cwd, loadedSkills: loadedSkills.get(session) });
@@ -1281,11 +1376,13 @@ export default function workforce(pi: ExtensionAPI): void {
         }
       })();
       const usedAtStop = usedSources(evidenceRows, skillUseMessages.get(session) ?? []);
+      const activeToolsNow = activeToolNames();
       const unusedForAsk = (preferred?: string): any => {
         const workedRow = workedRowFor(loop);
         const askText = preferred ?? workedRow?.rowAsk ?? loop?.planned ??
           work.asks?.prompt ?? issue.ask ?? "";
-        return unusedInstruments(foundInstruments, usedAtStop, { ask: askText });
+        return unusedInstruments(foundInstruments, usedAtStop,
+          { ask: askText, cwd: ctx.cwd, activeTools: activeToolsNow });
       };
       const tryJury = async (targetWork: { issue: any; asks: any }, targetId: string,
         rowOptions: { rowAsk?: string; rowStatus?: string; rowKinds?: any[]; rowSenses?: any[] } = {},
@@ -1312,6 +1409,9 @@ export default function workforce(pi: ExtensionAPI): void {
             ask: { injected: Boolean(targetIssue.injected), senses: useSenses, kinds: gateKinds },
             reply, testimony: targetIssue.injected ? (targetWork.asks?.prompt || "") : "",
             injected: Boolean(targetIssue.injected), evidence: evidenceRows,
+            scopeEvidence: rowEvidenceNow,
+            hearing: rowHearingNow, incoming: incomingNow,
+            running: (liveAgents.get(session) ?? []).length,
             blind, audit, changedTree: Boolean(changedTree.get(session)),
           });
           if (!decision.seats.length) return { continue: false, entries: event.entries };
@@ -1421,16 +1521,18 @@ export default function workforce(pi: ExtensionAPI): void {
         markReminderDue(ctx.cwd, session, issueId);
         const key = `${session}.${issueId}`;
         const claim = claimTrips({ reply, evidence: evidenceRows, injected: Boolean(issue.injected),
+          scopeEvidence: rowEvidenceNow, hearing: rowHearingNow, incoming: incomingNow, running,
           testimony: issue.injected ? (work.asks.prompt || issue.ask || "") : "" });
         const trips = claim.trips;
-        const worked = workedRowFor(loop);
+        const worked = workedNow;
         const gateUnused = unusedForAsk(worked?.rowAsk || loop?.planned ||
           work.asks?.prompt || issue.ask || "");
         const gateTags = rowTagChoice(worked?.row, issue.kinds, issue.senses);
         const gateKinds = gateTags.kinds.map((kind: any) =>
           typeof kind === "string" ? hitForKind(kind) : kind).filter(Boolean) as any[];
-        const askForGate = { injected: Boolean(issue.injected), senses: gateTags.senses,
-          kinds: gateKinds.concat(gateTrips(trips)) };
+        const askForGate: any = { injected: Boolean(issue.injected), senses: gateTags.senses,
+          kinds: gateKinds.concat(gateTrips(trips)),
+          ...(claim.stuck ? { blocker: claim.stuck } : {}) };
         const line = asksLine(work.asks.prompt || issue.ask || "", reply);
         const neededSenses = blockingSenses(askForGate);
         const missingSenses = neededSenses.filter((sense) => (numericCounts[sense] ?? 0) <= 0);
@@ -1462,7 +1564,31 @@ export default function workforce(pi: ExtensionAPI): void {
               content: "Stop hook reported a problem:\n" + line, display: false }], continue: true,
           };
         }
-        if (!gateDisabled && !gateSkipped) {
+        const limitStop = hasLimitText(incomingNow) || hasLimitText(reply);
+        let stuckSuppressed = false;
+        if (!gateDisabled && !gateSkipped && !limitStop && claim.stuck && trips.indexOf("stuck") !== -1) {
+          const fired = claimWidenOnce(ctx, session, issueId, rowAskNow, claim.stuck, "stuck");
+          if (fired) {
+            const countsForStuck = { ...numericCounts, hearing: rowHearingNow };
+            const askStuck = { ...askForGate, blocker: claim.stuck,
+              blockerScope: blockerScope(claim.stuck, incomingNow) };
+            const decision = decideGate({ ask: askStuck, counts: countsForStuck, continuation: false,
+              enabled: true, unused: gateUnused });
+            const reason = decision.block && decision.reason
+              ? decision.reason
+              : reasonFor(["hearing"], askStuck as any, gateUnused, countsForStuck);
+            skipGateTurn.add(session);
+            refreshWorkforceUi(ctx, session, issueId);
+            return {
+              entries: [...event.entries, { type: "custom_message",
+                customType: "workforce-stuck-correction",
+                content: "Stop hook reported a problem:\n" + reason, display: false }],
+              continue: true,
+            };
+          }
+          stuckSuppressed = true;
+        }
+        if (!gateDisabled && !gateSkipped && !limitStop) {
           // The plan turn names its row and intended action before work starts.
           if (loop && loop.phase === "plan" && loop.planned && reply.trim()) {
             const bad = planCheck(reply, loop.planned);
@@ -1476,7 +1602,11 @@ export default function workforce(pi: ExtensionAPI): void {
               };
             }
           }
-          const decision = decideGate({ ask: askForGate, counts: numericCounts, continuation: false, enabled: true, unused: gateUnused });
+          const genericAsk: any = stuckSuppressed
+            ? { ...askForGate, blocker: undefined,
+                kinds: (askForGate.kinds || []).filter((hit: any) => hit.kind !== "stuck") }
+            : askForGate;
+          const decision = decideGate({ ask: genericAsk, counts: numericCounts, continuation: false, enabled: true, unused: gateUnused });
           if (decision.block) {
             const input = { required: gateTags.senses as any, counts: sessionChannels, reply,
               corrected: false, openCount: openCount(work.asks) };
@@ -1655,7 +1785,13 @@ export default function workforce(pi: ExtensionAPI): void {
         try { updateQueueItem(ctx.cwd, session, row, (item: any) => { item.asked = true; }); }
         catch (error) { degrade(ctx, "queue_item", error); }
       }
-      if (wl.phase === "work" && wl.item) loop.worked = { key: rowKey(wl.item), before: signature(rows) };
+      if (wl.phase === "work" && wl.item) {
+        loop.worked = { key: rowKey(wl.item), before: signature(rows) };
+        const starts = rowEvidenceStarts.get(session) ?? new Map<string, number>();
+        rowEvidenceStarts.set(session, starts);
+        starts.set([wl.item.issue, String(wl.item.ask || "")].join("\n"),
+          evidence.get(session)?.length ?? 0);
+      }
       loop.phase = wl.phase === "work" ? "work" : "plan";
       loop.planned = wl.phase === "plan" ? (wl.row || "") : "";
       const currentView = refreshWorkforceUi(ctx, session, issueId)
@@ -2072,6 +2208,9 @@ export default function workforce(pi: ExtensionAPI): void {
     toolCounts.delete(session);
     channels.delete(session);
     loops.delete(session);
+    widenFired.delete(session);
+    rowEvidenceStarts.delete(session);
+    failedAttempts.delete(session);
     waitingMarked.delete(session);
     guardStates.delete(session);
     currentItemHints.delete(session);

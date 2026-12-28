@@ -14,7 +14,7 @@ const FFMPEG_GPU_PATTERN = /(?:hwaccel|nvenc|vaapi)/i;
 const DEFAULT_POLL_MS = 1000;
 const MAX_POLL_MS = 2000;
 
-const SHELL_PREFIXES = new Set(["sudo", "env", "time", "nice", "command", "nohup", "setsid"]);
+const SHELL_PREFIXES = new Set(["sudo", "env", "time", "nice", "command", "nohup", "setsid", "timeout"]);
 const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish"]);
 const SHELL_SCRIPT_EXT = /\.(?:sh|bash|zsh|dash|ksh|fish)$/i;
 const PREFIX_VALUE_OPTIONS: Record<string, Set<string>> = {
@@ -23,6 +23,7 @@ const PREFIX_VALUE_OPTIONS: Record<string, Set<string>> = {
   nice: new Set(["-n", "--adjustment"]),
   env: new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]),
   time: new Set(["-f", "--format", "-o", "--output"]),
+  timeout: new Set(["-k", "--kill-after", "-s", "--signal"]),
 };
 
 /** Split a shell command into command-position token lists, ignoring quotes/comments/heredoc bodies. */
@@ -235,6 +236,7 @@ function commandStart(tokens: string[]): number {
         }
         break;
       }
+      if (name === "timeout" && i < tokens.length) i += 1;
       continue;
     }
     return i;

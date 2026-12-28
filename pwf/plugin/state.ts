@@ -33,6 +33,7 @@ export interface WorkforcePaths {
   gate: string;
   jobs: string;
   jury: string;
+  widen: string;
   owners: string;
   index: string;
 }
@@ -47,6 +48,7 @@ export function paths(cwd: string): WorkforcePaths {
     gate: join(root, "gate"),
     jobs: join(root, "jobs"),
     jury: join(root, "jury"),
+    widen: join(root, "widen"),
     owners: join(root, "owners"),
     index: join(root, "issues", "index.json"),
   };
