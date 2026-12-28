@@ -21,8 +21,9 @@ bin/pwf convert --project /path/to/claude-project
 The dry run writes nothing. `--text` prints the readable report. Show the user in plain words:
 
 - **What converts**: skills and their folders, agents, commands, and `.mcp.json` to `.pi/` targets, with path rewrites listed.
-- **What needs a decision**: when both `CLAUDE.md` and `AGENTS.md` exist, whether to merge the proposed new text into `AGENTS.md`; `.claude/rules/*.md` text for `AGENTS.md`; the proposed Pi org chart `## Roles` table built from the converted agents; open handoffs; and any target conflicts.
+- **What needs a decision**: when both `CLAUDE.md` and `AGENTS.md` exist, whether to merge the proposed new text into `AGENTS.md`; `.claude/rules/*.md` text for `AGENTS.md`; the proposed Pi org chart `## Roles` table built from the converted agents; open handoffs; any target conflicts; one decision per settings hook that matters; and one decision per project skill/agent whose name clashes with a Pi Workforce shipped name. Leftover `.claude/...` paths in converted bodies and `.claude/workforce` records are information with a count (details in `convert-report.json`), not decisions.
 - **What does not carry over**: hooks and deny rules are listed but nothing enforces them in Pi; secrets in `.mcp.json` are redacted to `${NAME}` placeholders and are never printed, and the user must set those variables in the environment; open handoffs are not copied by default; model and effort fields are dropped by the one-model rule; `@path` imports, Claude shell-expansion `!` lines, and tool names Pi does not have are listed by file and line.
+- **Name clashes**: for a project's own skill or agent clashing with a Pi Workforce shipped name, the dry run recommends `--project-wins NAME`: Pi gives trusted project `.pi/skills` and `.pi/agents` precedence over user/installed copies (verified on Pi 1.12), so converting to project `.pi/` replaces Pi's copy in this project only. The other choices are `--rename-clash NAME=NEW` and `--keep-clash NAME` (also the safe default with no flag). Clashes from claude-workforce itself stay "Pi Workforce has its own" and are not converted.
 - **Safety**: the Claude source tree is never changed, and the Claude project keeps working unchanged beside the Pi files.
 
 ## Wait for yes
@@ -42,7 +43,8 @@ Then handle the parts that need judgement one by one with the user:
 1. **`AGENTS.md` / `CLAUDE.md` proposal**: show only the new content `AGENTS.md` would gain, then run `--apply --accept-agents-md` only on yes. The converter never writes or edits `CLAUDE.md`.
 2. **Org chart proposal**: show the proposed `## Roles` table built from the converted agents, then run `--apply --accept-org-chart` only on yes. It never overwrites an existing `.pi/workforce/org-chart.md`.
 3. **Handoffs**: explain that open handoffs are decisions, not copied by default. Copy only handoffs the user names with `--apply --copy-handoff NAME`. Tell the user the Claude source handoff stays untouched and still counts as open in Claude.
-4. **Hooks and tool names**: walk through the hooks that matter, the deny rules, and the tool names in bodies that do not exist in Pi; rewrite or add a Pi extension guard only where the user chooses.
+4. **Hooks and tool names**: walk through each hook decision, the deny rules, and the tool names in bodies that do not exist in Pi; rewrite or add a Pi extension guard only where the user chooses.
+5. **Name clashes**: for each project-origin skill/agent clash, choose with the user. Recommended: `--apply --project-wins NAME` (repeatable; `--project-wins all` chooses every project-origin clash; it writes project `.pi/` files only and never overwrites Pi's shipped/user copies). Or `--apply --rename-clash NAME=NEW` to convert under a new name, or `--apply --keep-clash NAME` to keep Pi's.
 
 ## Verify
 
@@ -52,7 +54,7 @@ Run only the converter's check step, which checks that every converted skill and
 bin/pwf convert --project /path/to/claude-project --check
 ```
 
-It prints one line per fault and nothing when clean; nonzero exit means faults to fix. Use `pwf` instead of `bin/pwf` when installed.
+It prints one line per fault and nothing when clean; nonzero exit means faults to fix. Paths that were already missing in the Claude source are printed separately as "already missing in the Claude project" and do not fail the check. Use `pwf` instead of `bin/pwf` when installed.
 
 ## Finish
 

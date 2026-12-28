@@ -158,6 +158,7 @@ user's yes, then undo if needed:
 ./bin/pwf convert --project DIR
 ./bin/pwf convert --project DIR --apply
 ./bin/pwf convert --project DIR --apply --accept-agents-md --accept-org-chart --copy-handoff NAME
+./bin/pwf convert --project DIR --apply --project-wins NAME --rename-clash OLD=NEW --keep-clash NAME
 ./bin/pwf convert --project DIR --undo
 ./bin/pwf convert --project DIR --check
 ```
@@ -173,7 +174,15 @@ and keeps working beside the converted files. Both `CLAUDE.md` and `AGENTS.md` i
 `CLAUDE.md`. The org chart `## Roles` table is proposed from converted agents and
 `--accept-org-chart` never overwrites an existing chart. Apply writes
 `.pi/workforce/convert-report.json` and `.md`; `--undo` restores an unchanged `AGENTS.md` and
-removes unchanged created files.
+removes unchanged created files. A project's own skill or agent whose name clashes with a Pi
+Workforce shipped name is one decision with three choices: recommended `--project-wins NAME`
+(project `.pi/` wins over user/installed copies in Pi 1.12; conversion writes project `.pi/` only
+and never the user/shipped copy), `--rename-clash NAME=NEW`, or `--keep-clash NAME` (the safe
+default). `--project-wins all` selects every project-origin clash; claude-workforce-origin
+clashes stay "Pi Workforce has its own". Leftover `.claude` body paths and `.claude/workforce`
+records are one-line information/counts in the readable report with full details in JSON;
+`--check` prints paths already missing in the Claude source separately as "already missing in the
+Claude project" and only fails on real faults. Settings give one decision per hook that matters.
 
 ## Release/census tooling
 
