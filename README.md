@@ -42,7 +42,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/odysseyalive/pi-workforc
 
 The first install asks one question: personal or project. Personal puts one copy in `~/.pi/agent/` and serves every project you open. Project puts it in that project's `.pi/` folder, so it travels with a clone.
 
-You can have both. Your personal copy is then the one that runs, the project's own copy stays out of the way, and Pi tells you so when it starts. If Pi stops with `Tool "subagent" conflicts with`, the project's copy is version 1.3.0 or older and can't do that yet. To update it, run the install command above in the project's folder with ` -- --project .` at the end.
+You can have both. Your personal copy is then the one that runs, and Pi tells you so when it starts.
 
 It never writes to `.claude/` and never edits your `CLAUDE.md`. If you already have an agent with one of our names, or you've edited one of ours, yours is kept.
 
@@ -399,6 +399,11 @@ Nothing closes on a claim alone. The gate wants a successful tool call of the ri
 - **The first edit can be stopped once.** If the main session starts changing files without handing the job to anyone, it's told to hand it over. If no agent fits, it tries again and goes ahead.
 - **Deny rules cover Pi's file tools, not the shell.** A rule against reading `.env` stops the read tool. It doesn't stop `cat .env`. A rule against a shell command, such as `rm`, stops the usual ways to run it. It's a strong hint, not a sandbox: a script can still do the same thing under another name.
 - **The agent list needs Pi's normal terminal screen.** In print or JSON mode there's no list, and a session waits for each agent to finish.
+- **An older project copy can stop Pi.** If you have a personal copy too, Pi stops with `Tool "subagent" conflicts with`. The project's copy is then version 1.3.0 or older. Update it from the project's folder:
+
+  ```bash
+  bash -c "$(curl -fsSL https://raw.githubusercontent.com/odysseyalive/pi-workforce/main/install)" -- --project .
+  ```
 
 ## The Full Theory
 
