@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { agentDir } from "./config.ts";
+import { reportDegrade } from "./report.ts";
 import { normalizeAgentDescription } from "./short-text.ts";
 
 const GPU_COMMAND_PATTERN = /\b(?:blender|cuda|vulkan\w*|rocm\w*|nvcc|torchrun|nvidia-smi)\b/i;
@@ -893,12 +894,16 @@ export function heavyAdvisory(cwd: string, session: string, command: string, pid
   try {
     let output: string;
     try {
-      output = execFileSync("python3", args, { cwd, env: process.env, encoding: "utf8", timeout: 1500 });
+      output = execFileSync("python3", args,
+        { cwd, env: process.env, encoding: "utf8", timeout: 1500,
+          stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
       const retry = retryArgsWithoutUnknownOptions(args, error, ["--description"]);
       if (!retry) throw error;
       args = retry;
-      output = execFileSync("python3", args, { cwd, env: process.env, encoding: "utf8", timeout: 1500 });
+      output = execFileSync("python3", args,
+        { cwd, env: process.env, encoding: "utf8", timeout: 1500,
+          stdio: ["ignore", "pipe", "pipe"] });
     }
     const parsed = JSON.parse(output.trim().split("\n").pop() || "{}");
     const notice = noticeText(parsed, parsed.acquired ? "Heavy slot acquired." : "Heavy slot busy; queued.");
@@ -912,6 +917,7 @@ function runSidecar<T>(cwd: string, sidecar: string, args: string[], signal?: Ab
   return new Promise<T>((resolve, reject) => {
     execFile("python3", [sidecar, ...args], {
       cwd, env: process.env, encoding: "utf8", maxBuffer: 1024 * 1024, signal,
+      stdio: ["ignore", "pipe", "pipe"],
     }, (error, stdout, stderr) => {
       if (error) {
         const retry = retryArgsWithoutUnknownOptions(args, error, ["--description"], stderr ? String(stderr) : "");
@@ -1143,8 +1149,10 @@ export function releaseAdvisory(cwd: string, ticketId: string): void {
   try {
     execFileSync("python3", [sidecar, "release", "--id", ticketId], {
       cwd, env: process.env, encoding: "utf8", timeout: 1500,
+      stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (error) {
-    process.stderr.write(`Workforce heavy release degraded: ${error instanceof Error ? error.message : String(error)}\n`);
+    reportDegrade({ cwd, where: "heavy_release",
+      message: `Workforce heavy release degraded: ${error instanceof Error ? error.message : String(error)}` });
   }
 }

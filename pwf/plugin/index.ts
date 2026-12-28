@@ -25,9 +25,10 @@ import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
 import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedFor, checklistPrompt, createIssue, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
 import { composePrompt, continuationReason, runJuror, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
-import { emptyChannels, ledgerDegraded, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
+import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
 import { registerQuestionTool } from "./question.ts";
+import { bindReportContext, reportDegrade, reportNotice } from "./report.ts";
 import { DELEGATION_GUIDANCE, registerNestedStepCap, registerSubagentTool, type LiveAgentSnapshot } from "./subagent.ts";
 import { appendOwnedJsonl, paths, readBytesNoFollow, safeId, withStateLock } from "./state.ts";
 import { claimTrips, gateTrips, loadThresholds, seat, sampleRate } from "./seating.ts";
@@ -258,7 +259,10 @@ export default function workforce(pi: ExtensionAPI): void {
   const gateDisabled = process.env.PI_WORKFORCE_GATE === "off" || process.env.OWF_GATE === "off";
   const juryDisabled = process.env.PI_WORKFORCE_JURY === "off" || process.env.OWF_JURY === "off";
   const loopDisabled = process.env.PI_WORKFORCE_LOOP === "off";
-  const sessionId = (ctx: ExtensionContext) => ctx.sessionManager.getSessionId();
+  const sessionId = (ctx: ExtensionContext) => {
+    bindReportContext(ctx);
+    return ctx.sessionManager.getSessionId();
+  };
 
   function currentGuardState(session: string): WorkItemGuardState {
     const loop = loops.get(session);
@@ -273,16 +277,13 @@ export default function workforce(pi: ExtensionAPI): void {
   }
 
   function degrade(ctx: ExtensionContext, where: string, error: unknown): void {
-    const message = error instanceof Error ? error.message : String(error);
-    const text = `Workforce degraded at ${where}: ${message}`;
-    process.stderr.write(text + "\n");
-    if (ctx.hasUI) ctx.ui.notify(text, "warning");
-    try { ledgerDegraded(ctx.cwd, sessionId(ctx), where, message); } catch { /* fail open, loudly */ }
+    bindReportContext(ctx);
+    reportDegrade({ ctx, where, error });
   }
 
   function notify(ctx: ExtensionContext, message: string, kind: "info" | "warning" = "info"): void {
-    if (ctx.hasUI) ctx.ui.notify(message, kind);
-    else process.stderr.write(message + "\n");
+    bindReportContext(ctx);
+    reportNotice({ ctx, message, kind });
   }
 
   function stoppedAgentInfoFor(session: string, id: string): { name: string; task: string } {
@@ -1592,6 +1593,7 @@ export default function workforce(pi: ExtensionAPI): void {
           if (!helper) throw new Error("update helper unavailable; re-run the one-line installer");
           const output = execFileSync("python3", [helper, ...tokens], {
             cwd: ctx.cwd, env: process.env, encoding: "utf8", timeout: 180000,
+            stdio: ["ignore", "pipe", "pipe"],
           });
           notify(ctx, (output.trim() || "Workforce update completed") + "\nRestart Pi or use /reload to load updated files.");
         } catch (error) { degrade(ctx, "workforce_update", error); }
@@ -1611,7 +1613,7 @@ export default function workforce(pi: ExtensionAPI): void {
           const argv = [helper, ...tokens];
           if (!tokens.includes("--project")) argv.push("--project", ctx.cwd);
           const output = execFileSync("python3", argv, { cwd: ctx.cwd, env: process.env,
-            encoding: "utf8", timeout: 180000 });
+            encoding: "utf8", timeout: 180000, stdio: ["ignore", "pipe", "pipe"] });
           notify(ctx, output.trim() || `Workforce ${first} completed`);
         } catch (error: any) {
           const detail = error?.stdout ? String(error.stdout).trim() : "";
@@ -1628,7 +1630,7 @@ export default function workforce(pi: ExtensionAPI): void {
           ].find((path) => existsSync(path));
           if (!helper) throw new Error(`${first} helper unavailable; re-run the installer`);
           const output = execFileSync("python3", [helper, ...tokens.slice(1)], { cwd: ctx.cwd,
-            env: process.env, encoding: "utf8", timeout: 180000 });
+            env: process.env, encoding: "utf8", timeout: 180000, stdio: ["ignore", "pipe", "pipe"] });
           notify(ctx, output.trim() || `Workforce ${first} completed`);
         } catch (error: any) {
           const detail = error?.stderr ? String(error.stderr).trim() : "";
@@ -1659,8 +1661,7 @@ export default function workforce(pi: ExtensionAPI): void {
       try {
         const view = refreshWorkforceUi(ctx, sessionId(ctx));
         const lines = renderCommand(view);
-        if (ctx.hasUI) ctx.ui.notify(lines.join("\n"), "info");
-        else process.stderr.write(lines.join("\n") + "\n");
+        notify(ctx, lines.join("\n"), "info");
       } catch (error) { degrade(ctx, "workforce_command", error); }
     },
   });
@@ -1702,7 +1703,8 @@ export default function workforce(pi: ExtensionAPI): void {
         ].find((path) => existsSync(path));
         if (!helper) throw new Error("handoff helper unavailable; re-run the installer");
         const output = execFileSync("python3", [helper, "load", folder, "--asks", asksPath, ...tokens.slice(1)],
-          { cwd: ctx.cwd, env: process.env, encoding: "utf8", timeout: 60000 });
+          { cwd: ctx.cwd, env: process.env, encoding: "utf8", timeout: 60000,
+            stdio: ["ignore", "pipe", "pipe"] });
         absorbSessionChecklist(ctx.cwd, session, work.issue.id);
         notify(ctx, output.trim() || "Workforce handoff loaded");
       } catch (error: any) {

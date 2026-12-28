@@ -25,6 +25,7 @@ import fs from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentDir } from "./config.ts";
+import { currentReportContext, reportDegrade } from "./report.ts";
 
 export const SEAT_ONLY_TRIPS = ["quantified", "relayed", "handback", "image"];
 export const BLIND_DOCKET = ["smell", "intuition"];
@@ -45,7 +46,8 @@ export function loadThresholds() {
     try {
       if (fs.existsSync(path)) return JSON.parse(fs.readFileSync(path, "utf8"));
     } catch (error) {
-      console.error("seating: cannot read " + path + ": " + error);
+      reportDegrade({ ctx: currentReportContext(), where: "seating",
+        message: "seating: cannot read " + path + ": " + (error instanceof Error ? error.message : String(error)) });
     }
   }
   throw new Error("seating: thresholds.json not found (tried " + candidates.join(", ") + ")");

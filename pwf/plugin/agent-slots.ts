@@ -45,6 +45,7 @@ function runSidecar<T>(cwd: string, sidecar: string, args: string[]): Promise<T>
       env: process.env,
       encoding: "utf8",
       maxBuffer: 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
     }, (error, stdout, stderr) => {
       if (error) {
         const detail = stderr ? `: ${String(stderr).trim()}` : "";

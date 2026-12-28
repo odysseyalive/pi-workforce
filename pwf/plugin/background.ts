@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentDir } from "./config.ts";
 import { commandDigest, commandInvocations, describeScriptCommand, extractScriptDescription, normalizeScriptCommand, retryArgsWithoutUnknownOptions } from "./heavy.ts";
+import { reportDegrade } from "./report.ts";
 import { normalizeAgentDescription } from "./short-text.ts";
 
 const LIGHT_COMMANDS = new Set([
@@ -423,7 +424,8 @@ export function registerBackgroundJob(cwd: string, session: string, pid: number,
     for (let attempt = 0; attempt < 4; attempt += 1) {
       try {
         output = execFileSync("python3", args,
-          { cwd, env: process.env, encoding: "utf8", timeout: 1500 });
+          { cwd, env: process.env, encoding: "utf8", timeout: 1500,
+            stdio: ["ignore", "pipe", "pipe"] });
         break;
       } catch (error) {
         const retry = retryArgsWithoutUnknownOptions(args, error, removable);
@@ -491,7 +493,9 @@ export function sampleBackgroundState(cwd: string): BackgroundSample {
   const sidecar = backgroundSidecar(cwd);
   if (!sidecar) return { notices: [], running: 0 };
   try {
-    const output = execFileSync("python3", [sidecar, "sample"], { cwd, env: process.env, encoding: "utf8", timeout: 1500 });
+    const output = execFileSync("python3", [sidecar, "sample"],
+      { cwd, env: process.env, encoding: "utf8", timeout: 1500,
+        stdio: ["ignore", "pipe", "pipe"] });
     const parsed = JSON.parse(output.trim().split("\n").pop() || "{}");
     return {
       notices: Array.isArray(parsed.notices) ? parsed.notices : [],
@@ -499,7 +503,8 @@ export function sampleBackgroundState(cwd: string): BackgroundSample {
       runningBySession: parsed.runningBySession && typeof parsed.runningBySession === "object" ? parsed.runningBySession : undefined,
     };
   } catch (error) {
-    process.stderr.write(`Workforce background sample degraded: ${error instanceof Error ? error.message : String(error)}\n`);
+    reportDegrade({ cwd, where: "background_sample",
+      message: `Workforce background sample degraded: ${error instanceof Error ? error.message : String(error)}` });
     return { notices: [], running: 0 };
   }
 }

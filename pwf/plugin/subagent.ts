@@ -16,6 +16,7 @@ import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, res
 import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
 import { ISSUE_ORDER_LINE_RE, orderRows } from "./peer.ts";
 import { workable } from "./queue.ts";
+import { bindReportContext, reportDegrade, reportNotice } from "./report.ts";
 import { paths, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
 import { cutToWidth, normalizeAgentDescription, shortAgentDescription, visibleWidth } from "./worklist.ts";
 
@@ -1357,12 +1358,13 @@ export function registerNestedStepCap(pi: ExtensionAPI): void {
   let startedWarningCap = 0;
   const initialWarningTurn = stepCapWarningTurn(currentCap());
   if (initialWarningTurn === 0) {
-    pi.on("before_agent_start", async (event: any) => {
+    pi.on("before_agent_start", async (event: any, ctx?: any) => {
       const cap = currentCap();
       if (stepCapWarningTurn(cap) !== 0 || startedWarningCap === cap) return;
       startedWarningCap = cap;
       const warning = stepCapWarning(0, cap);
-      process.stderr.write(`${STEP_CAP_WARNING_MARKER}: wrap-up warning sent at run start (cap ${cap})\n`);
+      const line = `${STEP_CAP_WARNING_MARKER}: wrap-up warning sent at run start (cap ${cap})`;
+      reportDegrade({ ctx, where: "step_cap", message: line, stderrLine: line });
       const sections = event?.systemPromptOptions?.sections;
       if (sections) sections["workforce-step-budget"] = warning;
       else return { systemPrompt: `${event?.systemPrompt ?? ""}\n\n${warning}` };
@@ -1373,17 +1375,20 @@ export function registerNestedStepCap(pi: ExtensionAPI): void {
     const cap = currentCap();
     if (stepCapReached(turns, cap)) {
       if (isFinalAssistantAnswer(event?.message)) {
-        process.stderr.write(`${STEP_CAP_COMPLETED_MARKER}: completed on the last allowed step (cap ${cap})\n`);
+        const line = `${STEP_CAP_COMPLETED_MARKER}: completed on the last allowed step (cap ${cap})`;
+        reportDegrade({ ctx, where: "step_cap", message: line, stderrLine: line });
         return;
       }
-      process.stderr.write(`${STEP_CAP_MARKER}: ${stepCapReason(cap)}\n`);
+      const line = `${STEP_CAP_MARKER}: ${stepCapReason(cap)}`;
+      reportDegrade({ ctx, where: "step_cap", message: line, stderrLine: line });
       await ctx.abort();
       return;
     }
     const warningTurn = stepCapWarningTurn(cap);
     if (warningTurn > 0 && turns >= warningTurn && warnedCap !== cap) {
       warnedCap = cap;
-      process.stderr.write(`${STEP_CAP_WARNING_MARKER}: wrap-up warning sent at turn ${turns} (cap ${cap})\n`);
+      const line = `${STEP_CAP_WARNING_MARKER}: wrap-up warning sent at turn ${turns} (cap ${cap})`;
+      reportDegrade({ ctx, where: "step_cap", message: line, stderrLine: line });
       return {
         entries: [...(event?.entries ?? []), {
           type: "custom_message",
@@ -1638,12 +1643,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
   const stopWaitMs = 2000;
 
   const notifyCommand = (ctx: any, message: string, kind: "info" | "warning" = "info") => {
-    try {
-      if (ctx?.hasUI && typeof ctx.ui?.notify === "function") ctx.ui.notify(message, kind);
-      else process.stderr.write(message + "\n");
-    } catch (error) {
-      process.stderr.write(`Workforce subagent command notify degraded: ${error instanceof Error ? error.message : String(error)}\n`);
-    }
+    bindReportContext(ctx);
+    reportNotice({ ctx, message, kind });
   };
 
   const reportActivity = (ctx: any, session: string, reason: string) => {
@@ -1769,7 +1770,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     }
   };
 
-  const deliverBackgroundResult = (entry: BackgroundAgentEntry, result: ChildResult, limit: number,
+  const deliverBackgroundResult = (ctx: any, entry: BackgroundAgentEntry, result: ChildResult, limit: number,
     waitingRow = false) => {
     if (shuttingDown || entry.stopReason === "shutdown") return;
     const stopped = entry.stopReason === "user" && result.status === "aborted";
@@ -1798,11 +1799,13 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     catch { /* result-arrival bookkeeping is advisory */ }
     const sendMessage = (pi as any).sendMessage;
     if (typeof sendMessage !== "function") {
-      process.stderr.write(`Workforce subagent result delivery degraded: pi.sendMessage unavailable for ${entry.spawnId}\n`);
+      reportDegrade({ ctx, cwd: entry.cwd, session: entry.ownerSession, where: "subagent_result",
+        message: `Workforce subagent result delivery degraded: pi.sendMessage unavailable for ${entry.spawnId}` });
       return;
     }
     const fail = (error: unknown) => {
-      process.stderr.write(`Workforce subagent result delivery failed for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}\n`);
+      reportDegrade({ ctx, cwd: entry.cwd, session: entry.ownerSession, where: "subagent_result",
+        message: `Workforce subagent result delivery failed for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}` });
     };
     const triggerTurn = !stopped && (!entry.resumed || waitingRow);
     try {
@@ -1825,6 +1828,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
   const acquireSlotFor = async (
     request: { cwd: string; ownerSession: string; spawnId: string },
     taskSignal: AbortSignal | undefined,
+    ctx?: any,
   ): Promise<{ release: () => void | Promise<void>; limit: number }> => {
     const depth = Number(process.env.PI_WORKFORCE_DEPTH ?? "0");
     const sidecar = agentSlotsSidecar(request.cwd);
@@ -1842,12 +1846,14 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       } catch (error) {
         if (taskSignal?.aborted || (error instanceof Error && error.message === "aborted")) throw error;
         const reason = error instanceof Error ? error.message : String(error);
-        process.stderr.write(`Workforce subagent slots degraded: wf-agents sidecar failed (${reason}); using per-process SlotPool\n`);
+        reportDegrade({ ctx, cwd: request.cwd, session: request.ownerSession, where: "subagent_slots",
+          message: `Workforce subagent slots degraded: wf-agents sidecar failed (${reason}); using per-process SlotPool` });
         const release = await slots.acquire(taskSignal);
         return { release, limit: slots.limit };
       }
     }
-    process.stderr.write("Workforce subagent slots degraded: wf-agents sidecar unavailable; using per-process SlotPool\n");
+    reportDegrade({ ctx, cwd: request.cwd, session: request.ownerSession, where: "subagent_slots",
+      message: "Workforce subagent slots degraded: wf-agents sidecar unavailable; using per-process SlotPool" });
     const release = await slots.acquire(taskSignal);
     return { release, limit: slots.limit };
   };
@@ -1870,7 +1876,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       try {
         writeStepCapFile(entry.stepsFile, entry.baseStepCap, entry.userMessages.length);
       } catch (error) {
-        process.stderr.write(`Workforce step cap extension degraded for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}\n`);
+        reportDegrade({ ctx, cwd: entry.cwd, session: entry.ownerSession, where: "step_cap",
+          message: `Workforce step cap extension degraded for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}` });
       }
     }
     notifyAgents(ctx, entry.ownerSession, "message");
@@ -1883,7 +1890,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       let result: ChildResult | undefined;
       try {
         try {
-          const acquired = await acquireSlotFor(entry, entry.controller.signal);
+          const acquired = await acquireSlotFor(entry, entry.controller.signal, ctx);
           release = acquired.release;
           runLimit = acquired.limit;
         } catch (error) {
@@ -1953,7 +1960,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         try {
           waitingRow = spawnHasWaitingRow(entry.cwd, entry.ownerSession, entry.issueId, entry.spawnId);
         } catch (error) {
-          process.stderr.write(`Workforce subagent waiting-row check degraded for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}\n`);
+          reportDegrade({ ctx, cwd: entry.cwd, session: entry.ownerSession, where: "subagent_waiting_row",
+            message: `Workforce subagent waiting-row check degraded for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}` });
         }
       }
       try {
@@ -1961,13 +1969,15 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           result.status === "completed" ? "returned" : "handoff",
           result.error ?? result.partialNote);
       } catch (error) {
-        process.stderr.write(`Workforce subagent spawn finish degraded for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}\n`);
+        reportDegrade({ ctx, cwd: entry.cwd, session: entry.ownerSession, where: "subagent_spawn_finish",
+          message: `Workforce subagent spawn finish degraded for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}` });
       }
       if (release) {
         try {
           await release();
         } catch (error) {
-          process.stderr.write(`Workforce subagent slot release degraded: ${error instanceof Error ? error.message : String(error)}\n`);
+          reportDegrade({ ctx, cwd: entry.cwd, session: entry.ownerSession, where: "subagent_slot_release",
+            message: `Workforce subagent slot release degraded: ${error instanceof Error ? error.message : String(error)}` });
         }
       }
       reportActivity(ctx, entry.ownerSession, "subagent-released");
@@ -2000,7 +2010,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         cleanupStepCapFile(entry.stepsFile);
       }
       notifyAgents(ctx, entry.ownerSession, "finished");
-      deliverBackgroundResult(entry, result, runLimit, waitingRow);
+      deliverBackgroundResult(ctx, entry, result, runLimit, waitingRow);
     })();
   };
 
@@ -2054,7 +2064,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       try {
         writeStepCapFile(meta.stepsFile, meta.baseStepCap, userMessages.length);
       } catch (error) {
-        process.stderr.write(`Workforce step cap extension degraded for ${id}: ${error instanceof Error ? error.message : String(error)}\n`);
+        reportDegrade({ ctx, cwd: meta.cwd, session: meta.ownerSession, where: "step_cap",
+          message: `Workforce step cap extension degraded for ${id}: ${error instanceof Error ? error.message : String(error)}` });
       }
     }
     const controller = new AbortController();
@@ -2103,7 +2114,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       try {
         finishSpawn(entry.cwd, entry.ownerSession, entry.issueId, entry.spawnId, "handoff", "stopped by user");
       } catch (error) {
-        process.stderr.write(`Workforce subagent stop cleanup degraded for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}\n`);
+        reportDegrade({ ctx, cwd: entry.cwd, session: entry.ownerSession, where: "subagent_stop",
+          message: `Workforce subagent stop cleanup degraded for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}` });
       }
     }
     notifyAgents(ctx, entry.ownerSession, "stop");
@@ -2307,7 +2319,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
             writeStepCapFile(path, baseStepCap, 0);
             stepsFile = path;
           } catch (error) {
-            process.stderr.write(`Workforce step cap file degraded for ${spawnId}: ${error instanceof Error ? error.message : String(error)}\n`);
+            reportDegrade({ ctx, cwd: ctx.cwd, session: ownerSession, where: "step_cap",
+              message: `Workforce step cap file degraded for ${spawnId}: ${error instanceof Error ? error.message : String(error)}` });
           }
         }
         const startedAt = Date.now();
@@ -2356,7 +2369,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
 
       let release: (() => void | Promise<void>) | undefined;
       try {
-        const acquired = await acquireSlotFor({ cwd: ctx.cwd, ownerSession, spawnId }, signal);
+        const acquired = await acquireSlotFor({ cwd: ctx.cwd, ownerSession, spawnId }, signal, ctx);
         release = acquired.release;
         limit = acquired.limit;
       } catch (error) {
@@ -2437,7 +2450,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
             await release();
           } catch (error) {
             const reason = error instanceof Error ? error.message : String(error);
-            process.stderr.write(`Workforce subagent slot release degraded: ${reason}\n`);
+            reportDegrade({ ctx, cwd: ctx.cwd, session: ownerSession, where: "subagent_slot_release",
+              message: `Workforce subagent slot release degraded: ${reason}` });
           }
         }
         notifyActivity("subagent-released");

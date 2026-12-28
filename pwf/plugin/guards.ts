@@ -9,6 +9,7 @@ import { inPlaceEditTargets, nodeWriteTargets, pythonWriteTargets } from "./disp
 import { findRunningScriptCommand } from "./activity.ts";
 import { commandDigest, commandInvocations, describeScriptCommand, heavyLane, heavyRequestId, isHeavyBypassCommand, isHeavyCommand, isHeavyReleaseCommand, isManualChildPiCommand, isTestCommand, normalizeScriptCommand, shellScriptTargets, sidecarPath } from "./heavy.ts";
 import { normalizeAgentDescription } from "./short-text.ts";
+import { bindReportContext, reportDegrade, reportNotice } from "./report.ts";
 import { applyZoneCommand } from "./timezone.ts";
 
 export { isTestCommand };
@@ -1145,22 +1146,23 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
   const notifyBackgroundUser = (ctx: any, notice: any) => {
     const line = backgroundUserLine(notice);
     if (!line) return;
-    if (ctx?.hasUI && typeof ctx.ui?.notify === "function") ctx.ui.notify(line, "warning");
-    else process.stderr.write(line + "\n");
+    reportNotice({ ctx, message: line, kind: "warning" });
   };
   const backgroundStartLine = (label: string | undefined, pid: number | undefined): string => {
     const what = label ? ` ${label} command` : "";
     const pidPart = pid !== undefined ? ` (pid ${pid})` : "";
     return `Running${what} in background${pidPart}.`;
   };
-  const sendHiddenModelDetail = (customType: string, content: string, details: any) => {
+  const sendHiddenModelDetail = (customType: string, content: string, details: any, currentCtx?: any) => {
     const sendMessage = (pi as any).sendMessage;
     if (typeof sendMessage !== "function") {
-      process.stderr.write(`Workforce ${customType} delivery degraded: pi.sendMessage unavailable\n`);
+      reportDegrade({ ctx: currentCtx, where: `${customType}_delivery`,
+        message: `Workforce ${customType} delivery degraded: pi.sendMessage unavailable` });
       return;
     }
     const fail = (error: unknown) => {
-      process.stderr.write(`Workforce ${customType} delivery failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      reportDegrade({ ctx: currentCtx, where: `${customType}_delivery`,
+        message: `Workforce ${customType} delivery failed: ${error instanceof Error ? error.message : String(error)}` });
     };
     try {
       const pending = sendMessage.call(pi, {
@@ -1195,11 +1197,14 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
     notifyBackgroundUser(ctx, notice);
     const sendMessage = (pi as any).sendMessage;
     if (typeof sendMessage !== "function") {
-      process.stderr.write("Workforce background delivery degraded: pi.sendMessage unavailable\n");
+      reportDegrade({ ctx, cwd: ctx?.cwd, session: notice?.session || ctx?.sessionManager?.getSessionId?.(),
+        where: "background_delivery", message: "Workforce background delivery degraded: pi.sendMessage unavailable" });
       return;
     }
     const fail = (error: unknown) => {
-      process.stderr.write(`Workforce background delivery failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      reportDegrade({ ctx, cwd: ctx?.cwd, session: notice?.session || ctx?.sessionManager?.getSessionId?.(),
+        where: "background_delivery",
+        message: `Workforce background delivery failed: ${error instanceof Error ? error.message : String(error)}` });
     };
     try {
       const pending = sendMessage.call(pi, {
@@ -1240,6 +1245,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
   };
 
   pi.on("input", async (event, ctx) => {
+    bindReportContext(ctx);
     const session = ctx?.sessionManager?.getSessionId?.();
     if (session && event?.source !== "extension" && isConversionPrompt(event?.text)) {
       conversionSessions.add(session);
@@ -1248,6 +1254,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
+    bindReportContext(ctx);
     const session = ctx.sessionManager.getSessionId();
     if ((event as any)?.messageType === "user" && isConversionPrompt((event as any)?.prompt)) {
       conversionSessions.add(session);
@@ -1283,6 +1290,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
   });
 
   pi.on("tool_call", async (event, ctx) => {
+    bindReportContext(ctx);
     const dispatchReason = dispatchBlockReason(ctx.cwd, event.toolName, event.input,
       Number(process.env.PI_WORKFORCE_DEPTH ?? "0"), process.env.PI_WORKFORCE_CHILD);
     if (dispatchReason) return { block: true, reason: `P03_DISPATCH_GUARD: ${dispatchReason}` };
@@ -1397,8 +1405,8 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
         if (!sidecar) {
           const notice = "Workforce heavy sidecar unavailable; continuing without heavy queue.";
           heavyNotices.set(event.toolCallId, notice);
-          process.stderr.write(`Workforce heavy degraded: ${notice}\n`);
-          if (ctx.hasUI) ctx.ui.notify(notice, "warning");
+          reportDegrade({ ctx, where: "heavy", message: notice,
+            stderrLine: `Workforce heavy degraded: ${notice}` });
           return undefined;
         }
         const session = ctx.sessionManager.getSessionId();
@@ -1497,6 +1505,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
   });
 
   pi.on("tool_result", async (event, ctx) => {
+    bindReportContext(ctx);
     const originalContent = Array.isArray(event.content) ? event.content : [];
     const additions: any[] = [];
     const autoDescription = event.toolCallId ? autoBackgroundDescriptions.get(event.toolCallId) : undefined;
@@ -1607,7 +1616,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
         ...(leftoverMeta.length ? { leftover: leftoverMeta } : {}),
         heavyAdvisory: heavyNotice,
         visible: backgroundShort,
-      });
+      }, ctx);
     }
     let content = originalContent;
     let changed = false;

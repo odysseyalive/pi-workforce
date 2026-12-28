@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentDir } from "./config.ts";
+import { currentReportContext, reportDegrade } from "./report.ts";
 
 export const SENSES = ["sight", "hearing", "taste", "touch"] as const;
 export type Sense = typeof SENSES[number];
@@ -73,7 +74,8 @@ export function loadTable(): CompiledTable {
         return defaultTable;
       }
     } catch (error) {
-      process.stderr.write(`classify: cannot read ${path}: ${error instanceof Error ? error.message : String(error)}\n`);
+      reportDegrade({ ctx: currentReportContext(), where: "classify",
+        message: `classify: cannot read ${path}: ${error instanceof Error ? error.message : String(error)}` });
     }
   }
   throw new Error(`classify: task-kinds.json not found (tried ${candidates.join(", ")})`);

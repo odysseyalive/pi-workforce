@@ -1,4 +1,5 @@
 /** Agent list editor key wiring: extends CustomEditor or wraps an earlier extension editor. */
+import { reportDegrade } from "./report.ts";
 import {
   MAIN_AGENT_ID,
   buildAgentListRows,
@@ -68,6 +69,7 @@ export interface AgentListEditorControl {
   onStopAgent: (id: string) => void;
   onStopAll: () => void;
   onChange: () => void;
+  reportCtx?: any;
 }
 
 export interface InstallAgentListEditorOptions {
@@ -91,10 +93,11 @@ export interface AgentListEditorBinding {
   dispose: (ctx?: any) => void;
 }
 
-function safeCall(callback: (() => void) | undefined, label: string): void {
+function safeCall(callback: (() => void) | undefined, label: string, ctx?: any): void {
   if (!callback) return;
   try { callback(); } catch (error) {
-    process.stderr.write(`Workforce agent list ${label} degraded: ${error instanceof Error ? error.message : String(error)}\n`);
+    reportDegrade({ ctx, where: `agent_list_${label}`,
+      message: `Workforce agent list ${label} degraded: ${error instanceof Error ? error.message : String(error)}` });
   }
 }
 
@@ -124,38 +127,38 @@ export function processAgentEditorInput(editor: any, data: string, control: Agen
   switch (decision.action) {
     case "pass":
       forward(decision.passData ?? data);
-      if (control.focus !== previousFocus) safeCall(control.onChange, "refresh");
+      if (control.focus !== previousFocus) safeCall(control.onChange, "refresh", control.reportCtx);
       return;
     case "return-editor":
       if (decision.passData !== undefined) forward(decision.passData);
-      safeCall(control.onChange, "refresh");
+      safeCall(control.onChange, "refresh", control.reportCtx);
       return;
     case "enter-list":
     case "select":
     case "switch-tab":
-      safeCall(control.onChange, "refresh");
+      safeCall(control.onChange, "refresh", control.reportCtx);
       return;
     case "open": {
       const id = decision.targetId ?? decision.selectedId ?? MAIN_AGENT_ID;
       control.state.openId = id;
       if (id === MAIN_AGENT_ID) control.focus = "editor";
-      safeCall(() => control.onOpen(id), "open");
-      safeCall(control.onChange, "refresh");
+      safeCall(() => control.onOpen(id), "open", control.reportCtx);
+      safeCall(control.onChange, "refresh", control.reportCtx);
       return;
     }
     case "stop-agent":
       if (decision.targetId && decision.targetId !== MAIN_AGENT_ID) {
-        safeCall(() => control.onStopAgent(decision.targetId!), "stop");
+        safeCall(() => control.onStopAgent(decision.targetId!), "stop", control.reportCtx);
       }
-      safeCall(control.onChange, "refresh");
+      safeCall(control.onChange, "refresh", control.reportCtx);
       return;
     case "stop-all":
-      safeCall(control.onStopAll, "stop-all");
-      safeCall(control.onChange, "refresh");
+      safeCall(control.onStopAll, "stop-all", control.reportCtx);
+      safeCall(control.onChange, "refresh", control.reportCtx);
       return;
     case "consume":
     default:
-      safeCall(control.onChange, "refresh");
+      safeCall(control.onChange, "refresh", control.reportCtx);
       return;
   }
 }
@@ -201,6 +204,7 @@ export function installAgentListEditor(ctx: any, options: InstallAgentListEditor
     state: options.state,
     focus: "editor",
     pendingCtrlX: false,
+    reportCtx: ctx,
     getRows: () => buildAgentListRows(options.getAgents?.() ?? [], options.state).map((row) => ({
       id: row.id,
       kind: row.kind,
@@ -208,10 +212,10 @@ export function installAgentListEditor(ctx: any, options: InstallAgentListEditor
     })),
     getScripts: () => (options.getScripts?.() ?? [])
       .map((script) => ({ id: String(script?.id ?? "") })).filter((script) => script.id),
-    onOpen: (id) => safeCall(() => options.onOpen?.(id), "open"),
-    onStopAgent: (id) => safeCall(() => options.onStopAgent?.(id), "stop"),
-    onStopAll: () => safeCall(() => options.onStopAll?.(), "stop-all"),
-    onChange: () => safeCall(() => options.onChange?.(), "refresh"),
+    onOpen: (id) => safeCall(() => options.onOpen?.(id), "open", ctx),
+    onStopAgent: (id) => safeCall(() => options.onStopAgent?.(id), "stop", ctx),
+    onStopAll: () => safeCall(() => options.onStopAll?.(), "stop-all", ctx),
+    onChange: () => safeCall(() => options.onChange?.(), "refresh", ctx),
   };
 
   const installedFactory = (tui: any, theme: any, keybindings: any) => {
@@ -223,7 +227,8 @@ export function installAgentListEditor(ctx: any, options: InstallAgentListEditor
           return editorInstance;
         }
       } catch (error) {
-        process.stderr.write(`Workforce agent list editor composition degraded: ${error instanceof Error ? error.message : String(error)}\n`);
+        reportDegrade({ ctx, where: "agent_list_editor",
+          message: `Workforce agent list editor composition degraded: ${error instanceof Error ? error.message : String(error)}` });
       }
     }
     editorInstance = new AgentListEditor(tui, theme, keybindings, control);
@@ -245,7 +250,7 @@ export function installAgentListEditor(ctx: any, options: InstallAgentListEditor
       const changed = control.focus !== next;
       control.focus = next;
       control.pendingCtrlX = false;
-      if (changed) safeCall(control.onChange, "refresh");
+      if (changed) safeCall(control.onChange, "refresh", control.reportCtx);
     },
     dispose: (disposeCtx?: any) => {
       if (disposed) return;

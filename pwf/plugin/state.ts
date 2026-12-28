@@ -19,6 +19,7 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { reportDegrade } from "./report.ts";
 // Workforce's native project layout is deliberately fixed to .pi; keeping this
 // module host-package-free also lets node --test exercise the state invariants.
 export const CONFIG_DIR_NAME = ".pi";
@@ -243,13 +244,14 @@ function readLockOwner(lock: string, label: string): string | undefined {
   return owner;
 }
 
-function releaseLockFile(lock: string, token: string, label: string): void {
+function releaseLockFile(lock: string, token: string, label: string, cwd?: string): void {
   try {
     if (readBytesNoFollow(lock).toString("utf8").trim() === token) unlinkSync(lock);
   } catch (error) {
     // Preserve the operation result, but never hide a stale-lock risk.
     const prefix = label === "writer" ? "Workforce lock" : `Workforce ${label} lock`;
-    process.stderr.write(`${prefix} cleanup degraded: ${error instanceof Error ? error.message : String(error)}\n`);
+    reportDegrade({ cwd, where: "lock_cleanup",
+      message: `${prefix} cleanup degraded: ${error instanceof Error ? error.message : String(error)}` });
   }
 }
 
@@ -278,6 +280,7 @@ function acquireLockFile(
   lock: string,
   label: string,
   token: string,
+  cwd?: string,
   depth = 0,
   deadline = Date.now() + LOCK_WAIT_BUDGET_MS,
 ): void {
@@ -308,7 +311,7 @@ function acquireLockFile(
     }
     const recovery = staleRecoveryLockPath(lock, owner);
     const recoveryToken = `${process.pid}.${randomBytes(6).toString("hex")}`;
-    acquireLockFile(recovery, label === "writer" ? "writer recovery" : `${label} recovery`, recoveryToken, depth + 1, deadline);
+    acquireLockFile(recovery, label === "writer" ? "writer recovery" : `${label} recovery`, recoveryToken, cwd, depth + 1, deadline);
     try {
       const current = readLockOwner(lock, label);
       if (current === owner && !processAlive(Number(current.split(".")[0]))) {
@@ -319,7 +322,7 @@ function acquireLockFile(
         }
       }
     } finally {
-      releaseLockFile(recovery, recoveryToken, label === "writer" ? "writer recovery" : `${label} recovery`);
+      releaseLockFile(recovery, recoveryToken, label === "writer" ? "writer recovery" : `${label} recovery`, cwd);
     }
   }
 }
@@ -335,11 +338,11 @@ export function withStateLock<T>(cwd: string, operation: () => T): T {
   mkdirSync(root, { recursive: true });
   const lock = join(root, "writer.lock");
   const token = `${process.pid}.${randomBytes(6).toString("hex")}`;
-  acquireLockFile(lock, "writer", token);
+  acquireLockFile(lock, "writer", token, cwd);
   try {
     return operation();
   } finally {
-    releaseLockFile(lock, token, "writer");
+    releaseLockFile(lock, token, "writer", cwd);
   }
 }
 

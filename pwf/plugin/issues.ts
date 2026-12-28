@@ -361,7 +361,6 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
         const carried = carriedFor(cwd, session, existing.id);
         const asks = createAskFile(existing.id, words, carried);
         const asksPath = join(p.asks, `${session}.${existing.id}.json`);
-        assertOwnedWritable(cwd, asksPath);
         writeOwnedJsonAdopting(cwd, asksPath, asks, "pwf/plugin/issues.ts:createIssue");
         assertOwnedWritable(cwd, issuePath);
         assertOwnedWritable(cwd, p.index);
@@ -399,10 +398,9 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
     const asksPath = join(p.asks, `${session}.${id}.json`);
     const issuePath = join(p.issues, `${session}.${id}.json`);
     // Validate every owned destination before creating any member of this work item.
-    assertOwnedWritable(cwd, asksPath);
     assertOwnedWritable(cwd, issuePath);
     assertOwnedWritable(cwd, p.index);
-    writeOwnedJson(cwd, asksPath, asks, "pwf/plugin/issues.ts:createIssue");
+    writeOwnedJsonAdopting(cwd, asksPath, asks, "pwf/plugin/issues.ts:createIssue");
     writeOwnedJson(cwd, issuePath, issue, "pwf/plugin/issues.ts:createIssue");
     sessionIndex.issues.push(summaryOf(issue, asks));
     index.sessions[session] = sessionIndex;
@@ -473,8 +471,7 @@ export function resolvePeerShow(cwd: string, sessionId: string, showId: string, 
       }
       if (asks && asksChanged) {
         const asksPath = join(p.asks, `${session}.${safeId(issue.id)}.json`);
-        assertOwnedWritable(cwd, asksPath);
-        writeOwnedJson(cwd, asksPath, asks, "pwf/plugin/issues.ts:resolvePeerShow");
+        writeOwnedJsonAdopting(cwd, asksPath, asks, "pwf/plugin/issues.ts:resolvePeerShow");
         changed = true;
       }
       if (!issueChanged) continue;
@@ -822,7 +819,6 @@ export function closeWithGate(cwd: string, sessionId: string, issueId: string, e
     Object.assign(summary, summaryOf(issue, asks));
     const asksPath = join(p.asks, `${session}.${id}.json`);
     const issuePath = join(p.issues, `${session}.${id}.json`);
-    assertOwnedWritable(cwd, asksPath);
     assertOwnedWritable(cwd, issuePath);
     assertOwnedWritable(cwd, p.index);
     writeOwnedJsonAdopting(cwd, asksPath, asks, "pwf/plugin/issues.ts:closeWithGate");
