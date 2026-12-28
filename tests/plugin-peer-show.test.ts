@@ -117,7 +117,7 @@ test("agent-say show replaces the peer pointer row and refreshes the work list",
   assert.doesNotMatch(work.issue.ask ?? "", /not read yet/);
   assert.match(work.issue.ask ?? "", /^From peer-a: Inspect the fixture/);
   assert.doesNotMatch(lastWidget(), /not read yet/, "live work list refreshed after show");
-  assert.match(lastWidget(), /From peer-a: Inspect the fixture/);
+  assert.match(lastWidget(), /Inspect the fixture/, "the widget shows the request short");
   assert.match(loadAskFile(project, session, work.issue.id).prompt, /^From peer-a: Inspect/);
 
   await host.emit("tool_call", { toolCallId: "call-failed", toolName: "bash", input: { command } });

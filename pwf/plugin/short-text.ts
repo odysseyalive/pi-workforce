@@ -221,6 +221,133 @@ export function shortAgentDescription(description: unknown, heldRow?: unknown, p
   return normalizeAgentDescription(sentence, max);
 }
 
+const REQUEST_VERBS = new Set([
+  "add", "analyze", "analyse", "answer", "ask", "audit", "build", "check", "clean", "commit",
+  "compare", "confirm", "consider", "create", "debug", "delete", "describe", "determine", "diagnose",
+  "edit", "ensure", "examine", "explain", "fetch", "find", "fix", "give", "handle", "identify",
+  "implement", "inspect", "install", "investigate", "keep", "list", "look", "make", "measure",
+  "open", "probe", "propose", "prove", "read", "refactor", "remove", "rename", "repair", "report",
+  "research", "resolve", "respond", "return", "review", "run", "search", "send", "set", "show",
+  "start", "stop", "summarize", "summarise", "tell", "test", "trace", "update", "use", "verify",
+  "view", "wire", "write",
+]);
+const QUESTION_START = /^(?:why|how|what|where|when|who|which|is|are|was|were|do|does|did|can|could|would|should|will|has|have)\b/i;
+const LIMIT_OR_NOTE = /^(?:limits?|constraints?|budget|note|notes|fyi|context|background)\s*:/i;
+const NEGATIVE_ORDER = /^(?:do not|don't|never|avoid|no)\b.*\b(?:web|search|research|browse|fetch|online|internet|limit|stop)\b/i;
+const TRANSPORT_PLACEHOLDER = /\bnot read yet\b|\bagent-say show\s+[0-9]+-[0-9]+\b/i;
+const READ_MESSAGE_PLACEHOLDER = /^(?:please\s+)?(?:read|open|view|check|handle|process|review)\b(?:\s+and\s+[a-z]+)?\s+(?:(?:the|a|an|new|this|unread|pending)\s+)*(?:[a-z0-9_.-]+\s+){0,2}(?:message|msg|mail|mailbox)\b/i;
+
+function requestSentences(raw: string): string[] {
+  const out: string[] = [];
+  const lines = String(raw ?? "").replace(/\r\n?/g, "\n").split(/\n+/);
+  for (const line of lines) {
+    const cleaned = line.replace(/^\s*(?:[-*\u2022]|\d+[.)])\s+/, "").trim();
+    if (!cleaned) continue;
+    for (const part of cleaned.split(/(?<=[.!?])\s+|(?<=;)\s+/)) {
+      const text = part.trim();
+      if (text) out.push(text);
+    }
+  }
+  return out;
+}
+
+function stripRequestLead(sentence: string): { text: string; explicit: boolean } {
+  let text = sentence.trim().replace(/^["'([\]]+/, "").trim();
+  let explicit = false;
+  const leads = [
+    /^(?:hi|hello|hey)\b[^,!.?]*[,.!?]\s*/i,
+    /^(?:please|kindly)\b[,\s]+/i,
+    /^(?:(?:can|could|would|will)\s+you(?:\s+please)?)\b[,\s]+/i,
+    /^(?:(?:i|we)\s+(?:need|want|would\s+like)\s+you\s+to)\b[,\s]+/i,
+    /^(?:you\s+(?:should|need\s+to|must))\b[,\s]+/i,
+    /^(?:i(?:'d| would)\s+like\s+you\s+to)\b[,\s]+/i,
+  ];
+  let repeat = true;
+  while (repeat) {
+    repeat = false;
+    for (const lead of leads) {
+      const match = lead.exec(text);
+      if (!match) continue;
+      text = text.slice(match[0].length).trim();
+      explicit = true;
+      repeat = true;
+      break;
+    }
+  }
+  if (explicit) text = text.replace(/^help\s+(?=(?:to\s+)?[a-z])/i, "");
+  if (!explicit) {
+    const mid = /\bplease[,\s]+(.+)$/i.exec(text);
+    if (mid) {
+      const after = mid[1].trim();
+      const first = (/^[A-Za-z][A-Za-z'-]*/.exec(after)?.[0] ?? "").toLowerCase();
+      if (REQUEST_VERBS.has(first)) { text = after; explicit = true; }
+    }
+  }
+  return { text, explicit };
+}
+
+function requestCandidate(sentence: string): { text: string; score: number } | undefined {
+  const raw = sentence.trim();
+  if (!raw || LIMIT_OR_NOTE.test(raw) || NEGATIVE_ORDER.test(raw) || TRANSPORT_PLACEHOLDER.test(raw) ||
+      READ_MESSAGE_PLACEHOLDER.test(raw)) {
+    return undefined;
+  }
+  const { text, explicit } = stripRequestLead(raw);
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean || LIMIT_OR_NOTE.test(clean) || NEGATIVE_ORDER.test(clean)) return undefined;
+  if (/^(?:limit|limits|constraint|constraints)\b/i.test(clean)) return undefined;
+  const first = (/^[A-Za-z][A-Za-z'-]*/.exec(clean)?.[0] ?? "").toLowerCase();
+  if (explicit && REQUEST_VERBS.has(first)) return { text: clean, score: 3 };
+  if (REQUEST_VERBS.has(first)) return { text: clean, score: 2 };
+  if (QUESTION_START.test(clean)) return { text: clean, score: 1 };
+  return undefined;
+}
+
+function shapeRequestShort(value: string, max: number): string {
+  let text = stripLeadingItemCode(value).replace(/\s+/g, " ").trim();
+  text = text.replace(/^please[,\s]+/i, "").trim();
+  if (!text) return "";
+  const boundaries = [
+    /\s+(?:and(?:\s+then)?|then|but|so(?:\s+that)?)\s+/gi,
+    /[,;]\s+/g,
+    /\s+(?:\u2014|\u2013|--)\s+/g,
+    /:\s+/g,
+  ];
+  let cut = text.length;
+  for (const pattern of boundaries) {
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text)) !== null) {
+      const left = text.slice(0, match.index).trim();
+      const words = left.split(/\s+/).filter(Boolean);
+      if (words.length >= 3 && visibleWidth(left) >= 10) {
+        cut = Math.min(cut, match.index);
+        break;
+      }
+    }
+  }
+  text = text.slice(0, cut).trim().replace(/[.!?,;:]+$/g, "").trim();
+  text = text.replace(/\s+(?:and|then|but|so)$/i, "").trim();
+  if (!text || READ_MESSAGE_PLACEHOLDER.test(text)) return "";
+  text = text.charAt(0).toUpperCase() + text.slice(1);
+  return normalizeAgentDescription(text, Math.max(4, Math.floor(Number(max) || SHORT_ROW_MAX)));
+}
+
+/** A short row phrase drawn from a request body itself: its request sentence, never transport text. */
+export function requestShortText(value: unknown, max = SHORT_ROW_MAX): string {
+  const sentences = requestSentences(String(value ?? ""));
+  let best: { text: string; score: number } | undefined;
+  let fallback = "";
+  for (const sentence of sentences) {
+    const usable = !LIMIT_OR_NOTE.test(sentence) && !NEGATIVE_ORDER.test(sentence) &&
+      !TRANSPORT_PLACEHOLDER.test(sentence) && !READ_MESSAGE_PLACEHOLDER.test(sentence);
+    if (!fallback && usable) fallback = sentence;
+    const candidate = requestCandidate(sentence);
+    if (candidate && (!best || candidate.score > best.score)) best = candidate;
+  }
+  const chosen = best?.text ?? fallback;
+  return chosen ? shapeRequestShort(chosen, max) : "";
+}
+
 /** Resolve one row's short text: explicit short when present, else the ask's first sentence. */
 export function shortRowText(short: unknown, ask: unknown, max = SHORT_ROW_MAX): string {
   const limit = Math.max(4, Math.floor(Number(max) || SHORT_ROW_MAX));

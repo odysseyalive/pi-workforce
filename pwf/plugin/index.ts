@@ -1603,8 +1603,21 @@ export default function workforce(pi: ExtensionAPI): void {
                 resolvePeerShow(ctx.cwd, session, id, output, (resolved) => {
                   const active = currentIssue.get(session);
                   if (active && active !== resolved.issueId) return;
+                  const oldHint = currentItemHints.get(session) || "";
                   currentItemHints.set(session, resolved.fullAsk);
                   issueInputText.set(session, { issueId: resolved.issueId, text: resolved.fullAsk });
+                  const loop = loops.get(session);
+                  if (!loop || loop.issue !== resolved.issueId) return;
+                  const replaced = [...(resolved.replacedAsks || []), oldHint].filter(Boolean);
+                  const wasReplaced = (value: unknown) => replaced.some((old) => sameRowAsk(old, value));
+                  if (loop.planned && wasReplaced(loop.planned)) loop.planned = resolved.ask;
+                  if (loop.worked) {
+                    const parts = String(loop.worked.key || "").split("\n");
+                    if (parts.length >= 3 && wasReplaced(parts.slice(2).join("\n"))) {
+                      loop.worked = { ...loop.worked,
+                        key: [parts[0], parts[1], resolved.ask].join("\n") };
+                    }
+                  }
                 });
               } catch (error) { degrade(ctx, "peer_show", error); }
             }

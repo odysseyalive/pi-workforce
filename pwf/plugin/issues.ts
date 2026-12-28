@@ -6,7 +6,7 @@ import { classifyPrompt, type Sense, type TaskKind } from "./classify.ts";
 import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, pruneFile, readFile as readChecklist, reminderLine, tagRow, untitledIssues, wantsChecklist } from "./checklist.ts";
 import { asksPathFor, readLastGood, reconstructAskFile, saveLastGood } from "./asks-recovery.ts";
 import { fileRows, queueRows, quiet } from "./queue.ts";
-import { shortRowText } from "./short-text.ts";
+import { requestShortText, shortRowText } from "./short-text.ts";
 import { peerFrom, peerShownWords, peerWords, shownPeerBody, type PeerInfo } from "./peer.ts";
 import {
   assertOwnedWritable,
@@ -494,21 +494,163 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
   });
 }
 
-function peerPointerAsk(text: unknown, showId: string, oldAsk?: string): boolean {
-  const value = String(text || "").trim();
+function normText(value: unknown): string {
+  return String(value ?? "").replace(/\s+/g, " ").trim();
+}
+
+function statusKey(row: any): string {
+  return String(row?.status || "").trim().toLowerCase().replace(/\.+$/, "");
+}
+
+/** True for a peer pointer, transport line, or generic "read a message" placeholder row. */
+function peerPlaceholderText(text: unknown, showId: string, from?: string, oldAsk?: string): boolean {
+  const value = normText(text);
   if (!value) return false;
-  if (oldAsk && value === oldAsk) return true;
+  if (oldAsk && value === normText(oldAsk)) return true;
   if (/\bnot read yet\b/i.test(value)) return true;
-  const id = showId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp("\\bagent-say show\\s+" + id + "\\b").test(value);
+  if (/\bagent-say show\b/i.test(value)) {
+    const id = String(showId || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (!id || new RegExp("\\bagent-say show\\s+" + id + "\\b").test(value)) return true;
+  }
+  if (/^from\s+[^:]{1,60}:/i.test(value)) return false;
+  const readMessage = /^(?:please\s+)?(?:read|open|view|check|handle|process|review|respond(?:\s+to)?|reply(?:\s+to)?|answer|deal\s+with|act\s+on)\b(?:\s+and\s+(?:handle|respond(?:\s+to)?|answer|process|review|act\s+on|deal\s+with))?\s+(?:(?:the|a|an|new|this|unread|pending|peer(?:'s)?|[A-Za-z0-9_.-]+\s+){0,4})?(?:message|msg|mail|mailbox)\b(?:\s+(?:from|for|by|with)\s+[A-Za-z0-9_.-]+)?(?:\s+(?:and|then)\s+(?:handle|respond(?:\s+to)?|reply|answer|process|act|deal(?:\s+with)?|do)(?:\s+.*)?)?\s*[.!?]?$/i;
+  if (readMessage.test(value)) return true;
+  if (/^(?:new\s+|unread\s+|pending\s+)?(?:peer\s+)?(?:message|msg|mail)\b/i.test(value) &&
+      /\b(?:read|unread|new|pending|handle|open|check|from|for)\b/i.test(value)) return true;
+  if (from) {
+    const esc = from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp("\\b" + esc + "\\b", "i").test(value) &&
+        /^(?:please\s+)?(?:read|open|check|handle|process|review|respond|reply|deal)\b/i.test(value) &&
+        /\b(?:message|msg|mail|note)\b/i.test(value)) return true;
+  }
+  return false;
+}
+
+interface PeerRowReconcile {
+  rows: any[];
+  changed: boolean;
+  replacedAsks: string[];
+}
+
+function reconcilePeerRows(rows: any[], options: {
+  ask: string;
+  short: string;
+  tags: { kinds: string[]; senses: Sense[] };
+  showId: string;
+  from: string;
+  oldAsk: string;
+  addIfEmpty?: boolean;
+}): PeerRowReconcile {
+  const list = Array.isArray(rows) ? rows : [];
+  const norm = (value: unknown) => normText(value).toLowerCase();
+  const isShown = (row: any) => Boolean(row && !row.channel && norm(row.ask) === norm(options.ask));
+  const isPlaceholder = (row: any) => Boolean(row && !row.channel && row.ask &&
+    !isShown(row) && peerPlaceholderText(row.ask, options.showId, options.from, options.oldAsk));
+  const shownIndices: number[] = [];
+  const placeholderIndices: number[] = [];
+  for (let index = 0; index < list.length; index += 1) {
+    const row = list[index];
+    if (!row || row.channel || !row.ask) continue;
+    if (isShown(row)) shownIndices.push(index);
+    else if (isPlaceholder(row)) placeholderIndices.push(index);
+  }
+  const replacedAsks: string[] = [];
+  let changed = false;
+  const tagUnrelated = (row: any): void => {
+    if (!row || row.channel || !row.ask) return;
+    const before = JSON.stringify([row.kinds, row.senses]);
+    tagRow(row);
+    if (JSON.stringify([row.kinds, row.senses]) !== before) changed = true;
+    if (typeof row.short === "string" && row.short.trim() &&
+        peerPlaceholderText(row.short, options.showId, options.from, options.oldAsk) &&
+        row.short !== options.short) {
+      row.short = options.short;
+      changed = true;
+    }
+  };
+  const primaryShown = shownIndices[0];
+  if (primaryShown !== undefined) {
+    const keep = new Set<number>([primaryShown]);
+    for (const index of placeholderIndices) {
+      replacedAsks.push(String(list[index]?.ask || ""));
+    }
+    for (const index of shownIndices.slice(1)) replacedAsks.push(String(list[index]?.ask || ""));
+    const next: any[] = [];
+    for (let index = 0; index < list.length; index += 1) {
+      const row = list[index];
+      if (index === primaryShown) {
+        if (row.ask !== options.ask) { row.ask = options.ask; changed = true; }
+        if (row.short !== options.short) { row.short = options.short; changed = true; }
+        if (setRowTags(row, options.tags.kinds, options.tags.senses)) changed = true;
+        next.push(row);
+        continue;
+      }
+      if (keep.has(index) || placeholderIndices.includes(index) || shownIndices.includes(index)) continue;
+      if (row && !row.channel && row.ask && row.short &&
+          peerPlaceholderText(row.short, options.showId, options.from, options.oldAsk) &&
+          row.short !== options.short) {
+        row.short = options.short;
+        changed = true;
+      }
+      tagUnrelated(row);
+      next.push(row);
+    }
+    return { rows: next, changed, replacedAsks };
+  }
+  if (placeholderIndices.length) {
+    const placeholders = placeholderIndices.map((index) => list[index]);
+    for (const row of placeholders) replacedAsks.push(String(row?.ask || ""));
+    const fallback = placeholders.every((row) => row?.fallback === true);
+    const allDropped = placeholders.every((row) => statusKey(row) === "dropped");
+    const status = allDropped ? "dropped" : "open";
+    const replacement: any = {
+      ask: options.ask,
+      short: options.short,
+      status,
+      ...(fallback ? { fallback: true } : {}),
+      kinds: options.tags.kinds.slice(),
+      senses: options.tags.senses.slice(),
+    };
+    const placeholderSet = new Set(placeholderIndices);
+    const firstPlaceholder = placeholderIndices[0];
+    const next: any[] = [];
+    for (let index = 0; index < list.length; index += 1) {
+      if (index === firstPlaceholder) {
+        next.push(replacement);
+        continue;
+      }
+      if (placeholderSet.has(index)) continue;
+      const row = list[index];
+      tagUnrelated(row);
+      next.push(row);
+    }
+    return { rows: next, changed: true, replacedAsks };
+  }
+  const realRows = list.filter((row) => row && !row.channel && row.ask);
+  if (!realRows.length) {
+    if (options.addIfEmpty === false) return { rows: list, changed, replacedAsks };
+    const row: any = {
+      ask: options.ask,
+      short: options.short,
+      status: "open",
+      kinds: options.tags.kinds.slice(),
+      senses: options.tags.senses.slice(),
+    };
+    return { rows: [...list, row], changed: true, replacedAsks };
+  }
+  for (const row of list) tagUnrelated(row);
+  return { rows: list, changed, replacedAsks };
 }
 
 export interface ResolvedPeerShow {
   issueId: string;
   fullAsk: string;
+  ask: string;
+  short: string;
+  replacedAsks: string[];
 }
 
-/** Replace a peer pointer row ("not read yet") with the message body shown by agent-say show. */
+/** Replace a peer pointer/read-placeholder row with ONE shown-request row and its own short. */
 export function resolvePeerShow(cwd: string, sessionId: string, showId: string, output: string,
   onResolved?: (resolved: ResolvedPeerShow) => void): boolean {
   const id = String(showId || "").trim();
@@ -523,11 +665,12 @@ export function resolvePeerShow(cwd: string, sessionId: string, showId: string, 
     const sessionIndex = index.sessions[session];
     if (!sessionIndex) return false;
     let changed = false;
+    const askShort = requestShortText(shown.body);
     for (const summary of sessionIndex.issues) {
       const issuePath = join(p.issues, `${session}.${safeId(summary.id)}.json`);
       if (!existsSync(issuePath)) continue;
       const issue = readJsonFile<IssueRecord>(issuePath);
-      if (!issue || issue.state !== "open" || !issue.peer) continue;
+      if (!issue || !issue.peer) continue;
       const pointer = String(issue.peer.show || "").trim() ||
         (/\bagent-say show ([0-9]+-[0-9]+)\b/.exec(String(issue.ask || ""))?.[1] ?? "");
       if (pointer !== id) continue;
@@ -537,29 +680,35 @@ export function resolvePeerShow(cwd: string, sessionId: string, showId: string, 
       const ask = oneLine(shownText);
       if (!ask) continue;
       const oldAsk = String(issue.ask || "");
+      const short = askShort || requestShortText(shownText) ||
+        shortRowText(undefined, shown.body);
       const shownTags = tagIssueText(fullAsk);
+      const replacedAsks: string[] = [];
       let issueChanged = false;
       if (issue.peer.show !== id) { issue.peer.show = id; issueChanged = true; }
       if (issue.ask !== ask) { issue.ask = ask; issueChanged = true; }
       if (String(issue.askFull || "") !== fullAsk) { issue.askFull = fullAsk; issueChanged = true; }
       if (setRowTags(issue, shownTags.kinds, shownTags.senses)) issueChanged = true;
-      for (const item of issue.items ?? []) {
-        if (!item || item.channel || !item.ask) continue;
-        if (peerPointerAsk(item.ask, id, oldAsk) || item.ask === ask) {
-          if (item.ask !== ask) { item.ask = ask; issueChanged = true; }
-          if (setRowTags(item, shownTags.kinds, shownTags.senses)) issueChanged = true;
-        } else {
-          const before = JSON.stringify([item.kinds, item.senses]);
-          tagRow(item);
-          if (JSON.stringify([item.kinds, item.senses]) !== before) issueChanged = true;
-        }
+      const hadShownRow = (issue.items ?? []).some((item) => item && !item.channel &&
+        normText(item.ask).toLowerCase() === ask.toLowerCase());
+      const issueRows = reconcilePeerRows(issue.items ?? [], {
+        ask, short, tags: shownTags, showId: id, from, oldAsk,
+      });
+      if (issueRows.changed) { issue.items = issueRows.rows; issueChanged = true; }
+      replacedAsks.push(...issueRows.replacedAsks);
+      const hasOpenRow = (issue.items ?? []).some((item) => item && !item.channel && item.ask && !itemDone(item));
+      if (hasOpenRow && issue.state !== "open") {
+        issue.state = "open";
+        delete issue.closed_at;
+        clearAnswer(issue);
+        issueChanged = true;
       }
       let asks: AskFile | undefined;
       try { asks = loadAskFile(cwd, session, issue.id); } catch { asks = undefined; }
       let asksChanged = false;
       if (asks) {
         const oldPrompt = String(asks.prompt || "");
-        if (oldPrompt !== ask && (peerPointerAsk(oldPrompt, id, oldAsk) || !oldPrompt)) {
+        if (oldPrompt !== ask && (peerPlaceholderText(oldPrompt, id, from, oldAsk) || !oldPrompt)) {
           asks.prompt = ask;
           asksChanged = true;
         }
@@ -567,17 +716,12 @@ export function resolvePeerShow(cwd: string, sessionId: string, showId: string, 
           asks.promptFull = fullAsk;
           asksChanged = true;
         }
-        for (const item of asks.items ?? []) {
-          if (!item || item.channel || !item.ask) continue;
-          if (peerPointerAsk(item.ask, id, oldAsk) || item.ask === ask) {
-            if (item.ask !== ask) { item.ask = ask; asksChanged = true; }
-            if (setRowTags(item, shownTags.kinds, shownTags.senses)) asksChanged = true;
-          } else {
-            const before = JSON.stringify([item.kinds, item.senses]);
-            tagRow(item);
-            if (JSON.stringify([item.kinds, item.senses]) !== before) asksChanged = true;
-          }
-        }
+        const asksRows = reconcilePeerRows(asks.items ?? [], {
+          ask, short, tags: shownTags, showId: id, from, oldAsk,
+          addIfEmpty: !hadShownRow && hasOpenRow,
+        });
+        if (asksRows.changed) { asks.items = asksRows.rows; asksChanged = true; }
+        replacedAsks.push(...asksRows.replacedAsks);
         for (const row of asks.carried ?? []) {
           if (!row || typeof row !== "object") continue;
           const before = JSON.stringify([row.kinds, row.senses]);
@@ -585,6 +729,8 @@ export function resolvePeerShow(cwd: string, sessionId: string, showId: string, 
           if (JSON.stringify([row.kinds, row.senses]) !== before) asksChanged = true;
         }
       }
+      const uniqueReplaced = [...new Set(replacedAsks.map(normText).filter((value) =>
+        value && value.toLowerCase() !== ask.toLowerCase()))];
       if (asks && asksChanged) {
         const asksPath = join(p.asks, `${session}.${safeId(issue.id)}.json`);
         writeOwnedJsonAdopting(cwd, asksPath, asks, "pwf/plugin/issues.ts:resolvePeerShow");
@@ -599,7 +745,7 @@ export function resolvePeerShow(cwd: string, sessionId: string, showId: string, 
         } as AskFile));
         changed = true;
       }
-      onResolved?.({ issueId: issue.id, fullAsk });
+      onResolved?.({ issueId: issue.id, fullAsk, ask, short, replacedAsks: uniqueReplaced });
     }
     if (changed) {
       assertOwnedWritable(cwd, p.index);
@@ -1263,6 +1409,20 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
     if (!row) {
       const matches = data.carried.filter(partialAsk);
       if (matches.length === 1) { row = matches[0]; location = "carried"; }
+    }
+    if (!row && currentIssue?.peer) {
+      // A stale pointer/read-placeholder label still names the one shown peer row.
+      const peer: any = currentIssue.peer;
+      const from = String(peer.from || "");
+      const showId = String(peer.show || "").trim() ||
+        (/\bagent-say show ([0-9]+-[0-9]+)\b/.exec(String(currentIssue.ask || ""))?.[1] ?? "");
+      const stale = peerPlaceholderText(rawItem, showId, from) ||
+        (itemText !== rawItem && peerPlaceholderText(itemText, showId, from));
+      if (stale) {
+        const candidates = data.items.filter((entry: any) => entry && typeof entry === "object" &&
+          !entry.channel && entry.ask && !peerPlaceholderText(entry.ask, showId, from));
+        if (candidates.length === 1) row = candidates[0];
+      }
     }
     let targetIssue = id;
     let targetSession = session;
