@@ -51,18 +51,17 @@ export interface GateUnused {
   skillsFitting?: number;
 }
 
-// W4: order unused sources by the blocker's scope. Never name a source the turn already
-// used or that this machine does not have.
-const SOURCE_ORDER_OUTSIDE = ["web_search", "web_fetch", "researcher", "advisor",
-  "code-design-advisor"];
+// W4/W5e: order unused sources by the blocker's scope. Never name a source the turn already
+// used or that this machine does not have. For outside blockers, search comes first, then the
+// page reader for what it finds; the researcher is only the fallback when no web search is
+// available, and the advisor agents are never named in blocker/widen order text.
+const SOURCE_ORDER_OUTSIDE = ["web_search", "web_fetch", "researcher"];
 const SOURCE_ORDER_PROJECT = ["git_log", "record"];
-const AGENT_SOURCES = new Set(["researcher", "advisor", "code-design-advisor"]);
+const AGENT_SOURCES = new Set(["researcher"]);
 const SOURCE_ACTION: Record<string, string> = {
   web_search: "web_search (web search)",
   web_fetch: "web_fetch (the web page reader)",
   researcher: "the researcher agent",
-  advisor: "the advisor agent",
-  "code-design-advisor": "the code-design-advisor agent",
   git_log: "git log (git_log)",
   record: "the project notes (changes, decisions)",
 };
@@ -71,10 +70,12 @@ export function blockerSourceNames(blocker: string, unused?: GateUnused): string
   if (!unused || !Array.isArray(unused.sources)) return [];
   const available = new Set(unused.sources);
   const agents = new Set(Array.isArray(unused.agents) ? unused.agents : []);
-  const order = blockerScope(blocker) === "project" ? SOURCE_ORDER_PROJECT : SOURCE_ORDER_OUTSIDE;
+  const outside = blockerScope(blocker) !== "project";
+  const order = outside ? SOURCE_ORDER_OUTSIDE : SOURCE_ORDER_PROJECT;
   const out: string[] = [];
   for (const source of order) {
     if (!available.has(source)) continue;
+    if (outside && source === "researcher" && available.has("web_search")) continue;
     if (AGENT_SOURCES.has(source) && !agents.has(source)) continue;
     const label = SOURCE_ACTION[source];
     if (label) out.push(label);
@@ -100,20 +101,25 @@ export function reasonFor(missing: string[], ask: GateAsk, unused?: GateUnused, 
     const action = named.length
       ? "Open " + targets + " now. "
       : "Open an unused source for this row now. ";
+    const hasWebSearch = named.some((name) => name.indexOf("web_search") !== -1);
+    const hasWebFetch = named.some((name) => name.indexOf("web_fetch") !== -1);
+    const searchNote = scope === "outside" && hasWebSearch
+      ? (hasWebFetch
+        ? "Search the web first, then open the page reader for what it finds. "
+        : "Search the web first. ")
+      : "";
     text = "A widen check, not a new request. You reported a blocker: " + quoted + ". " +
       "It says something cannot be done, tested, found or explained, or the cause is unknown, " +
-      "and no hearing source was opened for this row. " + action +
-      (scope === "outside" && named.length && named[0].includes("web_search")
-        ? "Search the web first. " : "") +
+      "and no hearing source was opened for this row. " + action + searchNote +
       "After you check, say what you searched and what it showed, then answer. " +
       "This is the only continuation for this turn.";
-  } else {
-    text = "A gate check, not a new request. The ask was tagged " +
-      (kinds.length ? kinds.join(", ") : "with a docket") +
-      ", which is closed by " + channels.join(" and ") +
-      ". This turn recorded none of that. Before you finish, open the channel, or state in " +
-      "one line why it does not apply. This is the only continuation for this turn.";
+    return text;
   }
+  text = "A gate check, not a new request. The ask was tagged " +
+    (kinds.length ? kinds.join(", ") : "with a docket") +
+    ", which is closed by " + channels.join(" and ") +
+    ". This turn recorded none of that. Before you finish, open the channel, or state in " +
+    "one line why it does not apply. This is the only continuation for this turn.";
   return appendUnused(text, unused, counts);
 }
 

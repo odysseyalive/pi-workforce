@@ -238,6 +238,59 @@ test("gate instruction quotes the blocker, names only unused sources by scope, a
   assert.doesNotMatch(onlyWebFetch, /researcher/);
 });
 
+test("outside blocker order names search then page reader, falls back to researcher only without search, and omits the unused registry", () => {
+  const all = {
+    agents: ["researcher", "advisor", "code-design-advisor"], skills: ["evidence"],
+    skillsInstalled: 1, sources: ["web_search", "web_fetch", "researcher", "advisor",
+      "code-design-advisor", "git_log"],
+  };
+  const outsideAsk = {
+    blocker: "The site error text cannot be explained", blockerScope: "outside" as const,
+    kinds: [{ kind: "stuck", sense: "hearing", juryOnly: false }],
+  };
+  const allText = reasonFor(["hearing"], outsideAsk, all, { hearing: 0 });
+  assert.ok(allText.indexOf("web_search") >= 0 &&
+    allText.indexOf("web_search") < allText.indexOf("web_fetch"),
+  "web_search is named before web_fetch");
+  assert.match(allText, /web_search \(web search\), then web_fetch \(the web page reader\)/);
+  assert.match(allText, /Search the web first, then open the page reader for what it finds/);
+  assert.doesNotMatch(allText, /researcher/);
+  assert.doesNotMatch(allText, /advisor/);
+  assert.doesNotMatch(allText, /code-design-advisor/);
+  assert.doesNotMatch(allText, /On this machine, unused:/);
+
+  const noSearch = {
+    agents: ["researcher"], skills: [], skillsInstalled: 0,
+    sources: ["researcher", "web_fetch"],
+  };
+  const fallbackText = reasonFor(["hearing"], outsideAsk, noSearch, { hearing: 0 });
+  assert.match(fallbackText, /researcher/);
+  assert.doesNotMatch(fallbackText, /code-design-advisor|advisor/);
+  assert.doesNotMatch(fallbackText, /On this machine, unused:/);
+
+  const searchAndResearcher = {
+    agents: ["researcher"], skills: [], skillsInstalled: 0,
+    sources: ["web_search", "researcher"],
+  };
+  const searchText = reasonFor(["hearing"], outsideAsk, searchAndResearcher, { hearing: 0 });
+  assert.match(searchText, /web_search/);
+  assert.doesNotMatch(searchText, /researcher/);
+
+  const projectText = reasonFor(["hearing"], {
+    blocker: "The repo test suite history cannot be found", blockerScope: "project",
+    kinds: [{ kind: "stuck", sense: "hearing", juryOnly: false }],
+  }, { agents: ["researcher"], sources: ["git_log", "web_search"], skills: [] }, { hearing: 0 });
+  assert.match(projectText, /git log/);
+  assert.match(projectText, /project notes/);
+  assert.doesNotMatch(projectText, /On this machine, unused:/);
+
+  const nonBlocker = reasonFor(["hearing"], {
+    kinds: [{ kind: "history", sense: "hearing", juryOnly: false }],
+  }, { agents: ["researcher"], skills: ["evidence"], sources: ["web_search"], skillsInstalled: 1 }, { hearing: 0 });
+  assert.match(nonBlocker, /On this machine, unused:/);
+  assert.match(nonBlocker, /web search — unused/);
+});
+
 test("stuck fire key persists once per issue+row hash+normalized blocker under owned lock", { concurrency: false }, (t) => {
   const { project } = isolated(t, "w4-state");
   assert.equal(claimWidenFire(project, "ses-w4-state", "i1", "Fix the halo widget.",
@@ -410,7 +463,8 @@ test("mid-run second same failing command appends the instruction once without r
   const added = content.slice(1).map((part: any) => String(part.text || "")).join("\n");
   assert.match(added, /Stop hook reported a problem/);
   assert.match(added, /pytest -q tests\/test_parser\.py/, "the instruction quotes the failing command");
-  assert.match(added, /web_search|web search/, "it names an unused available source");
+  assert.doesNotMatch(added, /On this machine, unused:/,
+    "the blocker instruction does not append the unused instruments registry");
   const third = await host.emit("tool_result", call("call-fail-3"));
   assert.equal(JSON.stringify(third ?? {}).includes("Stop hook reported a problem"), false, "one-shot");
   await host.shutdown();
