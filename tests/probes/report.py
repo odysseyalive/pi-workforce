@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE = ROOT / "tests" / "probes" / "evidence"
 BROWSER_PROOF = ROOT / "tests" / "e2e" / "evidence" / "browser-proof" / "result.json"
 OUTPUT = ROOT / "pwf" / "platform.md"
-PROBE_IDS = ["P00", "P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09", "P10", "P12"]
+PROBE_IDS = ["P00", "P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09", "P10", "P12", "P13"]
 
 TITLES = {
     "P00": "Isolation, deterministic provider, negative control",
@@ -25,6 +25,7 @@ TITLES = {
     "P09": "Bash timeout, descendant cleanup, detached process",
     "P10": "RPC question dialogs and headless degradation",
     "P12": "Child JSON/RPC continuation and step-cap accounting",
+    "P13": "H1 hook runtime facts: events, child loading, codemode, continuation, compaction, trust",
 }
 
 DOCUMENTED = [
@@ -128,6 +129,10 @@ def main():
         "- `P08.NATIVE_CAP`: installed CLI help has no `--steps` or `--max-steps`; `turn_end` counting plus `ctx.abort()` is measured as a fallback only.",
         "- `P10.CUSTOM_DEGRADE` and `P10.HEADLESS`: question UI must use RPC/TUI or return an explicit unavailable result in JSON/print mode.",
         "- `P07.TOOL_SCOPE`: allowlisting was measured for declared tool execution. It is not a claim that shell commands cannot themselves launch `pi`; that remains a later guard/detection problem.",
+        "- `P13.STOP_FIELDS`: Pi exposes no host `stop_hook_active` or continuation-attempt field on `turn_end`/`agent_before_settle`; H1 must track consecutive continuations itself (8 repeated continuations were measured in main and child runs, settle continuations 3 times).",
+        "- `P13.COMPACT_AFTER`: no `PostCompact`, `post_compact`, `session_after_compact`, or `compact_end` event fired; `session_compact` is a notification whose return value is not added to model context. Compaction probes measured manual RPC compaction (`reason: manual`, custom and cancel), not automatic threshold or overflow reasons.",
+        "- `P13.TRUST_ASK_UI`: `project_trust` reports `hasUI=false` even in RPC and `ctx.ui.confirm` returns false immediately without an RPC dialog request; no trust approval UI is exposed to extensions in RPC, so headless trust requires CLI `--approve`/`--no-approve`, a saved decision, or `defaultProjectTrust`. Trust is project-level (`project_trust` event and `ctx.isProjectTrusted()`); no built-in per-tool approval prompt was measured.",
+        "- `P13.CODEMODE_NESTED`: inner codemode `ctx.executeTool` calls emit `tool_call`/`tool_result` with `parentToolCallId` and `<parent id>/<n>` ids; Pi normalizes edit input to an `edits` array of `{oldText, newText}`.",
         "- No Workforce gate, continuation product loop, subagent product runtime, juror, heavy queue, kill, pause, or throttle mechanism is implemented by these probes.",
         "",
         "## Reproduce",

@@ -2109,9 +2109,12 @@ class SourcePrivacyTests(unittest.TestCase):
         walked = {path.relative_to(ROOT).as_posix()
                   for path in self._walk_repo_files()}
         for rel in ("tests/probes/evidence/P12/result.json",
+                    "tests/probes/evidence/P13/result.json",
                     "tests/probes/run.py",
                     "tests/probes/report.py",
-                    "tests/probes/fixtures/capability-extension.ts"):
+                    "tests/probes/fixtures/capability-extension.ts",
+                    "tests/probes/fixtures/hook-probe-extension.ts",
+                    "tests/probes/fixtures/trust-marker-extension.ts"):
             self.assertIn(rel, walked, rel)
 
     @unittest.skipUnless(shutil.which("git"), "git is not on PATH")
@@ -2120,6 +2123,10 @@ class SourcePrivacyTests(unittest.TestCase):
                         "tests/probes/evidence/P12/parent.stderr",
                         "tests/probes/evidence/P12/isolation.json",
                         "tests/probes/evidence/P12/sessions/session.jsonl",
+                        "tests/probes/evidence/P13/trace.jsonl",
+                        "tests/probes/evidence/P13/parent.stderr",
+                        "tests/probes/evidence/P13/isolation.json",
+                        "tests/probes/evidence/P13/sessions/session.jsonl",
                         "tests/probes/evidence/P99/trace.jsonl"):
             completed = subprocess.run(
                 ["git", "-C", str(ROOT), "check-ignore", "-q", "--no-index",

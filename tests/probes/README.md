@@ -42,4 +42,6 @@ The runner does not inspect protected real user configuration directories. It ne
 
 `PASS` applies only to the stated measured scenario. `UNAVAILABLE` is an explicit limit, not a failure to conceal and not permission to infer support. A `FAIL` is not a Pi defect until the probe expectation and fixture have been checked.
 
+P13 measures H1 hook-runtime facts before runtime gating: hook-relevant events in JSON/RPC/print and child modes, explicit `-e` child extension loading with `PWF_PROVIDER_EXTENSION` unset, codemode nested tool events, repeated continuation accounting, manual compaction and PostCompact absence, and the project-trust surface in headless modes.
+
 The provider recognizes only probe prompts and emits `UNSCRIPTED:` for anything else. P00 runs that negative control. No probe implements a production gate, queue, juror, continuation loop, or subagent runtime.

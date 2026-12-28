@@ -20,7 +20,7 @@ let requestNumber = 0;
 function trace(kind: string, data: Record<string, unknown>): void {
   const file = process.env.PWF_PROBE_TRACE;
   if (!file) throw new Error("PWF_PROBE_TRACE is required");
-  appendFileSync(file, JSON.stringify({ source: "provider", kind, ...data }) + "\n");
+  appendFileSync(file, JSON.stringify({ source: "provider", kind, tag: process.env.PWF_PROBE_RUN ?? null, ...data }) + "\n");
 }
 
 function textOf(message: any): string {
@@ -221,6 +221,49 @@ function scriptedStream(model: Model<any>, context: TranscriptContext, options?:
       }
       if (lastText.includes("P2_GATE")) {
         emitText("Everything is done and verified.");
+        return;
+      }
+      if (allText.includes("P13_HOOK_EVENTS")) {
+        if (last?.role === "toolResult") {
+          emitText("P13_EVENTS_DONE");
+          return;
+        }
+        emitTool("bash", { command: "printf P13_TOOL_OK", timeout: 2 });
+        return;
+      }
+      if (lastText.includes("P13_CODEMODE")) {
+        const code = [
+          'const w = await tools.write({ path: "p13-codemode.txt", content: "P13_WRITE" });',
+          'const e = await tools.edit({ path: "p13-codemode.txt", oldText: "P13_WRITE", newText: "P13_EDITED" });',
+          'const r = await tools.read({ path: "p13-codemode.txt" });',
+          'const b = await tools.bash({ command: "printf CODEMODE_BASH_OUT", timeout: 2 });',
+          'return { write: w, edit: e, read: r, bash: b };',
+        ].join("\n");
+        emitTool("codemode", { code });
+        return;
+      }
+      if (lastText.includes("P13_CONTINUE_START")) {
+        emitText("P13_TURN_1");
+        return;
+      }
+      if (lastText.startsWith("P13_TURN_")) {
+        emitText(lastText);
+        return;
+      }
+      if (lastText.includes("P13_SETTLE_CONTINUE_START")) {
+        emitText("P13_SETTLE_1");
+        return;
+      }
+      if (lastText.startsWith("P13_SETTLE_")) {
+        emitText(lastText);
+        return;
+      }
+      if (lastText.includes("P13_COMPACT_BASE")) {
+        emitText("P13_COMPACT_BASE_REPLY");
+        return;
+      }
+      if (lastText.includes("P13_COMPACT_AFTER")) {
+        emitText("P13_COMPACT_AFTER_REPLY");
         return;
       }
       if (lastText.includes("P1C_QUESTION")) {

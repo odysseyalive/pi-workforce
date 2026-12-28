@@ -1,0 +1,137 @@
+{
+  "facts": [
+    {
+      "class": "MEASURED",
+      "evidence": "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P13.HOOK_EVENTS_JSON",
+      "probe": "P13",
+      "status": "PASS",
+      "summary": "In JSON mode, session_start, input, before_agent_start, tool_call, tool_result, turn_end, agent_before_settle, and session_shutdown fire with mode=json and hasUI=false."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P13.HOOK_EVENTS_RPC",
+      "probe": "P13",
+      "status": "PASS",
+      "summary": "In RPC mode, session_start, input, before_agent_start, tool_call, tool_result, turn_end, agent_before_settle, and session_shutdown fire with mode=rpc and hasUI=true."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P13.HOOK_EVENTS_PRINT",
+      "probe": "P13",
+      "status": "PASS",
+      "summary": "In PRINT mode, session_start, input, before_agent_start, tool_call, tool_result, turn_end, agent_before_settle, and session_shutdown fire with mode=print and hasUI=false."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P13.CHILD_LOAD_JSON",
+      "probe": "P13",
+      "status": "PASS",
+      "summary": "A child-like JSON-mode run with PWF_PROVIDER_EXTENSION unset loads explicit -e extensions (workforce plugin and probe) and fires hook events with mode=json and hasUI=false."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P13.CHILD_LOAD_RPC",
+      "probe": "P13",
+      "status": "PASS",
+      "summary": "A child-like RPC-mode run with PWF_PROVIDER_EXTENSION unset loads explicit -e extensions (workforce plugin and probe) and fires hook events with mode=rpc and hasUI=true."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P13.CHILD_LOAD_PRINT",
+      "probe": "P13",
+      "status": "PASS",
+      "summary": "A child-like PRINT-mode run with PWF_PROVIDER_EXTENSION unset loads explicit -e extensions (workforce plugin and probe) and fires hook events with mode=print and hasUI=false."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P13.CODEMODE_NESTED",
+      "probe": "P13",
+      "status": "PASS",
+      "summary": "Codemode inner ctx.executeTool calls emit tool_call and tool_result with parentToolCallId and <parent id>/<n> ids and input payloads for write, edit (normalized edits array), read, and bash."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P13.CONTINUE_REPEAT_MAIN",
+      "probe": "P13",
+      "status": "PASS",
+      "summary": "turn_end continue can repeat: 8 consecutive forced continuations produced 9 main-session turns and requests, no overlapping handler invocations, then settled when stopped."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P13.CONTINUE_REPEAT_CHILD",
+      "probe": "P13",
+      "status": "PASS",
+      "summary": "turn_end continue repeats in a child-like run: 8 consecutive forced continuations produced 9 turns and requests, no overlapping handler invocations, then settled when stopped."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P13.CONTINUE_REPEAT_SETTLE",
+      "probe": "P13",
+      "status": "PASS",
+      "summary": "agent_before_settle continuation also repeats: 3 forced continuations produced 4 turns and requests, no overlapping handler invocations, then settled when stopped."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P13.STOP_FIELDS",
+      "probe": "P13",
+      "status": "PASS",
+      "summary": "turn_end and agent_before_settle carry no host stop_hook_active or continuation-attempt field; extension-side counting observed 1..9 and supplied the stop_hook_active accounting."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P13.COMPACT_BEFORE",
+      "probe": "P13",
+      "status": "PASS",
+      "summary": "session_before_compact fires on manual compaction with preparation, reason, willRetry, and signal fields; returning a custom compaction persists its summary into the next model request."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P13.COMPACT_AFTER",
+      "probe": "P13",
+      "status": "PASS",
+      "summary": "session_compact fires once as a notification; its return value is not added to model context and candidate PostCompact/post_compact/session_after_compact/compact_end events never fire."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P13.COMPACT_CANCEL",
+      "probe": "P13",
+      "status": "PASS",
+      "summary": "session_before_compact cancel:true ends manual compaction through session_compact_failed with aborted true and no session_compact."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P13.TRUST_SIGNAL",
+      "probe": "P13",
+      "status": "PASS",
+      "summary": "Pi exposes project trust to extensions: project_trust fires with trust UI helpers and hasUI=false in JSON, ctx.isProjectTrusted() is false for an undecided untrusted project and true with --approve, which loads the project-local extension."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P13.TRUST_ASK_UI",
+      "probe": "P13",
+      "status": "PASS",
+      "summary": "Negative: project_trust reports hasUI=false even in RPC and ctx.ui.confirm returns false immediately with no RPC dialog request, leaving ctx.isProjectTrusted() false and project-local extensions unloaded; no trust approval UI is exposed in RPC."
+    }
+  ],
+  "piVersion": "1.12.0",
+  "probe": "P13",
+  "status": "PASS",
+  "timestamp": "2026-12-28T09:16:07.539681+00:00",
+  "title": "H1 hook runtime facts: events, child loading, codemode, continuation, compaction, trust"
+}

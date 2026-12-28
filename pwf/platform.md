@@ -4,8 +4,8 @@
 
 - **Phase 0 evidence status:** COMPLETE WITH RECORDED LIMITS
 - **Pi version(s):** 1.12.0
-- **Latest probe record:** 2026-12-28T08:38:33.733793+00:00
-- **Fact counts:** 40 PASS, 0 FAIL, 2 UNAVAILABLE
+- **Latest probe record:** 2026-12-28T09:16:07.539681+00:00
+- **Fact counts:** 56 PASS, 0 FAIL, 2 UNAVAILABLE
 - **Method:** real Pi CLI/extension/session/tool processes driven by an offline scripted `streamSimple` provider. This measures host behavior without live-provider credentials; it does not claim provider-specific live-model behavior.
 
 ## Rules for using these facts
@@ -36,6 +36,7 @@ Re-run the affected probe before first use of a gate, after any Pi upgrade, afte
 | P09 | Bash timeout, descendant cleanup, detached process | **PASS** | `P09/result.json` |
 | P10 | RPC question dialogs and headless degradation | **PASS** | `P10/result.json` |
 | P12 | Child JSON/RPC continuation and step-cap accounting | **PASS** | `P12/result.json` |
+| P13 | H1 hook runtime facts: events, child loading, codemode, continuation, compaction, trust | **PASS** | `P13/result.json` |
 
 ## MEASURED facts
 
@@ -84,6 +85,22 @@ These rows come directly from `result.json` records produced by `tests/probes/ru
 | `P12.CHILD_RPC_CONTINUATION` | **PASS** | An RPC-mode child turn_end continuation reaches the model and settles on the final result. | `P12/result.json; tests/probes/run.py; tests/probes/fixtures/capability-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
 | `P12.STEP_ACCOUNTING` | **PASS** | A continued child counts the continuation turn in turn_end/step accounting; the cap sees step 2. | `P12/result.json; tests/probes/run.py; tests/probes/fixtures/capability-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
 | `P12.CAP_NO_BYPASS` | **PASS** | When the cap handler runs first and reaches the cap, a continuation check suppresses the extra turn. | `P12/result.json; tests/probes/run.py; tests/probes/fixtures/capability-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P13.HOOK_EVENTS_JSON` | **PASS** | In JSON mode, session_start, input, before_agent_start, tool_call, tool_result, turn_end, agent_before_settle, and session_shutdown fire with mode=json and hasUI=false. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P13.HOOK_EVENTS_RPC` | **PASS** | In RPC mode, session_start, input, before_agent_start, tool_call, tool_result, turn_end, agent_before_settle, and session_shutdown fire with mode=rpc and hasUI=true. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P13.HOOK_EVENTS_PRINT` | **PASS** | In PRINT mode, session_start, input, before_agent_start, tool_call, tool_result, turn_end, agent_before_settle, and session_shutdown fire with mode=print and hasUI=false. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P13.CHILD_LOAD_JSON` | **PASS** | A child-like JSON-mode run with PWF_PROVIDER_EXTENSION unset loads explicit -e extensions (workforce plugin and probe) and fires hook events with mode=json and hasUI=false. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P13.CHILD_LOAD_RPC` | **PASS** | A child-like RPC-mode run with PWF_PROVIDER_EXTENSION unset loads explicit -e extensions (workforce plugin and probe) and fires hook events with mode=rpc and hasUI=true. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P13.CHILD_LOAD_PRINT` | **PASS** | A child-like PRINT-mode run with PWF_PROVIDER_EXTENSION unset loads explicit -e extensions (workforce plugin and probe) and fires hook events with mode=print and hasUI=false. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P13.CODEMODE_NESTED` | **PASS** | Codemode inner ctx.executeTool calls emit tool_call and tool_result with parentToolCallId and <parent id>/<n> ids and input payloads for write, edit (normalized edits array), read, and bash. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P13.CONTINUE_REPEAT_MAIN` | **PASS** | turn_end continue can repeat: 8 consecutive forced continuations produced 9 main-session turns and requests, no overlapping handler invocations, then settled when stopped. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P13.CONTINUE_REPEAT_CHILD` | **PASS** | turn_end continue repeats in a child-like run: 8 consecutive forced continuations produced 9 turns and requests, no overlapping handler invocations, then settled when stopped. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P13.CONTINUE_REPEAT_SETTLE` | **PASS** | agent_before_settle continuation also repeats: 3 forced continuations produced 4 turns and requests, no overlapping handler invocations, then settled when stopped. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P13.STOP_FIELDS` | **PASS** | turn_end and agent_before_settle carry no host stop_hook_active or continuation-attempt field; extension-side counting observed 1..9 and supplied the stop_hook_active accounting. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P13.COMPACT_BEFORE` | **PASS** | session_before_compact fires on manual compaction with preparation, reason, willRetry, and signal fields; returning a custom compaction persists its summary into the next model request. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P13.COMPACT_AFTER` | **PASS** | session_compact fires once as a notification; its return value is not added to model context and candidate PostCompact/post_compact/session_after_compact/compact_end events never fire. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P13.COMPACT_CANCEL` | **PASS** | session_before_compact cancel:true ends manual compaction through session_compact_failed with aborted true and no session_compact. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P13.TRUST_SIGNAL` | **PASS** | Pi exposes project trust to extensions: project_trust fires with trust UI helpers and hasUI=false in JSON, ctx.isProjectTrusted() is false for an undecided untrusted project and true with --approve, which loads the project-local extension. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P13.TRUST_ASK_UI` | **PASS** | Negative: project_trust reports hasUI=false even in RPC and ctx.ui.confirm returns false immediately with no RPC dialog request, leaving ctx.isProjectTrusted() false and project-local extensions unloaded; no trust approval UI is exposed in RPC. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
 | `P11.BROWSER` | **PASS** | e2e-proof-mcp browser_navigate, browser_snapshot, browser_click, browser_evaluate and web_fetch rendered the local fixture; the click changed #status to E2E_PROOF_MCP_BROWSER_OK. | `tests/e2e/evidence/browser-proof/result.json` |
 
 ## DOCUMENTED facts (non-gating)
@@ -105,6 +122,10 @@ These rows come directly from `result.json` records produced by `tests/probes/ru
 - `P08.NATIVE_CAP`: installed CLI help has no `--steps` or `--max-steps`; `turn_end` counting plus `ctx.abort()` is measured as a fallback only.
 - `P10.CUSTOM_DEGRADE` and `P10.HEADLESS`: question UI must use RPC/TUI or return an explicit unavailable result in JSON/print mode.
 - `P07.TOOL_SCOPE`: allowlisting was measured for declared tool execution. It is not a claim that shell commands cannot themselves launch `pi`; that remains a later guard/detection problem.
+- `P13.STOP_FIELDS`: Pi exposes no host `stop_hook_active` or continuation-attempt field on `turn_end`/`agent_before_settle`; H1 must track consecutive continuations itself (8 repeated continuations were measured in main and child runs, settle continuations 3 times).
+- `P13.COMPACT_AFTER`: no `PostCompact`, `post_compact`, `session_after_compact`, or `compact_end` event fired; `session_compact` is a notification whose return value is not added to model context. Compaction probes measured manual RPC compaction (`reason: manual`, custom and cancel), not automatic threshold or overflow reasons.
+- `P13.TRUST_ASK_UI`: `project_trust` reports `hasUI=false` even in RPC and `ctx.ui.confirm` returns false immediately without an RPC dialog request; no trust approval UI is exposed to extensions in RPC, so headless trust requires CLI `--approve`/`--no-approve`, a saved decision, or `defaultProjectTrust`. Trust is project-level (`project_trust` event and `ctx.isProjectTrusted()`); no built-in per-tool approval prompt was measured.
+- `P13.CODEMODE_NESTED`: inner codemode `ctx.executeTool` calls emit `tool_call`/`tool_result` with `parentToolCallId` and `<parent id>/<n>` ids; Pi normalizes edit input to an `edits` array of `{oldText, newText}`.
 - No Workforce gate, continuation product loop, subagent product runtime, juror, heavy queue, kill, pause, or throttle mechanism is implemented by these probes.
 
 ## Reproduce

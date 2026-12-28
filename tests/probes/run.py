@@ -25,8 +25,11 @@ PROBE_DIR = ROOT / "tests" / "probes"
 FIXTURES = PROBE_DIR / "fixtures"
 PROVIDER = FIXTURES / "scripted-provider.ts"
 CAPABILITY = FIXTURES / "capability-extension.ts"
+HOOK_PROBE = FIXTURES / "hook-probe-extension.ts"
+TRUST_MARKER = FIXTURES / "trust-marker-extension.ts"
+WORKFORCE = ROOT / "pwf" / "plugin" / "index.ts"
 EVIDENCE = PROBE_DIR / "evidence"
-PROBE_IDS = ["P00", "P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09", "P10", "P12"]
+PROBE_IDS = ["P00", "P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09", "P10", "P12", "P13"]
 
 
 def utc_now():
@@ -123,23 +126,42 @@ class Harness:
         })
         return env
 
-    def base_args(self, mode, tools="bash,read,probe_ui,probe_spawn,probe_question", model="pwf-scripted/scripted-a", thinking="low", session_suffix=None):
-        return [
-            "pi", "--mode", mode,
+    def base_args(self, mode, tools="bash,read,probe_ui,probe_spawn,probe_question", model="pwf-scripted/scripted-a", thinking="low", session_suffix=None, extensions=None, extra_args=None, discover_extensions=False):
+        extension_paths = [PROVIDER, CAPABILITY] if extensions is None else extensions
+        args = ["pi"]
+        if mode == "print":
+            args.append("-p")
+        else:
+            args.extend(["--mode", mode])
+        args.extend([
             "--agent-dir", str(self.agent),
             "--session-dir", str(self.sessions),
             "--session-id", "pwf-%s%s" % (self.probe.lower(), "-" + session_suffix if session_suffix else ""),
-            "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-mcp",
+        ])
+        if not discover_extensions:
+            args.append("--no-extensions")
+        args.extend([
+            "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-mcp",
             "--offline", "--model", model, "--thinking", thinking,
             "--tools", tools,
-            "-e", str(PROVIDER), "-e", str(CAPABILITY),
-        ]
+        ])
+        for extension in extension_paths:
+            args.extend(["-e", str(extension)])
+        if extra_args:
+            args.extend(str(item) for item in extra_args)
+        return args
 
-    def run_json(self, prompt, name="parent", extra_env=None, timeout=35):
-        args = self.base_args("json", session_suffix=name) + [prompt]
+    def run_json(self, prompt, name="parent", extra_env=None, timeout=35, mode="json",
+                 extensions=None, drop_env=None, extra_args=None,
+                 tools="bash,read,probe_ui,probe_spawn,probe_question", discover_extensions=False):
+        args = self.base_args(mode, tools=tools, session_suffix=name,
+                              extensions=extensions, extra_args=extra_args,
+                              discover_extensions=discover_extensions) + [prompt]
         env = self.env()
         if extra_env:
             env.update(extra_env)
+        for key in drop_env or []:
+            env.pop(key, None)
         started = time.monotonic()
         try:
             completed = subprocess.run(
@@ -160,17 +182,26 @@ class Harness:
             stderr = error.stderr or b""
         (self.artifact / (name + ".jsonl")).write_bytes(stdout)
         (self.artifact / (name + ".stderr")).write_bytes(stderr)
-        outcome["jsonlValid"] = True
-        try:
-            outcome["events"] = read_jsonl(self.artifact / (name + ".jsonl"))
-        except AssertionError:
-            outcome["jsonlValid"] = False
+        if mode == "print":
+            outcome["jsonlValid"] = None
             outcome["events"] = []
+        else:
+            outcome["jsonlValid"] = True
+            try:
+                outcome["events"] = read_jsonl(self.artifact / (name + ".jsonl"))
+            except AssertionError:
+                outcome["jsonlValid"] = False
+                outcome["events"] = []
         self.commands.append({key: value for key, value in outcome.items() if key != "events"})
         return outcome
 
-    def rpc(self, name="rpc", extra_env=None, session_suffix=None):
-        return RpcSession(self, name, extra_env=extra_env, session_suffix=session_suffix)
+    def rpc(self, name="rpc", extra_env=None, session_suffix=None, extensions=None,
+            drop_env=None, extra_args=None,
+            tools="bash,read,probe_ui,probe_spawn,probe_question", discover_extensions=False):
+        return RpcSession(self, name, extra_env=extra_env, session_suffix=session_suffix,
+                          extensions=extensions, drop_env=drop_env,
+                          extra_args=extra_args, tools=tools,
+                          discover_extensions=discover_extensions)
 
     def traces(self, kind=None):
         records = read_jsonl(self.trace)
@@ -205,17 +236,27 @@ class Harness:
 
 
 class RpcSession:
-    def __init__(self, harness, name, extra_env=None, session_suffix=None):
+    def __init__(self, harness, name, extra_env=None, session_suffix=None, extensions=None,
+                 drop_env=None, extra_args=None,
+                 tools="bash,read,probe_ui,probe_spawn,probe_question", discover_extensions=False):
         self.harness = harness
         self.name = name
         self.records = []
         self.counter = 0
         self.stderr_path = harness.artifact / (name + ".stderr")
         self.stderr_handle = self.stderr_path.open("wb")
-        self.args = harness.base_args("rpc", session_suffix=session_suffix or name)
+        self.args = harness.base_args("rpc", session_suffix=session_suffix or name,
+                                      extensions=extensions, extra_args=extra_args,
+                                      tools=tools, discover_extensions=discover_extensions)
         env = harness.env()
         if extra_env:
-            env.update(extra_env)
+            for key, value in extra_env.items():
+                if value is None:
+                    env.pop(key, None)
+                else:
+                    env[key] = value
+        for key in drop_env or []:
+            env.pop(key, None)
         self.process = subprocess.Popen(
             self.args, cwd=str(harness.project), env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -723,10 +764,396 @@ def probe_p12(h):
     return result
 
 
+def probe_p13(h):
+    result = Result("P13", "H1 hook runtime facts: events, child loading, codemode, continuation, compaction, trust")
+    fixture_evidence = "P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts"
+
+    def records(tag, kind=None):
+        found = [record for record in h.traces() if record.get("tag") == tag]
+        if kind is not None:
+            found = [record for record in found if record.get("kind") == kind]
+        return found
+
+    def event_run_ok(tag, mode, has_ui):
+        starts = records(tag, "session_start")
+        inputs = records(tag, "input")
+        before = records(tag, "before_agent_start")
+        calls = records(tag, "tool_call")
+        results = records(tag, "tool_result")
+        turns = records(tag, "turn_end")
+        settles = records(tag, "agent_before_settle")
+        settled = records(tag, "agent_settled")
+        shutdowns = records(tag, "session_shutdown")
+        bash_call = next((call for call in calls
+                          if call.get("toolName") == "bash"
+                          and (call.get("input") or {}).get("command") == "printf P13_TOOL_OK"), None)
+        bash_result = next((item for item in results
+                            if bash_call and item.get("toolCallId") == bash_call.get("toolCallId")), None)
+        ok = (bool(starts) and starts[0].get("mode") == mode and starts[0].get("hasUI") is has_ui
+              and bool(inputs) and inputs[0].get("text") == "P13_HOOK_EVENTS"
+              and bool(before) and before[0].get("messageType") == "user"
+              and before[0].get("prompt") == "P13_HOOK_EVENTS"
+              and bash_call is not None and not bash_call.get("parentToolCallId")
+              and bash_result is not None and bash_result.get("isError") is False
+              and "P13_TOOL_OK" in str(bash_result.get("contentText", ""))
+              and bool(turns) and bool(settles) and bool(settled) and bool(shutdowns)
+              and shutdowns[0].get("reason") is not None)
+        counts = {"start": len(starts), "input": len(inputs), "before": len(before),
+                  "call": len(calls), "result": len(results), "turn": len(turns),
+                  "settle": len(settles), "shutdown": len(shutdowns), "settled": len(settled)}
+        return ok, counts
+
+    for mode, mode_tag, has_ui, fact_id in [
+        ("json", "hook-json", False, "P13.HOOK_EVENTS_JSON"),
+        ("rpc", "hook-rpc", True, "P13.HOOK_EVENTS_RPC"),
+        ("print", "hook-print", False, "P13.HOOK_EVENTS_PRINT"),
+    ]:
+        tag = "p13-" + mode_tag
+        if mode == "rpc":
+            rpc = h.rpc(name=mode_tag, extensions=[PROVIDER, HOOK_PROBE],
+                        extra_env={"PWF_PROBE_RUN": tag}, tools="bash,read")
+            try:
+                rpc.prompt("P13_HOOK_EVENTS")
+                code = rpc.close()
+            finally:
+                if rpc.process.poll() is None:
+                    rpc.close()
+            run_ok = code == 0
+            assistant_seen = any(
+                record.get("type") == "message_end"
+                and record.get("message", {}).get("role") == "assistant"
+                and "P13_EVENTS_DONE" in text_of(record.get("message"))
+                for record in rpc.records)
+        else:
+            run = h.run_json("P13_HOOK_EVENTS", mode_tag, mode=mode,
+                             extensions=[PROVIDER, HOOK_PROBE],
+                             extra_env={"PWF_PROBE_RUN": tag}, tools="bash,read")
+            run_ok = run["returncode"] == 0
+            if mode == "json":
+                assistant_seen = any("P13_EVENTS_DONE" in text_of(message)
+                                     for message in assistant_messages(run))
+            else:
+                raw_stdout = (h.artifact / (mode_tag + ".jsonl")).read_text(encoding="utf-8")
+                assistant_seen = "P13_EVENTS_DONE" in raw_stdout
+        ok, counts = event_run_ok(tag, mode, has_ui)
+        result.check(fact_id, run_ok and assistant_seen and ok,
+                     "In %s mode, session_start, input, before_agent_start, tool_call, tool_result, turn_end, agent_before_settle, and session_shutdown fire with mode=%s and hasUI=%s." % (mode.upper(), mode, str(has_ui).lower()),
+                     fixture_evidence,
+                     "Missing or mismatched hook events in %s mode: %s" % (mode, json.dumps(counts, sort_keys=True)))
+
+    for mode, mode_tag, has_ui, fact_id in [
+        ("json", "child-json", False, "P13.CHILD_LOAD_JSON"),
+        ("rpc", "child-rpc", True, "P13.CHILD_LOAD_RPC"),
+        ("print", "child-print", False, "P13.CHILD_LOAD_PRINT"),
+    ]:
+        tag = "p13-" + mode_tag
+        child_env = {
+            "PWF_PROBE_RUN": tag,
+            "PI_WORKFORCE_CHILD": "probe",
+            "PI_WORKFORCE_DEPTH": "1",
+            "PI_WORKFORCE_GATE": "off",
+            "PI_WORKFORCE_JURY": "off",
+            "PI_WORKFORCE_BG": "off",
+            "PI_WORKFORCE_LOOP": "off",
+        }
+        extensions = [PROVIDER, WORKFORCE, HOOK_PROBE]
+        if mode == "rpc":
+            rpc = h.rpc(name=mode_tag, extensions=extensions, extra_env=child_env,
+                        drop_env=["PWF_PROVIDER_EXTENSION"], tools="bash,read")
+            try:
+                rpc.prompt("P13_HOOK_EVENTS")
+                code = rpc.close()
+            finally:
+                if rpc.process.poll() is None:
+                    rpc.close()
+            run_ok = code == 0
+        else:
+            run = h.run_json("P13_HOOK_EVENTS", mode_tag, mode=mode,
+                             extensions=extensions, extra_env=child_env,
+                             drop_env=["PWF_PROVIDER_EXTENSION"], tools="bash,read")
+            run_ok = run["returncode"] == 0
+        starts = records(tag, "session_start")
+        start = starts[0] if starts else {}
+        event_ok, counts = event_run_ok(tag, mode, has_ui)
+        extension_loaded = (bool(start) and start.get("nested") is True
+                            and start.get("providerExtensionEnvPresent") is False
+                            and start.get("workforceExtensionEnvPresent") is True)
+        result.check(fact_id, run_ok and event_ok and extension_loaded,
+                     "A child-like %s-mode run with PWF_PROVIDER_EXTENSION unset loads explicit -e extensions (workforce plugin and probe) and fires hook events with mode=%s and hasUI=%s." % (mode.upper(), mode, str(has_ui).lower()),
+                     fixture_evidence,
+                     "Child extension loading or hook events failed in %s mode: %s" % (mode, json.dumps(counts, sort_keys=True)))
+
+    codemode_tag = "p13-codemode"
+    codemode_run = h.run_json("P13_CODEMODE", "codemode",
+                              extensions=[PROVIDER, HOOK_PROBE, "builtin:codemode"],
+                              extra_env={"PWF_PROBE_RUN": codemode_tag},
+                              tools="codemode,bash,read,edit,write")
+    codemode_calls = records(codemode_tag, "tool_call")
+    codemode_results = records(codemode_tag, "tool_result")
+    outer_call = next((call for call in codemode_calls if call.get("toolName") == "codemode"), None)
+    outer_id = outer_call.get("toolCallId") if outer_call else None
+    inner_calls = [call for call in codemode_calls
+                   if call.get("toolName") != "codemode"
+                   and outer_id and call.get("parentToolCallId") == outer_id]
+    inner_results = [item for item in codemode_results
+                     if item.get("toolName") != "codemode"
+                     and outer_id and item.get("parentToolCallId") == outer_id]
+    expected_inner = {}
+    for call in inner_calls:
+        expected_inner.setdefault(call.get("toolName"), []).append(call)
+    def inner_input(tool, predicate):
+        return any(predicate(call.get("input") or {}) for call in expected_inner.get(tool, []))
+    inner_ids = {call.get("toolCallId") for call in inner_calls}
+    result_ids = {item.get("toolCallId") for item in inner_results}
+    edit_payloads = [call.get("input") or {} for call in expected_inner.get("edit", [])]
+    nested_ok = (outer_call is not None
+                 and isinstance((outer_call.get("input") or {}).get("code"), str)
+                 and inner_input("write", lambda data: data.get("path") == "p13-codemode.txt" and data.get("content") == "P13_WRITE")
+                 and any(data.get("path") == "p13-codemode.txt"
+                         and data.get("edits") == [{"oldText": "P13_WRITE", "newText": "P13_EDITED"}]
+                         for data in edit_payloads)
+                 and inner_input("read", lambda data: data.get("path") == "p13-codemode.txt")
+                 and inner_input("bash", lambda data: data.get("command") == "printf CODEMODE_BASH_OUT")
+                 and all(str(call.get("toolCallId", "")).startswith(str(call.get("parentToolCallId")) + "/")
+                         for call in inner_calls)
+                 and inner_ids and inner_ids.issubset(result_ids)
+                 and all(item.get("isError") is False for item in inner_results))
+    final_ok = any("CODEMODE_EDITED" in json.dumps(event) or "CODEMODE_BASH_OUT" in json.dumps(event)
+                   for event in codemode_run["events"])
+    result.check("P13.CODEMODE_NESTED", codemode_run["returncode"] == 0 and nested_ok and final_ok,
+                 "Codemode inner ctx.executeTool calls emit tool_call and tool_result with parentToolCallId and <parent id>/<n> ids and input payloads for write, edit (normalized edits array), read, and bash.",
+                 fixture_evidence,
+                 "Codemode nested tool_call/tool_result events were not measured with the expected ids and payloads (outer=%s, innerCalls=%d, innerResults=%d)." % (bool(outer_call), len(inner_calls), len(inner_results)))
+
+    def continuation_run(tag, mode_tag, cap, extra_env=None, expected_nested=None, drop_env=None):
+        env = {"PWF_PROBE_RUN": tag, "PWF_PROBE_CONTINUE_MODE": "turn",
+               "PWF_PROBE_CONTINUE_CAP": str(cap), "PWF_PROBE_CONTINUE_DELAY": "1"}
+        if extra_env:
+            env.update(extra_env)
+        run = h.run_json("P13_CONTINUE_START", mode_tag, extensions=[PROVIDER, HOOK_PROBE],
+                         extra_env=env, drop_env=drop_env, tools="bash,read")
+        turns = records(tag, "turn_end")
+        decisions = records(tag, "continue_decision")
+        settled = records(tag, "agent_settled")
+        requests = records(tag, "request")
+        starts = records(tag, "session_start")
+        texts = [turn.get("text") for turn in turns]
+        expected = ["P13_TURN_%d" % number for number in range(1, cap + 2)]
+        ok = (run["returncode"] == 0 and texts == expected
+              and [item.get("count") for item in decisions] == list(range(1, cap + 2))
+              and [item.get("willContinue") for item in decisions] == [True] * cap + [False]
+              and all(item.get("maxActive") == 1 for item in decisions)
+              and all(turn.get("maxActive") == 1 for turn in turns)
+              and len(settled) == 1 and settled[0].get("aborted") is False
+              and len(requests) == cap + 1)
+        if expected_nested is not None:
+            ok = ok and bool(starts) and starts[0].get("nested") is expected_nested
+        detail = {"turns": len(turns), "decisions": len(decisions),
+                  "requests": len(requests), "settled": len(settled)}
+        return ok, detail
+
+    main_ok, main_detail = continuation_run("p13-cont-main", "cont-main", 8, expected_nested=False)
+    result.check("P13.CONTINUE_REPEAT_MAIN", main_ok,
+                 "turn_end continue can repeat: 8 consecutive forced continuations produced 9 main-session turns and requests, no overlapping handler invocations, then settled when stopped.",
+                 fixture_evidence,
+                 "Main turn_end repeat continuation failed: %s" % json.dumps(main_detail, sort_keys=True))
+
+    child_ok, child_detail = continuation_run(
+        "p13-cont-child", "cont-child", 8,
+        extra_env={"PI_WORKFORCE_CHILD": "probe", "PI_WORKFORCE_DEPTH": "1"},
+        expected_nested=True, drop_env=["PWF_PROVIDER_EXTENSION"])
+    result.check("P13.CONTINUE_REPEAT_CHILD", child_ok,
+                 "turn_end continue repeats in a child-like run: 8 consecutive forced continuations produced 9 turns and requests, no overlapping handler invocations, then settled when stopped.",
+                 fixture_evidence,
+                 "Child turn_end repeat continuation failed: %s" % json.dumps(child_detail, sort_keys=True))
+
+    settle_tag = "p13-cont-settle"
+    settle_run = h.run_json("P13_SETTLE_CONTINUE_START", "cont-settle",
+                            extensions=[PROVIDER, HOOK_PROBE],
+                            extra_env={"PWF_PROBE_RUN": settle_tag,
+                                       "PWF_PROBE_CONTINUE_MODE": "settle",
+                                       "PWF_PROBE_CONTINUE_CAP": "3"},
+                            tools="bash,read")
+    settle_turns = records(settle_tag, "turn_end")
+    settle_decisions = [item for item in records(settle_tag, "continue_decision")
+                        if item.get("boundary") == "agent_before_settle"]
+    settle_requests = records(settle_tag, "request")
+    settle_settled = records(settle_tag, "agent_settled")
+    settle_texts = [turn.get("text") for turn in settle_turns]
+    settle_ok = (settle_run["returncode"] == 0
+                 and settle_texts == ["P13_SETTLE_%d" % number for number in range(1, 5)]
+                 and [item.get("count") for item in settle_decisions] == [1, 2, 3, 4]
+                 and [item.get("willContinue") for item in settle_decisions] == [True, True, True, False]
+                 and all(item.get("maxActive") == 1 for item in settle_decisions)
+                 and len(settle_requests) == 4
+                 and len(settle_settled) == 1 and settle_settled[0].get("aborted") is False)
+    result.check("P13.CONTINUE_REPEAT_SETTLE", settle_ok,
+                 "agent_before_settle continuation also repeats: 3 forced continuations produced 4 turns and requests, no overlapping handler invocations, then settled when stopped.",
+                 fixture_evidence,
+                 "agent_before_settle repeat continuation failed: turns=%d decisions=%d requests=%d" % (len(settle_turns), len(settle_decisions), len(settle_requests)))
+
+    continuation_records = [
+        record for record in h.traces()
+        if record.get("kind") in ("turn_end", "agent_before_settle")
+        and str(record.get("tag", "")).startswith("p13-cont-")
+    ]
+    continuation_keys = set()
+    for record in continuation_records:
+        continuation_keys.update(record.get("eventKeys") or [])
+    no_host_stop_field = (bool(continuation_records)
+                          and not any("stop_hook" in key.lower() or "continuation" in key.lower()
+                                      for key in continuation_keys)
+                          and all(record.get("hasStopHookActiveField") is False
+                                  for record in continuation_records))
+    main_counts = [item.get("count") for item in records("p13-cont-main", "continue_decision")]
+    result.check("P13.STOP_FIELDS", no_host_stop_field and main_counts == list(range(1, 10)),
+                 "turn_end and agent_before_settle carry no host stop_hook_active or continuation-attempt field; extension-side counting observed 1..9 and supplied the stop_hook_active accounting.",
+                 fixture_evidence,
+                 "Turn/settle event keys unexpectedly include stop/continuation accounting or extension counting failed.")
+
+    (h.agent / "settings.json").write_text(
+        json.dumps({"compaction": {"keepRecentTokens": 1, "reserveTokens": 1}}) + "\n",
+        encoding="utf-8")
+
+    compact_tag = "p13-compact"
+    compact_rpc = h.rpc(name="compact", extensions=[PROVIDER, HOOK_PROBE],
+                        extra_env={"PWF_PROBE_RUN": compact_tag, "PWF_PROBE_COMPACT": "custom"},
+                        tools="bash,read")
+    try:
+        compact_rpc.prompt("P13_COMPACT_BASE")
+        compact_rpc.prompt("P13_COMPACT_BASE_TWO")
+        compact_rpc.call({"type": "compact"})
+        compact_rpc.prompt("P13_COMPACT_AFTER")
+        compact_code = compact_rpc.close()
+    finally:
+        if compact_rpc.process.poll() is None:
+            compact_rpc.close()
+    before_events = records(compact_tag, "session_before_compact")
+    after_events = records(compact_tag, "session_compact")
+    failed_events = records(compact_tag, "session_compact_failed")
+    candidate_events = records(compact_tag, "post_compact_candidate")
+    compact_requests = records(compact_tag, "request")
+    after_request = next((request for request in compact_requests
+                          if "P13_COMPACT_AFTER" in json.dumps(request.get("messages", []))), None)
+    context_text = json.dumps(after_request.get("messages", [])) if after_request else ""
+    before_ok = bool(before_events
+                     and before_events[0].get("reason") == "manual"
+                     and before_events[0].get("willRetry") is False
+                     and before_events[0].get("hasSignal") is True
+                     and before_events[0].get("hasFirstKeptEntryId") is True
+                     and isinstance(before_events[0].get("tokensBefore"), int)
+                     and {"messagesToSummarize", "firstKeptEntryId", "tokensBefore", "settings"}.issubset(set(before_events[0].get("preparationKeys") or [])))
+    result.check("P13.COMPACT_BEFORE", compact_code == 0 and before_ok
+                 and "P13_CUSTOM_COMPACT_SUMMARY" in context_text,
+                 "session_before_compact fires on manual compaction with preparation, reason, willRetry, and signal fields; returning a custom compaction persists its summary into the next model request.",
+                 fixture_evidence,
+                 "session_before_compact fields or custom summary context were not measured.")
+    after_ok = bool(after_events
+                    and after_events[0].get("reason") == "manual"
+                    and after_events[0].get("fromExtension") is True
+                    and after_events[0].get("summary") == "P13_CUSTOM_COMPACT_SUMMARY"
+                    and not failed_events and not candidate_events
+                    and "P13_SESSION_COMPACT_RETURN_IGNORED" not in context_text)
+    result.check("P13.COMPACT_AFTER", compact_code == 0 and after_ok,
+                 "session_compact fires once as a notification; its return value is not added to model context and candidate PostCompact/post_compact/session_after_compact/compact_end events never fire.",
+                 fixture_evidence,
+                 "session_compact notification/ignored return or absence of PostCompact-like event was not measured.")
+
+    cancel_tag = "p13-compact-cancel"
+    cancel_rpc = h.rpc(name="compact-cancel", extensions=[PROVIDER, HOOK_PROBE],
+                       extra_env={"PWF_PROBE_RUN": cancel_tag, "PWF_PROBE_COMPACT": "cancel"},
+                       tools="bash,read")
+    try:
+        cancel_rpc.prompt("P13_COMPACT_BASE")
+        cancel_rpc.prompt("P13_COMPACT_BASE_TWO")
+        cancel_rpc.call({"type": "compact"})
+        cancel_code = cancel_rpc.close()
+    finally:
+        if cancel_rpc.process.poll() is None:
+            cancel_rpc.close()
+    cancel_before = records(cancel_tag, "session_before_compact")
+    cancel_failed = records(cancel_tag, "session_compact_failed")
+    cancel_after = records(cancel_tag, "session_compact")
+    result.check("P13.COMPACT_CANCEL", cancel_code == 0 and bool(cancel_before)
+                 and bool(cancel_failed)
+                 and cancel_failed[0].get("aborted") is True
+                 and cancel_failed[0].get("reason") == "manual"
+                 and not cancel_after,
+                 "session_before_compact cancel:true ends manual compaction through session_compact_failed with aborted true and no session_compact.",
+                 fixture_evidence,
+                 "Compaction cancel did not emit session_compact_failed with aborted true.")
+
+    trust_pi = h.project / ".pi"
+    (trust_pi / "extensions").mkdir(parents=True, exist_ok=True)
+    (trust_pi / "settings.json").write_text("{}\n", encoding="utf-8")
+    shutil.copy2(str(TRUST_MARKER), str(trust_pi / "extensions" / "p13-marker.ts"))
+
+    untrusted_tag = "p13-trust-untrusted"
+    h.run_json("P13_HOOK_EVENTS", "trust-untrusted", extensions=[PROVIDER, HOOK_PROBE],
+               extra_env={"PWF_PROBE_RUN": untrusted_tag, "PWF_PROBE_TRUST": "undecided"},
+               discover_extensions=True, tools="bash,read")
+    untrusted_starts = records(untrusted_tag, "session_start")
+    untrusted_trust = records(untrusted_tag, "project_trust")
+    untrusted_markers = records(untrusted_tag, "project_extension_loaded")
+
+    approved_tag = "p13-trust-approved"
+    h.run_json("P13_HOOK_EVENTS", "trust-approved", extensions=[PROVIDER, HOOK_PROBE],
+               extra_env={"PWF_PROBE_RUN": approved_tag, "PWF_PROBE_TRUST": "undecided"},
+               extra_args=["--approve"], discover_extensions=True, tools="bash,read")
+    approved_starts = records(approved_tag, "session_start")
+    approved_markers = records(approved_tag, "project_extension_loaded")
+    trust_ui_methods = (untrusted_trust[0].get("uiMethods") if untrusted_trust else {}) or {}
+    trust_signal_ok = (bool(untrusted_starts) and untrusted_starts[0].get("trusted") is False
+                       and untrusted_starts[0].get("isProjectTrustedType") == "function"
+                       and bool(untrusted_trust) and untrusted_trust[0].get("hasUI") is False
+                       and untrusted_trust[0].get("mode") == "json"
+                       and all(trust_ui_methods.get(method) == "function"
+                               for method in ["confirm", "select", "input", "notify"])
+                       and not untrusted_markers
+                       and bool(approved_starts) and approved_starts[0].get("trusted") is True
+                       and bool(approved_markers))
+    result.check("P13.TRUST_SIGNAL", trust_signal_ok,
+                 "Pi exposes project trust to extensions: project_trust fires with trust UI helpers and hasUI=false in JSON, ctx.isProjectTrusted() is false for an undecided untrusted project and true with --approve, which loads the project-local extension.",
+                 fixture_evidence,
+                 "Project trust event or ctx.isProjectTrusted() signal did not match the measured trust scenarios.")
+
+    trust_ask_tag = "p13-trust-ask"
+    trust_rpc = h.rpc(name="trust-ask", extensions=[PROVIDER, HOOK_PROBE],
+                      extra_env={"PWF_PROBE_RUN": trust_ask_tag, "PWF_PROBE_TRUST": "ask"},
+                      discover_extensions=True, tools="bash,read")
+    try:
+        trust_rpc.prompt("P13_HOOK_EVENTS")
+        trust_code = trust_rpc.close()
+    finally:
+        if trust_rpc.process.poll() is None:
+            trust_rpc.close()
+    ask_trust = records(trust_ask_tag, "project_trust")
+    ask_confirm = records(trust_ask_tag, "project_trust_confirm")
+    ask_starts = records(trust_ask_tag, "session_start")
+    ask_markers = records(trust_ask_tag, "project_extension_loaded")
+    ask_ui = (ask_trust[0].get("uiMethods") if ask_trust else {}) or {}
+    ask_dialogs = [record for record in trust_rpc.records
+                   if record.get("type") == "extension_ui_request"]
+    ask_ok = (trust_code == 0 and bool(ask_trust) and ask_trust[0].get("mode") == "rpc"
+              and ask_trust[0].get("hasUI") is False
+              and all(ask_ui.get(method) == "function" for method in ["confirm", "select", "input", "notify"])
+              and bool(ask_confirm) and ask_confirm[0].get("confirmed") is False
+              and not ask_dialogs
+              and bool(ask_starts) and ask_starts[0].get("trusted") is False
+              and not ask_markers)
+    result.check("P13.TRUST_ASK_UI", ask_ok,
+                 "Negative: project_trust reports hasUI=false even in RPC and ctx.ui.confirm returns false immediately with no RPC dialog request, leaving ctx.isProjectTrusted() false and project-local extensions unloaded; no trust approval UI is exposed in RPC.",
+                 fixture_evidence,
+                 "Trust ask UI behavior in RPC differed from the measured negative expectation.")
+
+    return result
+
+
 PROBES = {
     "P00": probe_p00, "P01": probe_p01, "P02": probe_p02, "P03": probe_p03,
     "P04": probe_p04, "P05": probe_p05, "P06": probe_p06, "P07": probe_p07,
     "P08": probe_p08, "P09": probe_p09, "P10": probe_p10, "P12": probe_p12,
+    "P13": probe_p13,
 }
 
 
