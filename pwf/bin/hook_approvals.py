@@ -4,9 +4,11 @@ One small file in the Pi agent folder, outside every project: a cloned project c
 its own approval. An entry holds for the exact bytes of .pi/workforce/claude-hooks.json. The
 extension reads and writes the same file (pwf/plugin/hook-approval.ts).
 """
+import contextlib
 import hashlib
 import json
 import os
+import random
 import re
 import time
 
@@ -43,6 +45,69 @@ def _save(tables):
     from claude_convert import atomic_write_bytes
     text = json.dumps(dict(tables, version=1), indent=2, sort_keys=True)
     atomic_write_bytes(approvals_path(), text + "\n", 0o600)
+
+
+LOCK_WAIT_SECONDS = 3.0
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, OverflowError):
+        pass  # somebody else's process
+    return True
+
+
+@contextlib.contextmanager
+def _lock(path, deadline=None):
+    """The lock file the extension takes as well (withFileLock in pwf/plugin/state.ts): it holds
+    "pid.token". The lock of a dead owner is taken away under a lock of its own."""
+    deadline = deadline or time.time() + LOCK_WAIT_SECONDS
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    token = "%d.%s" % (os.getpid(), hashlib.sha256(os.urandom(16)).hexdigest()[:12])
+    while True:
+        try:
+            handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            break
+        except FileExistsError:
+            pass
+        owner = _owner(path)
+        if re.match(r"^[0-9]+\.[0-9a-f]+\Z", owner) and not _alive(int(owner.split(".")[0])):
+            with _lock("%s.recover.%s" % (path, hashlib.sha256(owner.encode("ascii")).hexdigest()[:16]), deadline):
+                if _owner(path) == owner:
+                    os.unlink(path)
+            continue
+        if time.time() > deadline:
+            raise OSError("another Pi or pwf is busy with the approvals: %s" % path)
+        time.sleep(random.uniform(0.01, 0.025))
+    with os.fdopen(handle, "w") as stream:
+        stream.write(token + "\n")
+    try:
+        yield
+    finally:
+        if _owner(path) == token:
+            os.unlink(path)
+
+
+def _owner(path):
+    try:
+        with open(path, "r") as handle:
+            return handle.read(200).strip()
+    except (OSError, ValueError):
+        return ""
+
+
+@contextlib.contextmanager
+def _changing():
+    """The two tables, read and written back while nobody else changes the file."""
+    with _lock(approvals_path() + ".lock"):
+        tables = _load()
+        before = json.dumps(tables, sort_keys=True)
+        yield tables
+        if json.dumps(tables, sort_keys=True) != before:
+            _save(tables)
 
 
 def _now():
@@ -86,25 +151,23 @@ def guards_of(manifest):
 
 def record(project, digest, manifest, decision="yes"):
     """Store the user's yes to exactly this list, and what guards the project has from now on."""
-    tables = _load()
     key = os.path.realpath(str(project))
-    tables["projects"][key] = {"sha256": digest, "decision": decision, "date": _now()}
-    tables["guards"][key] = dict(guards_of(manifest), date=_now())
-    _save(tables)
+    with _changing() as tables:
+        tables["projects"][key] = {"sha256": digest, "decision": decision, "date": _now()}
+        tables["guards"][key] = dict(guards_of(manifest), date=_now())
 
 
 def remember_guards(project, manifest):
     """A conversion wrote this list. Guards that were known before stay known: only the user's own
     answer drops one."""
-    tables = _load()
     key = os.path.realpath(str(project))
-    known = tables["guards"].get(key)
     guards = guards_of(manifest)
-    if isinstance(known, dict) and not known.get("givenUp"):
-        for name in guards:
-            guards[name] = sorted(set(guards[name]) | set(known.get(name) or []))
-    tables["guards"][key] = dict(guards, date=_now())
-    _save(tables)
+    with _changing() as tables:
+        known = tables["guards"].get(key)
+        if isinstance(known, dict) and not known.get("givenUp"):
+            for name in guards:
+                guards[name] = sorted(set(guards[name]) | set(known.get(name) or []))
+        tables["guards"][key] = dict(guards, date=_now())
 
 
 def lost_guards(project, manifest):
@@ -120,15 +183,16 @@ def lost_guards(project, manifest):
 
 def forget(project):
     """Take the approval back. On the user's terminal this also gives the guards up; anywhere else
-    they stay known, and Pi stops the calls they would have checked."""
-    tables = _load()
+    they stay known, and Pi stops the calls they would have checked. Returns whether anything was known."""
     key = os.path.realpath(str(project))
-    had = tables["projects"].pop(key, None) is not None
-    if key in tables["guards"] and on_terminal():
-        tables["guards"][key] = {"date": _now(), "givenUp": True}
-        had = True
-    if had:
-        _save(tables)
+    tables = _load()
+    if key not in tables["projects"] and key not in tables["guards"]:
+        return False
+    with _changing() as tables:
+        tables["projects"].pop(key, None)
+        if key in tables["guards"] and on_terminal():
+            tables["guards"][key] = {"date": _now(), "givenUp": True}
+    return True
 
 
 def guards_known(project):
@@ -247,8 +311,19 @@ def ask_on_terminal(project, lines):
             termios.tcflush(handle.fileno(), termios.TCIFLUSH)
         except Exception:
             pass
-        text = "Pi will run these commands by itself while you work in %s:\n%s\nType yes to allow it: " % (
-            _visible(os.path.realpath(str(project))), "\n".join("  " + line for line in lines))
+        place = _visible(os.path.realpath(str(project)))
+        gone = [line for line in lines if line.startswith("GONE")]
+        runs = [line for line in lines if line not in gone]
+        parts = []
+        if any(re.match(r"\d+\. ", line) for line in runs):
+            parts.append("Pi will run these commands by itself while you work in %s:" % place)
+        elif runs:
+            parts.append("Pi runs no hook of %s:" % place)
+        parts += ["  " + line for line in runs]
+        if gone:
+            parts.append("The earlier list of %s had these, and they no longer work after a yes:" % place)
+            parts += ["  " + line for line in gone]
+        text = "%s\nType yes to allow it: " % "\n".join(parts)
         handle.write(text.encode("ascii", "replace"))
         return handle.readline().strip() == b"yes"
 
@@ -268,7 +343,7 @@ def approve(project, digest, manifest):
     if not lines or (decision(project, digest) == "yes" and lines[-1][:4] != "GONE"):
         return None
     if inside_pi():
-        return "Pi asks you itself, before these hooks run"
+        return "Pi asks you itself, with your next message"
     answer = ask_on_terminal(project, lines)
     if answer is None:
         return "there is no terminal to ask you on; Pi asks before these hooks run"

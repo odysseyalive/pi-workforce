@@ -1513,6 +1513,65 @@ class HooksManifestTests(ConvertTestBase):
             cc.undo_project(str(self.project))
         self.assertTrue(self._guards()["givenUp"])
 
+    def test_forget_hooks_drops_what_is_known_and_leaves_the_files(self):
+        write(self.claude("settings.json"), json.dumps({"permissions": {"deny": ["Read(.env)"]}}))
+        with mock.patch.object(hook_approvals, "ask_on_terminal", return_value=None):
+            self.convert(apply=True, accept_hooks=True)
+        listed = self.project / ".pi" / "workforce" / "claude-hooks.json"
+        before = listed.read_bytes()
+        for place in ({"inside_pi": True}, {"inside_pi": False, "on_terminal": False}):
+            with mock.patch.multiple(hook_approvals, **{name: mock.Mock(return_value=value) for name, value in place.items()}):
+                self.assertEqual(1, cc.convert_cli(["--forget-hooks", "--project", str(self.project)]))
+            self.assertEqual(["Read(.env)"], self._guards()["deny"])
+        with mock.patch.object(hook_approvals, "on_terminal", return_value=True):
+            self.assertEqual(0, cc.convert_cli(["--forget-hooks", "--project", str(self.project)]))
+        self.assertTrue(self._guards()["givenUp"])
+        self.assertEqual(before, listed.read_bytes())
+
+    def test_answers_for_many_projects_at_once_are_all_kept(self):
+        code = ("import sys; sys.path.insert(0, %r); import hook_approvals as h\n"
+                "for n in range(15): h.record('/p/%%s-%%d' %% (sys.argv[1], n), 'x', {})" % str(ROOT / "pwf" / "bin"))
+        env = dict(self.env, PI_CODING_AGENT_DIR=str(self.root / "agent"))
+        folder = self.root / "agent" / "workforce"
+        folder.mkdir(parents=True, exist_ok=True)
+        # A lock whose owner is dead is taken away.
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        (folder / "approved-hooks.json.lock").write_text("%d.abc123\n" % dead.pid)
+        runs = [subprocess.Popen([sys.executable, "-c", code, str(n)], env=env) for n in range(4)]
+        self.assertEqual([0] * 4, [run.wait(timeout=60) for run in runs])
+        self.assertEqual(60, len(self._approvals()))
+        self.assertEqual(["approved-hooks.json"], os.listdir(str(folder)))
+
+    @unittest.skipIf(REAL_INSIDE_PI(), "these tests run inside Pi, where nobody can approve")
+    def test_the_question_does_not_say_that_removed_hooks_will_run(self):
+        write(self.claude("settings.json"), json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo one"}]}]}}))
+        _code, screen = self._on_terminal(b"yes\n", "--apply", "--accept-hooks")
+        self.assertIn("will run these commands", screen)
+        write(self.claude("settings.json"), "{}")
+        code, screen = self._on_terminal(b"yes\n", "--apply", "--accept-hooks")
+        self.assertEqual(0, code, screen)
+        self.assertNotIn("will run", screen)
+        self.assertRegex(screen, r"had these, and they no longer work after a yes:\s+GONE or changed: 1 hook")
+        self.assertEqual([], self._guards()["hooks"])
+
+    def test_convert_says_to_commit_the_list_and_when_git_ignores_it(self):
+        write(self.claude("settings.json"), json.dumps({"permissions": {"deny": ["Read(.env)"]}}))
+        self.assertNotIn("commit", self.convert(apply=True, accept_hooks=True)["manifest"])
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        said = self.convert(apply=True, accept_hooks=True)
+        self.assertIn("Commit .pi/workforce/claude-hooks.json", cc.Converter(str(self.project)).readable_report(said))
+        self.assertNotIn("Git ignores it", said["manifest"]["commit"])
+        write(self.project / ".gitignore", ".pi/\n")
+        self.assertIn("Git ignores it", self.convert(apply=True, accept_hooks=True)["manifest"]["commit"])
+
+    def test_settings_keys_are_the_ones_of_the_extension(self):
+        case = HOOK_LIMITS["settings"]
+        write(self.claude("settings.json"), case["text"])
+        self.convert(apply=True, accept_hooks=True)
+        listed = json.loads((self.project / ".pi" / "workforce" / "claude-hooks.json").read_text())
+        self.assertEqual({".claude/settings.json": case["keys"]}, listed["settingsHooks"])
+
     def test_limits_and_guard_keys_are_the_ones_of_the_extension(self):
         self.assertEqual(HOOK_LIMITS["guards"], hook_approvals.guards_of(json.loads(HOOK_LIMITS["list"])))
         whole = json.loads(HOOK_LIMITS["list"].replace("30.0", "30"))

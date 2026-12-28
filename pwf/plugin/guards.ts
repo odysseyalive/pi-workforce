@@ -5,10 +5,12 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "./config.ts";
 import { backgroundGraceMs, backgroundNotifyMs, createBackgroundLogPath, createObservationToken, describeObservedJob, describeProcessJob, detectObservedLeftovers, formatBackgroundNotice, formatRunningScriptNotice, isBackgroundCommand, isLongScriptCommand, parseMarkerTail, registerBackgroundJob, sampleBackgroundState, stripBackgroundSuffix, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand, wrapHeavyDetachedQueueCommand, wrapHeavyForegroundCommand, wrapObservedCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
-import { approvalBashReason, approvalWriteReason } from "./hook-approval.ts";
+import { approvalBashReason } from "./approval-guard.ts";
+import { approvalWriteReason } from "./hook-approval.ts";
 import { followLinks, globMatcher, toolTargetPath } from "./deny-rules.ts";
 import { inPlaceEditTargets, nodeWriteTargets, pythonWriteTargets, realPath } from "./dispatch-guard.ts";
 import { findHookProject } from "./hooks.ts";
+import { findReaches, gitCleanReaches } from "./removal-check.ts";
 import { nestedShellCode, shellCommands } from "./shell-words.ts";
 import { findRunningScriptCommand } from "./activity.ts";
 import { commandDigest, commandInvocations, describeScriptCommand, heavyLane, heavyRequestId, isGenericBackgroundStartDescription, isHeavyBypassCommand, isHeavyCommand, isHeavyReleaseCommand, isManualChildPiCommand, isTestCommand, normalizeScriptCommand, shellScriptTargets, sidecarPath } from "./heavy.ts";
@@ -19,6 +21,10 @@ import { applyZoneCommand } from "./timezone.ts";
 export { isTestCommand };
 
 const PROTECTED_SEGMENTS = new Set([".claude", ".opencode"]);
+const SOURCE_ADVICE = "; the files of Claude Code and OpenCode stay as they are: the user edits them, and " +
+  "pwf convert --apply --accept-hooks brings changed hooks and deny rules to Pi";
+const LIST_ADVICE = "; it is made from .claude/settings.json: the user changes that file, and " +
+  "pwf convert --apply --accept-hooks writes the list again";
 const PROTECTED_PATHS = new Set([
   ".pi/workforce/installed.tsv",
   ".pi/workforce/directives.md",
@@ -62,9 +68,9 @@ export function protectedPathReason(cwd: string, target: string): string | undef
 function namedPathReason(cwd: string, absolute: string): string | undefined {
   const rel = relative(resolve(cwd), absolute).replace(/\\/g, "/");
   if (basename(absolute) === "CLAUDE.md") return "CLAUDE.md is forbidden";
-  if (rel.split("/").some((part) => PROTECTED_SEGMENTS.has(part))) return ".claude/.opencode are forbidden";
+  if (rel.split("/").some((part) => PROTECTED_SEGMENTS.has(part))) return ".claude/.opencode are forbidden" + SOURCE_ADVICE;
   if (/(?:^|\/)\.pi\/workforce\/(?:claude-hooks(?:\.last-good)?\.json|last-good\/claude-hooks\.json)$/.test(rel)) {
-    return "protected Claude hooks manifest";
+    return "protected Claude hooks manifest" + LIST_ADVICE;
   }
   if (PROTECTED_PATHS.has(rel) || PROTECTED_PREFIXES.some((prefix) => rel.startsWith(prefix))) {
     return "protected Workforce directive/ownership file";
@@ -94,7 +100,7 @@ function bashProtectedTargetReason(target: string): string | undefined {
   const parts = normalized.split("/").filter(Boolean);
   if (!parts.length) return undefined;
   if (parts[parts.length - 1] === "CLAUDE.md") return "CLAUDE.md is forbidden";
-  if (parts.some((part) => part === ".claude" || part === ".opencode")) return "protected .claude/.opencode path";
+  if (parts.some((part) => part === ".claude" || part === ".opencode")) return "protected .claude/.opencode path" + SOURCE_ADVICE;
   if (/(?:^|\/)\.pi\/workforce\/(?:installed\.tsv|directives\.md)$/.test(normalized)) {
     return "protected Workforce file";
   }
@@ -103,7 +109,7 @@ function bashProtectedTargetReason(target: string): string | undefined {
     return "protected Workforce issue index/ownership file";
   }
   if (/(?:^|\/)\.pi\/workforce\/(?:claude-hooks(?:\.last-good)?\.json|last-good\/claude-hooks\.json)(?=$|\/)/.test(normalized)) {
-    return "protected Claude hooks manifest";
+    return "protected Claude hooks manifest" + LIST_ADVICE;
   }
   return approvalWriteReason("/", normalized);
 }
@@ -789,6 +795,8 @@ function guardFolderReason(command: string, commands: string[][], base: string):
         globMatcher(part, true).test(names[index]) && !(names[index].startsWith(".") && /^[*?[]/.test(part)));
     });
   });
+  const real = [...new Set(kept.map(realPath))];
+  let wholeGit = "";
   const inner = [...places].filter((path) => path !== project && path !== realPath(project) && /\/\.pi(?:\/|$)|approved-hooks/.test(path));
   for (const [name, ...args] of commands) {
     const operands = args.filter((arg) => !arg.startsWith("-"));
@@ -802,16 +810,22 @@ function guardFolderReason(command: string, commands: string[][], base: string):
     if (name === "cd" || name === "pushd") cwd = operands[0] ? toolTargetPath(cwd, operands[0]) : cwd;
     else if (REMOVERS.has(name) && !(name === "rm" && args.length && commandsOfFind(commands, args)) && operands.some((word) => hit(word))) return GUARD_FOLDER_REASON;
     else if (name === "ln" && operands.some((word) => hit(word, inner))) return GUARD_FOLDER_REASON;
-    else if (name === "find" && findRemoves(args) && operands.some((word) => hit(word)) && findNames(args)) return GUARD_FOLDER_REASON;
+    else if (name === "find" && findRemoves(args)) {
+      if (findReaches(args, cwd, real, REMOVERS) ?? (operands.some((word) => hit(word)) && findNames(args))) return GUARD_FOLDER_REASON;
+    }
     else if (name === "git" && kept.includes(list)) {
+      // `git -C sub clean` comes a second time as `git clean`, without the folder.
+      const again = wholeGit.endsWith(`\0${args.join("\0")}`);
+      wholeGit = args.join("\0");
       const at = args.findIndex((arg) => /^(?:clean|rm|mv)$/.test(arg));
-      if (at < 0) continue;
+      if (at < 0 || again) continue;
       if (args[at] !== "clean") { if (operands.some((word) => hit(word))) return GUARD_FOLDER_REASON; continue; }
+      const forced = args.some((arg) => arg === "--force" || /^-[a-zA-Z]*f/.test(arg)) && !args.some((arg) => arg === "--dry-run" || /^-[a-zA-Z]*n/.test(arg));
       const paths = operands.slice(operands.indexOf("clean") + 1);
-      const spares = args.some((arg, index) => /^(?:-e|--exclude=?)$/.test(args[index - 1] ?? "") && /^\/?\.pi\/?$/.test(arg) || /^(?:-e|--exclude=)\/?\.pi\/?$/.test(arg));
-      const real = args.some((arg) => arg === "--force" || /^-[a-zA-Z]*f/.test(arg)) && !args.some((arg) => arg === "--dry-run" || /^-[a-zA-Z]*n/.test(arg));
-      if (real && !spares && (!paths.length || paths.some((word) => hit(word)))) {
-        return `${GUARD_FOLDER_REASON}; git clean -e .pi leaves it`;
+      const onlyIgnored = args.some((arg) => /^-[a-zA-Z]*X/.test(arg));
+      const spares = !onlyIgnored && / (?:-e |--exclude[= ])\/?\.pi\/?(?= |$)/.test(` ${args.join(" ")}`);
+      if (forced && (gitCleanReaches(args, cwd, real) ?? (!spares && (!paths.length || paths.some((word) => hit(word)))))) {
+        return `${GUARD_FOLDER_REASON}; git clean leaves it with -e ${onlyIgnored ? "'!.pi'" : ".pi"}`;
       }
     }
   }
@@ -1465,7 +1479,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       }
       const modelModeWriteReason = modelModeBashWriteReason(ctx.cwd, command);
       if (modelModeWriteReason) return { block: true, reason: `P03_GUARD_MODEL_MODE: ${modelModeWriteReason}` };
-      const protectedReason = isProtectedBashWrite(command, ctx.cwd) ?? approvalBashReason(command);
+      const protectedReason = isProtectedBashWrite(command, ctx.cwd) ?? approvalBashReason(command, ctx.cwd);
       if (protectedReason) return { block: true, reason: `P03_GUARD_PROTECTED_WRITE: ${protectedReason}` };
       const stopReason = agentStopReason(command, liveAgentTargets(options));
       if (stopReason) return { block: true, reason: stopReason };

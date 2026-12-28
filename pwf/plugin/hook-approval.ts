@@ -7,10 +7,10 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AGENT_DIR_VARIABLE, agentDir } from "./config.ts";
+import { agentDir } from "./config.ts";
 import { realPath } from "./dispatch-guard.ts";
-import { shellCommands } from "./shell-words.ts";
-import { atomicWriteJson, readJsonFile, utcNow } from "./state.ts";
+import { shellQuote } from "./guards.ts";
+import { atomicWriteJson, readJsonFile, utcNow, withFileLock } from "./state.ts";
 
 const APPROVALS_NAME = "approved-hooks.json";
 
@@ -47,6 +47,15 @@ function load(): ApprovalFile {
   return { version: 1, projects: table(file?.projects), guards: table(file?.guards) };
 }
 
+/** Change the file while no other Pi and no `pwf convert` does. */
+function change(operation: (file: ApprovalFile) => void): void {
+  withFileLock(`${approvalsPath()}.lock`, "approvals", () => {
+    const file = load();
+    operation(file);
+    atomicWriteJson(approvalsPath(), file);
+  });
+}
+
 /** The user's answer for exactly this manifest, or undefined when there is none. */
 export function hookDecision(cwd: string, sha256: string): HookDecision | undefined {
   const entry = load().projects[projectKey(cwd)];
@@ -57,18 +66,22 @@ export function hookDecision(cwd: string, sha256: string): HookDecision | undefi
 /** Store the user's answer. A yes also records what guards the project has from now on, a no
  * gives them up. */
 export function storeHookDecision(cwd: string, sha256: string, decision: HookDecision, guards?: GuardRecord): void {
-  const file = load();
   const key = projectKey(cwd);
-  file.projects[key] = { sha256, decision, date: utcNow() };
-  if (decision === "no") file.guards[key] = { date: utcNow(), givenUp: true };
-  else if (guards) file.guards[key] = { ...guards, date: utcNow() };
-  atomicWriteJson(approvalsPath(), file);
+  change((file) => {
+    file.projects[key] = { sha256, decision, date: utcNow() };
+    if (decision === "no") file.guards[key] = { date: utcNow(), givenUp: true };
+    else if (guards) file.guards[key] = { ...guards, date: utcNow() };
+  });
 }
 
 export function storeGuards(cwd: string, guards: GuardRecord): void {
-  const file = load();
-  file.guards[projectKey(cwd)] = { ...guards, date: utcNow() };
-  atomicWriteJson(approvalsPath(), file);
+  change((file) => { file.guards[projectKey(cwd)] = { ...guards, date: utcNow() }; });
+}
+
+/** Drop all that is known about this folder, as if no list had ever been here. */
+export function forgetProject(cwd: string): void {
+  const key = projectKey(cwd);
+  change((file) => { delete file.projects[key]; delete file.guards[key]; });
 }
 
 /** The guards this project is known to have; "given up" when the user said so. */
@@ -80,13 +93,18 @@ export function recordedGuards(cwd: string): GuardRecord | "given up" | undefine
   return { deny: texts(entry.deny), hooks: texts(entry.hooks) };
 }
 
-/** The command the user types to approve, for a message. */
-export function approveCommand(cwd: string, option = "--approve-hooks"): string {
-  const installed = join(agentDir(), "workforce", "bin", "pwf");
-  return `${existsSync(installed) ? installed : "pwf"} convert ${option} --project ${cwd}`;
+/** The installed `pwf`, for a message and for the check of a command. */
+export function pwfPath(): string {
+  return join(agentDir(), "workforce", "bin", "pwf");
 }
 
-const APPROVAL_REASON = "only the user decides which hooks of a project run";
+/** A `pwf convert` command to type, for a message. */
+export function approveCommand(cwd: string, option = "--approve-hooks"): string {
+  const program = existsSync(pwfPath()) ? pwfPath() : "pwf";
+  return `${/^[\w./-]+$/.test(program) ? program : shellQuote(program)} convert ${option} --project ${shellQuote(cwd)}`;
+}
+
+export const APPROVAL_REASON = "only the user decides which hooks of a project run";
 
 /** A write or edit of the approval file itself, under any name that leads to it. */
 export function approvalWriteReason(cwd: string, target: string): string | undefined {
@@ -97,24 +115,4 @@ export function approvalWriteReason(cwd: string, target: string): string | undef
   }
   if (!path.startsWith("~/")) path = resolve(cwd, path);
   return basename(realPath(path)) === APPROVALS_NAME || basename(path) === APPROVALS_NAME ? APPROVAL_REASON : undefined;
-}
-
-/** Parts of the workforce agent folder a shell command may name: programs and texts, no state. */
-const OPEN_PARTS = /^(?:(?:bin|references|agents|audit|data|skills)(?:\/|$)|(?:model-modes\.json|platform\.md|provenance\.md|installed\.tsv|VERSION)$)/;
-
-/** A shell command that gives the approval, or that names the folder where approvals are kept.
- * A filter on text: it stops the ways a model writes by itself, not every way there is. */
-export function approvalBashReason(command: string): string | undefined {
-  const text = command.replace(/\\\n/g, "").replace(/["'\\]/g, "").replace(/\/(?:\.?\/)+/g, "/");
-  if (/convert/.test(text) && /--appr/.test(text)) return APPROVAL_REASON;
-  if (shellCommands(command).some((words) => /convert/.test(words.join(" ").replace(/\$\{?\w+\}?/g, "")) &&
-    words.some((word) => word.startsWith("--appr")))) return APPROVAL_REASON;
-  const agent = `(?:${[agentDir(), projectKey(agentDir())].map((dir) => dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}|\\.pi/agent|${AGENT_DIR_VARIABLE})`;
-  if (!new RegExp(agent).test(text)) return undefined;
-  const folderReason = "the workforce folder of the agent holds the user's approvals; a shell command may only use its bin, references, agents, audit, data and skills";
-  for (const [, part] of text.matchAll(/(?<!\.pi\/)(?:(?<=\/)workforce|\bworkforce(?=\/))(?:\/([^\s;|&<>()]*))?/g)) {
-    if (!OPEN_PARTS.test(part ?? "") || part.includes("..")) return folderReason;
-  }
-  // The folder under a pattern or a variable: ~/.pi/agent/w*, ~/.pi/agent/$X.
-  return new RegExp(`${agent}\\}?/[^\\s;|&<>()/]*[*?\\[{$]`).test(text) ? folderReason : undefined;
 }

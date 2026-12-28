@@ -247,6 +247,7 @@ PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
 "$PWF" convert --project DIR --apply --project-wins NAME --rename-clash OLD=NEW --keep-clash NAME
 "$PWF" convert --project DIR --apply --accept-hooks
 "$PWF" convert --project DIR --approve-hooks
+"$PWF" convert --project DIR --forget-hooks
 "$PWF" convert --project DIR --undo
 "$PWF" convert --project DIR --check
 ```
@@ -290,28 +291,47 @@ created files, the hook list included, so that no carried hook or deny rule work
 ### Claude hooks and deny rules in Pi
 
 `--apply --accept-hooks` writes `.pi/workforce/claude-hooks.json` (mode `0600`); the hook scripts
-stay where they are. Without `--accept-hooks` nothing is carried. A session may not change that
-file: the write tools and the usual shell commands that would write, move or delete it or its folder
-are refused. What gets past that is noticed: the agent folder keeps a record of the deny rules and
-hooks a project has, and when the file is gone or has lost one of them, Pi stops every call that can
-change or start something until you put it back, accept the list as it is (`--approve-hooks`) or give
-the guards up (`--undo` in a terminal, or `Do not run them` in the question). Reading goes on, as far
-as the known deny rules allow. A list has at most 1 MiB, 1000 hooks and 1000 characters in a matcher,
-and a matcher that can take too long to try is refused; a list beyond that is unusable.
+stay where they are. Without `--accept-hooks` nothing is carried. Commit the file: a clone or
+another git worktree has no hooks and deny rules without it. When a project has Claude hooks or deny
+rules and no list, or its `.claude/settings.json` changed after the conversion, one line at the start
+of a session says so.
+
+A session may not change that file: the write tools and the usual shell commands that would write,
+move or delete it or its folder are refused. `git clean` and `find -delete` are refused only when they
+reach it. What gets past that is noticed: the agent folder keeps a record of the deny rules and hooks a
+project has, and when the file is gone or has lost one of them, Pi stops every call that can change or
+start something. Reading goes on, and so do the commands that bring the list back, as far as the known
+deny rules allow. The ways out, in this order:
+
+1. Bring it back: `git stash pop` (after `git stash -u`), `git switch` or `git checkout` to the branch
+   that has it, or `git restore`. `git status`, `git log` and `git diff` work as well. The command may
+   hold nothing else: no other program, no variable, no redirection.
+2. Convert again: `pwf convert --apply --accept-hooks --project 'DIR'`.
+3. Accept a shorter list: answer the question that Pi asks with your next message, or use `--approve-hooks`.
+4. Give the guards up: `pwf convert --forget-hooks --project 'DIR'` in a terminal outside Pi. It only drops
+   the record and changes no file of the project; `--undo` also takes the converted agents and skills away.
+
+A new project in the folder of an old one needs none of this: when nothing of the conversion and no
+Claude hook is left, a new session in a window drops the record and says so in one line.
+
+A hook that Pi cannot run does not run and stops nothing else: one with a matcher that is longer than
+1000 characters or can take too long to try, a command of more than 2000 characters (put it into a
+script), or a timeout that is no positive number. The conversion, the approval question and the start
+of each session name it with `NOT PROTECTED`. A list has at most 1 MiB and 1000 hooks.
 
 Hooks run only when you approved exactly this file. The approval is kept outside the project, in
 `<agent-dir>/workforce/approved-hooks.json` (mode `0600`: project path, sha256 of the file, your
 answer, date). In a terminal `--accept-hooks` and `--approve-hooks` show every command in full and
-wait until you type `yes`; `--undo` takes it back. A command that is too long to show (2000
-characters) or a list of more than 300 lines cannot be approved: put the command into a script. For a
-project that came with the file, such as a clone, or when the file changed, Pi lists the commands
+wait until you type `yes`; `--undo` takes it back. A list of more than 300 lines cannot be approved.
+For a project that came with the file, such as a clone, or when the file changed, Pi lists the commands
 before the first prompt and asks: `Run these hooks` or `Do not run them`. Both answers are kept until
 the file changes; after a no, one line per session says that the hooks are off. As long as there is
 no answer, none of the hooks runs and Pi stops the tool calls they check. Print, JSON and RPC modes
 and agents cannot ask: approve with `pwf convert --approve-hooks --project DIR`. The model is kept
-from approving for you: a shell command it starts has no terminal to type `yes` on, `--approve-hooks`
-and `--undo` are refused inside Pi, and so are its writes to the approval file and shell commands that
-name the folder it lies in. This is no wall. A model that sets out to can still write the file with a
+from approving for you: a shell command it starts has no terminal to type `yes` on, `--approve-hooks`,
+`--forget-hooks` and `--undo` are refused inside Pi, and so are its writes to the approval file and
+shell commands that change the folder it lies in. Reading there, and naming these options in a text, a
+search or a commit message, is fine. This is no wall. A model that sets out to can still write the file with a
 script of its own, or start a terminal program such as `tmux`. A script that changes later is not
 asked about again; only the list of commands is.
 

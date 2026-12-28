@@ -34,7 +34,11 @@ must be measured in step 1 before gating.
   holds project path and sha256, `--accept-hooks` in a terminal writes it, a window asks once, and
   without an answer the calls the hooks check are stopped. Deny rules need no approval.
   The terminal way shows every command in full and needs a typed yes on `/dev/tty`. The same file
-  records the deny rules and hooks a project has; when the list loses one without the user, calls stop.
+  records the deny rules and hooks a project has; when the list loses one without the user, calls stop,
+  except those that bring it back (`isWayBack` in `hook-list.ts`). `--forget-hooks` drops the record.
+- A stop is for someone who takes a guard away, never for ordinary work: a project without a list
+  notices nothing, a hook Pi cannot run is named and stops nothing, and text that only names a
+  command or a folder is no command. `tests/plugin-hooks-attacks.test.ts` holds both sides.
 - A command that looks like it holds a secret gets a warning line with the source file; it is
   never refused. Reports and ledgers still redact and never store a redacted command as
   executable data.
@@ -54,6 +58,7 @@ redacted command as executable, and never leak raw secrets into reports. Shape:
   "project": "<project-relative marker only; no absolute home paths>",
   "convertedAt": "...",
   "sourceFiles": [".claude/settings.json", ".claude/settings.local.json"],
+  "settingsHooks": {".claude/settings.json": ["<sha256 of each hook as the settings write it>"]},
   "hooks": [{
     "id": "hook-<sha8>",
     "dedupeKey": "<sha256 hex of canonical [event, matcher, command, args, env]>",

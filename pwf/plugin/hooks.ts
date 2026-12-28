@@ -11,7 +11,8 @@ import { existsSync, lstatSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "./config.ts";
-import { approveCommand, hookDecision, recordedGuards, storeGuards, type GuardRecord } from "./hook-approval.ts";
+import { approveCommand, forgetProject, hookDecision, recordedGuards, storeGuards, type GuardRecord } from "./hook-approval.ts";
+import { guardsLostReason, isConversionGone, isWayBack, settingsNotice } from "./hook-list.ts";
 import { evaluateClaudeDenyRules, normalizePiToolName, sameMcpToolName, toolTargetPath, validateManifestDenyRules, withoutDeniedLines, type ValidatedDenyRule } from "./deny-rules.ts";
 import { MAX_REGEX_TEXT, regexRefusal } from "./regex-cost.ts";
 import { reportDegrade, reportNotice } from "./report.ts";
@@ -29,6 +30,8 @@ const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_MATCHER_CHARS = 1000;
 const MAX_HOOKS = 1000;
 const MAX_COMMAND_CHARS = 2000;
+/** Hooks that do not run are named one by one at the start of a session, up to this many. */
+const MAX_FAULT_LINES = 5;
 /** Time all matchers of one call may take together. */
 const MATCH_BUDGET_MS = 1000;
 const HOOK_TIMEOUT_DEFAULTS: Record<string, number> = {
@@ -1091,11 +1094,29 @@ function loadProject(ctx: any): { project: string; loaded: ManifestLoadResult; l
  * rules that are known allow. */
 const READING_TOOLS = new Set(["read", "grep", "find", "ls", "question", "tool_search", "workforce_done"]);
 
-function guardsLostReason(project: string, loaded: ManifestLoadResult): string {
-  const what = loaded.state === "ok" ? "has lost entries" : loaded.state === "error" ? `is unusable (${oneLineOf(loaded.reason)})` : "is gone";
-  return `The list of Claude hooks and deny rules of this project (${join(project, CLAUDE_HOOKS_MANIFEST_REL)}) ${what}, so Pi stops ` +
-    "every call that can change or start something; the user puts the file back, or answers in a terminal: " +
-    `${approveCommand(project)} accepts the list as it is now, ${approveCommand(project, "--undo")} gives the guards up.`;
+function lostReason(project: string, loaded: ManifestLoadResult): string {
+  return guardsLostReason(project, loaded.state === "ok" ? "shorter"
+    : loaded.state === "error" && present(join(project, CLAUDE_HOOKS_MANIFEST_REL)) ? oneLineOf(loaded.reason) : "gone");
+}
+
+/** What the user should know about the list when a session starts. `fresh`: a new session in a
+ * window, so it cannot have taken the list away itself. */
+export function reportListState(ctx: any, fresh: boolean): void {
+  const { project, loaded } = loadProject(ctx);
+  const recorded = recordedGuards(project);
+  if (fresh && loaded.state === "absent" && recorded && recorded !== "given up" && isConversionGone(project)) {
+    forgetProject(project);
+    reportNotice({ ctx, message: "An earlier project in this folder had Claude hooks or deny rules. Nothing of them is left here, so Pi no longer looks for them.", kind: "info" });
+    return;
+  }
+  if (loaded.state === "ok") {
+    const shown = loaded.faults.slice(0, MAX_FAULT_LINES);
+    for (const fault of shown) reportHookFault(ctx, `NOT PROTECTED: a hook of this project does not run in Pi, ${oneLineOf(fault)}`);
+    if (loaded.faults.length > shown.length) reportHookFault(ctx, `NOT PROTECTED: ${loaded.faults.length - shown.length} more hooks of this project do not run in Pi`);
+  }
+  if (loaded.state === "error" || (recorded && recorded !== "given up" && loaded.state === "absent")) return;
+  const notice = settingsNotice(project, loaded.manifest);
+  if (notice) reportNotice({ ctx, message: notice, kind: "warning" });
 }
 
 function projectDir(ctx: any): string {
@@ -1123,10 +1144,11 @@ function quoted(word: string): string {
  * on, or why it cannot be shown in full and so cannot be approved. It shows the command, never
  * the manifest's own `script` label for it. The terminal shows the same list (hook_approvals.py). */
 export function hooksToApprove(ctx: any):
-  { project: string; sha256: string; guards: GuardRecord; lines: string[]; cannotShow?: string } | undefined {
+  { project: string; sha256: string; guards: GuardRecord; lines: string[]; runs: boolean; cannotShow?: string } | undefined {
   const { project, loaded, lost } = loadProject(ctx);
-  if (loaded.state !== "ok" || hookAccess(ctx, loaded) !== "open") return undefined;
-  const open = { project, sha256: loaded.sha256, guards: guardsOf(loaded), lines: [] as string[] };
+  // A list with less in it needs an answer too, also when no hook is left to run.
+  if (loaded.state !== "ok" || (hookAccess(ctx, loaded) !== "open" && !lost) || process.env[HOOKS_UNTRUSTED_ENV]) return undefined;
+  const open = { project, sha256: loaded.sha256, guards: guardsOf(loaded), lines: [] as string[], runs: loaded.hooks.length > 0 };
   const commands = new Map<string, { text: string; events: Set<string> }>();
   for (const hook of loaded.hooks) {
     const env = Object.entries(hook.env).sort(([a], [b]) => a < b ? -1 : 1)
@@ -1202,7 +1224,7 @@ export async function runEventHooks(eventName: string, ctx: any, input: {
   matchOn?: string; fields: Record<string, any>; options: ClaudeHooksOptions; signal?: AbortSignal;
 }): Promise<InterpretedHookOutput[]> {
   const { project, loaded, lost } = loadProject(ctx);
-  if (lost) reportHookFault(ctx, guardsLostReason(project, loaded));
+  if (lost) reportHookFault(ctx, lostReason(project, loaded));
   else if (loaded.state === "error") reportHookFault(ctx, loaded.repair);
   const hooks = activeHooks(loaded.hooks, eventName, input.options).filter((hook) =>
     input.matchOn === undefined || matchClaudeHookMatcher(hook.matcher, input.matchOn));
@@ -1254,14 +1276,16 @@ async function handlePreToolUse(pi: any, event: any, ctx: any, options: ClaudeHo
   const toolName = String(event?.toolName ?? "");
   const input = event?.input ?? {};
   const { project, loaded, lost } = loadProject(ctx);
+  const wayBack = (lost || loaded.state === "error") && normalizePiToolName(toolName) === "bash" &&
+    isWayBack(String(input.command ?? ""), project, cwd);
   if (lost) {
-    if (!READING_TOOLS.has(normalizePiToolName(toolName))) return { block: true, reason: guardsLostReason(project, loaded) };
+    if (!wayBack && !READING_TOOLS.has(normalizePiToolName(toolName))) return { block: true, reason: lostReason(project, loaded) };
     const known = evaluateClaudeDenyRules(lost.deny.map((raw, index) => ({ id: `earlier-${index + 1}`, raw })), { toolName, input, cwd, project });
     if (known?.denied && !known.failClosed) return { block: true, reason: known.reason };
     if (loaded.state !== "ok") return undefined;
   }
   if (loaded.state === "error") {
-    if (isAllowedManifestRead(project, cwd, toolName, input)) return undefined;
+    if (wayBack || isAllowedManifestRead(project, cwd, toolName, input)) return undefined;
     return { block: true, reason: loaded.repair };
   }
   if (loaded.state === "absent") return undefined;
@@ -1272,7 +1296,7 @@ async function handlePreToolUse(pi: any, event: any, ctx: any, options: ClaudeHo
   const tasks = toolHookTasks("PreToolUse", event, ctx, loaded.hooks, options);
   if (!tasks.length && !toolHookTasks("PostToolUse", event, ctx, loaded.hooks, options).length) return undefined;
   const access = hookAccess(ctx, loaded);
-  if (access === "open") return { block: true, reason: notApproved(ctx) };
+  if (access === "open") return lost && wayBack ? undefined : { block: true, reason: notApproved(ctx) };
   if (access !== "run") return undefined;
   const outputs = await runHookTasks(ctx, "PreToolUse", tasks, ctx?.signal);
   if (ctx?.signal?.aborted) return { block: true, reason: "Stopped while the Claude hooks of this call ran" };

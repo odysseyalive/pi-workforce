@@ -2513,6 +2513,24 @@ def parse_claude_deny_rule(raw):
             "deny rule for tool %s is not supported in Pi" % tool_raw)
 
 
+def flat_text(value):
+    """A JSON value as one text that comes out the same in the extension (flatText in
+    pwf/plugin/hook-list.ts)."""
+    if isinstance(value, str):
+        return '"' + value
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < float("inf"):
+        return hook_limits.milliseconds(value)
+    if isinstance(value, list):
+        return "[%s]" % "\0".join(flat_text(item) for item in value)
+    if isinstance(value, dict):
+        return "{%s}" % "\0".join("%s\0%s" % (key, flat_text(value[key])) for key in sorted(value))
+    return json.dumps(value)
+
+
+def settings_hook_key(event, matcher, hook):
+    return sha_bytes(flat_text([event, matcher, hook]).encode("utf-8", "replace"))
+
+
 class Converter(object):
     def __init__(self, project, apply=False, accept_instructions=False,
                  accept_org_chart=False, accept_agents_md=False,
@@ -2620,6 +2638,7 @@ class Converter(object):
         self._manifest_hooks = OrderedDict()
         self._manifest_hook_groups = {}
         self._manifest_deny = []
+        self._settings_hook_keys = OrderedDict()
         self._manifest_unavailable = []
         self._manifest_source_records = OrderedDict()
         self._manifest_script_validations = []
@@ -4251,6 +4270,8 @@ class Converter(object):
                 source)
             return
         hooks, deny_rules, dropped, parse_unavailable = self._parse_settings(data, rel)
+        self._settings_hook_keys[rel] = sorted(set(
+            settings_hook_key(item["event"], item["matcher"], item["hook"]) for item in hooks))
         self.report["droppedSettings"].extend(dropped)
         self._record_manifest_source(rel, "settings")
         if rel not in self._manifest_settings_files:
@@ -5097,6 +5118,8 @@ class Converter(object):
             "convertedAt": converted_at,
             "sourceFiles": source_files,
             "sources": sources,
+            # Pi compares these with the settings, to say when they changed after the conversion.
+            "settingsHooks": self._settings_hook_keys,
             "hooks": hooks,
             "hookScripts": hook_scripts,
             "denyRules": deny_rules,
@@ -5723,6 +5746,12 @@ class Converter(object):
         refusal = hook_approvals.approve(self.project, digest, self._manifest_data)
         approval = "not approved yet: %s" % refusal if refusal else "approved"
         self.report["manifest"]["approval"] = approval
+        if os.path.exists(os.path.join(self.project, ".git")):
+            name = CLAUDE_HOOKS_REL.replace(os.sep, "/")
+            self.report["manifest"]["commit"] = (
+                "Commit %s: a clone or another git worktree has no hooks and deny rules without it." % name +
+                (" Git ignores it now, so change .gitignore, or use git add -f."
+                 if is_git_ignored(self.project, name) else ""))
 
     def apply_writes(self):
         json_path = os.path.join(self.project, REPORT_JSON)
@@ -6038,6 +6067,8 @@ class Converter(object):
                     len(report.get("unavailable", []))))
             if hooks_waiting and (hooks_list or deny_list):
                 lines.append(hooks_waiting)
+            if (report.get("manifest") or {}).get("commit"):
+                lines.append(report["manifest"]["commit"])
         if report.get("unknownToolNames"):
             names = set(x.get("name") for x in report["unknownToolNames"])
             lines.append("Body tool names not in Pi: %d mentions across %d names "
@@ -6328,8 +6359,25 @@ def approve_hooks(project):
     if refusal:
         print("Not approved: %s." % refusal)
         return 1
-    print("Approved: Pi runs the hooks of %s. A change to the list asks again; "
-          "--undo takes the approval back." % os.path.realpath(str(project)))
+    print("Approved: Pi works with this list of hooks and deny rules in %s. A change to the list "
+          "asks again; --undo takes the approval back." % os.path.realpath(str(project)))
+    return 0
+
+
+def forget_hooks(project):
+    """pwf convert --forget-hooks: Pi no longer looks for the project's hooks and deny rules."""
+    if not hook_approvals.on_terminal():
+        # The model could switch the project's guards off with it.
+        print("Refused: only you can give the guards of a project up. Run it in a terminal outside Pi.")
+        return 1
+    name = os.path.realpath(str(project))
+    try:
+        known = hook_approvals.forget(project)
+    except OSError as error:
+        print("Nothing changed: %s." % (error.strerror or error))
+        return 1
+    print("Pi no longer looks for hooks and deny rules in %s. Every file stays as it is." % name
+          if known else "Pi knows no hooks or deny rules of %s." % name)
     return 0
 
 
@@ -6339,7 +6387,11 @@ def undo_project(project):
         # The model could switch the project's guards off with it.
         return {"version": 1, "tool": "pwf convert", "action": "undo", "project": project,
                 "error": "refused inside Pi: this project has hooks or deny rules; run --undo in a terminal"}
-    hook_approvals.forget(project)
+    try:
+        hook_approvals.forget(project)
+    except OSError as error:
+        return {"version": 1, "tool": "pwf convert", "action": "undo", "project": project,
+                "error": "nothing changed: %s" % (error.strerror or error)}
     report_path = os.path.join(project, REPORT_JSON)
     md_path = os.path.join(project, REPORT_MD)
     result = {
@@ -7269,6 +7321,10 @@ def convert_cli(argv=None):
                         help="show the hook commands of a project that is already converted and ask "
                              "on the terminal whether they may run on this computer; needs a "
                              "terminal outside Pi")
+    parser.add_argument("--forget-hooks", action="store_true",
+                        help="Pi forgets the hooks and deny rules it knows of the project, for a "
+                             "project whose list is gone for good; changes no file of the project; "
+                             "needs a terminal outside Pi")
     parser.add_argument("--copy-handoff", action="append", default=[], metavar="NAME",
                         help="on --apply, copy the named open Claude handoff (repeatable; "
                              "open handoffs are not copied by default)")
@@ -7296,6 +7352,8 @@ def convert_cli(argv=None):
     args = parser.parse_args(argv)
     if args.approve_hooks:
         return approve_hooks(args.project)
+    if args.forget_hooks:
+        return forget_hooks(args.project)
     if args.check:
         result = check_project_full(args.project)
         if args.json:

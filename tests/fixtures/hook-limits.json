@@ -372,5 +372,13 @@
    },
    "fault": "it names no event"
   }
- ]
+ ],
+ "settings": {
+  "text": "{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo \\u00e9 \\\"x\\\"\", \"timeout\": 30.0, \"args\": [\"a\", \"b\"], \"env\": {\"B\": \"2\", \"A\": \"1\"}, \"async\": false}]}, {\"hooks\": {\"type\": \"prompt\", \"prompt\": \"p\", \"timeout\": 0.5, \"x\": null}}], \"Stop\": {\"matcher\": null, \"hooks\": [{\"type\": \"command\", \"command\": \"echo two\"}]}}}",
+  "keys": [
+   "296b4cb9d904eb2216f6a8f85fc3cadd8da88012e22226b8ccd5c20b0c1ec3d2",
+   "6409da959a3626ca22eaeedc3ae6b4220b4fee837cc819e2c478fc0aab974ab6",
+   "b784ddbc0d2d3409917ff2aa7e270f028aa86ee2f7db7c04e3f86cf86d4ba6ab"
+  ]
+ }
 }

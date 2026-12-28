@@ -336,15 +336,18 @@ function acquireLockFile(
  * this same process fails at once.
  */
 export function withStateLock<T>(cwd: string, operation: () => T): T {
-  const root = paths(cwd).root;
-  mkdirSync(root, { recursive: true });
-  const lock = join(root, "writer.lock");
+  return withFileLock(join(paths(cwd).root, "writer.lock"), "writer", operation, cwd);
+}
+
+/** The same for any other file; `pwf/bin/hook_approvals.py` takes a lock of this form as well. */
+export function withFileLock<T>(lock: string, label: string, operation: () => T, cwd?: string): T {
+  mkdirSync(dirname(lock), { recursive: true });
   const token = `${process.pid}.${randomBytes(6).toString("hex")}`;
-  acquireLockFile(lock, "writer", token, cwd);
+  acquireLockFile(lock, label, token, cwd);
   try {
     return operation();
   } finally {
-    releaseLockFile(lock, token, "writer", cwd);
+    releaseLockFile(lock, token, label, cwd);
   }
 }
 

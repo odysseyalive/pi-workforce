@@ -4,7 +4,7 @@
  * A juror is our own judge, not an agent of the project: no session hook runs in it.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { hooksToApprove, listRows, runEventHooks, type ClaudeHooksOptions, type InterpretedHookOutput } from "./hooks.ts";
+import { hooksToApprove, listRows, reportListState, runEventHooks, type ClaudeHooksOptions, type InterpretedHookOutput } from "./hooks.ts";
 import { storeHookDecision } from "./hook-approval.ts";
 import { reportNotice } from "./report.ts";
 
@@ -14,6 +14,8 @@ const CONTEXT_TYPE = "claude-hook-context";
 const QUESTION_ROWS = 12;
 const RUN_HOOKS = "Run these hooks";
 const SKIP_HOOKS = "Do not run them";
+const ACCEPT_LIST = "Go on with this shorter list";
+const KEEP_STOP = "Not now";
 const STOP_TYPE = "claude-hook-stop";
 const SESSION_SOURCES: Record<string, string> = { new: "clear", resume: "resume", fork: "fork" };
 const END_REASONS: Record<string, string> = { new: "clear", resume: "resume" };
@@ -79,17 +81,19 @@ export function registerClaudeSessionHooks(pi: ExtensionAPI, options: ClaudeHook
         "none of them runs, and the calls they check are stopped.");
       return;
     }
-    const intro = "This project has hooks: commands that run on this computer by themselves while you work here.";
+    const intro = open.runs ? "This project has hooks: commands that run on this computer by themselves while you work here."
+      : "The hooks and deny rules of this project got fewer, and no hook is left to run. Until you answer, calls that change something are stopped.";
     let list = open.lines.map((line) => `  ${line}`).join("\n");
     if (listRows(open.lines) > QUESTION_ROWS) {
       // Pi cuts a question that is higher than the window: the list then goes above it.
       try { reportNotice({ ctx, message: `${intro}\n${list}`, kind: "info" }); }
       catch { return; }
-      list = `  ${open.lines.length} command${open.lines.length === 1 ? "" : "s"}, all listed above. Page Up shows them; read them before you answer.`;
+      list = `  ${open.lines.length} ${open.runs ? "command" : "line"}${open.lines.length === 1 ? "" : "s"}, all listed above. Page Up shows them; read them before you answer.`;
     }
-    const answer = await ctx.ui.select(`${intro}\n${list}\nRun them?`, [RUN_HOOKS, SKIP_HOOKS]);
-    if (answer !== RUN_HOOKS && answer !== SKIP_HOOKS) return;
-    try { storeHookDecision(open.project, open.sha256, answer === RUN_HOOKS ? "yes" : "no", open.guards); }
+    const answer = await ctx.ui.select(`${intro}\n${list}\n${open.runs ? "Run them?" : "Go on without them?"}`,
+      open.runs ? [RUN_HOOKS, SKIP_HOOKS] : [KEEP_STOP, ACCEPT_LIST]);
+    if (![RUN_HOOKS, SKIP_HOOKS, ACCEPT_LIST].includes(answer)) return;
+    try { storeHookDecision(open.project, open.sha256, answer === SKIP_HOOKS ? "no" : "yes", open.guards); }
     catch (error) { warn(ctx, `Your answer about the hooks could not be stored: ${error instanceof Error ? error.message : error}`); }
   };
   let unseen: string[] = [];
@@ -118,7 +122,10 @@ export function registerClaudeSessionHooks(pi: ExtensionAPI, options: ClaudeHook
     let continued = false;
     try { continued = ctx.sessionManager.getEntries().some((entry: any) => entry?.type === "message"); }
     catch { /* a session without entries is a new one */ }
-    startHooks(SESSION_SOURCES[event?.reason] ?? (continued ? "resume" : "startup"), ctx);
+    const source = SESSION_SOURCES[event?.reason] ?? (continued ? "resume" : "startup");
+    try { reportListState(ctx, source === "startup" && ctx?.mode === "tui"); }
+    catch { /* a line for the user must never stop a session */ }
+    startHooks(source, ctx);
   });
   api.on("session_compact", async (_event: any, ctx: any) => { startHooks("compact", ctx); });
 

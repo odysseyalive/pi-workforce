@@ -96,9 +96,19 @@ function plainQuotes(text: string): string {
 }
 
 export function shellCommands(command: string): string[][] {
+  return shellActions(command).filter(([name]) => name !== ">");
+}
+
+/** The same with every file a redirection writes in its place, as [">", target]. */
+export function shellActions(command: string): string[][] {
   const out: string[][] = [];
   collect(command, 0, out, new Map());
   return out;
+}
+
+/** Whether this program runs its operands as a command; that command has its own entry. */
+export function isWrapper(name: string): boolean {
+  return Object.hasOwn(WRAPPERS, name);
 }
 
 /** Shell code inside a command line that a shell runs as well: substitutions, `sh -c`, eval, a
@@ -127,6 +137,7 @@ function collect(source: string, depth: number, out: string[][], variables: Map<
     const words = wordsOf(segment);
     const input = [...segment.heredocs, ...hereStrings(segment)];
     if (/^(?:echo|printf)$/.test(baseName(before[0] ?? ""))) input.push(before.slice(1).join(" "));
+    for (const target of scanBashRedirections(segment.tokens).targets) out.push([">", expand([target], variables).join(" ")]);
     run(expand(words, variables), input, depth, out, variables, codes);
     before = words;
   }

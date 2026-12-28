@@ -101,6 +101,8 @@ Skills, agents, commands and MCP servers come over. Secrets don't. They're repla
 
 Hooks and deny rules come over too, if you say yes. They aren't advice to the model. A hook that says no stops the tool call, for the main session and for its agents. When you open a project that came with hooks, such as one you downloaded, Pi shows you the commands and asks before any of them run.
 
+Commit `.pi/workforce/claude-hooks.json` after converting. Without it a clone or a second worktree has no hooks, and Pi says so when you start.
+
 The same thing from a terminal, using `PWF` from above:
 
 ```bash
@@ -110,6 +112,7 @@ P=/home/user/my-claude-project
 "$PWF" convert --project "$P" --apply --accept-hooks    # bring the hooks and deny rules; asks you to type yes
 "$PWF" convert --project "$P" --approve-hooks           # approve the hooks of a project someone else converted
 "$PWF" convert --project "$P" --check                   # test the result; runs the hooks you approved once
+"$PWF" convert --project "$P" --forget-hooks            # the list of hooks is gone for good: go on without it
 "$PWF" convert --project "$P" --undo                    # take the conversion back out
 ```
 

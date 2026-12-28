@@ -89,11 +89,13 @@ Not protected in Pi. Tell the user when the report shows one of these:
 - what a hook asks for beyond a block, a question or text: changed tool input or output, a session title, `CLAUDE_ENV_FILE`, instructions for a compaction summary
 - commands the user types with `!` and edits made outside Pi, as in Claude Code
 
-When a message says that `claude-hooks.json` is unusable, is gone or has lost entries, Pi stops every call that can change or start something until the user answers. When it was taken away by mistake, putting the file back is enough. To accept a shorter list the user runs `convert --approve-hooks` in a terminal, to give the guards up `convert --undo`. For an unusable file: the user deletes it and runs `convert --apply --accept-hooks` again; the converter leaves a changed file alone. A project that came with a `claude-hooks.json`, such as a clone, or whose list changed, runs no hook until the user approved that exact list: Pi asks before the first prompt. Until there is an answer, and in modes and agents that cannot ask, the calls its hooks check are stopped; the user approves in a terminal outside Pi with `convert --approve-hooks --project .`. Deny rules hold without an approval.
+When a message says that `claude-hooks.json` is unusable, is gone or has lost entries, Pi stops every call that can change or start something. You may still bring it back yourself, with a command that holds nothing else: `git stash pop` after a stash, `git switch` or `git checkout` to the branch that has it, `git restore`, or `convert --apply --accept-hooks --project '<path>'`. A shorter list the user accepts in the question Pi asks with the next message, or with `convert --approve-hooks` in a terminal. To go on without the guards the user runs `convert --forget-hooks` in a terminal; `convert --undo` would also remove the converted agents. For an unusable file: the user deletes it and runs `convert --apply --accept-hooks` again; the converter leaves a changed file alone. A project that came with a `claude-hooks.json`, such as a clone, or whose list changed, runs no hook until the user approved that exact list: Pi asks before the first prompt. Until there is an answer, and in modes and agents that cannot ask, the calls its hooks check are stopped; the user approves in a terminal outside Pi with `convert --approve-hooks --project .`. Deny rules hold without an approval.
 
 When the user looked at the project in Pi and did not trust it, its hooks do not run; its deny rules do.
 
 ## Finish
+
+Say that `.pi/workforce/claude-hooks.json` should be committed when hooks or deny rules were carried: a clone or another worktree has none without it. When the settings in `.claude` change later, Pi says so at the start of a session, and the conversion is run again.
 
 Give a short summary of what was converted, what was left as a decision or not carried over, and how to undo:
 

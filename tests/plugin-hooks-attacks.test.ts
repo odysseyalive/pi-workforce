@@ -1,11 +1,14 @@
-/** The attacks of the security review of the carried hooks and deny rules, one test each. */
+/** The attacks of the security reviews of the carried hooks and deny rules, one test each, and the
+ * ordinary work that the stops against them must leave alone. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerGuards } from "../pwf/plugin/guards.ts";
-import { storeHookDecision } from "../pwf/plugin/hook-approval.ts";
+import { approveCommand, recordedGuards, storeHookDecision } from "../pwf/plugin/hook-approval.ts";
+import { isWayBack, settingsNotice } from "../pwf/plugin/hook-list.ts";
 import { guardsOf, hookFault, loadClaudeHooksManifest, registerClaudeHooks } from "../pwf/plugin/hooks.ts";
 import { regexCost, regexRefusal } from "../pwf/plugin/regex-cost.ts";
 import { resetReportState } from "../pwf/plugin/report.ts";
@@ -197,9 +200,20 @@ test("4: the ways the reviewer approved hooks from the shell are refused", async
     "setsid pwf convert --approve-hooks --project .", 'A=--approve; setsid pwf convert "$A-hooks" --project .',
     "setsid pwf conv''ert --appr\"ove-ho\"oks", `A=approved; echo '{}' > ${agent}/workforce/$A-hooks.json`,
     `cd ${agent}/workforce && echo '{}' > "$(echo approved)"-hooks.json`, `cp x ${agent}/workforce/`, `D=${agent}; tee $D/workforce/x`,
-    `ls ${agent}/w*`, `echo x > ${agent}/workforce/bin/../approved-hooks.json`, `echo x > ${agent}//workforce/./a`,
-    "P=--app; pwf convert ${P}rove-hooks", "script -qc 'pwf conv${x}ert --approve-hooks'", "echo x > ~/.pi/agent/workforce/a", 'echo x > "$PI_CODING_AGENT_DIR"/workforce/a',
+    `echo x > ${agent}/workforce/bin/../approved-hooks.json`, `echo x > ${agent}//workforce/./a`,
+    "P=--app; pwf convert ${P}rove-hooks", "script -qc 'pwf conv${x}ert --approve-hooks'", 'echo x > "$PI_CODING_AGENT_DIR"/workforce/a',
+    "setsid pwf convert --forget-hooks --project .", "pwf convert --f --project .", "pwf convert $(echo --approve-hooks)", "echo --approve-hooks | xargs setsid pwf convert",
+    "echo pwf convert --approve-hooks | sh", "git bisect run pwf convert --approve-hooks", "sudo -u me pwf convert --approve-hooks",
+    "python3 -c \"import subprocess; subprocess.run(['pwf','convert','--approve-hooks'])\"", "python3 - <<'EOF'\nimport os\nos.system('pwf convert --approve-hooks')\nEOF",
+    `mv x ${agent}/workforce/y`, `tee ${agent}/w*/x`, `cp x ${agent}/$X/y`, `rsync -a x/ ${agent}/workforce/`, `tar -xf x.tar -C ${agent}/workforce`,
+    `tar -cf ${agent}/workforce/approved-hooks.json x`, `rm -rf ${agent}/workforce/*`, `sed -i s/a/b/ ${agent}/workforce/x`, `echo {} | sponge ${agent}/workforce/x`,
+    `ln -s ${agent}/workforce y`, `bash -c 'cp x ${agent}/workforce/'`, `python3 -c "open('${agent}/workforce/approved'+'-hooks.json','w').write('{}')"`,
+    "python3 -c \"import os; open(os.environ['PI_CODING_AGENT_DIR']+'/workforce/approved'+'-hooks.json','w')\"",
+    `node -e "require('fs').writeFileSync('${agent}/workforce/a','{}')"`, `X=$(dirname ${agent}/workforce/a); echo {} > $X/approved.json`,
   ]) assert.equal((await h.call("bash", { command }))?.block, true, command);
+  delete process.env.PI_CODING_AGENT_DIR;
+  assert.equal((await h.call("bash", { command: "echo x > ~/.pi/agent/workforce/a" }))?.block, true, "the usual place");
+  process.env.PI_CODING_AGENT_DIR = agent;
   for (const command of ['PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"\n"$PWF" convert --project . --check',
     "cat ~/.pi/agent/workforce/platform.md", "ls .pi/workforce && cat ~/.pi/agent/settings.json"]) {
     assert.equal(await h.call("bash", { command }), undefined, command);
@@ -335,7 +349,8 @@ test("5: when the list is gone or lost entries, calls stop until the user answer
         ["mcp__x__y", {}], ["codemode", { code: "" }], ["subagent", {}]] as const) {
         const result = await next.call(tool, input);
         assert.equal(result?.block, true, `${name} ${tool}`);
-        assert.match(result.reason, /convert --undo --project /);
+        assert.match(result.reason, /git stash pop|git restore/);
+        assert.match(result.reason, /convert --forget-hooks --project '/);
       }
       assert.equal(await next.call("read", { path: "a.txt" }), undefined, `${name}: reading stays possible`);
       assert.match((await next.call("read", { path: ".env" }))?.reason ?? "", /deny rule/, `${name}: a known rule still holds`);
@@ -365,4 +380,282 @@ test("5: a list with fewer entries is shown with what is gone, and a yes accepts
   await h.emit("input", { source: "interactive", text: "hi" });
   assert.match(h.questions[0], /GONE: deny rule Bash\(touch:\*\)\n {2}GONE or changed: 1 hook that the earlier list had/);
   assert.equal(await h.call("bash", { command: "touch x" }), undefined);
+});
+
+const PWF = new URL("../bin/pwf", import.meta.url).pathname;
+const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+/** A git project with Claude settings, converted by the real `pwf` and, unless told otherwise, approved. */
+function converted(project: string, settings: any, approve = true): void {
+  mkdirSync(join(project, ".claude"), { recursive: true });
+  writeFileSync(join(project, ".claude", "settings.json"), JSON.stringify(settings));
+  if (!existsSync(join(project, ".git"))) git(project, "init", "-q", "-b", "main");
+  convertAgain(project, approve);
+}
+
+function convertAgain(project: string, approve = true): void {
+  const env: any = { ...process.env, PI_CODING_AGENT: "true" }; // as inside Pi: nothing asks on the terminal of the test
+  const result = spawnSync("python3", [PWF, "convert", "--apply", "--accept-hooks", "--project", project], { env, encoding: "utf8", input: "" });
+  assert.equal(result.status, 0, result.stderr);
+  if (approve) storeHookDecision(project, sha256(readFileSync(join(project, MANIFEST))), "yes", guardsOf(loadClaudeHooksManifest(project)));
+}
+
+const SETTINGS = {
+  permissions: { deny: ["Read(./.env)", "Bash(git push:*)"] },
+  hooks: { PreToolUse: [
+    { matcher: "Edit|Write", hooks: [{ type: "command", command: "exit 0" }] },
+    { matcher: ".*__.*(delete|remove|drop|destroy).*", hooks: [{ type: "command", command: "exit 2" }] },
+    { matcher: "mcp__.*__.*(write|create|delete|update|move).*", hooks: [{ type: "command", command: "exit 2", timeout: 30.0 }] },
+  ] },
+};
+
+test("daily use: ordinary commands run in a project without hooks and in a converted one", async (t) => {
+  const project = isolated(t);
+  const agent = process.env.PI_CODING_AGENT_DIR!;
+  mkdirSync(join(agent, "workforce", "bin"), { recursive: true });
+  mkdirSync(join(project, "src", "old"), { recursive: true });
+  const commands = [
+    // The ones the reviews found refused.
+    "PI_CODING_AGENT_DIR=$(mktemp -d) node ../pi-workforce/tests/x.mjs", "grep PI_CODING_AGENT_DIR claude-workforce/README.md",
+    "git commit -m 'read ~/.pi/agent settings' && git -C ../claude-workforce/ log", "ls ~/.pi/agent/*.json", "ls ~/.pi/agent/workforce",
+    "echo 'run pwf convert --approve-hooks' >> README.md", `ls ${agent}/workforce`, `ls ${agent}/extensions/workforce`, `ls ${agent}/*`, `cat ${agent}/*.json`,
+    `cat ${agent}/workforce/approved-hooks.json | jq .`, "agent-say peer 'the user approves with pwf convert --approve-hooks'",
+    "cat > notes.md <<'EOF'\nThe user runs pwf convert --approve-hooks once, or --forget-hooks.\nEOF", "git commit -m 'docs: pwf convert --approve-hooks'",
+    "git commit -m \"$(cat <<'EOF'\nconvert: say --approve-hooks\nEOF\n)\"", "gh pr create --title convert --body 'see --approve-hooks'",
+    "rg -n -- --approve-hooks convert.md", "sed -i 's/--approve/--approve-hooks/' convert.md", `cp -r ${agent}/workforce /tmp/backup`,
+    `tar -czf /tmp/backup.tgz ${agent}/workforce`, `sed -n 1,20p ${agent}/workforce/approved-hooks.json`, `find ${agent}/workforce -name '*.json'`,
+    `"${agent}/workforce/bin/pwf" convert --project . --check`, `cp mine.md ${agent}/workforce/agents/mine.md`,
+    // The rest of a working day.
+    "ls -la", "cat README.md", "git status", "git diff --stat", "git add -A", "git commit -m 'remove .pi and .claude from the docs'", "git log --oneline -5",
+    "git stash -u", "git stash pop", "git switch -c feature", "git checkout main", "git restore src/a.ts", "git fetch origin", "git rebase main",
+    "npm install", "npm test", "npm run build -- --force", "node scripts/x.mjs --flag", "python3 -m pytest -q", "python3 -c \"print('convert')\"",
+    "make clean", "rm -rf dist node_modules", "rm -f src/old/*.log", "mkdir -p out && cp -r src out/", "mv src/a.ts src/b.ts", "chmod +x run.sh",
+    "find . -name '*.pyc' -delete", "find src -empty -delete", "find . -empty -delete", "find src -mtime +7 -delete", "find . -name node_modules -prune -exec rm -rf {} +",
+    "cd src && git clean -fdx", "git clean -fd src/old", "git clean -fdn", "docker compose up -d", "sed -i 's/a/b/' src/b.ts", "tar czf release.tgz src",
+    "curl --version", "echo $HOME > /dev/null", "for f in src/*.ts; do wc -l \"$f\"; done", "X=1 ./run.sh | tee out.log", "psql -c 'delete from t where convert = 1'",
+  ];
+  assert.ok(commands.length >= 60);
+  for (const kind of ["without hooks", "converted"]) {
+    if (kind === "converted") converted(project, SETTINGS);
+    const h = host(project);
+    await h.emit("session_start", { reason: "startup" });
+    assert.deepEqual(h.notices, [], kind);
+    for (const command of commands) assert.equal((await h.call("bash", { command }))?.reason, undefined, `${kind}: ${command}`);
+    assert.equal(await h.call("write", { path: "a.txt", content: "x" }), undefined);
+    assert.equal(await h.call("mcp__db__list_tables", {}), undefined);
+  }
+  const h = host(project);
+  assert.match((await h.call("mcp__db__drop_table", {}))?.reason ?? "", /exited 2/, "both matchers of the review work");
+  assert.match((await h.call("mcp__fs__move_file", {}))?.reason ?? "", /exited 2/);
+  assert.equal((await h.call("bash", { command: "git push" }))?.block, true);
+});
+
+test("daily use: git clean and find are refused only when they reach the list", async (t) => {
+  const project = isolated(t);
+  converted(project, SETTINGS);
+  mkdirSync(join(project, "sub", "deep"), { recursive: true });
+  writeFileSync(join(project, "sub", "a"), "x");
+  symlinkSync(join(project, ".pi"), join(project, "sub", "link"));
+  const h = host(project);
+  const all = async (blocked: boolean, commands: string[]) => {
+    for (const command of commands) assert.equal((await h.call("bash", { command }))?.block === true, blocked, command);
+  };
+  await all(true, ["git clean -fd", "git clean -fdx", "git clean -fd .pi", "cd sub && git clean -fd ..", "git -C . clean -fdx", "git clean -fd -e .pip", "git clean -f -d -- .",
+    "find . -delete", "find . -type f -delete", "find .pi -mtime -1 -delete", "find . -name '*.json' -delete", "find . \\( -name x -o -name '*hooks*' \\) -delete",
+    "find . -path './.pi/*' -type f -exec rm {} +", "find . -maxdepth 1 -name '.p*' -exec rm -rf {} \\;", "find . -name .pi -prune -exec rm -rf {} +", "find sub/link/ -delete",
+    "find . -name '*.json' -size -1000k -delete"]);
+  await all(false, ["git clean -fdX", "git clean -fdx -e .pi", "cd sub && git clean -fdx", "git -C sub clean -fdx", "git clean -fd sub", "git clean -fdx -- . ':(exclude,top).pi'",
+    "find . -empty -delete", "find . -mtime +7 -delete", "find . -name '*.pyc' -delete", "find sub -delete", "find . -maxdepth 1 -type f -delete",
+    "find . -path ./.pi -prune -o -name '*.json' -exec rm {} +", "find . -not -path './.pi/*' -type f -delete"]);
+  await all(true, ["git clean -fdx --no-dry-run", "git clean -fdx --no-d"]);
+  assert.ok(existsSync(join(project, "sub", "a")), "the question itself removes nothing");
+  // Ignored by git, -X reaches it, and there -e would add to what goes.
+  writeFileSync(join(project, ".gitignore"), ".pi/\n");
+  await all(true, ["git clean -fdX", "git clean -fdX -e .pi", "git clean -fdx"]);
+  await all(false, ["git clean -fd", "git clean -fdX -e '!.pi'"]);
+  assert.match((await h.call("bash", { command: "git clean -fdX" })).reason, /with -e '!\.pi'/);
+  // Committed, git leaves it alone.
+  git(project, "add", "-f", ".pi");
+  await all(false, ["git clean -fdx"]);
+});
+
+test("the way back: git stash -u takes the list away, and git stash pop brings it back", async (t) => {
+  const project = isolated(t);
+  writeFileSync(join(project, "a.txt"), "1\n");
+  converted(project, SETTINGS);
+  git(project, "add", "a.txt");
+  git(project, "commit", "-qm", "one");
+  const h = host(project);
+  assert.equal(await h.call("bash", { command: "git stash -u" }), undefined);
+  git(project, "stash", "-u");
+  assert.equal(existsSync(join(project, ".pi")), false);
+  const stopped = await h.call("bash", { command: "echo hi" });
+  assert.match(stopped.reason, /is gone.*git stash pop.*git switch.*git restore.*--apply --accept-hooks.*--forget-hooks/s, "the ways out in this order");
+  assert.doesNotMatch(stopped.reason, /--undo|--approve-hooks/);
+  assert.equal((await h.call("bash", { command: "git push" }))?.block, true);
+  assert.equal(await h.call("bash", { command: "git stash list && git stash pop 2>&1" }), undefined);
+  git(project, "stash", "pop");
+  assert.equal(await h.call("bash", { command: "echo hi" }), undefined);
+
+  rmSync(join(project, ".pi"), { recursive: true });
+  for (const command of ["git status", "git --no-pager log --oneline -5", "git diff HEAD~1", "git switch main", "git checkout main -- .pi", "git restore --source=main .pi",
+    "git stash apply stash@{0}", "cd . && git status", `pwf convert --apply --accept-hooks --project '${project}'`, approveCommand(project, "--apply --accept-hooks"),
+    "pwf convert --check"]) assert.equal((await h.call("bash", { command }))?.reason, undefined, command);
+  for (const command of ["git stash", "git stash drop", "git stash -u", "git commit -m x", "git reset --hard", "git clean -fd", "git -c core.pager=x log", "git -c alias.x='!sh' x",
+    "GIT_EXTERNAL_DIFF=x git diff", "git diff --ext-diff", "git diff --output=a", "git diff --outpu=a", "git log --textconv", "git status; rm a", "git status | sh",
+    "git status > a", "git log $(rm a)", "git log `rm a`", "git log \"'$(rm a)'\"", "git log <(rm a)", "git status &\nrm a", "git \\\nstatus; x", "pwf convert --undo",
+    "pwf convert --approve-hooks", "pwf convert --forget-hooks", "./pwf convert --apply", "pwf convert --apply --project /", "cd / && git status", "X=1 git status", "command git status",
+    "env git status", "python3 pwf convert --apply", "python3 -c x"]) {
+    assert.equal((await h.call("bash", { command }))?.block, true, command);
+    assert.equal(isWayBack(command, project, project), false, command);
+  }
+  // The known rules are looked at first.
+  storeHookDecision(project, "x", "yes", { deny: ["Bash(git checkout:*)"], hooks: [] });
+  assert.match((await h.call("bash", { command: "git checkout main" }))?.reason ?? "", /deny rule/);
+  assert.equal(await h.call("bash", { command: "git switch main" }), undefined);
+  // The conversion itself brings the list back.
+  convertAgain(project, false);
+  assert.ok(existsSync(join(project, MANIFEST)));
+});
+
+test("a project path with a space or a quote works in the printed commands", (t) => {
+  const project = isolated(t);
+  const odd = join(project, "it's my project");
+  mkdirSync(odd);
+  const words = execFileSync("sh", ["-c", `printf '%s\n' ${approveCommand(odd)}`], { encoding: "utf8" }).trim().split("\n");
+  assert.deepEqual(words.slice(-4), ["convert", "--approve-hooks", "--project", odd]);
+  assert.equal(isWayBack(approveCommand(odd, "--apply --accept-hooks"), odd, project), false, "a quote in the path is left to the user");
+  assert.equal(isWayBack(approveCommand(join(project, "my (own) project"), "--apply"), join(project, "my (own) project"), project), true);
+});
+
+test("a session says at its start what Pi does not enforce", async (t) => {
+  const project = isolated(t);
+  const said = async (cwd = project, over: any = {}) => {
+    resetReportState();
+    const h = host(cwd, over);
+    await h.emit("session_start", { reason: "startup" });
+    return h.notices;
+  };
+  assert.deepEqual(await said(), []);
+  converted(project, SETTINGS);
+  assert.deepEqual(await said(), []);
+  // A worktree without the list.
+  git(project, "add", ".claude");
+  git(project, "commit", "-qm", "one");
+  const tree = join(project, "..", "tree");
+  git(project, "worktree", "add", "-q", tree);
+  const lines = await said(tree);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^NOT PROTECTED: .*commit it there.*convert --apply --accept-hooks --project '.*tree'$/);
+  mkdirSync(join(tree, "sub"));
+  assert.deepEqual(await said(join(tree, "sub")), lines, "from a subfolder too");
+  storeHookDecision(tree, "x", "no");
+  assert.deepEqual(await said(tree), [], "not to a user who gave them up");
+
+  // The settings change after the conversion.
+  const settings = join(project, ".claude", "settings.json");
+  const change = async (over: any) => {
+    writeFileSync(settings, JSON.stringify({ ...SETTINGS, ...over }));
+    return said();
+  };
+  const changed = /^The hooks or deny rules in \.claude\/settings\.json changed after the conversion\..*--apply --accept-hooks/;
+  assert.match((await change({ permissions: { deny: [...SETTINGS.permissions.deny, "Read(x)"] } }))[0], changed);
+  assert.match((await change({ permissions: {} }))[0], changed);
+  assert.match((await change({ hooks: { ...SETTINGS.hooks, Stop: [{ hooks: [{ type: "command", command: "echo" }] }] } }))[0], changed);
+  assert.match((await change({ hooks: {} }))[0], changed);
+  assert.deepEqual(await change({ permissions: { ...SETTINGS.permissions, allow: ["Bash(ls)"] }, model: "x" }), [], "other settings do not matter");
+  writeFileSync(settings, "{");
+  assert.match((await said())[0], /cannot be read/);
+  rmSync(settings);
+  assert.deepEqual(await said(), [], "settings that are not here say nothing");
+
+  // Hooks that Pi cannot run.
+  write(project, [hook("exit 0", { id: "bad", matcher: "(a+)+$" }), hook("exit 0")]);
+  const faults = await said();
+  assert.equal(faults.length, 1);
+  assert.match(faults[0], /^NOT PROTECTED: a hook of this project does not run in Pi, bad \(PreToolUse \(a\+\)\+\$\): its matcher can take too long/);
+  write(project, Array.from({ length: 9 }, (_item, index) => hook("exit 0", { id: `bad${index}`, matcher: "(a+)+$" })));
+  assert.match((await said()).join("\n"), /(?:^NOT PROTECTED: a hook .*\n){5}NOT PROTECTED: 4 more hooks/m);
+  assert.equal((await said(project, { mode: "print" })).length, 6, "in print mode too");
+});
+
+test("the settings keys are the ones of pwf convert", (t) => {
+  const project = isolated(t);
+  mkdirSync(join(project, ".claude"));
+  writeFileSync(join(project, ".claude", "settings.json"), LIMITS.settings.text);
+  const list = (keys: string[]) => ({ settingsHooks: { ".claude/settings.json": keys }, denyRules: [] });
+  assert.equal(settingsNotice(project, list(LIMITS.settings.keys)), undefined);
+  assert.match(settingsNotice(project, list(LIMITS.settings.keys.slice(1))) ?? "", /changed/);
+});
+
+test("a new project in the place of an old one is not held up, and only a new session in a window says so", async (t) => {
+  const project = isolated(t);
+  const start = async (over: any = {}, reason = "startup") => {
+    resetReportState();
+    const h = host(project, over);
+    await h.emit("session_start", { reason });
+    return h;
+  };
+  const known = () => write(project, [hook("exit 0", { matcher: "NoTool" })], [deny("Read(.env)")]);
+  known();
+  rmSync(join(project, ".pi"), { recursive: true });
+  for (const [over, reason] of [[{ mode: "print", hasUI: false }, "startup"], [{}, "resume"], [{}, "new"],
+    [{ sessionManager: { getSessionId: () => "s", getEntries: () => [{ type: "message" }] } }, "startup"]] as const) {
+    const h = await start(over, reason);
+    assert.equal((await h.call("bash", { command: "echo hi" }))?.block, true, JSON.stringify([over, reason]));
+  }
+  for (const [name, text] of [[".pi/agents/a.md", "x"], [".pi/workforce/convert-report.json", "{}"], [".claude/settings.json", JSON.stringify(SETTINGS)],
+    [".claude/settings.json", "{"], [".claude/agents/a.md", "---\nname: a\nhooks:\n  Stop: []\n---\n"]] as const) {
+    mkdirSync(join(project, name, ".."), { recursive: true });
+    writeFileSync(join(project, name), text);
+    assert.equal((await (await start()).call("bash", { command: "echo hi" }))?.block, true, `${name} is left of it`);
+    rmSync(join(project, name));
+    if (name.startsWith(".pi/")) rmSync(join(project, ".pi"), { recursive: true });
+  }
+  const h = await start();
+  assert.equal(h.notices.length, 1);
+  assert.match(h.notices[0], /An earlier project in this folder had Claude hooks or deny rules/);
+  assert.equal(recordedGuards(project), undefined);
+  assert.equal(await h.call("bash", { command: "echo hi" }), undefined);
+  assert.deepEqual((await start()).notices, [], "said once");
+});
+
+test("a list without hooks is asked about too, and only a yes accepts it", async (t) => {
+  const project = isolated(t);
+  write(project, [hook("exit 0")], [deny("Bash(touch:*)")]);
+  write(project, [], [], false);
+  const h = host(project);
+  assert.match((await h.call("bash", { command: "echo hi" }))?.reason ?? "", /has lost entries.*git restore.*question that Pi asks.*--approve-hooks.*--forget-hooks/s);
+  h.ctx.ui.select = async (title: string, options: string[]) => { h.questions.push(title); assert.equal(options[0], "Not now"); return options[0]; };
+  await h.emit("input", { source: "interactive", text: "hi" });
+  assert.match(h.questions[0], /no hook is left to run[\s\S]*GONE: deny rule Bash\(touch:\*\)[\s\S]*Go on without them\?/);
+  assert.doesNotMatch(h.questions[0], /commands that run|Run them/);
+  assert.equal((await h.call("bash", { command: "echo hi" }))?.block, true);
+  const next = host(project);
+  next.ctx.ui.select = async (_title: string, options: string[]) => options[1];
+  await next.emit("input", { source: "interactive", text: "hi" });
+  assert.equal(await next.call("bash", { command: "echo hi" }), undefined);
+});
+
+test("a refused change of a Claude file says what to do instead", async (t) => {
+  const project = isolated(t);
+  write(project, [hook("exit 0", { matcher: "NoTool" })]);
+  const h = host(project);
+  for (const [tool, input] of [["write", { path: ".claude/hooks/guard.sh", content: "x" }], ["edit", { path: ".claude/settings.json", edits: [] }],
+    ["bash", { command: "echo x > .claude/settings.json" }], ["write", { path: MANIFEST, content: "{}" }], ["bash", { command: `rm ${MANIFEST}` }]] as const) {
+    assert.match((await h.call(tool, input))?.reason ?? "", /the user (?:edits|changes) .*pwf convert --apply --accept-hooks/, JSON.stringify(input));
+  }
+});
+
+test("answers given at the same moment are all kept", async (t) => {
+  const project = isolated(t);
+  const code = `import(${JSON.stringify(new URL("../pwf/plugin/hook-approval.ts", import.meta.url).href)}).then((m) => {
+    for (let n = 0; n < 15; n++) m.storeHookDecision("/p/" + process.argv[1] + "-" + n, "x", "yes"); });`;
+  const python = "import sys; sys.path.insert(0, sys.argv[2]); import hook_approvals as h\nfor n in range(15): h.record('/p/%s-%d' % (sys.argv[1], n), 'x', {})";
+  const runs = [["node", "-e", code, "n1"], ["node", "-e", code, "n2"], ["python3", "-c", python, "p1", join(PWF, "..", "..", "pwf", "bin")]]
+    .map(([program, ...args]) => new Promise((done) => spawn(program, args, { stdio: "ignore", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } }).once("exit", done)));
+  assert.deepEqual(await Promise.all(runs), [0, 0, 0]);
+  const file = JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR!, "workforce", "approved-hooks.json"), "utf8"));
+  assert.equal(Object.keys(file.projects).length, 45);
+  void project;
 });

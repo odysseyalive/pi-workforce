@@ -90,6 +90,7 @@ pwf/plugin/agent-slots.ts	0644
 pwf/plugin/agent-view.ts	0644
 pwf/plugin/agents-ui.ts	0644
 pwf/plugin/agents.ts	0644
+pwf/plugin/approval-guard.ts	0644
 pwf/plugin/asks-recovery.ts	0644
 pwf/plugin/asks.ts	0644
 pwf/plugin/background.ts	0644
@@ -109,6 +110,7 @@ pwf/plugin/handoff.ts	0644
 pwf/plugin/heal.ts	0644
 pwf/plugin/heavy.ts	0644
 pwf/plugin/hook-approval.ts	0644
+pwf/plugin/hook-list.ts	0644
 pwf/plugin/hooks.ts	0644
 pwf/plugin/instruments.ts	0644
 pwf/plugin/index.ts	0644
@@ -123,6 +125,7 @@ pwf/plugin/peer.ts	0644
 pwf/plugin/question.ts	0644
 pwf/plugin/queue.ts	0644
 pwf/plugin/regex-cost.ts	0644
+pwf/plugin/removal-check.ts	0644
 pwf/plugin/report.ts	0644
 pwf/plugin/seating.ts	0644
 pwf/plugin/session-hooks.ts	0644
