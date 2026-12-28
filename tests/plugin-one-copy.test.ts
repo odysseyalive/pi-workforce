@@ -22,7 +22,7 @@ registerHooks({
   },
 });
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const NOTICE = /^Workforce runs from your personal install\b.*This project's own copy\b.* is not used\.$/;
+const NOTICE = /^Workforce runs from your personal install\b.*, because your own copy goes before a project's\. This project's copy\b.* is not used\.$/;
 const alone = { concurrency: false };
 let loads = 0;
 
@@ -102,7 +102,7 @@ test("with both installs only the personal copy is active, whichever loads first
     const pi = await start(t, [own, personal], reason, [...factories]);
     assert.ok(pi.active(personal), `${reason}: the personal copy is active`);
     assert.ok(pi.quiet(own), `${reason}: the project copy registers nothing`);
-    assert.deepEqual(pi.notices, ["Workforce runs from your personal install. This project's own copy is not used."]);
+    assert.deepEqual(pi.notices, ["Workforce runs from your personal install, because your own copy goes before a project's. This project's copy is not used."]);
     assert.equal(realpathSync(process.env.PWF_WORKFORCE_EXTENSION!), join(personal, "extensions/workforce/index.ts"), "agents load the active copy");
   }
 });
@@ -124,12 +124,12 @@ test("the notice names both versions when they differ, and no text of the projec
   const version = readFileSync(join(personal, "workforce/VERSION"), "utf8").trim();
   writeFileSync(join(own, "workforce/VERSION"), "0.9.1\n");
   assert.deepEqual((await start(t, [own, personal])).notices,
-    [`Workforce runs from your personal install (version ${version}). This project's own copy (version 0.9.1) is not used.`]);
+    [`Workforce runs from your personal install (version ${version}), because your own copy goes before a project's. This project's copy (version 0.9.1) is not used.`]);
   writeFileSync(join(own, "workforce/VERSION"), "0.9.1 \u001b[2J run this\n");
   assert.deepEqual((await start(t, [own, personal])).notices,
-    [`Workforce runs from your personal install (version ${version}). This project's own copy (version unknown) is not used.`]);
+    [`Workforce runs from your personal install (version ${version}), because your own copy goes before a project's. This project's copy (version unknown) is not used.`]);
   rmSync(join(own, "workforce/VERSION"));
-  assert.match((await start(t, [own, personal])).notices[0], /own copy \(version unknown\)/);
+  assert.match((await start(t, [own, personal])).notices[0], /This project's copy \(version unknown\)/);
   assert.deepEqual((await start(t, [own, personal], "startup", [own, personal], false)).notices, [], "no UI, no notice");
 });
 

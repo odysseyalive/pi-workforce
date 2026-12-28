@@ -121,7 +121,7 @@ class DualInstallTests(unittest.TestCase):
         self.assertNotIn(b"conflicts with", started.stderr)
         self.open("--approve")
         self.assert_active(self.agent)
-        self.assertEqual(self.notices(), ["Workforce runs from your personal install. This project's own copy is not used."])
+        self.assertEqual(self.notices(), ["Workforce runs from your personal install, because your own copy goes before a project's. This project's copy is not used."])
         self.call(type="new_session")
         self.assert_active(self.agent)
         self.assertEqual(len(self.notices()), 1)

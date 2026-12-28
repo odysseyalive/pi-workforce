@@ -57,7 +57,7 @@ function realFile(path: string): string | undefined {
 function notice(): string {
   const [personal, own] = [join(agentDir(), "workforce", "VERSION"), ownPath("VERSION")].map(version);
   const [ofPersonal, ofOwn] = personal === own ? ["", ""] : [` (version ${personal})`, ` (version ${own})`];
-  return `Workforce runs from your personal install${ofPersonal}. This project's own copy${ofOwn} is not used.`;
+  return `Workforce runs from your personal install${ofPersonal}, because your own copy goes before a project's. This project's copy${ofOwn} is not used.`;
 }
 
 /** The project's file can say anything; only a version is shown. */
