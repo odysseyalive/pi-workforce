@@ -397,12 +397,13 @@ test("index widget shows a live agent row and timer updates elapsed while runnin
 
   await waitFor(() => {
     const text = agentWidgetText(host);
-    return /^> ● main$/m.test(text)
-      && /worker\s+read src\/app\.ts\s+\d+s\s+·\s+↓\s+0 tokens/.test(text);
+    return /^↓ to select an agent$/m.test(text)
+      && /^  ● main$/m.test(text)
+      && /worker\s+hold row task\s+read src\/app\.ts\s+\d+s\s+·\s+↓\s+0 tokens/.test(text);
   }, 4000, "live agent row in below-editor list");
   const beforeTicks = host.widgets.length;
   await waitFor(() => host.widgets.length >= beforeTicks + 2, 1500, "timer ticks while agent runs");
-  await waitFor(() => /worker\s+read src\/app\.ts\s+[1-9]\d*s\s+·\s+↓\s+0 tokens/.test(agentWidgetText(host)),
+  await waitFor(() => /worker\s+hold row task\s+read src\/app\.ts\s+[1-9]\d*s\s+·\s+↓\s+0 tokens/.test(agentWidgetText(host)),
     4000, "timer updates elapsed seconds on the live agent row");
 
   await waitFor(() => existsSync(pidFile), 4000, "live child pid captured");
@@ -434,7 +435,7 @@ test("index widget shows a live agent row and timer updates elapsed while runnin
     version: 1, active: [], notices: [],
     queue: [{ id: "h-live", session: spawnId, state: "queued", pid: childPid, lane: "cpu" }],
   }, null, 2) + "\n");
-  await waitFor(() => /worker\s+waiting for the heavy queue\s+\d+s\s+·\s+↓\s+0 tokens/.test(agentWidgetText(host)),
+  await waitFor(() => /worker\s+hold row task\s+waiting for the heavy queue\s+\d+s\s+·\s+↓\s+0 tokens/.test(agentWidgetText(host)),
     4000, "timer refreshes waiting-heavy state in list widget");
   const startEvent: any = { systemPromptOptions: { sections: {} } };
   await host.emit("before_agent_start", startEvent);
@@ -442,7 +443,7 @@ test("index widget shows a live agent row and timer updates elapsed while runnin
     /agent\s+worker\s+waiting for the heavy queue/, "system section to main shows waiting-heavy");
 
   writeFileSync(heavyStatePath, JSON.stringify({ version: 1, active: [], queue: [], notices: [] }));
-  await waitFor(() => /worker\s+read src\/app\.ts\s+\d+s/.test(agentWidgetText(host))
+  await waitFor(() => /worker\s+hold row task\s+read src\/app\.ts\s+\d+s/.test(agentWidgetText(host))
     && !agentWidgetText(host).includes("waiting for the heavy queue"),
   4000, "timer refreshes running state after queue clears");
 

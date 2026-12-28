@@ -6,8 +6,9 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  AGENT_LIST_WIDGET, MAIN_AGENT_ID, buildAgentListRows, createAgentListState,
-  formatAgentElapsed, formatAgentTokens, formatTokenCount, renderAgentListLines, syncAgentListState,
+  AGENT_LIST_HINT_EDITOR, AGENT_LIST_HINT_LIST, AGENT_LIST_WIDGET, MAIN_AGENT_ID,
+  buildAgentListRows, createAgentListState, formatAgentElapsed, formatAgentTokens,
+  formatTokenCount, renderAgentListLines, renderAgentListRow, syncAgentListState,
 } from "../pwf/plugin/agents-ui.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
@@ -97,19 +98,21 @@ test("agent list is hidden with no agents and puts main first with selection/ope
     { spawnId: "a4", agent: "researcher", task: "Read notes", state: "running" as const,
       startedAt: now - 3_000 },
   ];
-  const lines = renderAgentListLines(agents, createAgentListState(), 120, now);
-  assert.equal(lines.length, 5);
-  assert.equal(lines[0], "> ● main");
-  assert.equal(lines[1], "  ○ coder  read src/app.ts  13m 35s · ↓ 175.3k tokens");
-  assert.equal(lines[2], "  ○ tester  queued · Run the test suite  45s · ↓ 0 tokens");
-  assert.equal(lines[3], "  ○ writer  waiting for the heavy queue  4s · ↓ 193.2k tokens");
-  assert.equal(lines[4], "  ○ researcher  Read notes  3s · ↓ — tokens");
+  const lines = renderAgentListLines(agents, createAgentListState(), 120, now, { focused: true });
+  assert.equal(lines.length, 6);
+  assert.equal(lines[0], AGENT_LIST_HINT_LIST);
+  assert.equal(lines[1], "> ● main");
+  assert.match(lines[2], /^  ○ coder  Implement feature X  read src\/app\.ts\s+13m 35s · ↓ 175\.3k tokens$/);
+  assert.match(lines[3], /^  ○ tester  Run the test suite  queued\s+45s · ↓ 0 tokens$/);
+  assert.match(lines[4], /^  ○ writer  Wait for the heavy slot  waiting for the heavy queue\s+4s · ↓ 193\.2k tokens$/);
+  assert.match(lines[5], /^  ○ researcher  Read notes  running\s+3s · ↓ — tokens$/);
 
   const selected = createAgentListState({ selectedId: "a2", openId: "a1" });
-  const selectedLines = renderAgentListLines(agents, selected, 120, now);
-  assert.equal(selectedLines[0], "  ○ main");
-  assert.ok(selectedLines[1].startsWith("  ● coder"));
-  assert.ok(selectedLines[2].startsWith("> ○ tester"));
+  const selectedLines = renderAgentListLines(agents, selected, 120, now, { focused: true });
+  assert.equal(selectedLines[0], AGENT_LIST_HINT_LIST);
+  assert.equal(selectedLines[1], "  ○ main");
+  assert.ok(selectedLines[2].startsWith("  ● coder"));
+  assert.ok(selectedLines[3].startsWith("> ○ tester"));
   const rows = buildAgentListRows(agents, selected, now);
   assert.deepEqual(rows.map((row) => [row.kind, row.name, row.selected, row.open]), [
     ["main", "main", false, false],
@@ -157,17 +160,109 @@ test("agent list rows fit narrow and 80-column terminals including ANSI and wide
       startedAt: now - 3_000, latestTool: "工具调用".repeat(20), tokens: 12_300 },
   ];
   for (const width of [60, 80]) {
-    const lines = renderAgentListLines(agents, createAgentListState(), width, now);
-    assert.equal(lines.length, 4);
+    const lines = renderAgentListLines(agents, createAgentListState(), width, now, { focused: true });
+    assert.equal(lines.length, 5);
     for (const line of lines) {
       assert.ok(visibleLineWidth(line) <= width, `fits ${width}: ${JSON.stringify(line)}`);
       assert.equal(line.includes("TOOL_TAIL_SENTINEL"), false, "long activity tail is cut");
     }
-    assert.equal(lines[0], "> ● main");
-    assert.ok(lines[1].includes("13m 35s"), "elapsed stays visible at narrow widths");
-    assert.ok(lines[1].includes("↓ 175.3k tokens"), "tokens stay visible at narrow widths");
-    assert.ok(lines[2].includes("\x1b[0m"), "ANSI activity resets styling after cutting");
+    assert.ok(lines[0].startsWith("enter to view"));
+    assert.equal(lines[1], "> ● main");
+    assert.ok(lines[2].includes("13m 35s"), "elapsed stays visible at narrow widths");
+    assert.ok(lines[2].includes("↓ 175.3k tokens"), "tokens stay visible at narrow widths");
+    assert.ok(lines[3].includes("\x1b[0m"), "ANSI activity resets styling after cutting");
   }
+});
+
+test("agent rows put task description first, keep status clear, and fall back to activity without a task", { concurrency: false }, () => {
+  const now = 1_700_000_000_000;
+  const agents = [
+    { spawnId: "a1", agent: "tester", task: "run API tests", description: "Run API tests",
+      state: "running" as const, startedAt: now - 12_000, latestTool: "bash for i in 1 2 3", tokens: 1200 },
+    { spawnId: "a2", agent: "tester", task: "run UI tests", description: "Run UI tests",
+      state: "running" as const, startedAt: now - 12_000, latestTool: "bash for i in 1 2 3", tokens: 2400 },
+    { spawnId: "a3", agent: "writer", task: "Hold for the slot", description: "Hold for the slot",
+      state: "waiting-heavy" as const, startedAt: now - 4_000, latestTool: "bash npm test", tokens: 0 },
+    { spawnId: "a4", agent: "helper", state: "running" as const,
+      startedAt: now - 2_000, latestTool: "read README.md", tokens: 300 },
+  ];
+  const lines = renderAgentListLines(agents, createAgentListState(), 120, now, { focused: true }).slice(2);
+  assert.match(lines[0], /^  ○ tester  Run API tests  bash for i in 1 2 3\s+/);
+  assert.match(lines[1], /^  ○ tester  Run UI tests  bash for i in 1 2 3\s+/);
+  assert.notEqual(lines[0].slice(0, 50), lines[1].slice(0, 50), "two similar testers stay distinguishable");
+  assert.ok(lines[0].indexOf("Run API tests") < lines[0].indexOf("bash for i in 1 2 3"),
+    "task description comes before current activity");
+  assert.match(lines[2], /^  ○ writer  Hold for the slot  waiting for the heavy queue\s+4s · ↓ 0 tokens$/);
+  assert.match(lines[3], /^  ○ helper  read README\.md\s+2s · ↓ 300 tokens$/,
+    "missing task falls back to activity/state");
+  const queued = renderAgentListLines([
+    { spawnId: "q1", agent: "tester", task: "Run queued checks", state: "queued", startedAt: now, tokens: 0 },
+  ], createAgentListState(), 80, now, { focused: true })[2];
+  assert.match(queued, /^  ○ tester  Run queued checks  queued\s+0s · ↓ 0 tokens$/);
+});
+
+test("elapsed and token metrics right-align to the edge across rows and widths", { concurrency: false }, () => {
+  const now = 1_700_000_000_000;
+  const agents = [
+    { spawnId: "a1", agent: "coder", task: "Implement feature X", description: "Implement feature X",
+      state: "running" as const, startedAt: now - 815_000, latestTool: "read src/app.ts", tokens: 175_300 },
+    { spawnId: "a2", agent: "tester", task: "Run the test suite", state: "queued" as const,
+      startedAt: now - 45_000, tokens: 0 },
+    { spawnId: "a3", agent: "writer", task: "wide 工具调用", description: "wide 工具调用", state: "running" as const,
+      startedAt: now - 4_000, latestTool: "\x1b[32mbash npm test\x1b[0m", tokens: 193_200 },
+    { spawnId: "a4", agent: "researcher", task: "Read notes", state: "running" as const,
+      startedAt: now - 3_000 },
+  ];
+  for (const width of [60, 80, 130]) {
+    const lines = renderAgentListLines(agents, createAgentListState(), width, now, { focused: true });
+    const rows = lines.slice(2);
+    assert.equal(rows.length, 4);
+    for (const line of rows) {
+      assert.ok(visibleLineWidth(line) <= width, `fits ${width}: ${JSON.stringify(line)}`);
+      assert.equal(visibleLineWidth(line), width, `agent row fills to right edge at ${width}: ${JSON.stringify(line)}`);
+      assert.match(line, /\d+[smh].* · ↓ .* tokens$/);
+    }
+    const tokenColumns = rows.map((line) => visibleLineWidth(line.slice(0, line.lastIndexOf("tokens"))));
+    assert.equal(new Set(tokenColumns).size, 1, `token text column aligns at width ${width}`);
+    assert.equal(tokenColumns[0], width - "tokens".length);
+    assert.ok(rows[0].endsWith("13m 35s · ↓ 175.3k tokens"));
+    assert.ok(rows[1].endsWith("45s · ↓ 0 tokens"));
+  }
+  const standalone = renderAgentListRow(buildAgentListRows(agents, createAgentListState(), now)[1], 80, { focused: false });
+  assert.ok(visibleLineWidth(standalone) <= 80);
+  assert.ok(standalone.endsWith("13m 35s · ↓ 175.3k tokens"));
+});
+
+test("selection marker and hint follow list focus; hint is hidden with no agents and clipped by width", { concurrency: false }, () => {
+  const now = 1_700_000_000_000;
+  const agents = [
+    { spawnId: "a1", agent: "coder", task: "Implement feature X", state: "running", startedAt: now, tokens: 10 },
+    { spawnId: "a2", agent: "tester", task: "Run tests", state: "running", startedAt: now, tokens: 20 },
+  ];
+  const state = createAgentListState({ selectedId: "a2", openId: "a1" });
+  const unfocused = renderAgentListLines(agents, state, 80, now, { focused: false });
+  assert.equal(unfocused[0], AGENT_LIST_HINT_EDITOR);
+  assert.equal(unfocused.some((line) => /^>/.test(line)), false, "no > while editor has focus");
+  assert.equal(unfocused[1], "  ○ main");
+  assert.ok(unfocused[2].startsWith("  ● coder"), "open dot stays visible without selection marker");
+  assert.ok(unfocused[3].startsWith("  ○ tester"));
+
+  const focused = renderAgentListLines(agents, state, 80, now, { focused: true });
+  assert.equal(focused[0], AGENT_LIST_HINT_LIST);
+  assert.equal(focused[1], "  ○ main");
+  assert.ok(focused[2].startsWith("  ● coder"));
+  assert.ok(focused[3].startsWith("> ○ tester"), "> marks the selected row while list has focus");
+
+  // Focus can also be supplied as a plain boolean or focus-mode option.
+  assert.equal(renderAgentListLines(agents, state, 80, now, false)[0], AGENT_LIST_HINT_EDITOR);
+  assert.equal(renderAgentListLines(agents, state, 80, now, true)[0], AGENT_LIST_HINT_LIST);
+  assert.equal(renderAgentListLines(agents, state, 80, now, { focus: "list" })[0], AGENT_LIST_HINT_LIST);
+  assert.equal(renderAgentListLines(agents, state, { focused: true })[0], AGENT_LIST_HINT_LIST);
+
+  const clipped = renderAgentListLines(agents, state, 28, now, { focused: true });
+  assert.ok(clipped[0].startsWith("enter to view"));
+  assert.ok(visibleLineWidth(clipped[0]) <= 28);
+  assert.deepEqual(renderAgentListLines([], state, 80, now, { focused: true }), []);
 });
 
 test("subagent token tracking reads usage from message_update and message_end events", { concurrency: false }, async () => {
@@ -322,8 +417,10 @@ test("workforce refresh renders agents below the editor with tokens and clears t
     const liveCall = lastCall(AGENT_LIST_WIDGET)!;
     assert.deepEqual(liveCall.options, { placement: "belowEditor" });
     const liveLines = liveCall.value as string[];
-    assert.equal(liveLines[0], "> ● main", "main row is first");
-    assert.ok(liveLines.some((line) => /  ○ worker  read src\/tokens\.ts  \d+s · ↓ 1\.2k tokens/.test(line)));
+    assert.equal(liveLines[0], AGENT_LIST_HINT_EDITOR, "editor focus hint sits above the list");
+    assert.equal(liveLines[1], "  ● main", "main row is first with no selection marker until list focus");
+    assert.ok(liveLines.some((line) =>
+      /^  ○ worker  hold token task  read src\/tokens\.ts\s+\d+s · ↓ 1\.2k tokens$/.test(line)));
     assert.equal(callText("workforce").includes("agent  worker"), false,
       "plain agent row is no longer in the main above-editor widget");
 

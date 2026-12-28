@@ -604,10 +604,18 @@ test("index wires session_start editor install, list keys to shared state and ru
       return text.includes("worker") && text.includes("coder");
     }, 5000, "two live agents in the list widget");
 
+    // While the editor has focus, the hint points down and no row carries ">".
+    let widgetText = uiHarness.text(AGENT_LIST_WIDGET);
+    assert.match(widgetText, /^↓ to select an agent$/m);
+    assert.equal(/^>/m.test(widgetText), false, "no selection marker while prompt has focus");
+    assert.match(widgetText, /^  ● main$/m, "open dot stays visible while prompt has focus");
+
     // Down enters the list and keeps main selected; down moves to the first agent.
     editor.handleInput("\x1b[B");
     assert.equal(editor.getText(), "draft text", "half-typed text preserved while list has focus");
-    assert.match(uiHarness.text(AGENT_LIST_WIDGET), /^> ● main$/m);
+    widgetText = uiHarness.text(AGENT_LIST_WIDGET);
+    assert.match(widgetText, /^enter to view · x to stop · ctrl\+x ctrl\+k to stop all · esc to go back$/m);
+    assert.match(widgetText, /^> ● main$/m);
     editor.handleInput("\x1b[B");
     assert.match(uiHarness.text(AGENT_LIST_WIDGET), /^> ○ worker/m);
     editor.handleInput("\x1b[B");
@@ -625,8 +633,11 @@ test("index wires session_start editor install, list keys to shared state and ru
     let rows = loadIssue(project, session, "i1").spawns;
     assert.equal(rows.find((row) => row.id === firstId)?.state, "running");
     assert.equal(rows.find((row) => row.id === secondId)?.state, "running");
-    assert.match(uiHarness.text(AGENT_LIST_WIDGET), /^> ● worker/m);
-    assert.match(uiHarness.text(AGENT_LIST_WIDGET), /^  ○ coder/m);
+    widgetText = uiHarness.text(AGENT_LIST_WIDGET);
+    assert.match(widgetText, /^↓ to select an agent$/m, "escape switches hint back to editor focus");
+    assert.equal(/^>/m.test(widgetText), false, "selection marker disappears when editor regains focus");
+    assert.match(widgetText, /^  ● worker/m, "open dot remains on the open agent");
+    assert.match(widgetText, /^  ○ coder/m);
 
     // x stops only the selected agent through the subagent runtime API.
     editor.handleInput("\x1b[B"); // editor -> list (selection still first agent)

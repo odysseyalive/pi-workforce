@@ -44,15 +44,25 @@ function normalizedState(value: unknown): "queued" | "waiting-heavy" | "running"
   return undefined;
 }
 
+export function agentTaskText(agent: any): string {
+  return oneLine(agent?.description) || oneLine(agent?.task);
+}
+
+export function agentStateLabel(state: unknown): string {
+  const normalized = normalizedState(state);
+  if (normalized === "queued") return "queued";
+  if (normalized === "waiting-heavy") return "waiting for the heavy queue";
+  if (normalized === "finished") return "finished";
+  return "running";
+}
+
 export function agentActivityText(agent: any): string {
   const state = normalizedState(agent?.state);
-  const task = oneLine(agent?.description) || oneLine(agent?.task);
-  if (state === "queued") return task ? `queued · ${task}` : "queued";
+  if (state === "queued") return "queued";
   if (state === "waiting-heavy") return "waiting for the heavy queue";
-  if (state === "finished") return task ? `finished · ${task}` : "finished";
+  if (state === "finished") return "finished";
   const latest = oneLine(agent?.latestTool);
   if (latest) return latest;
-  if (task) return task;
   if (state) return state;
   return "running";
 }
@@ -134,7 +144,7 @@ export function buildAgentListRows(agents?: Array<LiveAgentSnapshot | any> | nul
       elapsedSeconds: agentElapsedSeconds(agent, now),
       tokens: normalizedTokens(agent?.tokens),
       state: normalizedState(agent?.state),
-      task: oneLine(agent?.task) || undefined,
+      task: agentTaskText(agent) || undefined,
       latestTool: oneLine(agent?.latestTool) || undefined,
       selected: selectedId === rowId,
       open: openId === rowId,
@@ -151,40 +161,151 @@ export function syncAgentListState(state: AgentListState, agents?: Array<LiveAge
   if (!ids.has(state.openId)) state.openId = MAIN_AGENT_ID;
 }
 
-export function renderAgentListRow(row: AgentListRow, width?: number): string {
+export interface AgentListRenderOptions {
+  focused?: boolean;
+  focus?: "editor" | "list";
+}
+
+export type AgentListRenderOptionInput = boolean | "editor" | "list" | AgentListRenderOptions | null | undefined;
+
+export const AGENT_LIST_HINT_EDITOR = "↓ to select an agent";
+export const AGENT_LIST_HINT_LIST =
+  "enter to view · x to stop · ctrl+x ctrl+k to stop all · esc to go back";
+
+function resolveRenderFocused(options?: AgentListRenderOptionInput): boolean {
+  if (typeof options === "boolean") return options;
+  if (typeof options === "string") return options === "list";
+  if (options && typeof options === "object") {
+    if (typeof options.focused === "boolean") return options.focused;
+    if (options.focus === "list") return true;
+    if (options.focus === "editor") return false;
+  }
+  return false;
+}
+
+export function agentListHintText(focused?: AgentListRenderOptionInput): string {
+  return resolveRenderFocused(focused) ? AGENT_LIST_HINT_LIST : AGENT_LIST_HINT_EDITOR;
+}
+
+export function renderAgentListHintLine(width?: number, options?: AgentListRenderOptionInput): string {
   const maxWidth = resolveTerminalWidth(width);
-  const markers = `${row.selected ? ">" : " "} ${row.open ? "●" : "○"} `;
+  const text = agentListHintText(options);
+  return visibleWidth(text) <= maxWidth ? text : cutToWidth(text, maxWidth, "...");
+}
+
+export function renderAgentListRow(row: AgentListRow, widthOrOptions?: number | AgentListRenderOptionInput,
+  maybeOptions?: AgentListRenderOptionInput): string {
+  const width = typeof widthOrOptions === "number" ? widthOrOptions : undefined;
+  const options = typeof widthOrOptions === "number" ? maybeOptions : (widthOrOptions ?? maybeOptions);
+  const maxWidth = resolveTerminalWidth(width);
+  const focused = resolveRenderFocused(options);
+  const markers = `${focused && row.selected ? ">" : " "} ${row.open ? "●" : "○"} `;
+  const markerWidth = visibleWidth(markers);
   if (row.kind === "main") {
-    const text = `${markers}${row.name}`;
+    const text = `${markers}${oneLine(row.name) || "main"}`;
     return visibleWidth(text) <= maxWidth ? text : cutToWidth(text, maxWidth, "...");
   }
+
+  const rawName = oneLine(row.name) || "agent";
+  const task = oneLine(row.task);
+  let activity = oneLine(row.activity) || agentStateLabel(row.state);
+  if (task && activity === task) activity = "";
   const metrics = `${formatAgentElapsed(row.elapsedSeconds ?? 0)} · ${formatAgentTokens(row.tokens)}`;
+  const metricsWidth = visibleWidth(metrics);
   const sep = "  ";
   const sepWidth = visibleWidth(sep);
-  const fullActivity = row.activity || "running";
-  const full = `${markers}${row.name}${sep}${fullActivity}${sep}${metrics}`;
-  if (visibleWidth(full) <= maxWidth) return full;
-
-  // Keep marker/name/metrics visible and shorten the activity first, then the name.
-  const fixedOutsideActivity = visibleWidth(markers) + sepWidth * 2 + visibleWidth(metrics);
-  const nameBudget = Math.max(4, Math.min(32, maxWidth - fixedOutsideActivity - 4));
-  const name = visibleWidth(row.name) <= nameBudget
-    ? row.name : cutToWidth(row.name, nameBudget, "...");
-  const prefix = `${markers}${name}`;
-  const activityBudget = maxWidth - visibleWidth(prefix) - sepWidth * 2 - visibleWidth(metrics);
-  if (activityBudget >= 1) {
-    const activity = cutToWidth(fullActivity, activityBudget, "...");
-    const line = `${prefix}${sep}${activity}${sep}${metrics}`;
-    if (visibleWidth(line) <= maxWidth) return line;
+  const minGap = 2;
+  const contentBudget = maxWidth - markerWidth - minGap - metricsWidth;
+  if (contentBudget < 4) {
+    const fallback = `${markers}${cutToWidth(rawName, Math.max(1, maxWidth - markerWidth - metricsWidth - 1), "...")} ${metrics}`;
+    return cutToWidth(fallback, maxWidth, "...");
   }
-  const withoutActivity = `${prefix}${sep}${metrics}`;
-  if (visibleWidth(withoutActivity) <= maxWidth) return withoutActivity;
-  return cutToWidth(full, maxWidth, "...");
+
+  const stateLabel = row.state && row.state !== "running" ? agentStateLabel(row.state) : "";
+  const stateReserve = row.state === "waiting-heavy" ? "waiting-heavy" : stateLabel;
+  let nameCap = Math.max(4, Math.min(24, contentBudget - (task || activity ? 8 : 0)));
+  if (stateReserve) {
+    const reserveWidth = Math.min(visibleWidth(stateReserve), 13);
+    const capForStatus = contentBudget - reserveWidth - (task ? 8 : 2);
+    if (capForStatus >= 4) nameCap = Math.min(nameCap, capForStatus);
+  }
+  let name = visibleWidth(rawName) <= nameCap ? rawName : cutToWidth(rawName, nameCap, "...");
+  if (visibleWidth(name) > contentBudget) name = cutToWidth(name, contentBudget, "...");
+  const nameWidth = visibleWidth(name);
+  let body = name;
+
+  const statusCandidates = row.state === "waiting-heavy"
+    ? [stateLabel || activity, "waiting-heavy", activity]
+    : stateLabel ? [stateLabel, activity] : [];
+  const status = statusCandidates.find((candidate) => candidate
+    && visibleWidth(candidate) <= contentBudget - nameWidth - sepWidth * 2 - 4) ?? "";
+
+  if (task) {
+    const baseUsed = nameWidth + sepWidth;
+    if (contentBudget - baseUsed >= 1) {
+      const afterName = contentBudget - baseUsed;
+      if (status) {
+        const statusWidth = visibleWidth(status);
+        const taskBudget = Math.max(1, afterName - sepWidth - statusWidth);
+        const shownTask = visibleWidth(task) <= taskBudget ? task : cutToWidth(task, taskBudget, "...");
+        body += sep + shownTask + sep + status;
+      } else {
+        const shownTask = visibleWidth(task) <= afterName ? task : cutToWidth(task, afterName, "...");
+        body += sep + shownTask;
+        if (activity) {
+          const room = contentBudget - nameWidth - sepWidth - visibleWidth(shownTask) - sepWidth;
+          if (room >= 5) {
+            const shownActivity = visibleWidth(activity) <= room ? activity : cutToWidth(activity, room, "...");
+            if (shownActivity) body += sep + shownActivity;
+          }
+        }
+      }
+    }
+  } else if (activity) {
+    const room = contentBudget - nameWidth - sepWidth;
+    if (room >= 1) {
+      const shownActivity = visibleWidth(activity) <= room ? activity : cutToWidth(activity, room, "...");
+      if (shownActivity) body += sep + shownActivity;
+    }
+  }
+
+  let left = `${markers}${body}`;
+  const leftBudget = Math.max(1, maxWidth - minGap - metricsWidth);
+  if (visibleWidth(left) > leftBudget) left = cutToWidth(left, leftBudget, "...");
+  const gap = Math.max(minGap, maxWidth - visibleWidth(left) - metricsWidth);
+  const line = `${left}${" ".repeat(gap)}${metrics}`;
+  return visibleWidth(line) <= maxWidth ? line : cutToWidth(line, maxWidth, "...");
 }
 
 export function renderAgentListLines(agents?: Array<LiveAgentSnapshot | any> | null,
-  state?: Partial<AgentListState>, width?: number, now = Date.now()): string[] {
-  return buildAgentListRows(agents, state, now).map((row) => renderAgentListRow(row, width));
+  state?: Partial<AgentListState>, widthOrOptions?: number | AgentListRenderOptionInput,
+  nowOrOptions?: number | AgentListRenderOptionInput, maybeOptions?: AgentListRenderOptionInput): string[] {
+  let width: number | undefined;
+  let now = Date.now();
+  let options: AgentListRenderOptionInput;
+  if (typeof widthOrOptions === "number") {
+    width = widthOrOptions;
+    if (typeof nowOrOptions === "number") {
+      now = nowOrOptions;
+      options = maybeOptions;
+    } else {
+      if (nowOrOptions !== undefined) options = nowOrOptions;
+      if (maybeOptions !== undefined) options = maybeOptions;
+    }
+  } else {
+    if (widthOrOptions !== undefined) options = widthOrOptions;
+    if (typeof nowOrOptions === "number") now = nowOrOptions;
+    else if (nowOrOptions !== undefined) options = nowOrOptions;
+    if (maybeOptions !== undefined) options = maybeOptions;
+  }
+  const rows = buildAgentListRows(agents, state, now);
+  if (!rows.length) return [];
+  const resolvedWidth = resolveTerminalWidth(width);
+  const focused = resolveRenderFocused(options);
+  return [
+    renderAgentListHintLine(resolvedWidth, focused),
+    ...rows.map((row) => renderAgentListRow(row, resolvedWidth, focused)),
+  ];
 }
 
 let piMatchesKey: ((data: string, key: string) => boolean) | undefined;

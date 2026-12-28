@@ -224,10 +224,21 @@ test("overlay options, sizing, resize, and markers never go full height or show 
   assert.match(at24[0], /Agent view · @coder · Implement overlay · running/);
   assert.ok(at24.some((line) => line.includes("main") && line.includes("○")),
     "main row stays in the shared list");
-  assert.ok(at24.some((line) => /> ● coder/.test(line)), "open agent row has selection and filled dot");
+  assert.ok(at24.some((line) => /^  ● coder/.test(line)), "open agent dot stays visible while prompt has focus");
+  assert.equal(at24.some((line) => /^>/.test(line)), false, "no selection marker while overlay prompt has focus");
+  assert.ok(at24.some((line) => line.includes("↓ to select an agent")), "editor focus hint above list");
   assert.ok(at24.some((line) => line.includes("tester") && line.includes("○")), "all agents stay visible");
   assert.ok(at24.some((line) => line.includes("Message @coder…")), "placeholder shown");
   assert.ok(at24.some((line) => line.includes("@coder · Implement overlay")), "editor border carries task title");
+
+  harness.component.handleInput("\x1b");
+  const listFocused = harness.component.render(80);
+  assert.ok(listFocused.some((line) => /> ● coder/.test(line)), "overlay list focus marks the selected row");
+  assert.ok(listFocused.some((line) => line.includes(
+    "enter to view · x to stop · ctrl+x ctrl+k to stop all · esc to go back")),
+    "list focus hint above overlay list");
+  assertLinesFit(listFocused, 80, "overlay list focus");
+  harness.component.handleInput("\x1b");
 
   harness.tui.terminal.rows = 45;
   harness.tui.terminal.columns = 130;
@@ -253,7 +264,7 @@ test("overlay options, sizing, resize, and markers never go full height or show 
   assert.equal(retained[1].state, "finished");
   const rows = buildAgentListRows(retained, createAgentListState({ selectedId: "a1", openId: "a1" }));
   assert.deepEqual(rows.map((row) => [row.id, row.open]), [["main", false], ["a2", false], ["a1", true]]);
-  assert.match(renderAgentListLines(retained, createAgentListState({ selectedId: "a1", openId: "a1" }), 80)[2], /finished/);
+  assert.match(renderAgentListLines(retained, createAgentListState({ selectedId: "a1", openId: "a1" }), 80)[3], /finished/);
 
   assert.match(renderTranscriptLines(undefined, { width: 80, name: "coder", spawnId: "gone" }).join("\n"),
     /Transcript unavailable.*gone/);
@@ -271,10 +282,16 @@ test("overlay keys share list state, switch agents, preserve drafts, close on ma
   const { component, state, calls } = harness;
   let lines = component.render(80);
   assert.ok(lines.some((line) => line.includes("draft one")));
-  assert.ok(lines.some((line) => /> ● coder/.test(line)));
+  assert.ok(lines.some((line) => /^  ● coder/.test(line)), "open dot is shown without selection marker in editor focus");
+  assert.equal(lines.some((line) => /^>/.test(line)), false, "no selection marker while overlay prompt has focus");
+  assert.ok(lines.some((line) => line.includes("↓ to select an agent")));
 
   // Escape in the overlay editor goes to the list, never closes or stops anything.
   component.handleInput("\x1b");
+  lines = component.render(80);
+  assert.ok(lines.some((line) => /> ● coder/.test(line)), "list focus shows selection marker");
+  assert.ok(lines.some((line) => line.includes(
+    "enter to view · x to stop · ctrl+x ctrl+k to stop all · esc to go back")));
   assert.equal(calls.done.length, 0);
   assert.equal(calls.stop.length, 0);
   // Down moves to tester; Enter switches/opens tester and loads its draft.
@@ -762,7 +779,12 @@ test("index opens overlay from list, shares list/drafts, announces main question
     assert.ok(lines.length <= 23);
     assert.match(lines[0], /@worker/);
     assert.ok(lines.some((line) => line.includes("worker task")));
-    assert.ok(lines.some((line) => /> ● worker/.test(line)), "shared state marks open agent");
+    assert.ok(lines.some((line) => /^  ● worker/.test(line)),
+      "shared state marks open agent with dot while overlay prompt has focus");
+    assert.equal(lines.some((line) => /^>/.test(line)), false,
+      "overlay prompt focus hides the selection marker");
+    assert.ok(lines.some((line) => line.includes("↓ to select an agent")),
+      "overlay prompt focus hint is above the list");
     assert.ok(lines.some((line) => line.includes("coder")), "other agent stays in shared list");
     assert.ok(lines.some((line) => line.includes("Message @worker…")));
     assert.ok(lines.some((line) => line.includes("read src/view.ts") || line.includes("LIVE_one")),
@@ -774,6 +796,10 @@ test("index opens overlay from list, shares list/drafts, announces main question
     component.handleInput("v");
     component.handleInput("\x1b");
     assert.equal(uiHarness.customCalls.length, 1, "escape does not close overlay");
+    lines = component.render(80);
+    assert.ok(lines.some((line) => /> ● worker/.test(line)), "overlay list focus marks the selected worker");
+    assert.ok(lines.some((line) => line.includes(
+      "enter to view · x to stop · ctrl+x ctrl+k to stop all · esc to go back")));
     component.handleInput("\x1b[B"); // worker -> coder
     component.handleInput("\r"); // switch/open coder
     lines = component.render(80);

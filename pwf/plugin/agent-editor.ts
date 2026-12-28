@@ -102,6 +102,7 @@ function safeCall(callback: (() => void) | undefined, label: string): void {
  */
 export function processAgentEditorInput(editor: any, data: string, control: AgentListEditorControl,
   forward: (data: string) => void): void {
+  const previousFocus = control.focus;
   const decision = handleAgentListKey({
     data,
     focus: control.focus,
@@ -116,6 +117,7 @@ export function processAgentEditorInput(editor: any, data: string, control: Agen
   switch (decision.action) {
     case "pass":
       forward(decision.passData ?? data);
+      if (control.focus !== previousFocus) safeCall(control.onChange, "refresh");
       return;
     case "return-editor":
       if (decision.passData !== undefined) forward(decision.passData);
@@ -229,8 +231,11 @@ export function installAgentListEditor(ctx: any, options: InstallAgentListEditor
     previousFactory,
     getEditor: () => editorInstance,
     setFocus: (focus: AgentListFocus) => {
-      control.focus = focus === "list" ? "list" : "editor";
+      const next: AgentListFocus = focus === "list" ? "list" : "editor";
+      const changed = control.focus !== next;
+      control.focus = next;
       control.pendingCtrlX = false;
+      if (changed) safeCall(control.onChange, "refresh");
     },
     dispose: (disposeCtx?: any) => {
       if (disposed) return;

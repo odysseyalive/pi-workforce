@@ -5,6 +5,7 @@ import {
   handleAgentListKey,
   matchesAgentKey,
   readEditorBottomSnapshot,
+  renderAgentListHintLine,
   renderAgentListRow,
   type AgentListState,
   type AgentListKeyRow,
@@ -700,17 +701,22 @@ export class AgentViewComponent {
     const editorLines = this.editor.render(safeWidth, {
       title: editorTitle, placeholder: `Message @${info.name}…`,
     }).slice(0, 5);
-    const allListLines = rows.map((row) => renderAgentListRow(row, safeWidth));
-    const listBudget = Math.max(1, maxRows - 1 - 1 - editorLines.length - 1);
-    let listLines = allListLines;
-    if (listLines.length > listBudget) {
-      const hidden = listLines.length - (listBudget > 1 ? listBudget - 1 : listBudget);
-      const keep = listBudget > 1 ? listBudget - 1 : listBudget;
-      listLines = listLines.slice(0, keep);
-      if (listBudget > 1) {
-        listLines.push(fitLine(style(this.theme, "dim", `… ${hidden} more agent${hidden === 1 ? "" : "s"}`), safeWidth));
+    const listFocused = this.focus === "list";
+    const listHint = rows.length
+      ? [fitLine(renderAgentListHintLine(safeWidth, listFocused), safeWidth)] : [];
+    const allRowLines = rows.map((row) => renderAgentListRow(row, safeWidth, listFocused));
+    const listBudget = Math.max(2, maxRows - 1 - 1 - editorLines.length - 1);
+    const rowBudget = Math.max(1, listBudget - listHint.length);
+    let listRowLines = allRowLines;
+    if (listRowLines.length > rowBudget) {
+      const hidden = listRowLines.length - (rowBudget > 1 ? rowBudget - 1 : rowBudget);
+      const keep = rowBudget > 1 ? rowBudget - 1 : rowBudget;
+      listRowLines = listRowLines.slice(0, keep);
+      if (rowBudget > 1) {
+        listRowLines.push(fitLine(style(this.theme, "dim", `… ${hidden} more agent${hidden === 1 ? "" : "s"}`), safeWidth));
       }
     }
+    const listLines = [...listHint, ...listRowLines];
     const transcriptViewport = Math.max(1,
       maxRows - 1 - 1 - editorLines.length - listLines.length);
     const maxScroll = Math.max(0, transcriptLines.length - transcriptViewport);

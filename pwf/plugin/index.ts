@@ -445,7 +445,8 @@ export default function workforce(pi: ExtensionAPI): void {
         if (editorBinding && !agents.length && editorBinding.focus === "list") {
           editorBinding.setFocus("editor");
         }
-        const agentLines = renderAgentListLines(agents, listState);
+        const focused = editorBinding?.focus === "list";
+        const agentLines = renderAgentListLines(agents, listState, undefined, Date.now(), { focused });
         if (agentLines.length) {
           ctx.ui.setWidget(AGENT_LIST_WIDGET, agentLines, { placement: "belowEditor" });
         } else {
