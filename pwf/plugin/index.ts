@@ -2898,14 +2898,15 @@ export default function workforce(pi: ExtensionAPI): void {
     return { issueId, opened: true };
   }
 
-  async function withRequest(ctx: ExtensionContext, prompt: string, load: (issueId: string) => unknown): Promise<void> {
+  /** `keep`: the prompt asks for more than the rows, so it stays when nothing is loaded. */
+  async function withRequest(ctx: ExtensionContext, prompt: string, load: (issueId: string) => unknown, keep = false): Promise<void> {
     const { issueId, opened } = requestFor(ctx, prompt);
     try { await load(issueId); }
     finally {
       // Nothing was loaded: the request opened for it is no work that is left.
       const session = sessionId(ctx);
       const { items } = loadIssue(ctx.cwd, session, issueId);
-      if (opened && items.every((item) => item.fallback)) {
+      if (opened && !keep && items.every((item) => item.fallback)) {
         markAskRow(ctx.cwd, session, issueId, { item: items[0].ask, status: "dropped" });
         refreshWorkforceUi(ctx, session);
       }
@@ -2913,7 +2914,7 @@ export default function workforce(pi: ExtensionAPI): void {
   }
 
   /** Put the rows of a handoff on the work list, show the result and select the handoff's model. */
-  async function loadHandoffRows(ctx: ExtensionContext, prompt: string, folder: string, options: string[]): Promise<void> {
+  async function loadHandoffRows(ctx: ExtensionContext, prompt: string, folder: string, options: string[], keep: boolean): Promise<void> {
     const helper = ownProgram("handoff_engine.py");
     if (!helper) throw new Error("handoff helper unavailable; re-run the installer");
     await withRequest(ctx, prompt, async (issueId) => {
@@ -2928,7 +2929,22 @@ export default function workforce(pi: ExtensionAPI): void {
       if (tuiMode(ctx)) appendTuiEntry(ctx, HANDOFF_ENTRY_TYPE, { version: 1, kind: "handoff", text: output.trim() });
       else notify(ctx, output.trim() || "Workforce handoff loaded");
       await handoffModel.loaded(ctx, output);
-    });
+    }, keep);
+  }
+
+  /** The handoff was refused, the rest of what the user typed was not: it is an open row and goes to
+   * the model. */
+  async function goOnWithout(ctx: ExtensionContext, text: string, why: string): Promise<void> {
+    const session = sessionId(ctx);
+    const latest = loadLatestWork(ctx.cwd, session);
+    // withRequest kept the request that it opened for these words; beside an open one they are a new one.
+    const kept = latest?.issue.items.some((item) => !itemDone(item) && oneLine(item.ask) === oneLine(text));
+    const work = latest && kept ? latest : createIssue(ctx.cwd, session, text);
+    startRequest(ctx, session, work, text);
+    writeQueueFile(ctx.cwd, session, work.issue.id);
+    refreshWorkforceUi(ctx, session, work.issue.id);
+    await pi.sendUserMessage(`${text}\n\nThis handoff was not loaded: ${why}\nDo not load it unless the user says so; do the rest of the request.`,
+      ctx.isIdle?.() === false ? { deliverAs: "followUp" } : undefined);
   }
 
   pi.registerCommand("handoff", {
@@ -2938,6 +2954,7 @@ export default function workforce(pi: ExtensionAPI): void {
       let note = "";
       // During an answer the rows join the list that is worked on, and Pi queues plain text only.
       let busy = false;
+      let askedMore = false;
       try {
         const handoff = handoffToLoad(ctx.cwd, text);
         if (handoff?.missing) {
@@ -2950,7 +2967,9 @@ export default function workforce(pi: ExtensionAPI): void {
         if (handoff?.folder) {
           const prompt = handoff.more ? text : `Continue from the handoff in ${relative(ctx.cwd, handoff.folder)}`;
           if (hasRows) {
-            await loadHandoffRows(ctx, prompt, handoff.folder, splitQuoted(text).filter((word) => word === "--tracked-ok"));
+            askedMore = handoff.more;
+            await loadHandoffRows(ctx, prompt, handoff.folder, splitQuoted(text).filter((word) => word === "--tracked-ok"), askedMore);
+            askedMore = false;
             note = "\n\nIts rows are on the work list already: do not load them again.";
           } else requestFor(ctx, prompt);
           busy = ctx.isIdle?.() === false;
@@ -2962,6 +2981,10 @@ export default function workforce(pi: ExtensionAPI): void {
       } catch (error: any) {
         const detail = error?.stderr ? String(error.stderr).trim() : "";
         if (detail) notify(ctx, detail, "warning"); else degrade(ctx, "workforce_handoff", error);
+        if (askedMore) {
+          try { await goOnWithout(ctx, text, detail || String(error?.message ?? error)); }
+          catch (failure) { degrade(ctx, "workforce_handoff", failure); }
+        }
         return;
       }
       if (busy) await pi.sendUserMessage(`Pick this up with the handoff skill: ${text}${note}`, { deliverAs: "followUp" });

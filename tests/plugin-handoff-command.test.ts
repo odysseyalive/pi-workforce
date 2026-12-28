@@ -262,6 +262,23 @@ test("a handoff that the helper refuses leaves no open request", alone, async (t
   assert.deepEqual(h.sent, [], "the skill does not go on with it");
 });
 
+test("what the user asks for beside a refused handoff stays on the list and goes to the model", alone, async (t) => {
+  for (const [before, busy] of [["", false], [WELL, false], [WELL, true]] as Array<[string, boolean]>) {
+    const project = isolated(t);
+    writeFileSync(join(project, JOB, "items.json"), JSON.stringify({ version: 1, items: [{ id: "x" }] }));
+    const h = await host(t, project);
+    if (before) await h.emit("input", { source: "interactive", text: before });
+    h.ctx.isIdle = () => !busy;
+    const text = `continue from ${JOB} and also fix the login bug`;
+    await h.load(text);
+    assert.match(h.of("warning").at(-1)!, /^pwf handoff: item 1 \(x\)/, "the refusal is shown");
+    assert.deepEqual(queueForSession(project, S, before ? "i2" : "i1").rows.map((row: any) => row.ask).sort(), (before ? [before, text] : [text]).sort());
+    assert.match(h.of("list").at(-1)!, /continue from .* and also fix/);
+    assert.equal(h.sent.length, 1);
+    assert.match(h.sent[0], /^continue from \S+ and also fix the login bug\n\nThis handoff was not loaded: pwf handoff: item 1 \(x\)[\s\S]*\nDo not load it unless the user says so; do the rest of the request\.$/);
+  }
+});
+
 test("a blueprint loads as the first input of a session and after a finished request", alone, async (t) => {
   const project = isolated(t);
   mkdirSync(join(project, "plan"));
