@@ -69,6 +69,52 @@ Load the current section's open Markdown checklist rows from a project file, sto
 
 Lists running background subagents with no argument, or stops one background subagent by its spawn id (from the `subagent` tool result). Stops only that child; `session_shutdown` stops all background children.
 
+## Agent list and agent view inside Pi (TUI, on by default)
+
+When a session has live or recently finished agents, a list widget sits below the editor with
+main first, then each agent (task description first, activity/status, elapsed time, and
+right-aligned tokens). It is hidden when no agent exists and works in both regular and fullscreen
+TUI modes.
+
+| Context | Key | Action |
+| --- | --- | --- |
+| Editor | `Down` | Move into the list (only on the last visual line, with no newer history and no autocomplete open) |
+| List | `Up` / `Down` | Move selection; `Up` from the main row returns to the editor |
+| List | `Enter` | Open the selected agent view, or close to main when main is selected |
+| List | `x` | Stop the selected agent (`x` on main is a no-op) |
+| List | `ctrl+x` then `ctrl+k` | Stop all agents (only while the list has focus; `ctrl+x` alone stays Pi's copy key elsewhere) |
+| List | `Esc` | Return to the editor without stopping anything; a printable character also returns to the editor and is kept |
+| Agent view | `Enter` | Send the editor text to that agent (running: `steer`, finished: resume same session) |
+| Agent view | `Esc` | Back to the list (never stops the agent or aborts main) |
+| Agent view | `PgUp` / `PgDn` | Scroll the conversation transcript; reaching the bottom resumes live tail |
+| Agent view | `ctrl+u` | Clear the agent editor draft |
+
+Focus hints: `↓ to select an agent` while the editor has focus, and
+`enter to view · x to stop · ctrl+x ctrl+k to stop all · esc to go back` in the list (narrow
+widths shorten it without cutting `esc back`). Stopping shows `Stopped <name>: <task>` or
+`Stopped N agents: <task>, <task>`.
+
+The overlay draws the conversation from the agent's first event and then live: tool calls and
+results (last 10 streaming output lines while running; long finals folded), assistant partial
+text, and title `Agent view · @name · task · state`. Its editor border carries the task title and
+placeholder `Message @name…`. The shared list is drawn inside the overlay; selecting main and
+pressing `Enter` closes the overlay and leaves focus on main in the list, and `Up` from there
+returns to main's editor. Main's editor transcript and drafts, and each agent's draft, survive
+switching and closing. The below-editor list stays mounted under the overlay so Pi regular mode
+does not clear terminal scrollback.
+
+Talking to agents: a message to a running agent is steered (`steer`) and extends its step cap; a
+message to a finished agent resumes the same session, taking a slot again. Finished agents stay
+listed for five minutes by default (`PI_WORKFORCE_FINISHED_TTL_MS` overrides) and while their
+view is open; idle finished agents hold no slot. Slash commands known to Pi or Workforce typed
+in an agent view are refused and kept in the editor with `Commands work in main only. esc, then
+main, to go back.`; ordinary text starting with a path such as `/home/...` is sent normally.
+User messages typed in an agent view are labeled to main as the user's own words and instructions,
+built only from messages recorded in the view and kept separate from agent output. A follow-up
+result adds context to main without starting a turn unless main has a row waiting on that agent.
+While an agent view is open, a main question/select/confirm/input/editor dialog is announced in
+the overlay title line (custom extension dialogs are not intercepted).
+
 ## `/org`
 
 Shows discovered project/user agent handbooks, tools, readonly, and spawn flags. Role routing lines are also included in the run system section.

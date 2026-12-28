@@ -213,17 +213,37 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
 - In UI sessions (TUI/RPC), top-level `subagent` calls run in the background and return at once
   with the spawn id, even while queued for a slot; when the child ends its result is delivered
   with `pi.sendMessage` (steer + triggerTurn), and turns end quietly while a child runs. Use
-  `/subagent-stop [spawnId]` to list or stop one running agent. Each live agent gets a widget
-  row with name, task, queued/running state, elapsed time, and its latest tool call, and the
-  `subagent` tool renders its call and result. In TUI sessions the list sits below the editor;
-  down from the editor enters it, and Enter opens the selected agent's conversation in an overlay
-  (own editor and transcript viewport, live from the agent's first event, PgUp/PgDn scroll,
-  Escape back to the list, main selected + Enter returns to main with focus on main in the list).
-  The overlay never takes full height and draws the shared list state inside it. Per-agent drafts
-  survive switching and closing; main's editor and transcript are untouched. When main opens a
-  question/select/confirm/input/editor dialog while an agent view is open, the overlay title line
-  announces it (custom extension dialogs are not intercepted). No-UI (JSON/print) sessions and
-  nested children keep blocking calls; `session_shutdown` stops background children.
+  `/subagent-stop [spawnId]` to list or stop one running agent. Each live or recently finished
+  agent gets a list row below the editor with name, task first, activity/status, elapsed time,
+  and right-aligned tokens; the `subagent` tool renders its call and result. The switcher is on
+  by default in TUI sessions (regular and fullscreen): Down from the editor enters the list when
+  the editor is on its last line with no newer history or autocomplete; Up/Down select, Enter
+  opens/switches, x stops the selected agent, ctrl+x ctrl+k stops all agents while the list has
+  focus, Escape returns to the editor, and typing a character from the list returns to the
+  editor with the character kept. The focus hints are `↓ to select an agent` in the editor and
+  `enter to view · x to stop · ctrl+x ctrl+k to stop all · esc to go back` in the list (shortened
+  at narrow widths while keeping `esc back`). Enter on an agent opens its conversation in an
+  overlay above the editor: title line (`Agent view · @name · task · state`), live transcript
+  from the agent's first event with streaming partial tool output and assistant text (final long
+  output folded), PgUp/PgDn scroll back to live tail, an editor whose border carries the task
+  title and placeholder `Message @name…`, and the shared list plus its hint. Escape in the view
+  goes back to the list and never stops an agent or aborts main; selecting main and Enter closes
+  the overlay and leaves focus on main in the list, and Up from there returns to main's editor.
+  Per-agent and main drafts survive switching and closing; main's editor and transcript are
+  untouched and the list widget stays mounted under the overlay so regular-mode scrollback is
+  not cleared. Text sent in an agent view goes to that agent: `steer` while it runs (extending
+  its step cap), and a new prompt to a finished agent resumes the same session and takes a slot
+  again. A finished agent stays in the list for five minutes (or while its view is open;
+  `PI_WORKFORCE_FINISHED_TTL_MS` overrides) and an idle finished agent holds no slot. Slash
+  commands (known Pi/Workforce commands such as `/help`, `/new`, `/workforce`) typed in an agent
+  view are refused, kept in the editor, and show `Commands work in main only. esc, then main, to
+  go back.`; paths such as `/home/...` are still sent. Messages typed by the user in an agent
+  view are reported to main as the user's own instructions, separate from agent-authored output
+  (only messages since the last result; a follow-up result adds context without a turn unless
+  main has a row waiting on that agent). When main opens a question/select/confirm/input/editor
+  dialog while an agent view is open, the overlay title line announces it (custom extension
+  dialogs are not intercepted). No-UI (JSON/print) sessions and nested children keep blocking
+  calls; `session_shutdown` stops background children.
 - Heavy shell commands wait in a machine-wide queue (`wf-heavy`) until a slot is acquired, then
   run; by default they auto-background through `wf-heavy run` so waiting for a slot never blocks
   the session. On foreground paths (children, no-UI modes, `PI_WORKFORCE_BG=off`) the command
