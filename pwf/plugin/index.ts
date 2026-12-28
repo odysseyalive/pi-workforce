@@ -11,7 +11,7 @@ import { installAgentListEditor, type AgentListEditorBinding } from "./agent-edi
 import { AgentViewComponent, agentOverlayOptions, withRetainedAgentSnapshots, type MainPromptNotice } from "./agent-view.ts";
 import { discoverAgents } from "./agents.ts";
 import { openCount } from "./asks.ts";
-import { asksPathFor, captureLastGood, checkAsksFile, recoverAsksFile, resolveAsksTarget, saveLastGood } from "./asks-recovery.ts";
+import { asksPathFor, captureAsks, checkAsksFile, recoverAsksFile, resolveAsksTarget } from "./asks-recovery.ts";
 import { blueprintAskItems, currentBlueprintSteps } from "./blueprint.ts";
 import { agentSpawnIdFor, asksLine, countAsks, isUserHeld, itemDone, opensIssue, sideQuestion } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
@@ -38,7 +38,7 @@ import { registerChildStuckCheck } from "./child-stuck.ts";
 import { appendOwnedJsonl, paths, readBytesNoFollow, readJsonFile, safeId, sha256, withStateLock, writeOwnedJson } from "./state.ts";
 import { causeAskBlocker, claimTrips, evidenceHearing, failedAttempt, failedWebSearch, gateTrips, hasLimitText, hasWebSearchTool, loadThresholds, seat, sampleRate } from "./seating.ts";
 import { declaredHold, unfinished } from "./stop.ts";
-import { initialLoopState, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
+import { initialLoopState, listNews, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
 import { HEAD, WAITING, fileRows, heldByAgent, rowKey, signature, workable } from "./queue.ts";
 import { agentSayShowIds } from "./peer.ts";
 import { modelRowName, normalizeAgentDescription, renderCommand, renderSystemSection, renderVisibleList, renderWidget, shortAgentDescription, shortRowText } from "./worklist.ts";
@@ -218,6 +218,7 @@ export default function workforce(pi: ExtensionAPI): void {
     if (!loop) return;
     if (Array.isArray(loop.passed) && loop.passed.length) loop.passed.length = 0;
     loop.still = 0;
+    loop.result = true;
   };
   const recordWaitingFromAsks = (session: string, cwd: string, targetSession: string, issueId: string) => {
     let issue: any;
@@ -1402,6 +1403,7 @@ export default function workforce(pi: ExtensionAPI): void {
       const userTyped = event.source === "user" && opensIssue(text) &&
         !PEER_NOTE_INPUT.test(text) && !/^\s*\[agent-msg\s/i.test(text);
       const released = userTyped ? releaseUserHeld(ctx.cwd, session) : 0;
+      if (released) absorbAllSessionChecklists(ctx.cwd, session);
       const previousWork = resolveCurrentWork(ctx.cwd, session, currentIssue.get(session));
       const bareContinue = /^\s*(?:(?:ok|okay|yes|yeah|sure|right|alright)[,\s]+)*(?:please\s+)?(?:go\s+on|go\s+ahead|continue|resume|carry\s+on|keep\s+going|proceed|next)(?:[\s,.:;!-]+(?:please|now|then|with\s+(?:it|that|the\s+rest|the\s+list))?)*[\s.!?]*$/i.test(text);
       // A bare "go on" after a hold is the user freeing the held rows, not a new ask.
@@ -1560,7 +1562,7 @@ export default function workforce(pi: ExtensionAPI): void {
         const target = resolveAsksTarget(ctx.cwd, (input as any).path ?? (input as any).file_path);
         if (target) {
           let captured: string | undefined;
-          try { captured = captureLastGood(ctx.cwd, target.path); }
+          try { captured = captureAsks(target.path); }
           catch { captured = undefined; }
           asksWrites.set(event.toolCallId, { path: target.path, captured });
         }
@@ -1616,7 +1618,6 @@ export default function workforce(pi: ExtensionAPI): void {
                 (recovered?.recovered ? ` Restored from ${recovered.source}.` : ""),
             });
           } else if (check.exists && check.valid) {
-            if (check.text !== undefined) saveLastGood(ctx.cwd, target.path, check.text);
             clearAskRepair(session, target.path);
             recordWaitingFromAsks(session, ctx.cwd, target.session, target.issue);
           }
@@ -2415,6 +2416,7 @@ export default function workforce(pi: ExtensionAPI): void {
       const rows = queueNow.rows;
       const passed = loop.passed ?? (loop.passed = []);
       const busy = running > 0 || ownSessionBusy(ctx, session);
+      const news = listNews(loop, rows) || Boolean(loop.result);
       if (loop.worked && answeredSide) {
         refreshWorkforceUi(ctx, session, issueId);
       } else if (loop.worked) {
@@ -2446,7 +2448,8 @@ export default function workforce(pi: ExtensionAPI): void {
         }
         if (moved) {
           const at = passed.indexOf(workedKey);
-          if (at !== -1) passed.splice(at, 1);
+          if (news && at !== -1) passed.splice(at, 1);
+          else if (!news && at === -1 && workRow && !heldByAgent(workRow)) passed.push(workedKey);
         }
         loop.worked = null;
         const marks = waitingMarked.get(session);
@@ -2461,25 +2464,33 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       const wrote = Boolean(issue && (issue.items ?? []).some((item: any) =>
         item && !item.channel && item.fallback !== true));
-      const queueWork = workable(rows, {
+      let queueWork = workable(rows, {
         current: issueId, prompt: loop.prompt || "", passed,
         running: loop.count > 0, wrote,
       });
+      if (loop.planned && !news && queueWork[0]?.ask !== loop.planned) {
+        // The planned row is not the next one after all, and its plan turn brought no news.
+        const planned = rows.find((row: any) => row.ask === loop.planned && !heldByAgent(row));
+        if (planned) {
+          passed.push(rowKey(planned));
+          queueWork = queueWork.filter((row: any) => row !== planned);
+        }
+      }
       const waiting = rows.filter((row: any) => row.rank === WAITING && row.status !== "standing")
         .map((row: any) => modelRowName(row));
       const blockedOwn = rows.filter((row: any) => !row.session && row.rank === WAITING &&
         row.status === "blocked");
-      const blockedKeys = new Set(blockedOwn.map((row: any) => rowKey(row)));
-      loop.blockedHandled = (loop.blockedHandled ?? []).filter((key) => blockedKeys.has(key));
-      const freshBlocked = busy ? [] : blockedOwn.filter((row: any) =>
-        loop.blockedHandled!.indexOf(rowKey(row)) === -1);
+      loop.blockedHandled ??= [];
+      // One extra hand-out per row, whichever of the two states it is in by then.
+      const handled = (row: any) => [loop.blockedHandled, loop.passedHandled].some((keys) => keys?.includes(rowKey(row)));
+      const freshBlocked = busy ? [] : blockedOwn.filter((row: any) => !handled(row));
       const passedKeys = new Set(passed);
       const openRemaining = rows.filter((row: any) => !heldByAgent(row) && row.rank !== WAITING);
       const passedRemaining = openRemaining.filter((row: any) => passedKeys.has(rowKey(row)));
       loop.passedHandled = (loop.passedHandled ?? []).filter((key) => passedKeys.has(key));
       const freshPassed = !busy && !queueWork.length && openRemaining.length > 0 &&
         passedRemaining.length === openRemaining.length
-        ? passedRemaining.filter((row: any) => loop.passedHandled!.indexOf(rowKey(row)) === -1)
+        ? passedRemaining.filter((row: any) => !handled(row))
         : [];
       const closedWithNoWork = issue.state === "closed" && !queueWork.length;
       let wl = shouldContinueQueue({
@@ -2542,6 +2553,7 @@ export default function workforce(pi: ExtensionAPI): void {
         return { entries: finishEntries() };
       }
       loop.count += 1;
+      loop.result = false;
       if (wl.choice) {
         loop.choiceSent = true;
         notify(ctx, `Workforce ${issueId}: plan/work cap ${loop.cap} reached; choose the next action.`, "warning");

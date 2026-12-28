@@ -2,8 +2,8 @@
 import { existsSync, readdirSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { clipAskText, type AskFile } from "./asks.ts";
-import { askCut, carry as carryChecklist, parseChecklistText, tagRow, type ChecklistFile } from "./checklist.ts";
-import { atomicWriteText, paths, readBytesNoFollow, safeId, writeOwnedTextAdopting } from "./state.ts";
+import { askCut, carry as carryChecklist, parseChecklistText, readFile, tagRow, type ChecklistFile } from "./checklist.ts";
+import { atomicWriteText, paths, readBytesNoFollow, safeId, writeOwnedJsonAdopting, writeOwnedTextAdopting } from "./state.ts";
 
 export interface AsksCheck {
   path: string;
@@ -76,7 +76,8 @@ export function checkAsksFile(path: string): AsksCheck {
   return { path, exists: true, valid: true, text, file: parsed.file };
 }
 
-/** Keep a raw valid asks copy outside the issue/owner files, under .pi/workforce. */
+/** Keep a raw valid asks copy outside the issue/owner files, under .pi/workforce. It is what a later
+ * read compares with (knownRows): save only what is in the issue record. */
 export function saveLastGood(cwd: string, asksPath: string, text: string): boolean {
   const raw = String(text ?? "");
   if (!parseChecklistText(raw).file) return false;
@@ -96,12 +97,34 @@ export function readLastGood(cwd: string, asksPath: string): { text: string; fil
   return { text, file: parsed.file };
 }
 
-/** Capture the current valid file before a write/edit tool touches it. */
-export function captureLastGood(cwd: string, asksPath: string): string | undefined {
+function rowTexts(text: string | undefined): Set<string> {
+  const file = text === undefined ? null : readFile(text);
+  return new Set([...(file?.items ?? []), ...(file?.carried ?? [])].map((row) => JSON.stringify(row)));
+}
+
+/** The rows the plugin has already read from this file or written to it itself. Any other row in
+ * the file is an edit by the session; one of these may be older than the issue record. */
+export function knownRows(cwd: string, asksPath: string): Set<string> {
+  return rowTexts(readTextIfPresent(lastGoodPath(cwd, asksPath)));
+}
+
+/** Write a checklist file the plugin changed itself, so those changes do not count as edits. Rows
+ * the session edited and nothing has read yet still do, and so does `marked`. */
+export function writeAsksFile(cwd: string, asksPath: string, data: any, source: string, marked?: unknown): void {
+  const before = rowTexts(readTextIfPresent(asksPath));
+  const known = knownRows(cwd, asksPath);
+  const settled = (list: "items" | "carried") => (Array.isArray(data[list]) ? data[list] : [])
+    .filter((row: any) => row !== marked && [...rowTexts(JSON.stringify({ [list]: [row] }))]
+      .every((text) => known.has(text) || !before.has(text)));
+  writeOwnedJsonAdopting(cwd, asksPath, data, source);
+  saveLastGood(cwd, asksPath,
+    JSON.stringify({ ...data, items: settled("items"), carried: settled("carried") }, null, 2) + "\n");
+}
+
+/** The current valid file, read before a write/edit tool touches it. */
+export function captureAsks(asksPath: string): string | undefined {
   const check = checkAsksFile(asksPath);
-  if (!check.exists || !check.valid || check.text === undefined) return undefined;
-  saveLastGood(cwd, asksPath, check.text);
-  return check.text;
+  return check.valid ? check.text : undefined;
 }
 
 function readIssueRecord(cwd: string, sessionId: string, issueId: string): any | undefined {
@@ -230,7 +253,7 @@ export function recoverAsksFile(cwd: string, sessionId: string, issueId: string,
     source === "captured" ? "pwf/plugin/asks-recovery.ts:restoreCaptured" :
       source === "last-good" ? "pwf/plugin/asks-recovery.ts:restoreLastGood" :
         "pwf/plugin/asks-recovery.ts:reconstruct");
-  saveLastGood(cwd, path, text);
+  if (source !== "captured") saveLastGood(cwd, path, text);
   const finalCheck = checkAsksFile(path);
   return {
     path,

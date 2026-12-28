@@ -1,7 +1,7 @@
 /** OpenCode Workforce work-list continuation semantics plus the transitional Pi wrapper. */
 import type { AskFile } from "./asks.ts";
 import { isUserHeld, promptHoldSpec, promptHoldsRow } from "./checklist.ts";
-import { HEAD, type QueueRow } from "./queue.ts";
+import { HEAD, rowKey, type QueueRow } from "./queue.ts";
 import { modelRowName } from "./short-text.ts";
 
 export const MAX_CONTINUES = 25;
@@ -270,6 +270,9 @@ export interface LoopState {
   passed?: string[];
   blockedHandled?: string[];
   passedHandled?: string[];
+  /** What this loop has seen of the list, and whether a result arrived since the last hand-out. */
+  seen?: Set<string>;
+  result?: boolean;
 }
 
 export interface LoopDecision {
@@ -285,6 +288,24 @@ export function initialLoopState(issue: string, cap = WORKLIST_LOOP_CAP): LoopSt
   if (!Number.isInteger(cap) || cap < 1 || cap > WORKLIST_LOOP_CAP) throw new Error("loop cap must be 1..25");
   return { issue, phase: "plan", planned: "", count: 0, cap, questionStop: false, choiceSent: false,
     prompt: "", worked: null, still: 0, passed: [], blockedHandled: [], passedHandled: [] };
+}
+
+const WAITS = ["blocked", "waiting", "waiting: user"];
+
+/** True when the list shows something this loop has not seen: a new row, a row that is gone because
+ * it is finished, or a row in a new status. A status that flips back, and a wait, are no news. */
+export function listNews(state: LoopState, rows: QueueRow[]): boolean {
+  const seen = state.seen ?? (state.seen = new Set());
+  const before = seen.size;
+  const keys = new Set(rows.map(rowKey));
+  for (const row of rows) {
+    seen.add("row\n" + rowKey(row));
+    if (!WAITS.includes(row.status)) seen.add(row.status + "\n" + rowKey(row));
+  }
+  for (const entry of [...seen]) {
+    if (entry.startsWith("row\n") && !keys.has(entry.slice(4))) seen.add("gone\n" + entry.slice(4));
+  }
+  return seen.size > before;
 }
 
 /** Host-state adapter around the source shouldContinue mechanism. */

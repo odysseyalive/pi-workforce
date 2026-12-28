@@ -3,8 +3,8 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ASK_STATUSES, clipAskText, type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
 import { classifyPrompt, hitForKind, SENSES, type Sense, type TaskKind } from "./classify.ts";
-import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, isUserHeld, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, promptHoldSpec, pruneFile, readFile as readChecklist, reminderLine, tagRow, untitledIssues, wantsChecklist, countAsks } from "./checklist.ts";
-import { asksPathFor, readLastGood, reconstructAskFile, saveLastGood } from "./asks-recovery.ts";
+import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, isUserHeld, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, promptHoldSpec, pruneFile, readFile as readChecklist, reminderLine, statusWord, tagRow, TRACKED, untitledIssues, wantsChecklist, countAsks } from "./checklist.ts";
+import { asksPathFor, knownRows, readLastGood, reconstructAskFile, saveLastGood, writeAsksFile } from "./asks-recovery.ts";
 import { fileRows, queueRows, quiet, carriedRow } from "./queue.ts";
 import { SHORT_ROW_MAX, requestShortText, shortRowText } from "./short-text.ts";
 import { peerFrom, peerShownWords, peerWords, shownPeerBody, type PeerInfo } from "./peer.ts";
@@ -411,7 +411,7 @@ export function writeQueueFile(cwd: string, sessionId: string, issueId?: string 
     items: [...preservedFallback, ...file.items], carried: file.carried,
     titles: existing?.titles || {},
   };
-  writeOwnedJsonAdopting(cwd, asksPath, next, "pwf/plugin/issues.ts:writeQueueFile");
+  writeAsksFile(cwd, asksPath, next, "pwf/plugin/issues.ts:writeQueueFile");
   return rows;
 }
 
@@ -754,7 +754,7 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
         const askPrompt = String(existing.askFull || existing.ask || "").trim() || fullAsk || words;
         const asks = createAskFile(existing.id, askPrompt, carried);
         const asksPath = join(p.asks, `${session}.${existing.id}.json`);
-        writeOwnedJsonAdopting(cwd, asksPath, asks, "pwf/plugin/issues.ts:createIssue");
+        writeAsksFile(cwd, asksPath, asks, "pwf/plugin/issues.ts:createIssue");
         assertOwnedWritable(cwd, issuePath);
         assertOwnedWritable(cwd, p.index);
         writeOwnedJson(cwd, issuePath, existing, "pwf/plugin/issues.ts:createIssue");
@@ -802,7 +802,7 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
     // Validate every owned destination before creating any member of this work item.
     assertOwnedWritable(cwd, issuePath);
     assertOwnedWritable(cwd, p.index);
-    writeOwnedJsonAdopting(cwd, asksPath, asks, "pwf/plugin/issues.ts:createIssue");
+    writeAsksFile(cwd, asksPath, asks, "pwf/plugin/issues.ts:createIssue");
     writeOwnedJson(cwd, issuePath, issue, "pwf/plugin/issues.ts:createIssue");
     sessionIndex.issues.push(summaryOf(issue, asks));
     index.sessions[session] = sessionIndex;
@@ -1088,7 +1088,7 @@ export function resolvePeerShow(cwd: string, sessionId: string, showId: string, 
         value && value.toLowerCase() !== ask.toLowerCase()))];
       if (asks && asksChanged) {
         const asksPath = join(p.asks, `${session}.${safeId(issue.id)}.json`);
-        writeOwnedJsonAdopting(cwd, asksPath, asks, "pwf/plugin/issues.ts:resolvePeerShow");
+        writeAsksFile(cwd, asksPath, asks, "pwf/plugin/issues.ts:resolvePeerShow");
         changed = true;
       }
       if (issueChanged) {
@@ -1234,7 +1234,7 @@ export function answerSideIssue(cwd: string, sessionId: string, issueId: string,
       if (summary && index) writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:answerSideIssue");
     }
     if (asksChanged && normalizedAsks) {
-      writeOwnedJsonAdopting(cwd, asksPath, normalizedAsks, "pwf/plugin/issues.ts:answerSideIssue");
+      writeAsksFile(cwd, asksPath, normalizedAsks, "pwf/plugin/issues.ts:answerSideIssue");
     }
     return issueChanged || asksChanged;
   });
@@ -1370,7 +1370,7 @@ export function finishSpawn(cwd: string, sessionId: string, issueId: string, spa
     issue.updatedAt = row.updatedAt;
     writeSpawnState(cwd, sessionId, issueId, issue);
     if (asksReleased && asksData) {
-      writeOwnedJsonAdopting(cwd, asksPath, asksData, "pwf/plugin/issues.ts:finishSpawn");
+      writeAsksFile(cwd, asksPath, asksData, "pwf/plugin/issues.ts:finishSpawn");
     }
   });
 }
@@ -1401,7 +1401,7 @@ export function appendAskItems(cwd: string, sessionId: string, issueId: string, 
     const issuePath = join(p.issues, `${session}.${id}.json`);
     assertOwnedWritable(cwd, issuePath);
     assertOwnedWritable(cwd, p.index);
-    writeOwnedJsonAdopting(cwd, asksPath, asks, "pwf/plugin/issues.ts:appendAskItems");
+    writeAsksFile(cwd, asksPath, asks, "pwf/plugin/issues.ts:appendAskItems");
     writeOwnedJson(cwd, issuePath, issue, "pwf/plugin/issues.ts:appendAskItems");
     writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:appendAskItems");
     return additions.length;
@@ -1443,7 +1443,7 @@ export function closeWithGate(cwd: string, sessionId: string, issueId: string, e
     const issuePath = join(p.issues, `${session}.${id}.json`);
     assertOwnedWritable(cwd, issuePath);
     assertOwnedWritable(cwd, p.index);
-    writeOwnedJsonAdopting(cwd, asksPath, asks, "pwf/plugin/issues.ts:closeWithGate");
+    writeAsksFile(cwd, asksPath, asks, "pwf/plugin/issues.ts:closeWithGate");
     writeOwnedJson(cwd, issuePath, issue, "pwf/plugin/issues.ts:closeWithGate");
     writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:closeWithGate");
     return changed;
@@ -1608,7 +1608,7 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
     const rawText = readBytesNoFollow(asksPath).toString("utf8");
     const raw = readChecklist(rawText);
     if (!raw) return 0;
-    saveLastGood(cwd, asksPath, rawText);
+    const known = knownRows(cwd, asksPath);
     const issues = loadSessionIssues(cwd, session);
     let issue = issues.find((row) => row && row.id === id);
     if (!issue) { issue = loadIssue(cwd, session, id); issues.push(issue); }
@@ -1634,9 +1634,33 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
       const keptIssue = (issue.items ?? []).filter((row: any) => !isWholeRow(row));
       if (keptIssue.length !== (issue.items ?? []).length) { issue.items = keptIssue; droppedIssueWhole = true; }
     }
+    // Only what the session edited is a mark. Every other row is a copy, maybe an old one: it takes
+    // the status of the issue record instead of overwriting it.
+    const others = new Map<string, SessionLedger | null>();
+    const recorded = (row: any, carried: boolean): any => {
+      let owner: any = issue;
+      if (carried) {
+        const from = row.session && row.session !== session ? String(row.session) : "";
+        if (from && !others.has(from)) others.set(from, loadOneSessionLedger(cwd, from));
+        owner = (from ? others.get(from)?.issues ?? [] : issues).find((entry) => entry.id === row.issue);
+      }
+      const rows = (owner?.items ?? []).filter((item: any) => item && !item.channel && askCut(item.ask) === row.ask);
+      return rows.find((item: any) => item.fallback !== true) ?? rows[0];
+    };
     const rawBefore = JSON.stringify(raw);
-    const changed = absorbFile(ledger, id, raw, { at }) || droppedRawWhole || droppedIssueWhole;
-    const rawChanged = JSON.stringify(raw) !== rawBefore;
+    const copies = new Map<any, boolean>();
+    for (const [rows, carried] of [[raw.items, false], [raw.carried, true]] as const) {
+      for (const row of rows) {
+        const item = known.has(JSON.stringify(row)) ? recorded(row, carried) : undefined;
+        if (!item) continue;
+        // absorbFile drops an unsplit request that the file no longer holds, so that row stays in.
+        if (!carried && row.fallback === true) row.status = statusWord(item) || "open";
+        else copies.set(row, carried);
+      }
+    }
+    const edited = (row: any) => !copies.has(row);
+    const changed = absorbFile(ledger, id, { ...raw, items: raw.items.filter(edited),
+      carried: raw.carried.filter(edited) }, { at }) || droppedRawWhole || droppedIssueWhole;
     let closed = 0;
     for (const row of issues) {
       if (closeIfFinished(row, at)) closed += 1;
@@ -1653,7 +1677,7 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
     // A carried row may name another session's issue; land it in that session's own file.
     const foreign = new Map<string, any[]>();
     for (const row of raw.carried || []) {
-      if (!row || !row.session || row.session === session) continue;
+      if (!row || !row.session || row.session === session || copies.has(row)) continue;
       const list = foreign.get(row.session) || [];
       list.push(row);
       foreign.set(row.session, list);
@@ -1679,16 +1703,34 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
         }
       } catch { /* a missing foreign record is not a reason to fail this turn */ }
     }
+    others.clear();
+    for (const [row, carried] of copies) {
+      const item = recorded(row, carried);
+      if (!item) continue;
+      const status = carried && item.fallback === true && !itemDone(item) ? TRACKED : statusWord(item) || "open";
+      if (row.status === status && (!row.proof || row.proof === askCut(item.proof))) continue;
+      row.status = status;
+      for (const field of ["proof", "reason", "waitingOn"]) {
+        if (item[field]) row[field] = askCut(item[field]);
+        else delete row[field];
+      }
+    }
     const pruned = pruneFile(raw);
-    if (pruned !== raw || droppedRawWhole || rawChanged) {
-      writeOwnedJsonAdopting(cwd, asksPath, {
+    let readText = rawText;
+    if (pruned !== raw || droppedRawWhole || JSON.stringify(raw) !== rawBefore) {
+      const next = {
         version: 1, issue: pruned.issue || id, prompt: pruned.prompt,
         ...(pruned.promptFull ? { promptFull: pruned.promptFull } : {}), title: pruned.title,
         items: pruned.items, carried: pruned.carried, titles: pruned.titles,
-      }, "pwf/plugin/issues.ts:absorbSessionChecklist");
+      };
+      writeOwnedJsonAdopting(cwd, asksPath, next, "pwf/plugin/issues.ts:absorbSessionChecklist");
+      readText = JSON.stringify(next, null, 2) + "\n";
     }
     const changedIssues = issues.filter((row) => before.get(row.id) !== JSON.stringify(row));
-    if (!changed && !closed && !changedIssues.length) return 0;
+    if (!changed && !closed && !changedIssues.length) {
+      saveLastGood(cwd, asksPath, readText);
+      return 0;
+    }
     const p = paths(cwd);
     const index = readJsonFile<IssueIndex>(p.index);
     assertOwnedWritable(cwd, p.index);
@@ -1703,6 +1745,7 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
       }));
     }
     writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:absorbSessionChecklist");
+    saveLastGood(cwd, asksPath, readText);
     return 1;
   });
 }
@@ -1808,7 +1851,7 @@ function closeHeldSiblings(cwd: string, sessionId: string, markedIssueId: string
       if (!asksChanged && !issueChanged) continue;
       changedIssues += 1;
       if (asksChanged && asksData) {
-        writeOwnedJsonAdopting(cwd, asksPath, asksData, "pwf/plugin/issues.ts:closeHeldSiblings");
+        writeAsksFile(cwd, asksPath, asksData, "pwf/plugin/issues.ts:closeHeldSiblings");
       }
       if (issueChanged) {
         issue.updatedAt = now;
@@ -2008,14 +2051,18 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
       if (proof) row.proof = proof;
       else delete row.proof;
     }
+    // A new proof says what the row waits on now, not the old reason or link.
+    if (proof) { delete row.reason; delete row.waitingOn; }
     if (row.fallback === true) delete row.fallback;
-    writeOwnedJsonAdopting(cwd, asksPath, data, "pwf/plugin/issues.ts:workforce_done");
-    saveLastGood(cwd, asksPath, JSON.stringify(data, null, 2) + "\n");
+    writeAsksFile(cwd, asksPath, data, "pwf/plugin/issues.ts:workforce_done", row);
     const ask = String(row.ask || itemText);
     return { ask, short: shortRowText(row.short, ask), targetIssue, targetSession, location };
   });
   // Absorb outside the lock so the mark, carried issue closure, and prune all land at once.
   absorbSessionChecklist(cwd, session, id);
+  if (result.targetSession !== session || result.targetIssue !== id) {
+    absorbSessionChecklist(cwd, result.targetSession, result.targetIssue);
+  }
   let markedRow: any;
   try {
     const markedIssue = loadIssue(cwd, result.targetSession, result.targetIssue);

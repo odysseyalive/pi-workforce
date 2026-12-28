@@ -470,9 +470,11 @@ export function absorbCarried(ledger: ChecklistLedger, rows: ChecklistRow[] | un
         item.short = askCut(row.short);
         touched = true;
       }
-      if (statusWord(item) === statusWord(row)) continue;
+      const newProof = Boolean(row.proof) && row.proof !== item.proof;
+      if (statusWord(item) === statusWord(row) && !newProof) continue;
       if (!(itemDone(row) || !itemDone(item))) continue;
-      if (row.proof) item.proof = row.proof;
+      if (newProof) { item.proof = row.proof; delete item.reason; delete item.waitingOn; }
+      if (row.waitingOn) item.waitingOn = row.waitingOn;
       if (item.fallback === true && !itemDone(row)) { delete item.fallback; delete item.asked; }
       item.status = row.status;
       stampItem(issue, item, opts.at);
@@ -596,7 +598,7 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
           prior.short = askCut(row.short);
           changed = true;
         }
-        if (row.proof) prior.proof = row.proof;
+        if (row.proof && row.proof !== prior.proof) { prior.proof = row.proof; delete prior.reason; }
         if (row.reason) prior.reason = row.reason;
         stampItem(issue, prior, opts.at);
         continue;
