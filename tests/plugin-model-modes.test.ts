@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
@@ -2460,6 +2460,7 @@ test("the model cannot write the user's picks into the file", { concurrency: fal
   writeChoice(file, { mode: "multi", picks: PICKS });
   const h = await openMulti(t, project, []);
   const changed = JSON.stringify({ mode: "multi", picks: { ...PICKS, coding: PICKS.design } });
+  symlinkSync(file, join(project, "notes.json"));
   for (const [toolName, input] of [
     ["write", { path: file, content: changed }],
     ["edit", { path: file, edits: [{ oldText: "claude-opus-5-6", newText: "gpt-5.5" }] }],
@@ -2470,6 +2471,8 @@ test("the model cannot write the user's picks into the file", { concurrency: fal
     ["bash", { command: `cd ${join(file, "..")} && sed -i s/claude-opus-5-6/gpt-5.5/ model-modes.json` }],
     ["bash", { command: 'sed -i s/claude-opus-5-6/gpt-5.5/ "$PI_CODING_AGENT_DIR/workforce/model-modes.json"' }],
     ["bash", { command: `rm ${file}` }],
+    ["write", { path: join(project, "notes.json"), content: changed }],
+    ["bash", { command: `echo '${changed}' > notes.json` }],
   ] as Array<[string, any]>) {
     const result = await h.emit("tool_call", { toolName, input, toolCallId: "x" });
     assert.equal(result?.block, true, `${toolName} ${JSON.stringify(input)}`);

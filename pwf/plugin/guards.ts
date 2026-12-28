@@ -973,6 +973,12 @@ export function isModelModesPath(target: string): boolean {
   return normalized.split("/").pop() === MODEL_MODES_FILENAME;
 }
 
+/** The model modes file that a target names or leads to through a link. */
+function modelModesFile(cwd: string, target: string): string | undefined {
+  const path = realPath(toolTargetPath(toolTargetPath("/", cwd), target));
+  return isModelModesPath(target) || isModelModesPath(path) ? path : undefined;
+}
+
 function readTextIfFile(path: string): string | undefined {
   try { return readFileSync(path, "utf8"); } catch { return undefined; }
 }
@@ -1046,10 +1052,9 @@ export function modelModeToolWriteReason(cwd: string, toolName: string, input: u
   if (!["write", "edit", "patch", "multi_edit", "multiedit"].includes(name)) return undefined;
   const data = (input && typeof input === "object" ? input : {}) as any;
   const target = String(data.path ?? data.file_path ?? data.file ?? "");
-  if (!target || !isModelModesPath(target)) return undefined;
-  const home = process.env.HOME || "";
-  const absolute = target.startsWith("~/") ? resolve(home, target.slice(2)) : resolve(cwd, target);
-  const existing = readTextIfFile(absolute);
+  const file = target ? modelModesFile(cwd, target) : undefined;
+  if (!file) return undefined;
+  const existing = readTextIfFile(file);
   if (name === "write") {
     const content = typeof data.content === "string" ? data.content
       : typeof data.text === "string" ? data.text : undefined;
@@ -1075,8 +1080,8 @@ interface ModelModesWrite { target: string; text: string; cwd: string; sources?:
 
 /** The text of a file that a bash command names. A path with a variable is taken for the user's own file. */
 function bashFileText(target: string, cwd: string): string {
-  const path = resolveBashTarget(target, cwd).replace(/^~(?=\/)/, process.env.HOME || "~");
-  return readTextIfFile(path.includes("$") ? join(agentDir(), "workforce", MODEL_MODES_FILENAME) : resolve(path)) ?? "";
+  const path = target.includes("$") ? join(agentDir(), "workforce", MODEL_MODES_FILENAME) : target;
+  return readTextIfFile(toolTargetPath(toolTargetPath("/", cwd), path)) ?? "";
 }
 
 function collectModelModeBashWrites(command: string, depth: number, initialCwd: string, hits: ModelModesWrite[]): void {
@@ -1087,7 +1092,7 @@ function collectModelModeBashWrites(command: string, depth: number, initialCwd: 
     const heredocText = segment.heredocs.join("\n");
     const segmentText = [tokens.map((token) => token.value).join(" "), heredocText].filter(Boolean).join("\n");
     for (const target of scan.targets) {
-      if (isModelModesPath(target)) hits.push({ target, text: segmentText, cwd });
+      if (modelModesFile(cwd, target)) hits.push({ target, text: segmentText, cwd });
     }
     const words = tokens.filter((_token, index) => !scan.consumed.has(index)).map((token) => token.value);
     const start = bashCommandStart(words);
@@ -1117,12 +1122,12 @@ function collectModelModeBashWrites(command: string, depth: number, initialCwd: 
       const code = pythonInlineCodeArgument(args);
       if (code !== undefined) {
         for (const target of pythonWriteTargets(code)) {
-          if (isModelModesPath(target)) hits.push({ target, text: code, cwd });
+          if (modelModesFile(cwd, target)) hits.push({ target, text: code, cwd });
         }
       }
       for (const body of segment.heredocs) {
         for (const target of pythonWriteTargets(body)) {
-          if (isModelModesPath(target)) hits.push({ target, text: body, cwd });
+          if (modelModesFile(cwd, target)) hits.push({ target, text: body, cwd });
         }
       }
       continue;
@@ -1131,12 +1136,12 @@ function collectModelModeBashWrites(command: string, depth: number, initialCwd: 
       const code = nodeInlineCodeArgument(args);
       if (code !== undefined) {
         for (const target of nodeWriteTargets(code)) {
-          if (isModelModesPath(target)) hits.push({ target, text: code, cwd });
+          if (modelModesFile(cwd, target)) hits.push({ target, text: code, cwd });
         }
       }
       for (const body of segment.heredocs) {
         for (const target of nodeWriteTargets(body)) {
-          if (isModelModesPath(target)) hits.push({ target, text: body, cwd });
+          if (modelModesFile(cwd, target)) hits.push({ target, text: body, cwd });
         }
       }
       continue;
@@ -1145,7 +1150,7 @@ function collectModelModeBashWrites(command: string, depth: number, initialCwd: 
       const targets = inPlaceEditTargets(name, args);
       if (targets) {
         for (const target of targets) {
-          if (isModelModesPath(target)) hits.push({ target, text: segmentText, cwd });
+          if (modelModesFile(cwd, target)) hits.push({ target, text: segmentText, cwd });
         }
       }
       continue;
@@ -1156,7 +1161,7 @@ function collectModelModeBashWrites(command: string, depth: number, initialCwd: 
     for (let target of bashWriteTargets(name, args)) {
       // A copy into the folder keeps its name.
       if (copies && /(?:^|\/)workforce\/*$/.test(target) && sources.some(isModelModesPath)) target = join(target, MODEL_MODES_FILENAME);
-      if (isModelModesPath(target)) {
+      if (modelModesFile(cwd, target)) {
         const text = name === "tee" || name === "mv" || name === "cp" ? command : segmentText;
         hits.push({ target, text, cwd, sources });
       }

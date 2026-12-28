@@ -9,7 +9,7 @@ import { cutToWidth, screenText, visibleWidth } from "./short-text.ts";
 
 const MAX_VISIBLE = 10; // as in Pi's own /model
 
-export interface ModelRow {
+interface ModelRow {
   provider: string;
   id: string;
   name?: string;
@@ -17,7 +17,7 @@ export interface ModelRow {
   notes: string[];
 }
 
-export interface ModelQuestion {
+interface ModelQuestion {
   title: string;
   detail: string;
   warning?: string;

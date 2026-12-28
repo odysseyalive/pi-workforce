@@ -176,7 +176,7 @@ function parseAgentsMap(value: unknown, where: string, requireBoth: boolean): Re
 
 function parseWork(value: unknown, where: string): Record<string, WorkKind | "session"> {
   if (!isRecord(value)) throw new Error(`${where}: work must be an object`);
-  const work: Record<string, WorkKind | "session"> = {};
+  const work: Record<string, WorkKind | "session"> = Object.create(null); // looked up by names from handbooks
   for (const kind of [...WORK_KINDS, SESSION_CHOICE] as const) {
     for (const name of Array.isArray(value[kind]) ? value[kind] : []) work[String(name)] = kind;
   }
@@ -1506,9 +1506,11 @@ export async function renderModelModeStatus(options: {
     modelModeHeaderLine(resolution.mode, resolution.provider, options.sessionModel),
     `Mode: ${resolution.mode}`,
     `Choice: ${scopeLabel} — ${scopeDetail}`,
-    ...(multi ? await multiStatus(resolution, agents, options.registry) : [`Anthropic-mode provider: ${resolution.provider}${resolution.providerSource === "data" ? " (map default)" : ` (${resolution.providerSource} override)`}`,
-    ...(await describeOtherProviders(context, resolution.provider, plan.requirements)),
-    ...formatFallbackLines(plan)]),
+    ...(multi ? await multiStatus(resolution, agents, options.registry) : [
+      `Anthropic-mode provider: ${resolution.provider}${resolution.providerSource === "data" ? " (map default)" : ` (${resolution.providerSource} override)`}`,
+      ...(await describeOtherProviders(context, resolution.provider, plan.requirements)),
+      ...formatFallbackLines(plan),
+    ]),
   ];
   if (resolution.mode === "anthropic") {
     lines.push(...billingLinesForProviders(plan.providersInUse));
