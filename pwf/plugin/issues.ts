@@ -674,6 +674,29 @@ export function startSpawn(cwd: string, sessionId: string, issueId: string,
   });
 }
 
+/** Re-open an existing spawn row for a resumed same-session run, or create it if missing. */
+export function resumeSpawn(cwd: string, sessionId: string, issueId: string, spawnId: string,
+  row: Omit<SpawnRow, "createdAt" | "updatedAt">): void {
+  withStateLock(cwd, () => {
+    const issue = loadIssue(cwd, sessionId, issueId);
+    const now = utcNow();
+    const existing = issue.spawns.find((spawn) => spawn.id === spawnId);
+    if (existing) {
+      existing.state = "running";
+      existing.updatedAt = now;
+      if (row.agent) existing.agent = row.agent;
+      if (row.description !== undefined) existing.description = row.description;
+      if (row.childSession) existing.childSession = row.childSession;
+      if (Array.isArray(row.items)) existing.items = row.items;
+      delete existing.error;
+    } else {
+      issue.spawns.push({ ...row, createdAt: now, updatedAt: now });
+    }
+    issue.updatedAt = now;
+    writeSpawnState(cwd, sessionId, issueId, issue);
+  });
+}
+
 export function finishSpawn(cwd: string, sessionId: string, issueId: string, spawnId: string,
   state: "returned" | "handoff", error?: string): void {
   withStateLock(cwd, () => {

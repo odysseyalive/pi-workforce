@@ -656,6 +656,7 @@ test("index opens overlay from list, shares list/drafts, announces main question
   copyFileSync(join(process.cwd(), "pwf", "bin", "wf-agents"), join(bin, "wf-agents"));
   chmodSync(join(bin, "wf-agents"), 0o755);
   process.env.PI_WORKFORCE_SUBAGENTS = "2";
+  process.env.PI_WORKFORCE_FINISHED_TTL_MS = "0";
   const release = join(root, "release");
   process.env.PWF_TEST_RELEASE = release;
   const fakeBin = join(root, "bin");

@@ -357,11 +357,17 @@ export class AgentMessageEditor {
   private tui: any;
   private theme: any;
   private onDraftChange?: (text: string) => void;
+  private onSubmit?: (text: string) => Promise<{ ok: boolean; error?: string } | boolean> | { ok: boolean; error?: string } | boolean;
+  private submitting = false;
 
-  constructor(tui: any, theme: any, keybindings: any, options: { onDraftChange?: (text: string) => void } = {}) {
+  constructor(tui: any, theme: any, keybindings: any, options: {
+    onDraftChange?: (text: string) => void;
+    onSubmit?: (text: string) => Promise<{ ok: boolean; error?: string } | boolean> | { ok: boolean; error?: string } | boolean;
+  } = {}) {
     this.tui = tui;
     this.theme = theme;
     this.onDraftChange = options.onDraftChange;
+    this.onSubmit = options.onSubmit;
     if (PiEditorBase) {
       try {
         this.base = new PiEditorBase(tui, theme, { paddingX: 1 });
@@ -426,7 +432,46 @@ export class AgentMessageEditor {
     } catch { /* fall through */ }
     return false;
   }
+  private submitCurrent(): void {
+    if (this.submitting || !this.onSubmit) return;
+    const raw = this.getText();
+    const text = raw.trim();
+    if (!text) return;
+    this.submitting = true;
+    const complete = (result: any) => {
+      this.submitting = false;
+      const ok = typeof result === "boolean"
+        ? result
+        : Boolean(result && typeof result === "object" && result.ok);
+      if (ok) {
+        if (this.getText() === raw) {
+          this.setText("");
+          this.onDraftChange?.("");
+        }
+      }
+      try { this.tui?.requestRender?.(); } catch { /* render is best effort */ }
+    };
+    const fail = () => {
+      this.submitting = false;
+      try { this.tui?.requestRender?.(); } catch { /* render is best effort */ }
+    };
+    try {
+      const result = this.onSubmit(text);
+      if (result && typeof (result as any).then === "function") {
+        (result as Promise<any>).then(complete, fail);
+      } else {
+        complete(result);
+      }
+    } catch {
+      fail();
+    }
+  }
+
   handleInput(data: string): void {
+    if (matchesAgentKey(data, "enter") || data === "\r" || data === "\n") {
+      this.submitCurrent();
+      return;
+    }
     try {
       if (typeof this.base?.handleInput === "function") this.base.handleInput(data);
     } catch { /* editor input is fail-soft */ }
@@ -475,6 +520,8 @@ export interface AgentViewOptions {
   getTranscript: (spawnId: string) => AgentTranscript | undefined;
   getDraft: (spawnId: string) => string;
   setDraft: (spawnId: string, text: string) => void;
+  onSendMessage?: (spawnId: string, text: string) =>
+    Promise<{ ok: boolean; error?: string } | boolean> | { ok: boolean; error?: string } | boolean;
   getMainPrompt: () => MainPromptNotice | undefined;
   onStopAgent: (id: string) => void;
   onStopAll: () => void;
@@ -495,6 +542,7 @@ export class AgentViewComponent {
   private scrollOffset = 0;
   private lastTranscriptTotal = 0;
   private lastViewportHeight = 1;
+  private sendError = "";
   focused = false;
   disposed = false;
 
@@ -515,6 +563,7 @@ export class AgentViewComponent {
         if (open && open !== MAIN_AGENT_ID) this.options.setDraft?.(open, text);
         this.requestRender();
       },
+      onSubmit: (text) => this.submitMessage(text),
     });
     this.editor.setText(this.options.getDraft?.(this.openId) ?? "");
   }
@@ -526,6 +575,42 @@ export class AgentViewComponent {
 
   private requestRender(): void {
     try { this.tui?.requestRender?.(); } catch { /* render is best effort */ }
+  }
+
+  private async submitMessage(text: string): Promise<{ ok: boolean; error?: string }> {
+    const target = this.openId;
+    if (!target || target === MAIN_AGENT_ID) {
+      this.sendError = "no agent open";
+      return { ok: false, error: this.sendError };
+    }
+    const handler = this.options.onSendMessage;
+    if (!handler) {
+      this.sendError = "agent messaging unavailable";
+      return { ok: false, error: this.sendError };
+    }
+    let result: any;
+    try {
+      result = await handler(target, text);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.sendError = reason;
+      this.requestRender();
+      return { ok: false, error: reason };
+    }
+    const ok = typeof result === "boolean" ? result : Boolean(result && result.ok);
+    if (!ok) {
+      const reason = result && typeof result === "object" && result.error ? String(result.error) : "send failed";
+      this.sendError = reason;
+      this.requestRender();
+      return { ok: false, error: reason };
+    }
+    this.sendError = "";
+    if (this.openId === target) {
+      this.options.setDraft?.(target, "");
+      this.followEnd = true;
+    }
+    this.requestRender();
+    return { ok: true };
   }
 
   private currentAgents(): any[] {
@@ -568,6 +653,7 @@ export class AgentViewComponent {
       this.loadDraft(id);
       this.followEnd = true;
       this.scrollOffset = 0;
+      this.sendError = "";
     }
     this.focus = "editor";
     this.pendingCtrlX = false;
@@ -728,7 +814,8 @@ export class AgentViewComponent {
     while (visibleTranscript.length < transcriptViewport) visibleTranscript.push("");
     const start = transcriptLines.length ? this.scrollOffset + 1 : 0;
     const end = Math.min(transcriptLines.length, this.scrollOffset + transcriptViewport);
-    const hintText = `lines ${start}-${end}/${transcriptLines.length} · PgUp/PgDn scroll · ` +
+    const sendNote = this.sendError ? `! ${oneLine(this.sendError)} · ` : "";
+    const hintText = sendNote + `lines ${start}-${end}/${transcriptLines.length} · PgUp/PgDn scroll · ` +
       `enter open/switch · x stop · ctrl+x ctrl+k stop all · esc back`;
     const titleLine = renderAgentViewTitleLine({
       name: info.name, task: info.task, state: info.state,

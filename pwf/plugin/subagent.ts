@@ -1,7 +1,7 @@
 /** Depth-scoped Pi child runtime shared by subagents and jurors. */
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -11,11 +11,15 @@ import { agentSlotsSidecar, waitForAgentSlot } from "./agent-slots.ts";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
 import { agentDir } from "./config.ts";
 import { heavyQueuedSessions } from "./heavy.ts";
-import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, startSpawn } from "./issues.ts";
+import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, resumeSpawn, startSpawn } from "./issues.ts";
 import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
 import { orderRows } from "./peer.ts";
 import { workable } from "./queue.ts";
 import { paths, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
+
+export interface ChildRunControl {
+  sendSteer: (message: string) => boolean;
+}
 
 export interface ChildRequest {
   cwd: string;
@@ -29,8 +33,12 @@ export interface ChildRequest {
   spawnId?: string;
   parentSession?: string;
   signal?: AbortSignal;
+  stepCap?: number;
+  stepsFile?: string;
   onEvent?: (event: any) => void;
   onStart?: (pid: number) => void;
+  onControl?: (control: ChildRunControl | undefined) => void;
+  onPromptAccepted?: () => void;
 }
 
 export interface ChildResult {
@@ -50,6 +58,72 @@ export const STEP_CAP_COMPLETED_MARKER = "PWF_STEP_CAP_COMPLETED";
 export const STEP_CAP_WARNING_MARKER = "PWF_STEP_CAP_WARNING";
 export const STEP_CAP_WARNING_TYPE = "workforce-step-cap-warning";
 export const STEP_CAP_REASON = "step cap reached";
+export const PI_WORKFORCE_STEPS_FILE_ENV = "PI_WORKFORCE_STEPS_FILE";
+export const DEFAULT_FINISHED_TTL_MS = 5 * 60 * 1000;
+
+/** A user message extends the step cap by one base budget; extra messages add another. */
+export function extendedStepCap(baseCap: number, userMessageCount: number): number {
+  const base = Number.isFinite(baseCap) ? Math.floor(baseCap) : 0;
+  if (base <= 0) return 0;
+  const count = Number.isFinite(userMessageCount) ? Math.max(0, Math.floor(userMessageCount)) : 0;
+  return base + base * count;
+}
+
+export interface StepCapFileState {
+  baseCap: number;
+  cap: number;
+  messages: number;
+}
+
+export function stepCapFileState(baseCap: number, userMessageCount: number): StepCapFileState {
+  const base = Number.isFinite(baseCap) && baseCap > 0 ? Math.floor(baseCap) : 0;
+  const messages = Number.isFinite(userMessageCount) ? Math.max(0, Math.floor(userMessageCount)) : 0;
+  return { baseCap: base, cap: extendedStepCap(base, messages), messages };
+}
+
+export function writeStepCapFile(path: string, baseCap: number, userMessageCount: number): StepCapFileState | undefined {
+  if (!path) return undefined;
+  const state = stepCapFileState(baseCap, userMessageCount);
+  const temp = `${path}.tmp-${process.pid}`;
+  writeFileSync(temp, JSON.stringify(state) + "\n", { mode: 0o600 });
+  renameSync(temp, path);
+  return state;
+}
+
+export function readStepCapFile(path: string): StepCapFileState | undefined {
+  if (!path) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const rawBase = Number(parsed.baseCap ?? 0);
+    const baseCap = Number.isFinite(rawBase) && rawBase > 0 ? Math.floor(rawBase) : 0;
+    const cap = Number(parsed.cap);
+    const messages = Number(parsed.messages ?? 0);
+    if (!Number.isFinite(cap) || cap <= 0) return undefined;
+    return {
+      baseCap: Number.isFinite(baseCap) && baseCap > 0 ? Math.floor(baseCap) : 0,
+      cap: Math.floor(cap),
+      messages: Number.isFinite(messages) && messages > 0 ? Math.floor(messages) : 0,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export function cleanupStepCapFile(path: string | undefined): void {
+  if (!path) return;
+  try { unlinkSync(path); } catch { /* already gone */ }
+  try { unlinkSync(`${path}.tmp-${process.pid}`); } catch { /* no temp file */ }
+}
+
+export function finishedAgentTtlMs(): number {
+  const raw = process.env.PI_WORKFORCE_FINISHED_TTL_MS;
+  if (raw !== undefined && String(raw).trim() !== "") {
+    const value = Number(raw);
+    if (Number.isFinite(value) && value >= 0) return Math.floor(value);
+  }
+  return DEFAULT_FINISHED_TTL_MS;
+}
 
 export interface ChildOutcome {
   code: number | null;
@@ -499,6 +573,8 @@ export interface AgentTranscriptEntry {
   status?: AgentTranscriptEntryStatus;
   result?: string;
   timestamp?: number;
+  source?: "client" | "event";
+  confirmed?: boolean;
 }
 
 export interface AgentTranscript {
@@ -628,6 +704,26 @@ export function createAgentTranscript(meta: {
   };
 }
 
+export function appendUserMessageToTranscript(
+  transcript: AgentTranscript | undefined,
+  text: string,
+  limits: TranscriptLimits = DEFAULT_TRANSCRIPT_LIMITS,
+  source: "client" | "event" = "client",
+): boolean {
+  if (!transcript) return false;
+  const value = String(text ?? "").trim();
+  if (!value) return false;
+  const maxEntryChars = Math.max(50, Math.floor(limits.maxEntryChars));
+  const id = `entry-${transcript.nextEntryId ?? 1}`;
+  transcript.nextEntryId = (transcript.nextEntryId ?? 1) + 1;
+  transcript.entries.push({
+    id, kind: "user", text: clipTranscriptEntry(value, maxEntryChars),
+    timestamp: Date.now(), source, ...(source === "client" ? { confirmed: false } : {}),
+  });
+  trimTranscript(transcript, limits);
+  return true;
+}
+
 export function finalizeAgentTranscript(transcript: AgentTranscript | undefined,
   result?: Pick<ChildResult, "status" | "error" | "childSessionId">): void {
   if (!transcript) return;
@@ -752,11 +848,20 @@ export function applyAgentTranscriptEvent(transcript: AgentTranscript,
     } else if (role === "user") {
       const text = messageTextContent(message);
       if (text.trim()) {
-        transcript.entries.push({
-          id: newId(), kind: "user", text: clipTranscriptEntry(text, maxEntryChars),
-          timestamp: Date.now(),
-        });
-        changed = true;
+        const clipped = clipTranscriptEntry(text, maxEntryChars);
+        const echo = [...transcript.entries].reverse().find((entry) =>
+          entry.kind === "user" && entry.source === "client" && !entry.confirmed && entry.text === clipped);
+        if (echo) {
+          echo.confirmed = true;
+          echo.timestamp = Date.now();
+          changed = true;
+        } else {
+          transcript.entries.push({
+            id: newId(), kind: "user", text: clipped,
+            timestamp: Date.now(), source: "event", confirmed: true,
+          });
+          changed = true;
+        }
       }
     } else if (role === "toolResult" || role === "tool" || role === "tool_result") {
       const toolCallId = oneLine(message?.toolCallId ?? message?.tool_call_id ?? event.toolCallId);
@@ -931,22 +1036,33 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
   }
   if (mode === "json") args.push(request.prompt);
   const childDepth = String(Number(process.env.PI_WORKFORCE_DEPTH ?? "0") + 1);
-  const env = {
+  const effectiveStepCap = request.stepCap !== undefined
+    ? request.stepCap
+    : request.agent.steps;
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     PI_WORKFORCE_CHILD: request.agent.name,
     PI_WORKFORCE_JUROR: request.agent.name === "juror" ? "1" : "",
     PI_WORKFORCE_DEPTH: childDepth,
     PI_WORKFORCE_PARENT: request.parentSession ?? spawnId,
-    PI_WORKFORCE_STEPS: request.agent.steps ? String(request.agent.steps) : "",
+    PI_WORKFORCE_STEPS: effectiveStepCap ? String(effectiveStepCap) : "",
   };
+  if (request.stepsFile) env[PI_WORKFORCE_STEPS_FILE_ENV] = request.stepsFile;
+  else delete env[PI_WORKFORCE_STEPS_FILE_ENV];
   let stderr = "";
   const events: any[] = [];
   let header: any;
   let closeRpcStdin: (() => void) | undefined;
-  let writeRpcStdin: ((line: string) => void) | undefined;
+  let writeRpcStdin: ((line: string) => boolean) | undefined;
   let endRpcRun: (() => void) | undefined;
   let promptFailure: string | undefined;
+  let promptAcceptedNotified = false;
   let settled = false;
+  const notifyPromptAccepted = () => {
+    if (promptAcceptedNotified) return;
+    promptAcceptedNotified = true;
+    try { request.onPromptAccepted?.(); } catch { /* steering dispatch is advisory */ }
+  };
   const promptRequestId = `prompt-${spawnId}`;
   const parser = new JsonlLineParser((event) => {
     if (event?.type === "session" && header === undefined) header = event;
@@ -964,6 +1080,8 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
             ? `prompt handled without starting a run: ${detail}`
             : "prompt handled without starting a run";
           endRpcRun?.();
+        } else {
+          notifyPromptAccepted();
         }
       }
       if (event?.type === "extension_ui_request") {
@@ -996,9 +1114,9 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
         if (!stdin || stdin.destroyed) return;
         try { stdin.end(); } catch { /* child may already be gone */ }
       };
-      const writeStdin = (line: string) => {
-        if (!stdin || stdin.destroyed) return;
-        try { stdin.write(line); } catch { /* child may already be gone */ }
+      const writeStdin = (line: string): boolean => {
+        if (!stdin || stdin.destroyed) return false;
+        try { stdin.write(line); return true; } catch { return false; }
       };
       closeRpcStdin = closeStdin;
       writeRpcStdin = writeStdin;
@@ -1041,9 +1159,17 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
       });
       if (mode === "rpc" && !request.signal?.aborted) {
         writeStdin(JSON.stringify({ type: "prompt", id: promptRequestId, message: request.prompt }) + "\n");
+        const control: ChildRunControl = {
+          sendSteer: (message: string): boolean => {
+            if (settled || promptFailure !== undefined || !writeRpcStdin) return false;
+            return writeRpcStdin(JSON.stringify({ type: "steer", message }) + "\n");
+          },
+        };
+        try { request.onControl?.(control); } catch { /* steering hook is advisory */ }
       }
     });
     parser.end();
+    try { request.onControl?.(undefined); } catch { /* steering hook is advisory */ }
     if (stdoutFd !== undefined) {
       closeSync(stdoutFd);
       stdoutFd = undefined;
@@ -1077,12 +1203,28 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
 
 export function registerNestedStepCap(pi: ExtensionAPI): void {
   if (!process.env.PI_WORKFORCE_CHILD) return;
-  const cap = Number(process.env.PI_WORKFORCE_STEPS || 0);
-  if (!Number.isInteger(cap) || cap <= 0) return;
-  const warningTurn = stepCapWarningTurn(cap);
+  const envCapRaw = Number(process.env.PI_WORKFORCE_STEPS || 0);
+  const envCap = Number.isInteger(envCapRaw) && envCapRaw > 0 ? envCapRaw : 0;
+  const stepsFile = process.env[PI_WORKFORCE_STEPS_FILE_ENV] || "";
+  const fileCap = stepsFile ? readStepCapFile(stepsFile)?.cap ?? 0 : 0;
+  const initialCap = Math.max(envCap, fileCap);
+  if (initialCap <= 0) return;
+  const currentCap = (): number => {
+    const file = stepsFile ? readStepCapFile(stepsFile) : undefined;
+    const fresh = file && file.cap > 0 ? file.cap : 0;
+    const base = envCap > 0 ? envCap : 0;
+    const cap = Math.max(base, fresh, initialCap);
+    return cap > 0 ? cap : initialCap;
+  };
   let turns = 0;
-  if (warningTurn === 0) {
+  let warnedCap = 0;
+  let startedWarningCap = 0;
+  const initialWarningTurn = stepCapWarningTurn(currentCap());
+  if (initialWarningTurn === 0) {
     pi.on("before_agent_start", async (event: any) => {
+      const cap = currentCap();
+      if (stepCapWarningTurn(cap) !== 0 || startedWarningCap === cap) return;
+      startedWarningCap = cap;
       const warning = stepCapWarning(0, cap);
       process.stderr.write(`${STEP_CAP_WARNING_MARKER}: wrap-up warning sent at run start (cap ${cap})\n`);
       const sections = event?.systemPromptOptions?.sections;
@@ -1092,6 +1234,7 @@ export function registerNestedStepCap(pi: ExtensionAPI): void {
   }
   pi.on("turn_end", async (event: any, ctx) => {
     turns += 1;
+    const cap = currentCap();
     if (stepCapReached(turns, cap)) {
       if (isFinalAssistantAnswer(event?.message)) {
         process.stderr.write(`${STEP_CAP_COMPLETED_MARKER}: completed on the last allowed step (cap ${cap})\n`);
@@ -1101,7 +1244,9 @@ export function registerNestedStepCap(pi: ExtensionAPI): void {
       await ctx.abort();
       return;
     }
-    if (turns === warningTurn) {
+    const warningTurn = stepCapWarningTurn(cap);
+    if (warningTurn > 0 && turns >= warningTurn && warnedCap !== cap) {
+      warnedCap = cap;
       process.stderr.write(`${STEP_CAP_WARNING_MARKER}: wrap-up warning sent at turn ${turns} (cap ${cap})\n`);
       return {
         entries: [...(event?.entries ?? []), {
@@ -1121,20 +1266,28 @@ export interface LiveAgentSnapshot {
   task: string;
   description?: string;
   startedAt: number;
-  state: "queued" | "waiting-heavy" | "running";
+  state: "queued" | "waiting-heavy" | "running" | "finished";
   pid?: number;
   latestTool?: string;
   tokens?: number;
   elapsedSeconds: number;
 }
 
+export interface AgentMessageResult {
+  ok: boolean;
+  mode?: "steer" | "resume";
+  error?: string;
+}
+
 export interface SubagentRuntime {
   refreshAgents: (ctx: any, session?: string, reason?: string) => void;
   agentSnapshots: (session: string) => LiveAgentSnapshot[];
+  listedAgentSnapshots: (session: string, openId?: string, now?: number) => LiveAgentSnapshot[];
   liveAgents: () => LiveAgentSnapshot[];
   liveAgentPids: () => number[];
   agentTranscript: (spawnId: string) => AgentTranscript | undefined;
   agentTranscripts: () => AgentTranscript[];
+  sendAgentMessage: (ctx: any, spawnId: string, text: string, session?: string) => Promise<AgentMessageResult>;
   stopAgent: (ctx: any, spawnId: string, session?: string) => Promise<boolean>;
   stopAllAgents: (ctx: any, session?: string) => Promise<string[]>;
 }
@@ -1147,16 +1300,31 @@ export interface SubagentToolOptions {
 
 export const SUBAGENT_RESULT_CUSTOM_TYPE = "workforce-subagent-result";
 
-interface BackgroundAgentEntry {
+interface BackgroundAgentMeta {
   spawnId: string;
   agent: string;
-  controller: AbortController;
+  agentDef: AgentDefinition;
   cwd: string;
+  agentDir: string;
+  sessionDir?: string;
+  model: string;
+  thinking: string;
   ownerSession: string;
   issueId: string;
+  heldItems: string[];
   task: string;
   description?: string;
   startedAt: number;
+  parentSession: string;
+  baseStepCap: number;
+  stepsFile?: string;
+  userMessages: string[];
+  transcript: AgentTranscript;
+}
+
+interface BackgroundAgentEntry extends BackgroundAgentMeta {
+  controller: AbortController;
+  prompt: string;
   state: "queued" | "running";
   pid?: number;
   latestTool?: string;
@@ -1164,6 +1332,16 @@ interface BackgroundAgentEntry {
   stopReason?: "user" | "shutdown";
   finished: boolean;
   promise: Promise<void>;
+  control?: ChildRunControl;
+  pendingSteers: string[];
+}
+
+interface RetainedFinishedAgent {
+  meta: BackgroundAgentMeta;
+  finishedAt: number;
+  limit: number;
+  lastResult?: ChildResult;
+  lastLatestTool?: string;
 }
 
 interface SyncAgentEntry {
@@ -1287,6 +1465,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
   const slots = new SlotPool(subagentLimit());
   const nestedSlots = new SlotPool(nestedSubagentLimit());
   const backgroundAgents = new Map<string, BackgroundAgentEntry>();
+  const retainedAgents = new Map<string, RetainedFinishedAgent>();
   const syncAgents = new Map<string, SyncAgentEntry>();
   const transcripts = new Map<string, AgentTranscript>();
   const transcriptRetainMax = 64;
@@ -1317,6 +1496,10 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     }
   };
 
+  const reportActivity = (ctx: any, session: string, reason: string) => {
+    try { options.onActivityChange?.(ctx, session, reason); } catch { /* UI refresh is advisory */ }
+  };
+
   const snapshotEntry = (entry: BackgroundAgentEntry, now: number,
     heavyQueued: Set<string>): LiveAgentSnapshot => ({
     spawnId: entry.spawnId,
@@ -1345,6 +1528,28 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     elapsedSeconds: Math.max(0, Math.floor((now - entry.startedAt) / 1000)),
   });
 
+  const snapshotFinished = (retained: RetainedFinishedAgent, now: number): LiveAgentSnapshot => ({
+    spawnId: retained.meta.spawnId,
+    agent: retained.meta.agent,
+    task: retained.meta.task,
+    description: retained.meta.description,
+    startedAt: retained.meta.startedAt,
+    state: "finished",
+    latestTool: retained.lastLatestTool,
+    tokens: retained.meta.transcript.tokens,
+    elapsedSeconds: Math.max(0, Math.floor((retained.finishedAt - retained.meta.startedAt) / 1000)),
+  });
+
+  const pruneRetained = (now = Date.now(), keep: Set<string> = new Set()) => {
+    const ttl = finishedAgentTtlMs();
+    for (const [id, retained] of retainedAgents) {
+      if (keep.has(id)) continue;
+      if (now - retained.finishedAt < ttl) continue;
+      retainedAgents.delete(id);
+      cleanupStepCapFile(retained.meta.stepsFile);
+    }
+  };
+
   const agentSnapshots = (session: string): LiveAgentSnapshot[] => {
     const now = Date.now();
     const heavyQueued = heavyQueuedSessions();
@@ -1356,6 +1561,19 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         .filter((entry) => entry.ownerSession === session)
         .map((entry) => snapshotSyncEntry(entry, now, heavyQueued)),
     ];
+  };
+
+  const listedAgentSnapshots = (session: string, openId?: string, now = Date.now()): LiveAgentSnapshot[] => {
+    const keep = new Set<string>();
+    const open = String(openId ?? "").trim();
+    if (open && open !== "main") keep.add(open);
+    pruneRetained(now, keep);
+    const live = agentSnapshots(session);
+    const finished = [...retainedAgents.values()]
+      .filter((retained) => retained.meta.ownerSession === session)
+      .filter((retained) => !backgroundAgents.has(retained.meta.spawnId))
+      .map((retained) => snapshotFinished(retained, now));
+    return [...live, ...finished];
   };
 
   const liveAgents = (): LiveAgentSnapshot[] => {
@@ -1389,6 +1607,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     }
     const sessions = new Set<string>();
     for (const entry of backgroundAgents.values()) sessions.add(entry.ownerSession);
+    for (const retained of retainedAgents.values()) sessions.add(retained.meta.ownerSession);
     for (const owner of sessions) {
       try { options.onAgentsChange?.(ctx, owner, agentSnapshots(owner)); } catch { /* UI refresh is advisory */ }
     }
@@ -1397,9 +1616,13 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
   const deliverBackgroundResult = (entry: BackgroundAgentEntry, result: ChildResult, limit: number) => {
     if (shuttingDown || entry.stopReason === "shutdown") return;
     const stopped = entry.stopReason === "user" && result.status === "aborted";
-    const content = stopped
+    const userMessages = [...entry.userMessages];
+    const userSection = userMessages.length
+      ? `\n\nUser messages to the agent:\n${userMessages.map((message) => `- ${message}`).join("\n")}`
+      : "";
+    const content = (stopped
       ? `Subagent ${entry.agent} (${entry.spawnId}) stopped by user.`
-      : `Subagent ${entry.agent} (${entry.spawnId}) ${result.status}.\n${formatSubagentOutput(result)}`;
+      : `Subagent ${entry.agent} (${entry.spawnId}) ${result.status}.\n${formatSubagentOutput(result)}`) + userSection;
     const details = {
       ...result,
       spawnId: entry.spawnId,
@@ -1408,6 +1631,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       status: result.status,
       limit,
       background: true,
+      userMessages,
       ...(stopped ? { stopped: true } : {}),
     };
     const sendMessage = (pi as any).sendMessage;
@@ -1431,6 +1655,249 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     }
   };
 
+  const acquireSlotFor = async (
+    request: { cwd: string; ownerSession: string; spawnId: string },
+    taskSignal: AbortSignal | undefined,
+  ): Promise<{ release: () => void | Promise<void>; limit: number }> => {
+    const depth = Number(process.env.PI_WORKFORCE_DEPTH ?? "0");
+    const sidecar = agentSlotsSidecar(request.cwd);
+    if (depth > 0) {
+      // A nested child must not wait on a machine slot its own ancestor holds.
+      const release = await nestedSlots.acquire(taskSignal);
+      return { release, limit: nestedSlots.limit };
+    }
+    if (sidecar) {
+      try {
+        const handle = await waitForAgentSlot(request.cwd, sidecar, {
+          pid: process.pid, session: request.ownerSession, spawnId: request.spawnId, signal: taskSignal,
+        });
+        return { release: handle.release, limit: handle.limit };
+      } catch (error) {
+        if (taskSignal?.aborted || (error instanceof Error && error.message === "aborted")) throw error;
+        const reason = error instanceof Error ? error.message : String(error);
+        process.stderr.write(`Workforce subagent slots degraded: wf-agents sidecar failed (${reason}); using per-process SlotPool\n`);
+        const release = await slots.acquire(taskSignal);
+        return { release, limit: slots.limit };
+      }
+    }
+    process.stderr.write("Workforce subagent slots degraded: wf-agents sidecar unavailable; using per-process SlotPool\n");
+    const release = await slots.acquire(taskSignal);
+    return { release, limit: slots.limit };
+  };
+
+  const flushPendingSteers = (entry: BackgroundAgentEntry) => {
+    if (!entry.control || !entry.pendingSteers.length) return;
+    const queued = entry.pendingSteers.splice(0);
+    for (const message of queued) {
+      if (!entry.control.sendSteer(message)) {
+        entry.pendingSteers.unshift(message);
+        break;
+      }
+    }
+  };
+
+  const recordUserMessage = (ctx: any, entry: BackgroundAgentEntry, message: string) => {
+    entry.userMessages.push(message);
+    appendUserMessageToTranscript(entry.transcript, message);
+    if (entry.stepsFile) {
+      try {
+        writeStepCapFile(entry.stepsFile, entry.baseStepCap, entry.userMessages.length);
+      } catch (error) {
+        process.stderr.write(`Workforce step cap extension degraded for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}\n`);
+      }
+    }
+    notifyAgents(ctx, entry.ownerSession, "message");
+  };
+
+  const launchBackgroundRun = (ctx: any, entry: BackgroundAgentEntry): void => {
+    entry.promise = (async () => {
+      let release: (() => void | Promise<void>) | undefined;
+      let runLimit = slots.limit;
+      let result: ChildResult | undefined;
+      try {
+        try {
+          const acquired = await acquireSlotFor(entry, entry.controller.signal);
+          release = acquired.release;
+          runLimit = acquired.limit;
+        } catch (error) {
+          if (entry.controller.signal.aborted || (error instanceof Error && error.message === "aborted")) {
+            result = { status: "aborted", spawnId: entry.spawnId, finalText: "", exitCode: null,
+              error: "cancelled while waiting for a subagent slot" };
+          } else {
+            throw error;
+          }
+        }
+        if (!result) {
+          entry.state = "running";
+          notifyAgents(ctx, entry.ownerSession, "running");
+          reportActivity(ctx, entry.ownerSession, "subagent-acquired");
+          const stepCap = extendedStepCap(entry.baseStepCap, entry.userMessages.length);
+          result = await runChild({
+            cwd: entry.cwd, agentDir: entry.agentDir, sessionDir: entry.sessionDir,
+            model: entry.model, thinking: entry.thinking, agent: entry.agentDef,
+            prompt: entry.prompt, mode: "rpc", spawnId: entry.spawnId,
+            parentSession: entry.parentSession, signal: entry.controller.signal,
+            ...(stepCap > 0 ? { stepCap } : {}),
+            ...(entry.stepsFile ? { stepsFile: entry.stepsFile } : {}),
+            onStart: (pid) => {
+              entry.pid = pid;
+              notifyAgents(ctx, entry.ownerSession, "pid");
+            },
+            onControl: (control) => { entry.control = control; },
+            onPromptAccepted: () => flushPendingSteers(entry),
+            onEvent: (event) => {
+              if (event && typeof event === "object" &&
+                ["agent_start", "turn_start", "message_start", "message_update",
+                  "tool_execution_start", "message_end"].includes(String(event.type))) {
+                flushPendingSteers(entry);
+              }
+              const transcriptChanged = applyAgentTranscriptEvent(entry.transcript, event);
+              const latest = latestToolFromEvent(event);
+              const toolChanged = Boolean(latest && latest !== entry.latestTool);
+              if (toolChanged) entry.latestTool = latest;
+              const tokenChanged = applyTokenUsageEvent(entry.tokenState, event);
+              if (tokenChanged) entry.transcript.tokens = totalTokenUsage(entry.tokenState);
+              if (!toolChanged && !tokenChanged && !transcriptChanged) return;
+              notifyAgents(ctx, entry.ownerSession, transcriptChanged ? "transcript" : toolChanged ? "tool" : "tokens");
+            },
+          });
+        }
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        result = { status: "failed", spawnId: entry.spawnId, finalText: "", exitCode: null, error: reason };
+      }
+      if (!result) {
+        result = { status: "failed", spawnId: entry.spawnId, finalText: "", exitCode: null,
+          error: "background child produced no result" };
+      }
+      entry.control = undefined;
+      finalizeAgentTranscript(entry.transcript, result);
+      try {
+        finishSpawn(entry.cwd, entry.ownerSession, entry.issueId, entry.spawnId,
+          result.status === "completed" ? "returned" : "handoff",
+          result.error ?? result.partialNote);
+      } catch (error) {
+        process.stderr.write(`Workforce subagent spawn finish degraded for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}\n`);
+      }
+      if (release) {
+        try {
+          await release();
+        } catch (error) {
+          process.stderr.write(`Workforce subagent slot release degraded: ${error instanceof Error ? error.message : String(error)}\n`);
+        }
+      }
+      reportActivity(ctx, entry.ownerSession, "subagent-released");
+      entry.pid = undefined;
+      entry.finished = true;
+      backgroundAgents.delete(entry.spawnId);
+      if (!entry.stopReason) {
+        retainedAgents.set(entry.spawnId, {
+          meta: {
+            spawnId: entry.spawnId, agent: entry.agent, agentDef: entry.agentDef,
+            cwd: entry.cwd, agentDir: entry.agentDir, sessionDir: entry.sessionDir,
+            model: entry.model, thinking: entry.thinking,
+            ownerSession: entry.ownerSession, issueId: entry.issueId,
+            heldItems: [...entry.heldItems], task: entry.task, description: entry.description,
+            startedAt: entry.startedAt, parentSession: entry.parentSession,
+            baseStepCap: entry.baseStepCap, stepsFile: entry.stepsFile,
+            userMessages: [...entry.userMessages], transcript: entry.transcript,
+          },
+          finishedAt: Date.now(),
+          limit: runLimit,
+          lastResult: result,
+          lastLatestTool: entry.latestTool,
+        });
+      } else {
+        retainedAgents.delete(entry.spawnId);
+        cleanupStepCapFile(entry.stepsFile);
+      }
+      notifyAgents(ctx, entry.ownerSession, "finished");
+      deliverBackgroundResult(entry, result, runLimit);
+    })();
+  };
+
+  const sendAgentMessage = async (ctx: any, spawnId: string, text: string,
+    session?: string): Promise<AgentMessageResult> => {
+    const id = String(spawnId ?? "").trim();
+    const message = String(text ?? "").trim();
+    if (!id) return { ok: false, error: "missing agent id" };
+    if (!message) return { ok: false, error: "empty message" };
+    const active = backgroundAgents.get(id);
+    if (active) {
+      if (session && active.ownerSession !== session) return { ok: false, error: "agent belongs to another session" };
+      if (active.stopReason) return { ok: false, error: "agent is stopping" };
+      if (active.control) {
+        const previousCount = active.userMessages.length;
+        // Extend the cap file before steering so the child's next turn reads the new cap.
+        recordUserMessage(ctx, active, message);
+        if (!active.control.sendSteer(message)) {
+          active.userMessages.length = previousCount;
+          const last = active.transcript.entries[active.transcript.entries.length - 1];
+          if (last && last.kind === "user" && last.source === "client" &&
+            !last.confirmed && last.text === message) {
+            active.transcript.entries.pop();
+          }
+          if (active.stepsFile) {
+            try { writeStepCapFile(active.stepsFile, active.baseStepCap, previousCount); }
+            catch { /* best effort rollback */ }
+          }
+          notifyAgents(ctx, active.ownerSession, "message");
+          return { ok: false, error: "agent is not accepting messages" };
+        }
+      } else {
+        active.pendingSteers.push(message);
+        recordUserMessage(ctx, active, message);
+      }
+      return { ok: true, mode: "steer" };
+    }
+    const retained = retainedAgents.get(id);
+    if (!retained) return { ok: false, error: `no agent with id ${id}` };
+    if (session && retained.meta.ownerSession !== session) return { ok: false, error: "agent belongs to another session" };
+    retainedAgents.delete(id);
+    const meta = retained.meta;
+    const userMessages = [...meta.userMessages, message];
+    meta.transcript.complete = false;
+    meta.transcript.endedAt = undefined;
+    delete meta.transcript.status;
+    delete meta.transcript.error;
+    meta.transcript.streamingAssistantId = undefined;
+    appendUserMessageToTranscript(meta.transcript, message);
+    if (meta.stepsFile) {
+      try {
+        writeStepCapFile(meta.stepsFile, meta.baseStepCap, userMessages.length);
+      } catch (error) {
+        process.stderr.write(`Workforce step cap extension degraded for ${id}: ${error instanceof Error ? error.message : String(error)}\n`);
+      }
+    }
+    const controller = new AbortController();
+    const entry: BackgroundAgentEntry = {
+      ...meta,
+      userMessages,
+      controller,
+      prompt: message,
+      state: "queued",
+      tokenState: { completed: meta.transcript.tokens ?? 0, current: 0 },
+      pendingSteers: [],
+      finished: false,
+      promise: Promise.resolve(),
+    };
+    try {
+      resumeSpawn(meta.cwd, meta.ownerSession, meta.issueId, id, {
+        id, agent: meta.agent, description: meta.description ?? meta.task,
+        state: "running", childSession: id, items: [...meta.heldItems],
+      });
+    } catch (error) {
+      retainedAgents.set(id, retained);
+      const reason = error instanceof Error ? error.message : String(error);
+      return { ok: false, error: `could not resume agent: ${reason}` };
+    }
+    backgroundAgents.set(id, entry);
+    reportActivity(ctx, meta.ownerSession, "subagent-resumed");
+    notifyAgents(ctx, meta.ownerSession, "resumed");
+    launchBackgroundRun(ctx, entry);
+    return { ok: true, mode: "resume" };
+  };
+
   const stopBackgroundEntry = async (entry: BackgroundAgentEntry, ctx: any): Promise<void> => {
     entry.stopReason = "user";
     try { entry.controller.abort(); } catch { /* abort is best effort */ }
@@ -1451,16 +1918,34 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
   const stopAgent = async (ctx: any, spawnId: string, session?: string): Promise<boolean> => {
     const id = String(spawnId ?? "").trim();
     const entry = backgroundAgents.get(id);
-    if (!entry) return false;
-    if (session && entry.ownerSession !== session) return false;
-    await stopBackgroundEntry(entry, ctx);
-    return true;
+    if (entry) {
+      if (session && entry.ownerSession !== session) return false;
+      await stopBackgroundEntry(entry, ctx);
+      return true;
+    }
+    const retained = retainedAgents.get(id);
+    if (retained) {
+      if (session && retained.meta.ownerSession !== session) return false;
+      retainedAgents.delete(id);
+      cleanupStepCapFile(retained.meta.stepsFile);
+      notifyAgents(ctx, retained.meta.ownerSession, "stop");
+      return true;
+    }
+    return false;
   };
 
   const stopAllAgents = async (ctx: any, session?: string): Promise<string[]> => {
     const entries = [...backgroundAgents.values()].filter((entry) => !session || entry.ownerSession === session);
     await Promise.all(entries.map((entry) => stopBackgroundEntry(entry, ctx)));
-    return entries.map((entry) => entry.spawnId);
+    const stopped = entries.map((entry) => entry.spawnId);
+    for (const [id, retained] of [...retainedAgents]) {
+      if (session && retained.meta.ownerSession !== session) continue;
+      retainedAgents.delete(id);
+      cleanupStepCapFile(retained.meta.stepsFile);
+      stopped.push(id);
+      notifyAgents(ctx, retained.meta.ownerSession, "stop");
+    }
+    return stopped;
   };
 
   if (typeof (pi as any).registerCommand === "function") {
@@ -1505,7 +1990,10 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         }
       }
       backgroundAgents.clear();
-      const sessions = new Set(entries.map((entry) => entry.ownerSession));
+      const retainedSessions = new Set([...retainedAgents.values()].map((retained) => retained.meta.ownerSession));
+      for (const retained of retainedAgents.values()) cleanupStepCapFile(retained.meta.stepsFile);
+      retainedAgents.clear();
+      const sessions = new Set([...entries.map((entry) => entry.ownerSession), ...retainedSessions]);
       try {
         const current = ctx?.sessionManager?.getSessionId?.();
         if (current) sessions.add(current);
@@ -1585,140 +2073,55 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         }
       }
       const spawnId = `wf-${Date.now()}-${randomBytes(4).toString("hex")}`;
-      const sidecar = agentSlotsSidecar(ctx.cwd);
       let limit = slots.limit;
-
-      const acquireSlot = async (taskSignal: AbortSignal | undefined): Promise<() => void | Promise<void>> => {
-        if (depth > 0) {
-          // A nested child must not wait on a machine slot its own ancestor holds.
-          const release = await nestedSlots.acquire(taskSignal);
-          limit = nestedSlots.limit;
-          return release;
-        }
-        if (sidecar) {
-          try {
-            const handle = await waitForAgentSlot(ctx.cwd, sidecar, {
-              pid: process.pid, session: ownerSession, spawnId, signal: taskSignal,
-              onLimit: (value) => { limit = value; },
-            });
-            limit = handle.limit;
-            return handle.release;
-          } catch (error) {
-            if (taskSignal?.aborted || (error instanceof Error && error.message === "aborted")) throw error;
-            const reason = error instanceof Error ? error.message : String(error);
-            process.stderr.write(`Workforce subagent slots degraded: wf-agents sidecar failed (${reason}); using per-process SlotPool\n`);
-            const release = await slots.acquire(taskSignal);
-            limit = slots.limit;
-            return release;
-          }
-        }
-        process.stderr.write("Workforce subagent slots degraded: wf-agents sidecar unavailable; using per-process SlotPool\n");
-        const release = await slots.acquire(taskSignal);
-        limit = slots.limit;
-        return release;
-      };
 
       const prompt = params.canary ? `P2_CANARY ${agent.name}\n${params.prompt}` : params.prompt;
 
       if (ctx?.hasUI === true && depth === 0) {
         const controller = new AbortController();
-        const childRequest: ChildRequest = {
-          cwd: ctx.cwd, agentDir: agentDir(),
+        const baseStepCap = agent.steps && agent.steps > 0 ? agent.steps : 0;
+        let stepsFile: string | undefined;
+        if (baseStepCap > 0) {
+          const path = join(tmpdir(), `pwf-steps-${spawnId}-${randomBytes(4).toString("hex")}.json`);
+          try {
+            writeStepCapFile(path, baseStepCap, 0);
+            stepsFile = path;
+          } catch (error) {
+            process.stderr.write(`Workforce step cap file degraded for ${spawnId}: ${error instanceof Error ? error.message : String(error)}\n`);
+          }
+        }
+        const startedAt = Date.now();
+        const task = String(params.description ?? "").trim() || params.prompt;
+        const transcript = createAgentTranscript({
+          spawnId, agent: agent.name, task, description: params.description, startedAt,
+        });
+        const entry: BackgroundAgentEntry = {
+          spawnId, agent: agent.name, agentDef: agent,
+          controller, cwd: ctx.cwd, agentDir: agentDir(),
           sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
           model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
-          agent, prompt, mode: "rpc", spawnId, parentSession: ownerSession, signal: controller.signal,
-        };
-        const entry: BackgroundAgentEntry = {
-          spawnId, agent: agent.name, controller,
-          cwd: ctx.cwd, ownerSession, issueId: heldIssueId,
-          task: String(params.description ?? "").trim() || params.prompt,
-          description: params.description,
-          startedAt: Date.now(),
-          state: "queued",
+          ownerSession, issueId: heldIssueId, heldItems: [...heldItems],
+          task, description: params.description, startedAt, parentSession: ownerSession,
+          baseStepCap, stepsFile, userMessages: [], transcript,
+          prompt, state: "queued",
           tokenState: createTokenUsageState(),
+          pendingSteers: [],
           finished: false, promise: Promise.resolve(),
         };
         backgroundAgents.set(spawnId, entry);
-        const transcript = createAgentTranscript({
-          spawnId, agent: agent.name, task: entry.task, description: params.description,
-          startedAt: entry.startedAt,
-        });
         try {
           startSpawn(ctx.cwd, ownerSession, heldIssueId, { id: spawnId, agent: agent.name,
             description: params.description, state: "running", childSession: spawnId, items: heldItems });
         } catch (error) {
           backgroundAgents.delete(spawnId);
+          cleanupStepCapFile(stepsFile);
           notifyAgents(ctx, ownerSession, "create-failed");
           throw error;
         }
         retainTranscript(transcript);
         notifyActivity("subagent-started");
         notifyAgents(ctx, ownerSession, "queued");
-        entry.promise = (async () => {
-          let release: (() => void | Promise<void>) | undefined;
-          let result: ChildResult | undefined;
-          try {
-            try {
-              release = await acquireSlot(controller.signal);
-            } catch (error) {
-              if (controller.signal.aborted || (error instanceof Error && error.message === "aborted")) {
-                result = { status: "aborted", spawnId, finalText: "", exitCode: null,
-                  error: "cancelled while waiting for a subagent slot" };
-              } else {
-                throw error;
-              }
-            }
-            if (!result) {
-              entry.state = "running";
-              notifyAgents(ctx, ownerSession, "running");
-              notifyActivity("subagent-acquired");
-              result = await runChild({
-                ...childRequest,
-                onStart: (pid) => {
-                  entry.pid = pid;
-                  notifyAgents(ctx, ownerSession, "pid");
-                },
-                onEvent: (event) => {
-                  const transcriptChanged = applyAgentTranscriptEvent(transcript, event);
-                  const latest = latestToolFromEvent(event);
-                  const toolChanged = Boolean(latest && latest !== entry.latestTool);
-                  if (toolChanged) entry.latestTool = latest;
-                  const tokenChanged = applyTokenUsageEvent(entry.tokenState, event);
-                  if (tokenChanged) transcript.tokens = totalTokenUsage(entry.tokenState);
-                  if (!toolChanged && !tokenChanged && !transcriptChanged) return;
-                  notifyAgents(ctx, ownerSession, transcriptChanged ? "transcript" : toolChanged ? "tool" : "tokens");
-                },
-              });
-            }
-          } catch (error) {
-            const reason = error instanceof Error ? error.message : String(error);
-            result = { status: "failed", spawnId, finalText: "", exitCode: null, error: reason };
-          }
-          if (!result) {
-            result = { status: "failed", spawnId, finalText: "", exitCode: null, error: "background child produced no result" };
-          }
-          finalizeAgentTranscript(transcript, result);
-          try {
-            finishSpawn(ctx.cwd, ownerSession, heldIssueId, spawnId,
-              result.status === "completed" ? "returned" : "handoff",
-              result.error ?? result.partialNote);
-          } catch (error) {
-            process.stderr.write(`Workforce subagent spawn finish degraded for ${spawnId}: ${error instanceof Error ? error.message : String(error)}\n`);
-          }
-          if (release) {
-            try {
-              await release();
-            } catch (error) {
-              process.stderr.write(`Workforce subagent slot release degraded: ${error instanceof Error ? error.message : String(error)}\n`);
-            }
-          }
-          notifyActivity("subagent-released");
-          entry.pid = undefined;
-          entry.finished = true;
-          backgroundAgents.delete(spawnId);
-          notifyAgents(ctx, ownerSession, "finished");
-          deliverBackgroundResult(entry, result, limit);
-        })();
+        launchBackgroundRun(ctx, entry);
         return {
           content: [{ type: "text", text: `Subagent ${agent.name} started in background as ${spawnId} ` +
             `(status: running; it may wait for a slot first). ${BACKGROUND_AGENT_GUIDANCE} ` +
@@ -1730,7 +2133,9 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
 
       let release: (() => void | Promise<void>) | undefined;
       try {
-        release = await acquireSlot(signal);
+        const acquired = await acquireSlotFor({ cwd: ctx.cwd, ownerSession, spawnId }, signal);
+        release = acquired.release;
+        limit = acquired.limit;
       } catch (error) {
         if (signal?.aborted || (error instanceof Error && error.message === "aborted")) {
           return { content: [{ type: "text", text: "SUBAGENT_ABORTED: cancelled while waiting for a subagent slot" }],
@@ -1810,6 +2215,6 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     },
   });
 
-  return { refreshAgents, agentSnapshots, liveAgents, liveAgentPids, agentTranscript, agentTranscripts,
-    stopAgent, stopAllAgents };
+  return { refreshAgents, agentSnapshots, listedAgentSnapshots, liveAgents, liveAgentPids,
+    agentTranscript, agentTranscripts, sendAgentMessage, stopAgent, stopAllAgents };
 }

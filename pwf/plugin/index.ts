@@ -135,10 +135,18 @@ export default function workforce(pi: ExtensionAPI): void {
     return active;
   };
   const listAgentsFor = (session: string, live?: LiveAgentSnapshot[]): any[] => {
-    const agents = live ?? liveAgents.get(session) ?? [];
-    if (!agentOverlays.has(session)) return [...agents];
     const state = agentListState(session);
-    return withRetainedAgentSnapshots(agents, state.openId,
+    const overlayOpen = agentOverlays.has(session);
+    const openId = overlayOpen ? state.openId : MAIN_AGENT_ID;
+    let agents: any[];
+    if (live) {
+      agents = [...live];
+    } else {
+      try { agents = subagentRuntime.listedAgentSnapshots(session, openId); }
+      catch { agents = [...(liveAgents.get(session) ?? [])]; }
+    }
+    if (!overlayOpen) return agents;
+    return withRetainedAgentSnapshots(agents, openId,
       (id) => subagentRuntime.agentTranscript(id));
   };
   const currentIssue = new Map<string, string>();
@@ -440,6 +448,7 @@ export default function workforce(pi: ExtensionAPI): void {
       if (ctx.hasUI) {
         const listState = agentListState(session);
         const agents = listAgentsFor(session);
+        const liveForPanel = liveAgents.get(session) ?? [];
         syncAgentListState(listState, agents);
         const editorBinding = agentEditorBindings.get(session);
         if (editorBinding && !agents.length && editorBinding.focus === "list") {
@@ -452,7 +461,7 @@ export default function workforce(pi: ExtensionAPI): void {
         } else {
           ctx.ui.setWidget(AGENT_LIST_WIDGET, undefined);
         }
-        if (!view || (!panelHasWork(view, session, agents) && !notice)) {
+        if (!view || (!panelHasWork(view, session, liveForPanel) && !notice)) {
           ctx.ui.setWidget("workforce", undefined);
           ctx.ui.setStatus("workforce", undefined);
         } else {
@@ -489,6 +498,11 @@ export default function workforce(pi: ExtensionAPI): void {
           setDraft: (id, text) => {
             if (text) drafts.set(id, text);
             else drafts.delete(id);
+          },
+          onSendMessage: async (id, text) => {
+            const result = await subagentRuntime.sendAgentMessage(ctx, id, text, session);
+            try { refreshWorkforceUi(ctx, session, currentIssue.get(session)); } catch { /* refresh advisory */ }
+            return result;
           },
           getMainPrompt: () => currentMainPrompt(session),
           onStopAgent: (id) => stopAgentFromList(ctx, session, id),
@@ -554,6 +568,14 @@ export default function workforce(pi: ExtensionAPI): void {
     try { return activityCounts(ctx.cwd, session).background > 0; } catch { return false; }
   }
 
+  function hasListedAgents(session: string): boolean {
+    try { return listAgentsFor(session).length > 0; } catch { return false; }
+  }
+
+  function hasTimerActivity(session: string): boolean {
+    return hasLiveActivity(session) || hasListedAgents(session);
+  }
+
   function stopActivityTimer(session: string): void {
     const timer = activityTimers.get(session);
     if (timer !== undefined) {
@@ -564,7 +586,7 @@ export default function workforce(pi: ExtensionAPI): void {
 
   function ensureActivityTimer(session: string): void {
     if (activityTimers.has(session)) return;
-    if (!hasLiveActivity(session)) return;
+    if (!hasTimerActivity(session)) return;
     const timer = setInterval(() => {
       const ctx = sessionContexts.get(session);
       if (!ctx) {
@@ -573,14 +595,14 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       subagentRuntime.refreshAgents(ctx, session, "timer");
       refreshWorkforceUi(ctx, session, currentIssue.get(session));
-      if (!hasLiveActivity(session)) stopActivityTimer(session);
+      if (!hasTimerActivity(session)) stopActivityTimer(session);
     }, activityRefreshMs());
     if (typeof (timer as any).unref === "function") (timer as any).unref();
     activityTimers.set(session, timer);
   }
 
   function syncActivityTimer(session: string): void {
-    if (hasLiveActivity(session)) ensureActivityTimer(session);
+    if (hasTimerActivity(session)) ensureActivityTimer(session);
     else stopActivityTimer(session);
   }
 

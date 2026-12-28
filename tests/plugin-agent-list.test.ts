@@ -304,6 +304,7 @@ test("workforce refresh renders agents below the editor with tokens and clears t
   chmodSync(join(bin, "wf-agents"), 0o755);
   const release = join(root, "release");
   process.env.PWF_TEST_RELEASE = release;
+  process.env.PI_WORKFORCE_FINISHED_TTL_MS = "0";
   const fakeBin = join(root, "bin");
   mkdirSync(fakeBin, { recursive: true });
   writeFileSync(join(fakeBin, "pi"), [
