@@ -115,7 +115,10 @@ test("headLine, carryFile, ASKS_RULES, and paths match source shape", () => {
   const bare = headLine("/p/asks/ses_1.i2.json", {});
   assert.match(bare, /^Asks checklist for this message: \/p\/asks\/ses_1\.i2\.json\./);
   assert.equal(bare.includes(ASKS_RULES), true);
-  assert.match(ASKS_RULES, /write status "done" and an optional one-line "proof"; the plugin attaches evidence itself; never edit owner or issue files/);
+  assert.match(ASKS_RULES, /use only the workforce_done tool \{ item, status, proof \} to tick or add a row; do not edit the asks checklist by hand/);
+  assert.match(ASKS_RULES, /give status "done" and an optional one-line "proof"; the plugin attaches evidence itself; never edit owner or issue files/);
+  assert.equal(/valid whole-file writes of the asks checklist are still allowed/.test(ASKS_RULES), false,
+    "ASKS_RULES does not advertise hand edits");
   const full = headLine("/p/x.json", { carried: [{ ask: "a" }, { ask: "b" }], untitled: ["i4", "i5"] });
   assert.match(full, /"carried" holds 2 still-open/);
   assert.match(full, /No title yet on i4, i5/);
@@ -166,12 +169,22 @@ test("every typed message opens an issue; injected text and a no-reply notice op
   assert.equal(opensIssue("[agent-msg from=dev 17:27Z] the (no reply) case needs a test"), true);
 });
 
-test("model-facing close instructions name who writes status, proof, and evidence", () => {
-  const wording = /write status "done" and an optional one-line "proof"; the plugin attaches evidence itself; never edit owner or issue files/;
+test("model-facing close instructions direct status changes through workforce_done and name proof and evidence", () => {
+  const toolOnly = /use only the workforce_done tool \{ item, status, proof \} to tick or add a row; do not edit the asks checklist by hand/i;
+  const wording = /give status "done" and an optional one-line "proof"; the plugin attaches evidence itself; never edit owner or issue files/;
   const evidence = readFileSync(new URL("../pwf/skills/evidence/SKILL.md", import.meta.url), "utf8");
   const workforce = readFileSync(new URL("../pwf/skills/workforce/SKILL.md", import.meta.url), "utf8");
+  const workList = readFileSync(new URL("../pwf/references/work-list.md", import.meta.url), "utf8");
+  assert.match(ASKS_RULES, toolOnly);
+  assert.match(evidence, toolOnly);
+  assert.match(workforce, toolOnly);
   assert.match(evidence, wording);
   assert.match(workforce, wording);
+  assert.match(workList, /Use only the `workforce_done` tool/);
+  assert.match(workList, /do not edit the asks\s+checklist by hand/);
+  assert.equal(workList.includes("valid whole-file writes"), false);
+  assert.equal(evidence.includes("valid whole-file"), false);
+  assert.equal(workforce.includes("valid whole-file"), false);
   assert.equal((evidence.match(/never edit owner or issue files/g) || []).length, 1);
   assert.equal((ASKS_RULES.match(/never edit owner or issue files/g) || []).length, 1);
   assert.equal(evidence.includes("requires a ledger, gate, or jury evidence reference"), false);
@@ -182,7 +195,9 @@ test("model-facing close instructions name who writes status, proof, and evidenc
   };
   for (const view of [work, { ...work, queueRows: [] }]) {
     const section = renderSystemSection(view);
+    assert.match(section, toolOnly);
     assert.match(section, wording);
+    assert.equal(section.includes("valid whole-file"), false);
     assert.equal(section.includes("done/answered requires a ledger, gate, or jury evidence reference"), false);
   }
 });

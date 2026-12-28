@@ -13,7 +13,7 @@ for this message:`. It lives at:
 
 `<issue>` is the id of the issue this message opened (`i12`), or `carry` for a message that
 opened none. The plugin writes the file before the turn, with `items` empty and the carried
-rows in place, and absorbs whatever the session writes back.
+rows in place, and absorbs changes made with the `workforce_done` tool.
 
 ## The shape
 
@@ -41,26 +41,25 @@ rows in place, and absorbs whatever the session writes back.
   working another session's list is how two writers end up on one tree.
 - `title` is a few words, for the list header.
 - `from` says where a loaded row came from. Leave it as it is: it is how a second load knows the row.
-- A shell command may write the file too; the list is shown after it like after any other write.
+- Use the `workforce_done` tool to add or change rows; do not edit this JSON by hand.
 - Statuses: `open`; a finished row is `done`, or `answered` when the work was answering a
   question; a withdrawn row is `dropped`; an open-ended instruction with no finish condition is
   `standing`; a row whose next step is a fact the project cannot measure is `blocked`, and it
   keeps its reason in the row so the list shows why it waits. Use `blocked` only when the user
   or the outside world must settle the row. A row waiting on one of our own subagents is not
-  blocked: leave it `open` (the running agent holds it) or write `waiting` with
+  blocked: leave it `open` (the running agent holds it) or use status `waiting` with
   `waitingOn: "<agent spawn id>"`; it becomes workable when that agent's result arrives.
 
 ## Adding a block of work
 
-Read the file, append the rows, and write the whole file back in one tool call:
+Add each open entry with the `workforce_done` tool, one call per entry, and do not edit the
+asks file by hand:
 
-1. Read `<path>`.
-2. For each open entry, append `{"ask": "<the entry, in one line>", "status": "open"}`.
-   A file appends: a row it does not name stays on the issue, so new work never replaces work
-   that is still open (2026-12-13).
-3. Write the file back with the same `issue`, `prompt`, `title`, and `carried`.
-4. Do not rewrite from an older copy: another tool call may have written the file since. Read
-   immediately before writing.
+1. For each open entry, call `workforce_done { "item": "<the entry, in one line>", "status": "open" }`.
+   Adding a row leaves every existing row on the issue, so new work never replaces work that is
+   still open (2026-12-13).
+2. A missing row is added at once; an existing row with the same ask is updated in place.
+3. Check the list after the calls; the plugin absorbs each mark and shows the updated list.
 
 **One row per entry, never one row for the block — and for a long or multi-part request, one
 row per separate thing to do, with each row paraphrased for the list view.** `continue the handoff`, `work the plan` and
@@ -70,9 +69,8 @@ file's own entries, in its order. A handoff, a plan and a job folder state those
 bullets; an entry that cannot be worked as written is still a row, phrased as the question it
 raises rather than folded into the block.
 
-The write is the trigger: the plugin absorbs the rows onto the issue and shows the list on the
-next request of the turn. A rewrite that drops `carried` is repaired by the plugin, but the
-repair is a symptom, not the plan.
+The tool call is the trigger: the plugin absorbs the rows onto the issue and shows the list on
+the next request of the turn. Do not hand-edit the JSON to add or change rows.
 
 ### Handoffs
 
@@ -106,9 +104,9 @@ never points at a deleted job.
 ## Working the list
 
 - Work the rows in order. Update the status as each one finishes, so the list the user sees is
-  true. Prefer the `workforce_done` tool with `{item, status, proof}` (it updates the current
-  issue or a carried row atomically and absorbs the mark at once); valid whole-file writes of
-  the asks checklist are still allowed.
+  true. Use only the `workforce_done` tool with `{item, status, proof}` (it updates the current
+  issue or a carried row atomically and absorbs the mark at once); do not edit the asks
+  checklist by hand.
 - The visible list shows the first five open rows of the whole session/project queue, one line
   each (`status  shortened ask`), followed by `and N more items` when the queue is larger. The
   rows shown are the rows the session can mark; rows outside the head stay on the record and
@@ -120,13 +118,13 @@ never points at a deleted job.
   line, as its status followed by the shortened/paraphrased ask, with any running agent label;
   the reply relays that output as it stands. The behaviour lives in the data and the renderer, not in a paragraph a later
   session has to remember.
-- A finished row is dropped from the list: once its status is written, the plugin absorbs it
-  into the issue record and rewrites the file without it. The record keeps the finished row
+- A finished row is dropped from the list: once `workforce_done` records its status, the plugin
+  absorbs it into the issue record and rewrites the file without it. The record keeps the finished row
   for the close-out; the list shows what is left. Do not print a finished row again.
 - The plugin continues the turn while session-written rows are open. The only stop is a
   question that presents the user with a choice; a running child does not stop it (the next
   row is taken, and the dependency named). The continuation cap (25 per user turn) does not
   stop it either: it sends one message that presents the choice to continue or stop.
-- A row that cannot close must be marked `standing`, `blocked` or `dropped`; leaving it `open` is what
-  keeps the turn alive. When a session is about to end with a `blocked` row and no agent running,
+- A row that cannot close must be marked `standing`, `blocked` or `dropped` with `workforce_done`;
+  leaving it `open` is what keeps the turn alive. When a session is about to end with a `blocked` row and no agent running,
   the loop hands it out once more; if it still cannot be done, main says so plainly to the user.

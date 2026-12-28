@@ -500,8 +500,8 @@ export default function workforce(pi: ExtensionAPI): void {
       "(status: done, answered, dropped, standing, blocked, waiting, open, or working)",
     promptSnippet: "Tick or add a Workforce asks row with optional one-line proof",
     promptGuidelines: [
-      "Use workforce_done { item, status, proof } to tick an asks row for the current issue; " +
-        "valid whole-file asks writes are still allowed.",
+      "Use only workforce_done { item, status, proof } to change a row's status or add a row " +
+        "for the current issue; do not edit the asks checklist by hand.",
     ],
     parameters: Type.Object({
       item: Type.String({ description: "The row ask to update, or the new row text" }),
@@ -1139,7 +1139,6 @@ export default function workforce(pi: ExtensionAPI): void {
         refreshWorkforceUi(ctx, session, issueId);
         return { entries: event.entries };
       }
-      const asksFile = join(paths(ctx.cwd).asks, `${session}.${issueId}.json`);
       const wrote = Boolean(issue && (issue.items ?? []).some((item: any) =>
         item && !item.channel && item.fallback !== true));
       const queueWork = workable(rows, {
@@ -1160,10 +1159,8 @@ export default function workforce(pi: ExtensionAPI): void {
         shown: (row: any) => rows.indexOf(row) < HEAD,
         waiting,
         stuck: (loop.still || 0) >= 2 || (Boolean(loop.still) && !queueWork.length),
-        mark: (row: any) => " (in " + asksFile + ", under \"" +
-          (!row.session && row.issue === issueId ? "items\": " : "carried\": ") +
-          JSON.stringify({ issue: row.issue, ...(row.session ? { session: row.session } : {}),
-            ask: row.ask, status: "done", proof: "<commit, file or run>" }) + ")",
+        mark: (row: any) => " (mark it with workforce_done { \"item\": " +
+          JSON.stringify(row.ask) + ", \"status\": \"done\", \"proof\": \"<commit, file or run>\" })",
         reply, running, done: loop.count, cap: loop.cap, enabled: true, planned: loop.planned,
         resumePrompt: loop.prompt || work.asks?.prompt || issue.ask || "",
       });
@@ -1177,10 +1174,10 @@ export default function workforce(pi: ExtensionAPI): void {
           rows: names,
           reason: "The work list has blocked item(s) that wait on the user or the outside world: " +
             names.join("; ") + ". No agent is running. This row is handed out once more: if it " +
-            "can be done now, do it and update its status in the checklist" +
-            names.map((ask) => " (in " + asksFile + ", under \"items\": " +
-              JSON.stringify({ issue: issueId, ask, status: "done", proof: "<commit, file or run>" }) +
-              ")").join("") + "; if it still cannot be done, say so plainly to the user in your " +
+            "can be done now, do it and mark it done with workforce_done" +
+            names.map((ask) => " (workforce_done { \"item\": " + JSON.stringify(ask) +
+              ", \"status\": \"done\", \"proof\": \"<commit, file or run>\" })").join("") +
+            "; if it still cannot be done, say so plainly to the user in your " +
             "reply, naming the blocked row and what the user or the outside world must settle. " +
             "Do not mark it done unless it is done.",
         };

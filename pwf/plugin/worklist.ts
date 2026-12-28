@@ -291,8 +291,8 @@ export function renderSystemSection(work: WorkView, width?: number): string {
     return [
       `Issue ${work.issue.id} (${work.issue.sha256})`,
       "Track these asks without closing them on reply prose alone.",
-      "Prefer the workforce_done tool { item, status, proof } to tick or add a row; valid whole-file asks writes are still allowed.",
-      "To finish a row, write status \"done\" and an optional one-line \"proof\"; the plugin attaches evidence itself; never edit owner or issue files.",
+      "Use only the workforce_done tool { item, status, proof } to tick or add a row; do not edit the asks checklist by hand.",
+      "To finish a row, give status \"done\" and an optional one-line \"proof\"; the plugin attaches evidence itself; never edit owner or issue files.",
       "Mark a row blocked only when the user or the outside world must settle it; a row waiting on our own running agent stays open or waiting with waitingOn.",
       renderVisibleList(work),
       ...(work.activity ? [renderActivityLine(work.activity)] : []),
@@ -310,8 +310,8 @@ export function renderSystemSection(work: WorkView, width?: number): string {
   return [
     `Issue ${work.issue.id} (${work.issue.sha256})`,
     "Track these asks without closing them on reply prose alone.",
-    "Prefer the workforce_done tool { item, status, proof } to tick or add a row; valid whole-file asks writes are still allowed.",
-    "To finish a row, write status \"done\" and an optional one-line \"proof\"; the plugin attaches evidence itself; never edit owner or issue files.",
+    "Use only the workforce_done tool { item, status, proof } to tick or add a row; do not edit the asks checklist by hand.",
+    "To finish a row, give status \"done\" and an optional one-line \"proof\"; the plugin attaches evidence itself; never edit owner or issue files.",
     "Mark a row blocked only when the user or the outside world must settle it; a row waiting on our own running agent stays open or waiting with waitingOn.",
     rows || "- No asks",
     ...(work.activity ? [renderActivityLine(work.activity)] : []),

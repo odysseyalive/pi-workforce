@@ -320,8 +320,10 @@ test("workers can tick rows with workforce_done in UI and non-UI hosts, includin
   await printHost.shutdown();
 });
 
-test("6l guidance prefers workforce_done and still allows valid whole-file writes", () => {
-  assert.match(ASKS_RULES, /prefer the workforce_done tool/);
-  assert.match(ASKS_RULES, /valid whole-file writes of the asks checklist are still allowed/);
-  assert.match(ASKS_RULES, /write status "done" and an optional one-line "proof"; the plugin attaches evidence itself; never edit owner or issue files/);
+test("6l guidance directs status changes only through workforce_done while keeping evidence wording", () => {
+  assert.match(ASKS_RULES, /use only the workforce_done tool \{ item, status, proof \}/);
+  assert.match(ASKS_RULES, /do not edit the asks checklist by hand/);
+  assert.equal(ASKS_RULES.includes("valid whole-file writes of the asks checklist are still allowed"), false,
+    "hand edits are no longer advertised");
+  assert.match(ASKS_RULES, /give status "done" and an optional one-line "proof"; the plugin attaches evidence itself; never edit owner or issue files/);
 });
