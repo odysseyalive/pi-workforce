@@ -171,6 +171,12 @@ function turnEnd(text: string): any {
   };
 }
 
+async function toolBoundary(host: any, toolName: string, text = "Calling a tool."): Promise<void> {
+  const event = { ...turnEnd(text), toolResults: [{ toolName, content: [] }], entries: [] };
+  await host.emit("turn_end", event);
+  await host.emit("turn_start", {});
+}
+
 function customEntries(result: any, event: any): any[] {
   const entries = result?.entries ?? event.entries ?? [];
   return entries.filter((entry: any) => entry?.type === "custom_message");
@@ -262,6 +268,7 @@ test("L1(a) result arrives before the row is marked waiting; the waiting intent 
     assert.equal(afterMark.status, "open", "a waiting mark after the spawn finished normalizes to open");
     assert.equal(afterMark.waitingOn, undefined);
 
+    await toolBoundary(host, "workforce_done");
     const event = turnEnd("Waiting for the calc unittest.");
     const result = await host.emit("turn_end", event);
     const row = loadIssue(project, session, issueId).items.find((item: any) => item.ask === ROW)!;
@@ -301,6 +308,7 @@ test("L1(b) result arrives between the waiting mark and turn_end; the row has mo
     assert.equal(released.status, "open");
     assert.equal(released.waitingOn, undefined);
 
+    await toolBoundary(host, "workforce_done");
     const event = turnEnd("Waiting for the coder result.");
     const result = await host.emit("turn_end", event);
     const row = loadIssue(project, session, issueId).items.find((item: any) => item.ask === ROW)!;
@@ -333,6 +341,7 @@ test("L1(c) result arriving after turn_end clears passed so the row is workable 
       /handed out once more/);
 
     const spawnId = await startHeldChild(host, project, session, issueId, root, "call-l1-c");
+    await toolBoundary(host, "subagent");
     await releaseChild(host, project, session, issueId, spawnId, root);
 
     const event = turnEnd("Result arrived.");
@@ -373,6 +382,7 @@ test("L1(d) a row that still does not move is handed out and named once, then th
     assert.equal(afterFirst.tries, 1);
 
     const finalReply = "Still open: Add a unittest file for calc.py under tests/ did not move because no work was done.";
+    await host.emit("turn_start", {});
     const secondEvent = turnEnd(finalReply);
     const second = await host.emit("turn_end", secondEvent);
     assert.notEqual(second?.continue, true, "the loop stops after the one extra hand-out");

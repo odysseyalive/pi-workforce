@@ -833,13 +833,10 @@ export default function workforce(pi: ExtensionAPI): void {
     },
   });
 
-  pi.on("turn_start", async (_event, ctx) => {
-    waitingMarked.delete(sessionId(ctx));
-  });
-
   pi.on("input", async (event, ctx) => {
     if (event.source === "extension") return { action: "continue" };
     const session = sessionId(ctx);
+    waitingMarked.delete(session);
     sessionContexts.set(session, ctx);
     process.env.PI_WORKFORCE_SESSION_ID = session;
     process.env.PI_WORKFORCE_PROJECT_DIR = ctx.cwd;
@@ -900,7 +897,6 @@ export default function workforce(pi: ExtensionAPI): void {
         Number(process.env.PI_WORKFORCE_LOOP_CAP ?? 25));
       loop.prompt = event.text;
       loops.set(session, loop);
-      waitingMarked.delete(session);
       if (admitted) {
         try { writeQueueFile(ctx.cwd, session, work.issue.id); }
         catch (error) { degrade(ctx, "queue_file", error); }
@@ -1428,6 +1424,11 @@ export default function workforce(pi: ExtensionAPI): void {
           if (at !== -1) passed.splice(at, 1);
         }
         loop.worked = null;
+        const marks = waitingMarked.get(session);
+        if (marks) {
+          marks.delete(workedKey);
+          if (!marks.size) waitingMarked.delete(session);
+        }
       }
       if (loop.choiceSent) {
         refreshWorkforceUi(ctx, session, issueId);
@@ -1540,7 +1541,6 @@ export default function workforce(pi: ExtensionAPI): void {
         continue: true,
       };
     } catch (error) { degrade(ctx, "turn_end", error); }
-    finally { waitingMarked.delete(session); }
   });
 
   pi.registerCommand("workforce", {
@@ -1876,6 +1876,7 @@ export default function workforce(pi: ExtensionAPI): void {
     toolCounts.delete(session);
     channels.delete(session);
     loops.delete(session);
+    waitingMarked.delete(session);
     guardStates.delete(session);
     currentItemHints.delete(session);
     juryRowKeys.delete(session);
