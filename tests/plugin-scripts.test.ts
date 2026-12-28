@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { activityCounts, listSessionScripts } from "../pwf/plugin/activity.ts";
 import { heavyRunCommand, registerBackgroundJob, wrapHeavyBackgroundCommand, wrapHeavyForegroundCommand } from "../pwf/plugin/background.ts";
 import { registerGuards } from "../pwf/plugin/guards.ts";
-import { deriveScriptDescription, describeScriptCommand, extractScriptDescription, heavyAdvisory, scriptDescriptionFromStored, SCRIPT_DESCRIPTION_GUIDANCE } from "../pwf/plugin/heavy.ts";
+import { deriveScriptDescription, describeScriptCommand, extractScriptDescription, heavyAdvisory, isGenericBackgroundStartDescription, scriptDescriptionFromStored, SCRIPT_DESCRIPTION_GUIDANCE } from "../pwf/plugin/heavy.ts";
 import { renderActivityLine } from "../pwf/plugin/worklist.ts";
 
 const DEAD_PID = 999999999;
@@ -87,6 +87,16 @@ test("script descriptions parse first-line comments and fall back without showin
   assert.equal(scriptDescriptionFromStored({ label: "bash-abcdef1234" }), "Run a command");
   assert.equal(scriptDescriptionFromStored({ command: "pytest -q", label: "x" }), "Run the tests");
   assert.equal(scriptDescriptionFromStored({ description: "  Compile shaders  " }), "Compile shaders");
+  assert.equal(describeScriptCommand("# Start the scripts in background\npython3 slow_report.py"), "Run slow_report.py");
+  assert.equal(scriptDescriptionFromStored({ description: "Start three scripts in background", command: "python3 slow_report.py" }),
+    "Run slow_report.py");
+  assert.equal(isGenericBackgroundStartDescription("Start three scripts in background"), true);
+  assert.equal(isGenericBackgroundStartDescription("Launch three jobs"), true);
+  assert.equal(isGenericBackgroundStartDescription("Start the build in the background"), true);
+  assert.equal(isGenericBackgroundStartDescription("I1 Start the scripts in background"), true);
+  assert.equal(isGenericBackgroundStartDescription("Run slow_report.py"), false);
+  assert.equal(isGenericBackgroundStartDescription("Run the parser tests"), false);
+  assert.equal(isGenericBackgroundStartDescription("Build the project"), false);
 });
 
 test("script description guidance asks for the description parameter or a first-line verb comment", () => {
@@ -94,6 +104,7 @@ test("script description guidance asks for the description parameter or a first-
   assert.match(SCRIPT_DESCRIPTION_GUIDANCE, /first line/i);
   assert.match(SCRIPT_DESCRIPTION_GUIDANCE, /# <three to six plain words starting with a verb>/);
   assert.match(SCRIPT_DESCRIPTION_GUIDANCE, /No codes, ids, hashes, paths or flags/i);
+  assert.match(SCRIPT_DESCRIPTION_GUIDANCE, /what the script does/i);
 });
 
 test("explicit bash description is sanitized and takes precedence over command comments", { concurrency: false, timeout: 10000 }, async (t) => {
@@ -346,6 +357,58 @@ test("S2 real leftover scripts are tracked for & mid-command, two jobs, nohup, s
         assert.match(result.visible, /Log: /, scenario.name);
         assert.equal(result.visible.includes("PWF_"), false, `${scenario.name}: internal markers stay hidden`);
       }
+      await stopJobs(jobs.map((job) => job.pid));
+    }
+  } finally {
+    await stopJobs(bgJobs().map((job) => job.pid));
+  }
+});
+
+test("S2d multi-script commands name each row from its own process; generic start-in-background descriptions give way to fallbacks", { concurrency: false, timeout: 30000 }, async (t) => {
+  const { project } = isolated(t);
+  installScriptSidecars(project);
+  for (const name of ["slow_report.py", "build_index.py", "export_users.py"]) writeSlowScript(project, name);
+  const session = "ses-s2d-descriptions";
+  const harness = scriptGuardHarness(project, session);
+  const scenarios: Array<{ name: string; command: string; description?: string; expect: string[] }> = [
+    {
+      name: "three-generic",
+      command: "python3 slow_report.py & python3 build_index.py & python3 export_users.py & echo started",
+      description: "I1 Start three scripts in background",
+      expect: ["Run slow_report.py", "Run build_index.py", "Run export_users.py"],
+    },
+    {
+      name: "two-specific-command-description",
+      command: "python3 slow_report.py & python3 build_index.py & echo started",
+      description: "Run the weekly reports",
+      expect: ["Run slow_report.py", "Run build_index.py"],
+    },
+    {
+      name: "single-generic",
+      command: "python3 slow_report.py & echo started",
+      description: "Start slow_report.py in the background",
+      expect: ["Run slow_report.py"],
+    },
+    {
+      name: "single-specific",
+      command: "python3 slow_report.py & echo started",
+      description: "Compile the weekly report",
+      expect: ["Compile the weekly report"],
+    },
+  ];
+  try {
+    for (const scenario of scenarios) {
+      resetBgState();
+      const result = await runObservedCommand(harness, project, `call-s2d-${scenario.name}`,
+        scenario.command, scenario.description);
+      assert.equal(result.run.status, 0, `${scenario.name}: ${result.run.stderr}`);
+      const jobs = bgJobs();
+      assert.equal(jobs.length, scenario.expect.length, scenario.name);
+      assert.deepEqual(jobs.map((job) => job.description).sort(), scenario.expect.slice().sort(), scenario.name);
+      const rows = listSessionScripts(project, session);
+      assert.deepEqual(rows.map((row) => row.description).sort(), scenario.expect.slice().sort(), scenario.name);
+      assert.equal(new Set(rows.map((row) => row.description)).size, scenario.expect.length, `${scenario.name}: distinct rows`);
+      for (const expected of scenario.expect) assert.ok(result.visible.includes(expected), `${scenario.name}: names ${expected}`);
       await stopJobs(jobs.map((job) => job.pid));
     }
   } finally {

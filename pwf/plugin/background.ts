@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentDir } from "./config.ts";
-import { commandDigest, commandInvocations, describeScriptCommand, extractScriptDescription, normalizeScriptCommand, retryArgsWithoutUnknownOptions } from "./heavy.ts";
+import { commandDigest, commandInvocations, deriveScriptDescription, describeScriptCommand, extractScriptDescription, isGenericBackgroundStartDescription, normalizeScriptCommand, retryArgsWithoutUnknownOptions } from "./heavy.ts";
 import { reportDegrade } from "./report.ts";
 import { normalizeAgentDescription } from "./short-text.ts";
 
@@ -245,25 +245,32 @@ export function detectObservedLeftovers(token: string,
   });
 }
 
-/** Per-job description from its own command, honoring a single job's explicit comment. */
-export function describeObservedJob(originalCommand: string, jobCommand: string, jobCount: number): string {
-  if (jobCount <= 1) {
-    const explicit = extractScriptDescription(originalCommand);
-    if (explicit) return explicit;
-  }
+/**
+ * Per-job description from its own process command. Multi-job calls always name
+ * each row from its own process; a single job honors a specific explicit
+ * description or first-line comment, while generic background-start wording
+ * gives way to the process fallback.
+ */
+export function describeObservedJob(originalCommand: string, jobCommand: string, jobCount: number,
+  preferredDescription?: string): string {
   const own = String(jobCommand ?? "").trim();
+  if (jobCount > 1) {
+    if (own) return describeScriptCommand(own);
+    return deriveScriptDescription(originalCommand);
+  }
+  const preferred = normalizeAgentDescription(preferredDescription);
+  if (preferred && !isGenericBackgroundStartDescription(preferred)) return preferred;
+  const explicit = extractScriptDescription(originalCommand);
+  if (explicit && !isGenericBackgroundStartDescription(explicit)) return explicit;
   if (own) return describeScriptCommand(own);
-  return describeScriptCommand(originalCommand);
+  return deriveScriptDescription(originalCommand);
 }
 
 /** Description for one tracked pid, using its own process command when several jobs share a call. */
 export function describeProcessJob(pid: number, originalCommand: string,
   fallbackDescription: string, jobCount: number): string {
   const own = readProcCommand(pid);
-  if (jobCount > 1 && own) return describeObservedJob(originalCommand, own, jobCount);
-  const fallback = normalizeAgentDescription(fallbackDescription);
-  if (fallback) return fallback;
-  return describeObservedJob(originalCommand, own, jobCount);
+  return describeObservedJob(originalCommand, own, jobCount, fallbackDescription);
 }
 
 function quoteShellArg(value: string): string {

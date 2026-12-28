@@ -3,8 +3,8 @@ import { Type } from "typebox";
 
 export const BASH_DESCRIPTION_GUIDANCE =
   "Optional description for any bash command that may run in the background or wait for the heavy queue: " +
-  "three to six plain words starting with a verb, with no codes, ids, hashes, paths or flags, " +
-  "such as \"Run the parser tests\".";
+  "three to six plain words starting with a verb that say what the script does, not that it starts in the background, " +
+  "with no codes, ids, hashes, paths or flags, such as \"Run the parser tests\".";
 
 export type CreateBashTool = (cwd: string) => any;
 

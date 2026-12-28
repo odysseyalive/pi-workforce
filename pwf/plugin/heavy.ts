@@ -535,10 +535,27 @@ export function shellScriptTargets(command: string): string[] {
 
 export const SCRIPT_DESCRIPTION_GUIDANCE =
   "For any bash command that may run in the background or wait for the heavy queue, pass the optional description " +
-  "parameter with three to six plain words starting with a verb (no codes, ids, hashes, paths or flags), " +
+  "parameter with three to six plain words starting with a verb that say what the script does " +
+  "(not just that something starts in the background; no codes, ids, hashes, paths or flags), " +
   "such as \"Run the parser tests\"; otherwise put a first line comment " +
   "\"# <three to six plain words starting with a verb>\" (no codes, ids, hashes, paths or flags), " +
   "such as \"# Run the parser tests\".";
+
+/** A generic background-start description that should give way to the script's own fallback. */
+export function isGenericBackgroundStartDescription(value: unknown): boolean {
+  const text = normalizeAgentDescription(value);
+  if (!text) return false;
+  const lower = text.toLowerCase();
+  if (/\b(?:in|to|as)\s+(?:the\s+)?background\b/.test(lower)) return true;
+  if (/\bbackground\s+(?:jobs?|scripts?|tasks?|process(?:es)?|commands?|programs?|workers?|work|runs?)\b/.test(lower)) {
+    return true;
+  }
+  if (/^(?:start|launch|spawn|kick\s+off|begin)\b/.test(lower) &&
+      /\b(?:jobs?|scripts?|tasks?|process(?:es)?|commands?|programs?|workers?)\b/.test(lower)) {
+    return true;
+  }
+  return false;
+}
 
 const SCRIPT_FILE_EXT = /\.(?:py|pyw|js|mjs|cjs|ts|mts|cts|rb|pl|php|lua|r|jl|sh|bash|zsh|dash|ksh|fish)$/i;
 const PYTHON_PROGRAM = /^python(?:\d+(?:\.\d+)?)?$/;
@@ -693,7 +710,7 @@ export function deriveScriptDescription(command: string): string {
 /** Leading `# description` comment, else the command fallback. */
 export function describeScriptCommand(command: string): string {
   const explicit = extractScriptDescription(command);
-  if (explicit) return explicit;
+  if (explicit && !isGenericBackgroundStartDescription(explicit)) return explicit;
   return deriveScriptDescription(command);
 }
 
@@ -711,11 +728,11 @@ function storedLabelDescription(label: string): string {
 /** Description for a stored sidecar job/ticket, falling back to its command or label. */
 export function scriptDescriptionFromStored(record: any): string {
   const given = normalizeAgentDescription(record?.description);
-  if (given) return given;
+  if (given && !isGenericBackgroundStartDescription(given)) return given;
   const command = typeof record?.command === "string" ? record.command : "";
   if (command.trim()) {
     const described = describeScriptCommand(command);
-    if (described) return described;
+    if (described && !isGenericBackgroundStartDescription(described)) return described;
   }
   const label = typeof record?.label === "string" ? record.label : "";
   return storedLabelDescription(label) || "Run a command";

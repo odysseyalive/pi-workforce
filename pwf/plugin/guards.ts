@@ -7,7 +7,7 @@ import { backgroundGraceMs, backgroundNotifyMs, createBackgroundLogPath, createO
 import { dispatchBlockReason } from "./dispatch.ts";
 import { inPlaceEditTargets, nodeWriteTargets, pythonWriteTargets } from "./dispatch-guard.ts";
 import { findRunningScriptCommand } from "./activity.ts";
-import { commandDigest, commandInvocations, describeScriptCommand, heavyLane, heavyRequestId, isHeavyBypassCommand, isHeavyCommand, isHeavyReleaseCommand, isManualChildPiCommand, isTestCommand, normalizeScriptCommand, shellScriptTargets, sidecarPath } from "./heavy.ts";
+import { commandDigest, commandInvocations, describeScriptCommand, heavyLane, heavyRequestId, isGenericBackgroundStartDescription, isHeavyBypassCommand, isHeavyCommand, isHeavyReleaseCommand, isManualChildPiCommand, isTestCommand, normalizeScriptCommand, shellScriptTargets, sidecarPath } from "./heavy.ts";
 import { normalizeAgentDescription } from "./short-text.ts";
 import { bindReportContext, reportDegrade, reportNotice } from "./report.ts";
 import { applyZoneCommand } from "./timezone.ts";
@@ -1368,7 +1368,9 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       if (needsStdinWarning(command)) stdinWarnings.add(event.toolCallId);
       const callCommand = command;
       if (event.toolCallId) originalCommands.set(event.toolCallId, callCommand);
-      const explicitDescription = normalizeAgentDescription((event.input as any)?.description);
+      const rawExplicitDescription = normalizeAgentDescription((event.input as any)?.description);
+      const explicitDescription = rawExplicitDescription && !isGenericBackgroundStartDescription(rawExplicitDescription)
+        ? rawExplicitDescription : "";
       const scriptDescription = explicitDescription || describeScriptCommand(command);
       if (session) {
         const duplicate = findRunningScriptCommand(ctx.cwd, session, callCommand);
@@ -1542,9 +1544,10 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       if (pid) {
         const command = originalCallCommand ?? String((event.input as any)?.command ?? "");
         const session = ctx.sessionManager.getSessionId();
-        const callDescription = explicitDescription || (observedCall && observedLeftovers.length
-          ? describeProcessJob(pid, observedCall.command, autoDescription ?? "", observedLeftovers.length + 1)
-          : autoDescription);
+        const callDescription = observedCall && observedLeftovers.length
+          ? describeProcessJob(pid, observedCall.command, explicitDescription || autoDescription || "",
+            observedLeftovers.length + 1)
+          : (explicitDescription || autoDescription);
         const scriptDescription = callDescription || describeScriptCommand(command);
         const message = registerBackgroundJob(ctx.cwd, session, pid, command, logPath, scriptDescription, command);
         if (message.startsWith("tracked")) ensureBackgroundWakeTimer(ctx, session);
@@ -1588,7 +1591,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       const session = ctx.sessionManager.getSessionId();
       let trackedAny = false;
       leftoverModelLines = observedLeftovers.map((job) => {
-        const description = explicitDescription || describeObservedJob(observedCall.command, job.command, observedLeftovers.length);
+        const description = describeObservedJob(observedCall.command, job.command, observedLeftovers.length, explicitDescription);
         const jobCommand = job.command || observedCall.command;
         const message = registerBackgroundJob(ctx.cwd, session, job.pid, jobCommand, job.logPath, description, observedCall.command);
         if (message.startsWith("tracked")) trackedAny = true;
