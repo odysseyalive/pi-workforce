@@ -22,6 +22,7 @@ import { delegationReminder, file_change, inChildSession, isCountedTool, isSubag
 import { blockerScope, blockingSenses, claimWidenFire, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck, reasonFor, widenFireKey } from "./gate.ts";
 import { listInstruments, unusedInstruments, usedSources } from "./instruments.ts";
 import { registerBashToolOverride } from "./bash-tool.ts";
+import { splitQuoted } from "./short-text.ts";
 import { registerGuards } from "./guards.ts";
 import { registerClaudeHooks } from "./hooks.ts";
 import { registerClaudeSessionHooks, registerClaudeStopHooks } from "./session-hooks.ts";
@@ -2609,7 +2610,7 @@ export default function workforce(pi: ExtensionAPI): void {
         } catch (error) { degrade(ctx, "workforce_update", error); }
         return;
       }
-      const tokens = trimmed ? trimmed.split(/\s+/) : [];
+      const tokens = splitQuoted(trimmed);
       const first = tokens[0] ?? "";
       const orgCommands = new Set(["audit", "org", "hire", "roster", "checksums", "conform",
         "companion", "ratchet", "stamp", "legacy", "ledger", "issues"]);

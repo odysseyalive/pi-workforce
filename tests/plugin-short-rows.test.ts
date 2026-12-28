@@ -13,7 +13,7 @@ import {
   loadLatestWork, markAskRow, queueForSession, writeQueueFile,
 } from "../pwf/plugin/issues.ts";
 import { headLines } from "../pwf/plugin/queue.ts";
-import { firstPromptSentence, modelRowName, normalizeAgentDescription, shortRowText, SHORT_ROW_MAX } from "../pwf/plugin/short-text.ts";
+import { firstPromptSentence, modelRowName, normalizeAgentDescription, shortRowText, SHORT_ROW_MAX, splitQuoted } from "../pwf/plugin/short-text.ts";
 import {
   renderCommand, renderSystemSection, renderVisibleList, renderWidget,
 } from "../pwf/plugin/worklist.ts";
@@ -453,4 +453,11 @@ test("two rows with the same short are accepted, and an ambiguous short mark fai
   });
   assert.equal(second.ask, "Rename the exporter");
   assert.equal(loadIssue(project, "s-dup", work.issue.id).state, "closed");
+});
+
+test("typed commands keep quoted text as one word", () => {
+  assert.deepEqual(splitQuoted('hire --name notes --description "Draft release notes" --tools read'),
+    ["hire", "--name", "notes", "--description", "Draft release notes", "--tools", "read"]);
+  assert.deepEqual(splitQuoted("a 'b c' d\"e f\"g  don't"), ["a", "b c", "de fg", "don't"]);
+  assert.deepEqual(splitQuoted("   "), []);
 });

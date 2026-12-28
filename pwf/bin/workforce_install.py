@@ -496,6 +496,19 @@ def verify(project, quiet=False, user=False):
     return 0
 
 
+def remove_bytecode(path):
+    """Python writes these beside a script of ours when it runs; they go with the script."""
+    if path.suffix != ".py":
+        return
+    cache = path.parent / "__pycache__"
+    if cache.is_symlink() or not cache.is_dir():
+        return
+    for item in cache.glob(path.stem + ".*.pyc"):
+        item.unlink()
+    if not any(cache.iterdir()):
+        cache.rmdir()
+
+
 def uninstall(project, user=False, dry_run=False):
     project = project.resolve()
     rows = parse_ownership(project, user)
@@ -515,6 +528,7 @@ def uninstall(project, user=False, dry_run=False):
             print("would remove %s" % target)
         else:
             path.unlink()
+            remove_bytecode(path)
             print("removed %s" % target)
     if dry_run:
         print("dry-run: no files removed")

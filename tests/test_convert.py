@@ -1741,8 +1741,11 @@ class HooksManifestTests(ConvertTestBase):
         report = self.convert(apply=False)
         self.assertFalse(marker.exists())
         self.assertFalse((self.project / ".pi").exists())
-        self.assertIn("## Hooks carried into Pi", out)
-        self.assertIn("## Deny rules carried into Pi", out)
+        self.assertIn("## Hooks carried into Pi\nNOT ACTIVE YET", out)
+        self.assertIn("## Deny rules carried into Pi\nNOT ACTIVE YET", out)
+        code, accepted, err = self.run_cli("--apply", "--accept-hooks", "--text")
+        self.assertEqual(0, code, err)
+        self.assertNotIn("NOT ACTIVE YET", accepted)
         hooks_section = out.split("## Hooks carried into Pi", 1)[1].split(
             "\n## ", 1)[0]
         deny_section = out.split("## Deny rules carried into Pi", 1)[1].split(

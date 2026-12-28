@@ -510,3 +510,12 @@ export function modelRowName(row: unknown): string {
   if (!ask) return short;
   return short && short !== ask ? `${ask} (short: ${short})` : ask;
 }
+
+/** Words of a typed command; text in single or double quotes stays one word. */
+export function splitQuoted(text: string): string[] {
+  const words: string[] = [];
+  for (const match of String(text ?? "").matchAll(/(?:"([^"]*)"|'([^']*)'|([^\s"']+|["']))+/g)) {
+    words.push(match[0].replace(/"([^"]*)"|'([^']*)'/g, (_all, double, single) => double ?? single ?? ""));
+  }
+  return words;
+}

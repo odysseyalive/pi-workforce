@@ -96,6 +96,16 @@ class InstallerTests(unittest.TestCase):
         target.chmod(0o600)
         self.assertEqual(workforce_install.verify(self.project), 1)
 
+    def test_uninstall_removes_the_bytecode_of_its_own_scripts_only(self):
+        workforce_install.install(self.project)
+        script = next((self.project / ".pi").rglob("workforce_update.py"))
+        cache = script.parent / "__pycache__"
+        cache.mkdir(exist_ok=True)
+        (cache / "workforce_update.cpython-314.pyc").write_bytes(b"x")
+        (cache / "someone_else.cpython-314.pyc").write_bytes(b"x")
+        self.assertEqual(workforce_install.uninstall(self.project), 0)
+        self.assertEqual([p.name for p in cache.iterdir()], ["someone_else.cpython-314.pyc"])
+
     def test_unchanged_uninstall_removes_ownership(self):
         workforce_install.install(self.project)
         self.assertEqual(workforce_install.uninstall(self.project), 0)

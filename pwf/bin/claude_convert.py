@@ -5164,6 +5164,9 @@ class Converter(object):
         self.report["denyRules"] = display_deny
         self.report["unavailable"] = copy.deepcopy(unavailable)
         self.report["manifest"] = manifest_info
+        self.report["hooksAccepted"] = bool(
+            (self.accept_hooks and self.apply)
+            or os.path.exists(os.path.join(self.project, ".pi", "workforce", "claude-hooks.json")))
         self._finalize_manifest_consent(hooks)
 
     # -- phase: hook scripts ----------------------------------------------
@@ -5999,6 +6002,8 @@ class Converter(object):
             if model_rows.get("skipped"):
                 summary += "; skipped %d" % len(model_rows["skipped"])
             lines.append(summary)
+        hooks_waiting = ("NOT ACTIVE YET: nothing below runs or blocks in Pi until you say yes with "
+                         "--apply --accept-hooks." if not report.get("hooksAccepted") else "")
         if report.get("hooks") or report.get("denyRules") or report.get("unavailable"):
             hooks_list = report.get("hooks", [])
             deny_list = report.get("denyRules", [])
@@ -6010,6 +6015,8 @@ class Converter(object):
                     sum(1 for d in deny_list if d.get("carried")),
                     sum(1 for d in deny_list if d.get("notProtectedInPi")),
                     len(report.get("unavailable", []))))
+            if hooks_waiting and (hooks_list or deny_list):
+                lines.append(hooks_waiting)
         if report.get("unknownToolNames"):
             names = set(x.get("name") for x in report["unknownToolNames"])
             lines.append("Body tool names not in Pi: %d mentions across %d names "
@@ -6090,6 +6097,8 @@ class Converter(object):
                 lines.append("- %s:%s %s" % (item.get("file"), item.get("line"), item.get("text")))
         if report.get("hooks"):
             lines.extend(["", "## Hooks carried into Pi"])
+            if hooks_waiting:
+                lines.append(hooks_waiting)
             if (report.get("manifest") or {}).get("approval"):
                 lines.append("Approval to run them: %s." % report["manifest"]["approval"])
             hook_groups = OrderedDict()
@@ -6136,6 +6145,8 @@ class Converter(object):
                         script_display, status, reason))
         if report.get("denyRules"):
             lines.extend(["", "## Deny rules carried into Pi"])
+            if hooks_waiting:
+                lines.append(hooks_waiting)
             for item in report["denyRules"]:
                 parsed = item.get("parsed") or {}
                 carried_state = "carried" if item.get("carried") else "not carried"
