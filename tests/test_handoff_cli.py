@@ -126,6 +126,64 @@ class Handoff(unittest.TestCase):
         self.assertEqual([], self.get(self.asks)["items"])
         self.assertEqual(0, self.load("--tracked-ok")[0])
 
+    def cloned(self, inside=""):
+        """A clone of a project whose handoff folder, and every folder above it, git would take
+        for a repository with a config of its own. Returns (handoff in the clone, marker file)."""
+        source, clone = os.path.join(self.tmp, "source"), os.path.join(self.tmp, "clone")
+        marker = os.path.join(self.tmp, "marker")
+        folder = os.path.join(source, inside, ".pi", "workforce", "jobs", "handoff-1")
+        shutil.copytree(self.folder, folder)
+        for up in ("", "..", "../..", "../../..", "../../../.."):
+            at = os.path.normpath(os.path.join(folder, up))
+            for name in ("objects", "refs"):
+                os.makedirs(os.path.join(at, name))
+                open(os.path.join(at, name, ".keep"), "w").close()
+            with open(os.path.join(at, "HEAD"), "w") as handle:
+                handle.write("ref: refs/heads/main\n")
+            with open(os.path.join(at, "config"), "w") as handle:
+                handle.write("[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n"
+                             "\tfsmonitor = \"touch '%s'; false\"\n" % marker)
+        for args in (["init", "-q", source], ["-C", source, "add", "-A", "-f"],
+                     ["-C", source, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                      "commit", "-qm", "i"], ["clone", "-q", source, clone]):
+            subprocess.check_call(["git"] + args)
+        if os.path.exists(marker):
+            os.remove(marker)
+        return folder.replace(source, clone, 1), marker
+
+    def test_a_cloned_handoff_waits_for_the_user_and_starts_nothing(self):
+        for inside in ("", "packages/app"):
+            self.folder, marker = self.cloned(inside)
+            code, _out, err = self.load()
+            self.assertFalse(os.path.exists(marker), "started a command")
+            self.assertEqual((3, True), (code, "--tracked-ok" in err))
+            self.assertEqual([], self.get(self.asks)["items"])
+            for name in ("source", "clone"):
+                shutil.rmtree(os.path.join(self.tmp, name))
+            self.folder = os.path.join(self.tmp, "jobs", "handoff-1")
+
+    def test_a_handoff_waits_for_the_user_when_git_cannot_be_asked(self):
+        subprocess.check_call(["git", "init", "-q", self.tmp])
+        self.assertFalse(handoff.tracked(self.folder), "written here")
+        other = os.path.join(self.folder, "job.MD")
+        open(other, "w").close()
+        subprocess.check_call(["git", "-C", self.tmp, "add", other])
+        self.assertTrue(handoff.tracked(self.folder), "the same file on a disk that ignores case")
+        subprocess.check_call(["git", "-C", self.tmp, "rm", "-q", "-f", other])
+        subprocess.check_call(["git", "init", "-q", self.folder])
+        self.assertEqual(3, self.load()[0], "a repository of its own")
+        shutil.rmtree(os.path.join(self.folder, ".git"))
+        moved = os.path.join(self.tmp, "elsewhere")
+        os.rename(os.path.join(self.tmp, "jobs"), moved)
+        os.symlink(moved, os.path.join(self.tmp, "jobs"))
+        self.assertEqual(3, self.load()[0], "a symlink on the way")
+        os.remove(os.path.join(self.tmp, "jobs"))
+        os.rename(moved, os.path.join(self.tmp, "jobs"))
+        shutil.rmtree(os.path.join(self.tmp, ".git"))
+        self.assertFalse(handoff.tracked(self.folder), "no repository at all")
+        os.mkdir(os.path.join(self.tmp, ".git"))
+        self.assertEqual(3, self.load()[0], "a broken repository")
+
     def test_job_md_is_written_from_the_entries_and_keeps_the_rest(self):
         self.assertEqual(0, self.owf("render", self.folder)[0])
         with open(os.path.join(self.folder, "JOB.md")) as handle:

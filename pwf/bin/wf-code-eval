@@ -50,6 +50,11 @@ import re
 import subprocess
 import sys
 
+_pkg = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _pkg not in sys.path:
+    sys.path.insert(0, _pkg)
+from audit import git_at, git_root
+
 MARKER = ".code-eval-reviewed"
 ACTIVE = ".code-eval-active"
 DEBT = (".code-eval-pending", ".code-eval-advised")
@@ -167,8 +172,13 @@ def canonical_hash(root):
 
     BYTES, never decoded text, because the gate hashes the raw stream. None outside a git work
     tree, where the enforcer gate fails open and there is nothing to stamp."""
+    own = git_root(root)
+    if own is None:
+        return None
+    command, env = git_at(own)
+
     def git(*args):
-        return subprocess.run(["git", "-C", root] + list(args), stdout=subprocess.PIPE,
+        return subprocess.run(command + list(args), env=env, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=TIMEOUT)
     try:
         if git("rev-parse", "--is-inside-work-tree").returncode != 0:

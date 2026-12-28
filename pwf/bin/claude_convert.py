@@ -32,6 +32,11 @@ import time
 import hook_approvals
 import hook_limits
 
+_pkg = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _pkg not in sys.path:
+    sys.path.insert(0, _pkg)
+from audit import git_at, git_root
+
 # ---------------------------------------------------------------------------
 # constants / real Pi tool names
 
@@ -1319,10 +1324,14 @@ def _fallback_gitignore(project, rel):
 def is_git_ignored(project, rel):
     rel = rel.replace(os.sep, "/")
     try:
+        own = git_root(project)
+        if own is None:
+            return _fallback_gitignore(project, rel)
+        git, env = git_at(own)
+        name = os.path.join(os.path.relpath(os.path.realpath(project), own), rel)
         with open(os.devnull, "r+") as null:
-            proc = subprocess.Popen(
-                ["git", "-C", project, "check-ignore", "-q", "--", rel],
-                stdin=null, stdout=null, stderr=null)
+            proc = subprocess.Popen(git + ["check-ignore", "-q", "--", name], env=env,
+                                    stdin=null, stdout=null, stderr=null)
             code = proc.wait()
         if code == 0:
             return True

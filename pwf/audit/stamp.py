@@ -152,7 +152,7 @@ import time
 import zipfile
 
 from audit import chart as chart_module
-from audit import pwf_command as pwf_cmd
+from audit import git_at, git_root, pwf_command as pwf_cmd
 from audit import ledger as ledger_module
 from audit import survey as survey_module
 
@@ -556,9 +556,14 @@ def git_head_stamp(root, path):
     None on every failure: not a repository, the file untracked or ignored, no `git`. An
     absent answer is never read as "never stamped", only as no evidence from git.
     """
+    own = git_root(root)
+    if own is None:
+        return None
+    git, env = git_at(own)
+    name = _rel(own, os.path.join(os.path.realpath(root), os.path.relpath(path, root)))
     try:
         result = subprocess.run(
-            ["git", "-C", root, "show", "HEAD:./" + _rel(root, path)],
+            git + ["show", "HEAD:./" + name], env=env,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None

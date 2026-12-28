@@ -94,12 +94,33 @@ export function asksToPickUp(text: string): boolean {
   return !words || PICK_UP_RX.test(words);
 }
 
-/** True when git tracks the handoff: it came with the repository (`tracked` in handoff_engine.py). */
-function trackedByGit(folder: string): boolean {
+/** The nearest folder at or above this one with a .git. A clone cannot bring a .git, but it can bring
+ * a folder that git takes for a repository, with settings of its own that start programs. */
+function gitRoot(folder: string): string | undefined {
+  for (let dir = folder; ; dir = dirname(dir)) {
+    if (lstatSync(join(dir, ".git"), { throwIfNoEntry: false })) return dir;
+    if (dir === dirname(dir)) return undefined;
+  }
+}
+
+/** True when the handoff came with the repository: git tracks it, or nobody can tell (`tracked` in
+ * handoff_engine.py). Git is asked at the root of the project's own repository, nowhere below it. */
+function cameWithRepository(project: string, folder: string): boolean {
   try {
-    return Boolean(execFileSync("git", ["-C", folder, "ls-files", "--", "JOB.md", "items.json"],
-      { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim());
-  } catch { return false; }
+    const top = realpathSync(project);
+    const real = realpathSync(folder);
+    const root = gitRoot(top);
+    if (gitRoot(real) !== root) return true;
+    if (!root) return false;
+    if (real !== join(top, relative(project, folder))) return true; // a symlink on the way
+    const env: NodeJS.ProcessEnv = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) };
+    for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]) delete env[name];
+    const git = (...args: string[]): string => execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit",
+      ...args], { cwd: root, env, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return git("rev-parse", "--show-toplevel") !== root ||
+      // A disk that ignores case also reads a job.md as JOB.md.
+      git("ls-files", "--", ...["JOB.md", "items.json"].map((name) => `:(literal,icase)${join(relative(root, real), name)}`)) !== "";
+  } catch { return true; }
 }
 
 interface SessionState { seen: Map<string, string>; done: Set<string>; chosen: boolean }
@@ -178,7 +199,7 @@ export function registerHandoffModel(pi: ExtensionAPI): HandoffModel {
     }
     const level = pi.getThinkingLevel();
     if (wanted === now && (!thinking || thinking === level)) return;
-    if (trackedByGit(dirname(job.path))) {
+    if (cameWithRepository(ctx.cwd, dirname(job.path))) {
       say(`The handoff names ${wanted}, but it came with the repository, ${stays}. /model switches.`);
       return;
     }

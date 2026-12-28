@@ -2,7 +2,7 @@ import os as _os, sys as _sys
 _pkg = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
 if _pkg not in _sys.path:
     _sys.path.insert(0, _pkg)
-from audit import pwf_command as pwf_cmd
+from audit import git_at, git_root, pwf_command as pwf_cmd
 
 """handoff: a handoff's work as data, one entry per separate thing.
 
@@ -247,14 +247,31 @@ def write(path, text):
 
 
 def tracked(folder):
-    """True when git tracks the handoff: it came with the repository."""
+    """True when the handoff came with the repository: git tracks it, or nobody can tell
+    (`cameWithRepository` in handoff-model.ts). Git is asked at the root of the project's own
+    repository, nowhere below it."""
+    folder = os.path.abspath(folder)
+    inside = os.path.join(os.sep, ".pi", "workforce", "")
+    project = folder[:folder.rindex(inside)] if inside in folder else os.path.dirname(os.path.dirname(folder))
+    real = os.path.realpath(folder)
+    root = git_root(project)
+    if git_root(real) != root:
+        return True
+    if not root:
+        return False
+    if real != os.path.join(os.path.realpath(project), os.path.relpath(folder, project)):
+        return True  # a symlink on the way
+    git, env = git_at(root)
+    # A disk that ignores case also reads a job.md as JOB.md.
+    names = [":(literal,icase)" + os.path.join(os.path.relpath(real, root), name)
+             for name in ("JOB.md", "items.json")]
     try:
         with open(os.devnull, "r+") as null:
-            out = subprocess.check_output(["git", "-C", folder, "ls-files", "--", "JOB.md",
-                                           "items.json"], stdin=null, stderr=null)
-        return bool(out.strip())
+            top, out = [subprocess.check_output(git + args, env=env, stdin=null, stderr=null)
+                        for args in (["rev-parse", "--show-toplevel"], ["ls-files", "--"] + names)]
+        return os.fsdecode(top).strip() != root or bool(out.strip())
     except (OSError, subprocess.CalledProcessError):
-        return False
+        return True
 
 
 def loaded(asks_path, data):
@@ -347,8 +364,9 @@ def run(argv):
                 print("handoff: every open row on this session's list is covered")
         else:
             if tracked(folder) and "--tracked-ok" not in argv:
-                sys.stderr.write("pwf handoff: git tracks this handoff, so no session here wrote "
-                                 "it. Ask the user, and load it with --tracked-ok on their yes\n")
+                sys.stderr.write("pwf handoff: git tracks this handoff, or cannot rule it out, so "
+                                 "it may not be from a session here. Ask the user, and load it "
+                                 "with --tracked-ok on their yes\n")
                 return 3
             added, there = load(folder, items, asks)
             print("handoff: %d row(s) added, %d already there" % (len(added), there))

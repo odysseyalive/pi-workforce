@@ -3,7 +3,7 @@ import os as _os, sys as _sys
 _pkg = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
 if _pkg not in _sys.path:
     _sys.path.insert(0, _pkg)
-from audit import pwf_command as pwf_cmd
+from audit import git_at, git_root, pwf_command as pwf_cmd
 
 """pwf release - cut a version and write the note from git subjects.
 
@@ -19,8 +19,12 @@ import sys
 
 
 def git(root, *args):
+    own = git_root(root)
+    if own is None:
+        return None
+    command, env = git_at(own)
     try:
-        proc = subprocess.Popen(["git"] + list(args), cwd=root, stdout=subprocess.PIPE,
+        proc = subprocess.Popen(command + list(args), env=env, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, universal_newlines=True)
         out, _ = proc.communicate()
         return out if proc.returncode == 0 else None
@@ -93,7 +97,8 @@ def run(argv, root=None):
     elif not re.match(r"^\d+\.\d+\.\d+$", version):
         sys.stderr.write("pwf release: %r is not a version (want N.N.N)\n" % version)
         return 2
-    base = (git(root, "log", "-1", "--format=%H", "--", "VERSION") or "").strip()
+    base = (git(root, "log", "-1", "--format=%H", "--",
+                os.path.join(os.path.realpath(root), "VERSION")) or "").strip()
     subjects = git(root, "log", "--format=%s", base + "..HEAD") if base else git(root, "log", "--format=%s")
     commits = [line.strip() for line in (subjects or "").splitlines() if line.strip()]
     commits = [line for line in commits if not line.startswith("release ")]

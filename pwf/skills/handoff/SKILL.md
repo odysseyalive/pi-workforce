@@ -289,7 +289,8 @@ copied.
 
    It adds one row per entry of `items.json`, in working order, with each decision `blocked` until
    the user answers it, and the list is shown on your next step. Loading twice adds nothing. Exit
-   3 means git tracks the handoff: ask the user, and add `--tracked-ok` only on their yes. A row
+   3 means git tracks the handoff, or cannot rule it out: ask the user, and add `--tracked-ok` only
+   on their yes. A row
    shows a title; what finishes it is `done_when` in `items.json`.
 
    **Exit 4 means there is no `items.json`** (an older handoff). Then write the rows yourself, as

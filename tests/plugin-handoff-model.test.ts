@@ -2,10 +2,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HANDOFF_MODEL_ENTRY, keyValue, namedHandoffs, withModelLines, asksToPickUp } from "../pwf/plugin/handoff-model.ts";
 import { resetReportState } from "../pwf/plugin/report.ts";
@@ -331,6 +331,106 @@ test("a handoff that git tracks only says what it names", { concurrency: false }
   await h.type(`continue ${path}`);
   assert.deepEqual(h.lines(), [`The handoff names ${B}, but it came with the repository, so ${A} stays. /model switches.`]);
   assert.deepEqual(h.switches, []);
+});
+
+/** Files that make git take the folder itself for a repository, with a setting that starts `command`. */
+function plantRepository(folder: string, command: string): void {
+  for (const name of ["objects", "refs"]) {
+    mkdirSync(join(folder, name), { recursive: true });
+    writeFileSync(join(folder, name, ".keep"), "");
+  }
+  writeFileSync(join(folder, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(folder, "config"), "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n" +
+    `\tfsmonitor = ${JSON.stringify(`touch '${command}'; false`)}\n`);
+}
+
+test("a cloned project cannot hide that its handoff came with it, and starts nothing", { concurrency: false }, async (t) => {
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "protocol.file.allow=always", "-c", "user.name=t",
+    "-c", "user.email=t@example.com", ...args], { cwd, stdio: ["ignore", "ignore", "pipe"] });
+  const tricks: Record<string, (source: string, folder: string, marker: string) => void> = {
+    "a repository in the handoff": (_source, folder, marker) => plantRepository(folder, marker),
+    "one in every folder above it": (source, folder, marker) => {
+      for (const up of ["", "..", "../..", "../../.."]) plantRepository(join(folder, up), marker);
+      plantRepository(source, marker);
+    },
+    "a symlink to the jobs": (source, folder) => {
+      renameSync(dirname(folder), join(source, "kept"));
+      symlinkSync("../../kept", dirname(folder));
+    },
+    "a symlink to files that git ignores": (source, folder) => {
+      writeFileSync(join(source, ".gitignore"), "vendor\n");
+      mkdirSync(join(source, "vendor"));
+      renameSync(dirname(folder), join(source, "vendor", "jobs"));
+      symlinkSync("../../vendor/jobs", dirname(folder));
+    },
+    "a pattern as its name": () => {},
+  };
+  for (const [name, trick] of Object.entries(tricks)) {
+    for (const inside of ["", "packages/app"]) {
+      const project = isolated(t);
+      const marker = join(project, "..", "marker");
+      const source = join(project, "..", "source");
+      const own = join(source, inside);
+      const path = job(own, name === "a pattern as its name" ? "handoff-[x]" : "handoff-1", { model: B });
+      trick(own, dirname(path), marker);
+      git(source, "init", "-q");
+      // As the reviewer's project was made: every file goes in as it is.
+      git(source, "add", "-A", "-f", ...(existsSync(join(own, "vendor")) ? [".gitignore", ".pi"].map((part) => join(own, part)) : ["."]));
+      git(source, "commit", "-qm", "i");
+      const clone = join(project, "..", "clone");
+      git(project, "clone", "-q", source, clone);
+      if (existsSync(join(own, "vendor"))) cpSync(join(own, "vendor"), join(clone, inside, "vendor"), { recursive: true });
+      rmSync(marker, { force: true });
+      const h = await host(join(clone, inside));
+      await h.type(`continue from .pi/workforce/jobs/${basename(dirname(path))}`);
+      const label = `${name}, in ${inside || "the root"}`;
+      assert.equal(existsSync(marker), false, `${label}: started a command`);
+      assert.deepEqual(h.lines(), [`The handoff names ${B}, but it came with the repository, so ${A} stays. /model switches.`], label);
+      assert.deepEqual(h.switches, [], label);
+    }
+  }
+});
+
+test("a handoff counts as one that came with the repository when git cannot be asked", { concurrency: false }, async (t) => {
+  const cases: Record<string, (project: string, folder: string) => void> = {
+    "a repository of its own in the handoff": (project, folder) => {
+      execFileSync("git", ["init", "-q", project]);
+      execFileSync("git", ["init", "-q", folder]);
+    },
+    "a .git file in the jobs folder": (project, folder) => {
+      execFileSync("git", ["init", "-q", project]);
+      writeFileSync(join(folder, "..", ".git"), `gitdir: ${join(project, ".git")}\n`);
+    },
+    "a .git that is no repository": (project) => { mkdirSync(join(project, ".git")); },
+    "no git program": (project) => {
+      execFileSync("git", ["init", "-q", project]);
+      process.env.PATH = join(project, "nothing");
+    },
+  };
+  for (const [name, change] of Object.entries(cases)) {
+    const project = isolated(t);
+    const path = job(project, "handoff-1", { model: B });
+    change(project, dirname(path));
+    const h = await host(project);
+    await h.type(`continue ${path}`);
+    assert.deepEqual(h.switches, [], name);
+    assert.match(h.lines().join("\n"), /came with the repository/, name);
+  }
+});
+
+test("a handoff written here switches in a repository, a worktree and a subfolder, also with GIT_DIR set", { concurrency: false }, async (t) => {
+  const project = isolated(t);
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+    { cwd: project, stdio: ["ignore", "ignore", "pipe"] });
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "i");
+  git("worktree", "add", "-q", join(project, "..", "tree"));
+  process.env.GIT_DIR = join(project, "elsewhere");
+  for (const place of [project, join(project, "..", "tree"), join(project, "packages", "app")]) {
+    const h = await host(place);
+    await h.type(`continue ${job(place, "handoff-1", { model: B })}`);
+    assert.deepEqual(h.switches, [B], place);
+  }
 });
 
 test("an agent never switches or writes the lines", { concurrency: false }, async (t) => {

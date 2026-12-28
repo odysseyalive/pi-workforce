@@ -31,6 +31,8 @@ import shutil
 import subprocess
 import sys
 
+from audit import git_at, git_root
+
 # Directories that hold a dependency store, a version-control database, a build
 # cache or editor state rather than project content. They are reported when found,
 # so a reader can see what the walk skipped.
@@ -521,12 +523,13 @@ def discover_roots(root, roots, marker, with_frontmatter, ignore):
 
 
 def git_run(root, args):
-    exe = shutil.which("git")
-    if not exe:
+    if not shutil.which("git"):
         return None, "git is not on PATH"
+    git, env = git_at(root)
     try:
         proc = subprocess.Popen(
-            [exe, "-C", root] + args,
+            git + args,
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             universal_newlines=True,
@@ -541,7 +544,11 @@ def git_run(root, args):
 
 def git_info(root):
     """Commits, dates and tracked files for this directory, not its parent repo."""
-    top, error = git_run(root, ["rev-parse", "--show-toplevel"])
+    own = git_root(root)
+    if own is None:
+        return {"present": False, "reason": "not a git repository"}
+    here = os.path.relpath(os.path.realpath(root), own)
+    top, error = git_run(own, ["rev-parse", "--show-toplevel"])
     if top is None:
         return {"present": False, "reason": error}
     top = top.strip()
@@ -555,7 +562,7 @@ def git_info(root):
         "last": None,
         "reason": None,
     }
-    count, error = git_run(root, ["rev-list", "--count", "HEAD", "--", "."])
+    count, error = git_run(own, ["rev-list", "--count", "HEAD", "--", here])
     if count is None:
         info["reason"] = "repository has no commits yet" if "HEAD" in (error or "") else error
     else:
@@ -563,13 +570,13 @@ def git_info(root):
             info["commits"] = int(count.strip())
         except ValueError:
             info["commits"] = 0
-    tracked, _ = git_run(root, ["ls-files", "--", "."])
+    tracked, _ = git_run(own, ["ls-files", "--", here])
     if tracked is not None:
         info["tracked"] = len([line for line in tracked.splitlines() if line.strip()])
-    last, _ = git_run(root, ["log", "-1", "--format=%cs", "--", "."])
+    last, _ = git_run(own, ["log", "-1", "--format=%cs", "--", here])
     if last is not None and last.strip():
         info["last"] = last.strip()
-    history, _ = git_run(root, ["log", "--format=%cs", "--", "."])
+    history, _ = git_run(own, ["log", "--format=%cs", "--", here])
     if history is not None:
         lines = [line for line in history.splitlines() if line.strip()]
         if lines:

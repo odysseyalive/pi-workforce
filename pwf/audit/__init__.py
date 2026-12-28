@@ -23,3 +23,23 @@ def pwf_command(args):
     else:
         command = " ".join(str(arg) for arg in args if str(arg) != "")
     return ("%s %s" % (installed_launcher(), command)).strip()
+
+
+def git_root(folder):
+    """The nearest folder at or above `folder` that holds a .git, or None. A clone cannot bring a
+    .git, but it can bring a folder that git takes for a repository, with settings of its own that
+    start programs."""
+    at = os.path.realpath(folder)
+    while not os.path.lexists(os.path.join(at, ".git")):
+        if at == os.path.dirname(at):
+            return None
+        at = os.path.dirname(at)
+    return at
+
+
+def git_at(root):
+    """(start of a git command line, environment) to ask the repository at `root`, and no other."""
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=os.path.dirname(root))
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
+        env.pop(name, None)
+    return ["git", "-C", root, "-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit"], env
