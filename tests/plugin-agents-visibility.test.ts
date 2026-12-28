@@ -6,7 +6,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createIssue } from "../pwf/plugin/issues.ts";
-import { renderAgentLines, renderStatusLine, renderSystemSection, renderWidget } from "../pwf/plugin/worklist.ts";
+import { renderAgentLines, renderSystemSection, renderWidget } from "../pwf/plugin/worklist.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 registerHooks({
@@ -278,14 +278,13 @@ test("renderWidget leaves live agents to the below-editor list while system sect
     { spawnId: "a2", agent: "tester", task: "Run the test suite", state: "queued" as const,
       startedAt: now - 2_000, latestTool: undefined, elapsedSeconds: 2, tokens: 0 },
   ];
-  const activity = { runningSubagents: 2, runningScripts: 1, heavy: 1, background: 0 };
+  const activity = { runningSubagents: 2, runningScripts: 1, heavy: 1, background: 0, waitingHeavy: 0 };
   const view = { ...work, agents, activity };
   const lines = renderWidget(view);
   const text = lines.join("\n");
   assert.equal(lines.some((line) => line.includes("agent  coder")), false, "no plain coder row in main widget");
   assert.equal(lines.some((line) => line.includes("agent  tester")), false, "no plain tester row in main widget");
-  assert.ok(lines.includes("Running: 2 subagents, 1 script (1 heavy, 0 background)"));
-  assert.equal(renderStatusLine(work.issue.id, 0, activity), `${work.issue.id}: 0 open · 2 agents · 1 script`);
+  assert.ok(lines.includes("Running: 2 agents, 1 script"));
 
   const queueLines = renderWidget({ ...view, queueRows: [] });
   assert.equal(queueLines.some((line) => line.includes("agent  coder")), false);
@@ -293,7 +292,7 @@ test("renderWidget leaves live agents to the below-editor list while system sect
   const section = renderSystemSection(view);
   assert.match(section, /agent  coder  running/);
   assert.match(section, /agent  tester  queued/);
-  assert.match(section, /Running: 2 subagents, 1 script/);
+  assert.match(section, /Running: 2 agents, 1 script/);
   assert.match(text, /WORK LIST|Workforce /);
 
   const waitingView = { ...view, agents: [
@@ -427,11 +426,11 @@ test("live agent rows are cut to the terminal width including long name, task, a
       assert.ok(row.includes("..."), "truncated tail carries an ellipsis");
       assert.equal(row.includes("TOOL_TAIL_SENTINEL"), false, "long tool call tail is cut");
     }
-    const view = { ...work, agents, activity: { runningSubagents: 2, runningScripts: 0, heavy: 0, background: 0 } };
+    const view = { ...work, agents, activity: { runningSubagents: 2, runningScripts: 0, heavy: 0, background: 0, waitingHeavy: 0 } };
     for (const lines of [renderWidget(view, width), renderWidget({ ...view, queueRows: [] }, width)]) {
       assert.equal(lines.some((line) => /^  agent  /.test(line)), false,
         "main widget no longer carries plain agent rows");
-      assert.ok(lines.some((line) => line.startsWith("Running: 2 subagents")));
+      assert.ok(lines.some((line) => line.startsWith("Running: 2 agents")));
     }
     for (const section of [renderSystemSection(view, width), renderSystemSection({ ...view, queueRows: [] }, width)]) {
       const agentRows = section.split("\n").filter((line) => /^  agent  /.test(line));

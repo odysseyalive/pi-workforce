@@ -28,6 +28,8 @@ import os
 import re
 import sys
 
+from audit import pwf_command as pwf_cmd
+
 BASELINE = os.path.join(".pi", "workforce", "pass-baseline.md")
 ROW_RX = re.compile(r"^\|\s*`(PASS-[A-Z-]+)`\s*\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|", re.M)
 HDR_RX = re.compile(r"^captured-passes:\s*(.*)$", re.M)
@@ -137,7 +139,7 @@ def capture(root, found):
         "",
         "Keyed on findings, never on totals. `captured-passes` is the token set known when",
         "this was written: a finding whose pass is absent from that list is INHERITED, not a",
-        "regression. Written by `pwf ratchet --capture`; a row is removed only by fixing the",
+        "regression. Written by `%s`; a row is removed only by fixing the" % pwf_cmd("ratchet --capture"),
         "finding, and moving one to ACCEPTED requires a `why` citing a shipped rule.",
         "",
         "`--capture` PRESERVES the `state` and `why` of any row still found, keyed on",
@@ -172,16 +174,18 @@ def verdicts(known_then, rows, found):
             "inherited": inherited, "regressed": regressed}
 
 
-USAGE = """pwf ratchet - monotonic improvement across audit runs, without a count.
+USAGE = """%s - monotonic improvement across audit runs, without a count.
 
-    pwf ratchet [--root DIR]              compare findings to the baseline
-    pwf ratchet [--root DIR] --capture    write the baseline from current findings,
+    %s [--root DIR]              compare findings to the baseline
+    %s [--root DIR] --capture    write the baseline from current findings,
                                           preserving any hand-set state / why
-    pwf ratchet --help                    this text
+    %s --help                    this text
 
 --root defaults to `.`. The baseline lives at <root>/%s.
 Exit 0 on improved, carried or inherited findings; exit 1 on a REGRESSION.
-""" % BASELINE
+""" % (pwf_cmd("ratchet"), pwf_cmd("ratchet"),
+       pwf_cmd("ratchet --root <dir> --capture"),
+       pwf_cmd("ratchet --help"), BASELINE)
 
 
 def run(argv):
@@ -216,7 +220,8 @@ def run(argv):
     known_then, rows = load_baseline(root)
     if known_then is None:
         print("pass ratchet    NO BASELINE - %d finding(s) present. "
-              "Capture with `pwf ratchet --root <dir> --capture`" % len(found))
+              "Capture with `%s`"
+              % (len(found), pwf_cmd("ratchet --root <dir> --capture")))
         return 0
     result = verdicts(known_then, rows, found)
     print("pass ratchet    %d improved · %d carried · %d inherited · %d REGRESSION(S)"

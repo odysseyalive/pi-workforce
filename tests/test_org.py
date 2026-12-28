@@ -134,6 +134,57 @@ class OrgCliTests(unittest.TestCase):
         audit = self.run_pwf("audit")
         self.assertNotEqual(audit.returncode, 0)
 
+    def test_audit_and_conform_leave_converted_claude_files_alone_with_note(self):
+        self.setup_project()
+        (self.project / ".claude" / "skills" / "demo").mkdir(parents=True)
+        (self.project / ".claude" / "skills" / "demo" / "SKILL.md").write_text("---\nname: demo\n---\n", encoding="utf-8")
+        (self.project / "CLAUDE.md").write_text("# Legacy Claude notes\n", encoding="utf-8")
+        audit = self.run_pwf("audit")
+        self.assertEqual(audit.returncode, 0, audit.stderr.decode())
+        self.assertIn("Claude files present, left alone", audit.stdout.decode())
+        audit_json = self.run_pwf("audit", "--json")
+        self.assertEqual(audit_json.returncode, 0, audit_json.stderr.decode())
+        data = json.loads(audit_json.stdout.decode())
+        self.assertEqual(data["conformance"], [])
+        self.assertIn("Claude files present, left alone", data["notes"])
+        conform = self.run_pwf("conform")
+        self.assertEqual(conform.returncode, 0, conform.stderr.decode())
+        self.assertIn("Claude files present, left alone", conform.stdout.decode())
+
+    def test_audit_and_conform_fail_for_workforce_owned_claude_file_and_opencode(self):
+        self.setup_project()
+        owned = self.project / ".claude" / "owned.md"
+        owned.parent.mkdir(parents=True, exist_ok=True)
+        owned.write_text("written by workforce\n", encoding="utf-8")
+        ownership = self.project / ".pi" / "workforce" / "installed.tsv"
+        import hashlib
+        digest = hashlib.sha256(owned.read_bytes()).hexdigest()
+        ownership.write_text(ownership.read_text(encoding="utf-8")
+                             + ".claude/owned.md\tbin/pwf\t%s\t0644\n" % digest, encoding="utf-8")
+        audit = self.run_pwf("audit")
+        self.assertNotEqual(audit.returncode, 0)
+        self.assertIn("Workforce-owned file in Claude path", audit.stderr.decode())
+        conform = self.run_pwf("conform")
+        self.assertNotEqual(conform.returncode, 0)
+        self.assertIn("Workforce-owned file in Claude path", conform.stdout.decode())
+        # .opencode stays a forbidden failure while Claude files become a note.
+        (self.project / ".opencode").mkdir()
+        (self.project / ".claude").mkdir(exist_ok=True)
+        audit_opencode = self.run_pwf("audit")
+        self.assertNotEqual(audit_opencode.returncode, 0)
+        self.assertIn("forbidden path present", audit_opencode.stderr.decode())
+        self.assertIn(".opencode", audit_opencode.stderr.decode())
+
+    def test_roster_without_chart_names_installed_launcher_path(self):
+        self.setup_project()
+        chart = self.project / ".pi" / "workforce" / "org-chart.md"
+        if chart.exists():
+            chart.unlink()
+        roster = self.run_pwf("roster")
+        self.assertEqual(roster.returncode, 2)
+        err = roster.stderr.decode()
+        self.assertIn("workforce/bin/pwf audit --execute", err)
+
 
 if __name__ == "__main__":
     unittest.main()

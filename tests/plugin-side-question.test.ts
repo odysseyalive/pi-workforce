@@ -255,7 +255,7 @@ test("a side question before the first work-list write is closed and the loop re
   assert.doesNotMatch(loop.content, /17 times 23/);
   assertSideClosed(project, session);
   assertEarlierRowsOpen(project, session, "i1", jobs);
-  assert.match(host.lastStatus(), /^i1: 3 open/);
+  assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i1\b/);
 });
 
 test("a side question before the first dispatch keeps the written earlier issue current", { concurrency: false }, async (t) => {
@@ -266,7 +266,7 @@ test("a side question before the first dispatch keeps the written earlier issue 
   const rows = ["First earlier job", "Second earlier job"];
   writeRows(project, session, "i1", rows);
   await host.emit("input", { source: "user", text: "While they work, what is 17 times 23? Just the number." });
-  assert.match(host.lastStatus(), /^i1: 2 open/, "the side question does not take over the current issue");
+  assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i1\b/);
 
   const event = turnEnd("391");
   const result = await host.emit("turn_end", event);
@@ -277,7 +277,7 @@ test("a side question before the first dispatch keeps the written earlier issue 
   assert.doesNotMatch(loop?.content ?? "", /17 times 23/);
   assertSideClosed(project, session);
   assertEarlierRowsOpen(project, session, "i1", rows);
-  assert.match(host.lastStatus(), /^i1: 2 open/);
+  assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i1\b/);
 });
 
 test("a side question during running agents is closed while held rows stay open and the loop keeps going", { concurrency: false, timeout: 15000 }, async (t) => {
@@ -324,7 +324,7 @@ test("a side question during running agents is closed while held rows stay open 
       "the running agent still holds its row");
     assert.equal(loadIssue(project, session, "i1").spawns.find((row) => row.id === spawnId)?.state,
       "running", "the live agent is not disturbed by the side question");
-    assert.match(host.lastStatus(), /^i1: 2 open/);
+    assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i1\b/);
   } finally {
     writeFileSync(release, "go\n");
     await waitFor(() => host.messages.length >= 1, 6000, "background child result");
@@ -364,7 +364,7 @@ test("a side question during a background script is closed and the loop returns 
     assertSideClosed(project, session);
     assertEarlierRowsOpen(project, session, "i1", rows);
     assert.equal(activityCounts(project).background, 1, "the background script is still running");
-    assert.match(host.lastStatus(), /^i1: 2 open/);
+    assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i1\b/);
   } finally {
     await host.shutdown();
   }
@@ -388,7 +388,7 @@ test("a side asks file row marked open is normalized and pruned when the answer 
   assert.equal(result?.continue, true, "the loop returns to the earlier issue");
   assertSideClosed(project, session);
   assertEarlierRowsOpen(project, session, "i1", rows);
-  assert.match(host.lastStatus(), /^i1: 2 open/);
+  assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i1\b/);
   const widget = JSON.stringify(host.widgets[host.widgets.length - 1]?.value ?? []);
   assert.doesNotMatch(widget, new RegExp(session + "\\.i2|17 times 23"), "the widget has no stale side row");
 });
@@ -407,7 +407,7 @@ test("a question answered while no earlier work is open closes without a tracked
   assertSideClosed(project, session, "i1");
   assert.equal(loadIssue(project, session, "i1").answerReply, "391");
   assert.deepEqual(queueForSession(project, session).rows, [], "no tracked row remains");
-  assert.deepEqual(host.statuses.at(-1), { name: "workforce", value: undefined });
+  assert.equal(host.statuses.some((entry) => entry.name === "workforce"), false);
   assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined },
     "the panel is cleared when the final question is closed and idle");
 });

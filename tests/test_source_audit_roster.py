@@ -216,7 +216,7 @@ class Writing(Project):
         self.roster("--write")
         page = read(self.page())
         self.assertIn("cold read", page)
-        self.assertIn("pwf hire --probe", page)
+        self.assertIn("workforce/bin/pwf hire --probe", page)
         self.assertIn("one model is inherited", page)
 
 
@@ -226,7 +226,7 @@ class Gating(unittest.TestCase):
         try:
             code, out, err = quiet(roster_module.run, ["--root", root])
             self.assertEqual(2, code)
-            self.assertIn("run `pwf audit --execute` first", err)
+            self.assertIn("workforce/bin/pwf audit --execute", err)
         finally:
             shutil.rmtree(root, ignore_errors=True)
 

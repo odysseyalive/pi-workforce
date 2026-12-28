@@ -106,7 +106,7 @@ test("work-list widget and loop continuation refresh live", { concurrency: false
   assert.equal(lastWidget()?.name, "workforce");
   assert.ok(Array.isArray(lastWidget()?.value));
   assert.match(lastWidget().value.join("\n"), /WORK LIST/);
-  assert.match(String(lastStatus()?.value), new RegExp(`^${issueId}: 1 open`));
+  assert.match(lastWidget().value.join("\n"), new RegExp(`WORK LIST\\s+${issueId}\\b`));
 
   const sections: Record<string, string> = {};
   const widgetsBeforeStart = host.widgets.length;
@@ -124,7 +124,6 @@ test("work-list widget and loop continuation refresh live", { concurrency: false
   writeFileSync(asksPath, JSON.stringify(asks, null, 2) + "\n");
 
   const widgetsBeforeTool = host.widgets.length;
-  const statusesBeforeTool = host.statuses.length;
   await host.emit("tool_call", {
     toolCallId: "call-asks-write", toolName: "write", input: { path: asksPath, content: "{}" },
   });
@@ -132,9 +131,9 @@ test("work-list widget and loop continuation refresh live", { concurrency: false
     toolCallId: "call-asks-write", toolName: "write", isError: false, result: "ok", durationMs: 1,
   });
   assert.ok(host.widgets.length > widgetsBeforeTool, "asks edit refreshed the widget before turn_end");
-  assert.ok(host.statuses.length > statusesBeforeTool, "asks edit refreshed the status before turn_end");
   assert.match(lastWidget().value.join("\n"), /Live asks title/);
-  assert.match(String(lastStatus().value), /2 open/);
+  const openRows = (text: string) => (text.match(/^\s+open\s/gm) ?? []).length;
+  assert.equal(openRows(lastWidget().value.join("\n")), 2, "both open rows render in the panel");
 
   const widgetsBeforeTurn = host.widgets.length;
   const event: any = {
@@ -146,7 +145,7 @@ test("work-list widget and loop continuation refresh live", { concurrency: false
   assert.match(lastWidget().value.join("\n"), /Live asks title/);
   assert.match(lastWidget().value.join("\n"), /Wire the refreshed widget/);
   assert.match(lastWidget().value.join("\n"), /Show updated rows in continuation/);
-  assert.match(String(lastStatus().value), /2 open/);
+  assert.equal(openRows(lastWidget().value.join("\n")), 2, "both open rows still render after turn_end");
 
   assert.equal(result?.continue, true);
   const entries = result.entries as any[];
@@ -264,5 +263,5 @@ test("work-list UI clears when there is no tracked work", { concurrency: false }
   const sections: Record<string, string> = {};
   await host.emit("before_agent_start", { systemPromptOptions: { sections }, systemPrompt: "base" });
   assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined });
-  assert.deepEqual(host.statuses.at(-1), { name: "workforce", value: undefined });
+  assert.equal(host.statuses.some((entry) => entry.name === "workforce"), false);
 });

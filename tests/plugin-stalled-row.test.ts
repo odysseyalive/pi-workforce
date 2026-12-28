@@ -393,7 +393,7 @@ test("L1(d) a row that still does not move is handed out and named once, then th
     assert.equal(afterSecond.tries, 1, "the second turn_end does not raise tries again");
     assert.match(finalReply, /Add a unittest file for calc\.py under tests\//);
     assert.match(host.lastWidget(), /open\s+Add a unittest file for calc\.py under tests\//);
-    assert.match(host.lastStatus(), new RegExp(`^${issueId}: 1 open`));
+    assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), new RegExp(`WORK LIST\\s+${issueId}\\b`));
     const rows = queueForSession(project, session, issueId).rows;
     assert.equal(rows.length, 1, "the open row remains visible");
   } finally {

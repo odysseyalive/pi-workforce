@@ -11,7 +11,7 @@ import {
   type AgentListKeyRow,
 } from "./agents-ui.ts";
 import type { AgentTranscript, LiveAgentSnapshot } from "./subagent.ts";
-import { cutToWidth, visibleWidth } from "./worklist.ts";
+import { cutToWidth, normalizeAgentDescription, shortAgentDescription, visibleWidth } from "./worklist.ts";
 
 export interface MainPromptNotice {
   kind: string;
@@ -148,7 +148,7 @@ export function formatAgentViewTitle(input: {
   pending?: MainPromptNotice | null;
 }): string {
   const name = oneLine(input?.name) || "agent";
-  const task = oneLine(input?.task) || "(no task)";
+  const task = normalizeAgentDescription(input?.task) || "(no task)";
   const state = oneLine(input?.state) || "running";
   const model = oneLine(input?.model);
   const base = model
@@ -170,7 +170,7 @@ export function renderAgentViewTitleLine(input: {
   const width = Math.max(1, Math.floor(Number(input.width) || 1));
   const theme = input.theme;
   const name = oneLine(input.name) || "agent";
-  const task = oneLine(input.task) || "(no task)";
+  const task = normalizeAgentDescription(input.task) || "(no task)";
   const state = oneLine(input.state) || "running";
   const model = oneLine(input.model);
   const base = model
@@ -233,8 +233,8 @@ export function agentDisplayInfo(id: string, agents: any[] | null | undefined,
   if (live) {
     return {
       name: oneLine(live.agent) || oneLine(transcript?.agent) || "agent",
-      task: oneLine(live.description) || oneLine(live.task) || oneLine(transcript?.task)
-        || oneLine(transcript?.description),
+      task: shortAgentDescription(live.description, live.task)
+        || normalizeAgentDescription(transcript?.task) || normalizeAgentDescription(transcript?.description),
       state: oneLine(live.state) || transcriptState(transcript),
       ...(liveModel ? { model: liveModel } : {}),
     };
@@ -246,7 +246,7 @@ export function agentDisplayInfo(id: string, agents: any[] | null | undefined,
     const model = transcript.modelMode === "anthropic" ? oneLine(transcript.model) : "";
     return {
       name,
-      task: oneLine(transcript.task) || oneLine(transcript.description),
+      task: shortAgentDescription(transcript.description, transcript.task),
       state,
       ...(model ? { model } : {}),
     };
@@ -268,13 +268,14 @@ export function withRetainedAgentSnapshots(
   const transcript = getTranscript(id);
   if (!transcript) return live;
   const name = oneLine(transcript.agent) || "agent";
-  const task = oneLine(transcript.task) || oneLine(transcript.description);
+  const description = shortAgentDescription(transcript.description, transcript.task);
+  const task = description;
   const startedAt = Number.isFinite(Number(transcript.startedAt)) ? Number(transcript.startedAt) : now;
   live.push({
     spawnId: id,
     agent: name,
     task,
-    description: transcript.description,
+    description,
     startedAt,
     state: transcript.complete ? "finished" : "running",
     tokens: transcript.tokens,

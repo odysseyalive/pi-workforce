@@ -20,6 +20,7 @@ import re
 import sys
 
 from audit import chart as chart_module
+from audit import pwf_command as pwf_cmd
 
 AGENTS = os.path.join(".pi", "agents")
 
@@ -60,7 +61,7 @@ def run(argv):
         elif arg in ("--dry-run", "--review"):
             dry = True
         elif arg in ("-h", "--help"):
-            print("usage: pwf retire <role> [--root DIR] [--dry-run]\n\n"
+            print("usage: %s <role> [--root DIR] [--dry-run]\n\n" % pwf_cmd("retire") +
                   "Remove the role's agent file and its chart row, both only while the\n"
                   "ownership record still matches. A hand edit is a conflict, not a delete.\n")
             return 0
@@ -74,7 +75,7 @@ def run(argv):
             return 2
 
     if not role:
-        sys.stderr.write("usage: pwf retire <role> [--root DIR] [--dry-run]\n")
+        sys.stderr.write("usage: %s <role> [--root DIR] [--dry-run]\n" % pwf_cmd("retire"))
         return 2
     if not re.match(r"^[a-z0-9][a-z0-9-]*$", role):
         sys.stderr.write("pwf retire: %r is not a role slug\n" % role)
@@ -82,8 +83,8 @@ def run(argv):
 
     roles = chart_module.read_chart_roles(root)
     if roles is None:
-        sys.stderr.write("pwf retire: no chart under %s; run `pwf audit --execute` first\n"
-                         % root)
+        sys.stderr.write("pwf retire: no chart under %s; run `%s` first\n"
+                         % (root, pwf_cmd("audit --execute")))
         return 2
     if role not in roles:
         sys.stderr.write("pwf retire: %s is not in the chart (%s)\n"

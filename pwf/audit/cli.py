@@ -15,6 +15,7 @@ import os
 import sys
 
 from audit import chart as chart_module
+from audit import pwf_command as pwf_cmd
 from audit import design as design_module
 from audit import org_chart as org_chart_module
 from audit import survey as survey_module
@@ -25,7 +26,7 @@ TEMPLATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 
 def print_usage(stream):
     stream.write(
-        "usage: pwf audit [--root DIR] [--review|--execute]\n\n"
+        "usage: %s [--root DIR] [--review|--execute]\n\n" % pwf_cmd("audit") +
         "  --review   (default) print the chart this project's evidence supports\n"
         "  --execute  write .pi/workforce/org-config.md and org-chart.md\n\n"
         "Never writes .claude/, CLAUDE.md, or AGENTS.md.\n")
@@ -79,7 +80,8 @@ def run(argv):
         if drift:
             for line in drift:
                 print("drift: " + line)
-        print("review: nothing written (run `pwf audit --execute` to write the chart)")
+        print("review: nothing written (run `%s` to write the chart)"
+              % pwf_cmd("audit --execute"))
         return 0
 
     if not report["roles"]:

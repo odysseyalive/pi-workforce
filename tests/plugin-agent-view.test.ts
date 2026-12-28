@@ -879,8 +879,8 @@ test("index opens overlay from list, shares list/drafts, announces main question
     }, 5000, "live agents visible in main list");
     await waitFor(() => {
       const list = uiHarness.text("workforce-agents");
-      return /read src\/view\.ts/.test(list);
-    }, 4000, "agent activity in list");
+      return /worker\s+worker task\s+\d+s/.test(list) && /coder\s+coder task\s+\d+s/.test(list);
+    }, 4000, "agent descriptions in list");
     const normalWidgetLines = uiHarness.renderWidget("workforce-agents", 80)!;
     assert.ok(normalWidgetLines?.some((line) => line.includes("worker")),
       "normal below-editor list renders rows before the overlay opens");
@@ -925,8 +925,11 @@ test("index opens overlay from list, shares list/drafts, announces main question
       "overlay prompt focus hint is above the list");
     assert.ok(lines.some((line) => line.includes("coder")), "other agent stays in shared list");
     assert.ok(lines.some((line) => line.includes("Message @worker…")));
-    assert.ok(lines.some((line) => line.includes("read src/view.ts") || line.includes("LIVE_one")),
-      "transcript from agent start/live is rendered");
+    await waitFor(() => {
+      const rendered = component.render(80);
+      return rendered.some((line) => line.includes("read src/view.ts") || line.includes("LIVE_one"));
+    }, 4000, "transcript from agent start/live is rendered");
+    lines = component.render(80);
     assert.equal(mainEditor.getText(), "main draft text", "main draft untouched while overlay open");
 
     // Type a per-agent draft, Escape goes to list, switch to coder and type its draft.

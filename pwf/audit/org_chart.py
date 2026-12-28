@@ -114,6 +114,7 @@ import subprocess
 import sys
 
 from audit import chart as chart_module
+from audit import pwf_command as pwf_cmd
 from audit import release as release_module
 from audit import stamp as stamp_module
 from audit import survey as survey_module
@@ -1091,7 +1092,8 @@ def main(argv=None):
     version = chart_module.project_version()
     chart = os.path.join(root, CHART)
     if not os.path.lexists(chart):
-        sys.stderr.write("org_chart: no %s; run `pwf audit --execute` first\n" % CHART)
+        sys.stderr.write("org_chart: no %s; run `%s` first\n"
+                         % (CHART, pwf_cmd("audit --execute")))
         return 2
     if not _inside(root, chart):
         sys.stderr.write("org_chart: %s resolves outside the project root; nothing "

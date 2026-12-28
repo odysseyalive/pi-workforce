@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { activityCounts } from "../pwf/plugin/activity.ts";
 import { createIssue, finishSpawn, startSpawn } from "../pwf/plugin/issues.ts";
-import { renderActivityLine, renderStatusLine, renderSystemSection, renderWidget } from "../pwf/plugin/worklist.ts";
+import { renderActivityLine, renderSystemSection, renderWidget } from "../pwf/plugin/worklist.ts";
 
 const DEAD_PID = 999999999;
 
@@ -57,17 +57,17 @@ function processStartTime(pid: number): number {
 test("missing, unreadable, and malformed activity state returns zero counts without throwing", { concurrency: false }, (t) => {
   const { project, heavy, bg } = isolated(t);
   assert.deepEqual(activityCounts(project), {
-    runningSubagents: 0, runningScripts: 0, heavy: 0, background: 0,
+    runningSubagents: 0, runningScripts: 0, heavy: 0, background: 0, waitingHeavy: 0,
   });
   writeState(heavy, "{not json");
   writeState(bg, JSON.stringify({ jobs: "not-an-array", active: 4 }));
   assert.deepEqual(activityCounts(project), {
-    runningSubagents: 0, runningScripts: 0, heavy: 0, background: 0,
+    runningSubagents: 0, runningScripts: 0, heavy: 0, background: 0, waitingHeavy: 0,
   });
   writeState(heavy, JSON.stringify({ active: [{ pid: "bad" }, null, { pid: DEAD_PID }] }));
   writeState(bg, JSON.stringify({ jobs: [{ state: "running", pid: "bad" }, null, { state: "running", pid: DEAD_PID, startTime: 1 }] }));
   assert.deepEqual(activityCounts(project), {
-    runningSubagents: 0, runningScripts: 0, heavy: 0, background: 0,
+    runningSubagents: 0, runningScripts: 0, heavy: 0, background: 0, waitingHeavy: 0,
   });
   mkdirSync(join(project, ".pi", "workforce", "issues"), { recursive: true });
   writeFileSync(join(project, ".pi", "workforce", "issues", "broken.json"), "{not json");
@@ -122,6 +122,7 @@ test("heavy active tickets and background running jobs count live processes only
     runningScripts: 4,
     heavy: 2,
     background: 2,
+    waitingHeavy: 1,
   });
 });
 
@@ -148,20 +149,18 @@ test("activity counts filter heavy tickets and background jobs to the current se
     notices: [],
   });
   const own = activityCounts(project, "session-own");
-  assert.deepEqual(own, { runningSubagents: 0, runningScripts: 2, heavy: 1, background: 1 });
+  assert.deepEqual(own, { runningSubagents: 0, runningScripts: 2, heavy: 1, background: 1, waitingHeavy: 0 });
   assert.deepEqual(activityCounts(project, "session-other"),
-    { runningSubagents: 0, runningScripts: 2, heavy: 1, background: 1 });
+    { runningSubagents: 0, runningScripts: 2, heavy: 1, background: 1, waitingHeavy: 0 });
   const none = activityCounts(project, "session-missing");
-  assert.deepEqual(none, { runningSubagents: 0, runningScripts: 0, heavy: 0, background: 0 });
+  assert.deepEqual(none, { runningSubagents: 0, runningScripts: 0, heavy: 0, background: 0, waitingHeavy: 0 });
   // Callers without a session keep the machine-wide fallback.
   assert.deepEqual(activityCounts(project),
-    { runningSubagents: 0, runningScripts: 6, heavy: 3, background: 3 });
+    { runningSubagents: 0, runningScripts: 6, heavy: 3, background: 3, waitingHeavy: 0 });
   assert.deepEqual(activityCounts(project, ""),
-    { runningSubagents: 0, runningScripts: 6, heavy: 3, background: 3 });
-  assert.equal(renderActivityLine(own), "Running: 0 subagents, 2 scripts (1 heavy, 1 background)");
-  assert.equal(renderStatusLine("i1", 3, own), "i1: 3 open · 0 agents · 2 scripts");
-  assert.equal(renderActivityLine(none), "Running: 0 subagents, 0 scripts (0 heavy, 0 background)");
-  assert.equal(renderStatusLine("i1", 3, none), "i1: 3 open · 0 agents · 0 scripts");
+    { runningSubagents: 0, runningScripts: 6, heavy: 3, background: 3, waitingHeavy: 0 });
+  assert.equal(renderActivityLine(own), "Running: 2 scripts");
+  assert.equal(renderActivityLine(none), "");
 });
 
 test("running subagents come from machine-wide wf-agents slots when the sidecar is present", { concurrency: false }, (t) => {
@@ -192,18 +191,20 @@ test("running subagents come from machine-wide wf-agents slots when the sidecar 
 test("render and status lines show running subagent and script counts", { concurrency: false }, (t) => {
   const { project } = isolated(t);
   const work = createIssue(project, "session-one", "Render activity");
-  const activity = { runningSubagents: 2, runningScripts: 1, heavy: 1, background: 0 };
+  const activity = { runningSubagents: 2, runningScripts: 1, heavy: 1, background: 0, waitingHeavy: 0 };
   const view = { ...work, activity };
-  const expected = "Running: 2 subagents, 1 script (1 heavy, 0 background)";
+  const expected = "Running: 2 agents, 1 script";
   assert.equal(renderWidget(view).some((line) => line === expected), true);
   assert.equal(renderWidget({ ...work, activity, queueRows: [] }).some((line) => line === expected), true);
-  assert.match(renderSystemSection(view), /Running: 2 subagents, 1 script \(1 heavy, 0 background\)/);
+  assert.match(renderSystemSection(view), /Running: 2 agents, 1 script/);
   assert.match(renderSystemSection({ ...work, activity, queueRows: [] }),
-    /Running: 2 subagents, 1 script \(1 heavy, 0 background\)/);
-  assert.equal(renderStatusLine("i4", 6, activity), "i4: 6 open · 2 agents · 1 script");
-  assert.equal(renderStatusLine("i4", 6, { runningSubagents: 1, runningScripts: 0, heavy: 0, background: 0 }),
-    "i4: 6 open · 1 agent · 0 scripts");
-  assert.equal(renderStatusLine("i4", 6), "i4: 6 open");
+    /Running: 2 agents, 1 script/);
+  assert.equal(renderActivityLine({ runningSubagents: 1, runningScripts: 0, heavy: 0, background: 0, waitingHeavy: 0 }),
+    "Running: 1 agent");
+  assert.equal(renderActivityLine({ runningSubagents: 1, runningScripts: 1, heavy: 1, background: 0, waitingHeavy: 2 }),
+    "Running: 1 agent, 1 script (2 waiting for the heavy queue)");
+  assert.equal(renderActivityLine({ runningSubagents: 0, runningScripts: 0, heavy: 0, background: 0, waitingHeavy: 0 }),
+    "");
   // Existing callers without activity keep the old widget shape.
   assert.equal(renderWidget(work).some((line) => line.startsWith("Running:")), false);
 });

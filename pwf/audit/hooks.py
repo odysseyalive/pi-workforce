@@ -22,6 +22,8 @@ import os
 import re
 import sys
 
+from audit import pwf_command as pwf_cmd
+
 HOOK = re.compile(r"\.hook\(\s*[\"']([A-Za-z0-9_.-]+)[\"']")
 AREA = re.compile(r"ctx\.([A-Za-z0-9_]+)\.hook\(")
 # Comments go first, strings kept, so an import that was commented out does not count as one.
@@ -88,7 +90,7 @@ def run(argv):
         elif arg == "--json":
             as_json = True
         elif arg in ("-h", "--help"):
-            print("usage: pwf hooks [--root DIR] [--json]\n\n"
+            print("usage: %s [--root DIR] [--json]\n\n" % pwf_cmd("hooks") +
                   "List every plugin file and the hook points it registers. Read-only.\n")
             return 0
         else:

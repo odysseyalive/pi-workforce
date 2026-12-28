@@ -35,6 +35,7 @@ import tempfile
 import time
 
 from audit import verdicts as verdicts_module
+from audit import pwf_command as pwf_cmd
 
 AGENTS = ".pi/agents"
 CONFIG = os.path.join(os.path.expanduser("~"), ".config", "opencode")
@@ -446,7 +447,7 @@ def written_paths(parse):
 
 def print_usage(stream):
     stream.write(
-        "usage: pwf hire --probe <role> [--root DIR] [--ask TEXT] [--timeout SECS] "
+        "usage: %s --probe <role> [--root DIR] [--ask TEXT] [--timeout SECS] " % pwf_cmd("hire") +
         "[--record] [--run RUN-ID] [--json] [--in-place]\n\n"
         "Runs the drafted handbook in one fresh subagent against the task its own\n"
         "`## Probe` section names, and reports whether it could act: the session must\n"
@@ -559,8 +560,8 @@ def run(argv):
     agent = os.path.join(AGENTS, slug + ".md")
     full = os.path.join(root, agent)
     if not os.path.isfile(full):
-        sys.stderr.write("pwf hire --probe: no %s; run `pwf hire %s` first\n"
-                         % (agent, slug))
+        sys.stderr.write("pwf hire --probe: no %s; run `%s` first\n"
+                         % (agent, pwf_cmd("hire %s" % slug)))
         return 2
 
     problems = check_agent(full)

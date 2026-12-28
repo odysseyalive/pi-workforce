@@ -151,6 +151,7 @@ import sys
 from audit import apply as apply_module
 from audit import census as census_module
 from audit import chart as chart_module
+from audit import pwf_command as pwf_cmd
 from audit import checkrun as checkrun_module
 from audit import ledger as ledger_module
 from audit import lint as lint_module
@@ -841,12 +842,13 @@ def check_handbook(path, body, res, ceiling, floors=None, tiers=None):
             res.advise(
                 "%s: IC handbook length over its reachable floor" % name if to_floor
                 else "%s: within the %d-line ceiling" % (name, ceiling),
-                "%s - %sthe split is owed, and `pwf audit` performs it: relocate the "
+                "%s - %sthe split is owed, and `%s` performs it: relocate the "
                 "heavy material (worked examples, mapping tables, reference data) "
                 "verbatim into a data skill%s, leaving a lean core that reads it on "
                 "demand. Never trimmed, never condensed, never handed back as a question. "
                 "ADVISORY: this row blocks nothing"
-                % (why, floor_note, ", down to %d lines" % floor if to_floor else ""))
+                % (why, floor_note, pwf_cmd("audit"),
+                   ", down to %d lines" % floor if to_floor else ""))
 
     # THE VERIFICATION ROWS (source 1319-1389; `pwf/references/verification.md:50-116`).
     verification = section(body, "## Verification")
@@ -905,9 +907,10 @@ def check_defects(root, res):
     for rid, path in legacy:
         res.advise("%s: legacy layout - the schema files records flat"
                    % os.path.relpath(path, root),
-                   "checked here, but `pwf ledger index` and `consult` cannot see it until "
+                   "checked here, but `%s` and `consult` cannot see it until "
                    "it sits at %s. ADVISORY: this row blocks nothing"
-                   % os.path.relpath(ledger.record_path(root, rid), root))
+                   % (pwf_cmd("ledger index"),
+                      os.path.relpath(ledger.record_path(root, rid), root)))
     names = [(rid, path) for rid, path in sorted(flat + legacy)]
     if not names:
         return
@@ -934,19 +937,19 @@ def check_defects(root, res):
             "%d of %d DEF records carry no Class fix - historical; the field is enforced "
             "where a DEF is authored" % (len(no_fix), total)
             + (" \u00b7 %d carry one naming no file" % len(bad_fix) if bad_fix else ""),
-            "%s - `pwf conform --def <path>` fails a new record on this field. ADVISORY: "
+            "%s - `%s` fails a new record on this field. ADVISORY: "
             "this row blocks nothing"
-            % str((no_fix + bad_fix)[:5]))
+            % (str((no_fix + bad_fix)[:5]), pwf_cmd("conform --def <path>")))
     if index is None:
         res.advise("no personnel index - %d DEF record(s) on disk and none indexed" % total,
-                   "rebuild it from the filesystem with `pwf ledger index --execute`. "
-                   "ADVISORY: this row blocks nothing")
+                   "rebuild it from the filesystem with `%s`. "
+                   "ADVISORY: this row blocks nothing" % pwf_cmd("ledger index --execute"))
     elif unindexed:
         res.advise("%d of %d DEF records are not in the personnel index"
                    % (len(unindexed), total),
-                   "%s - rebuild it from the filesystem with `pwf ledger index "
-                   "--execute`. ADVISORY: this row blocks nothing"
-                   % str(unindexed[:5]))
+                   "%s - rebuild it from the filesystem with `%s`. ADVISORY: "
+                   "this row blocks nothing"
+                   % (str(unindexed[:5]), pwf_cmd("ledger index --execute")))
 
 
 _CLASS_FIX_LINE_RX = re.compile(r"^\*\*Class fix:\*\*[ \t]*(.*)$", re.M)
@@ -1320,7 +1323,7 @@ def check_design_direction(name, body, res, tally):
                % (name, "Lead" if lead else "IC"),
                "; ".join(missing) + ". The handbook carries the other half, so its role "
                "produces UI by its own account. See `pwf/references/evaluators.md`; the "
-               "fix is `pwf audit`. ADVISORY: this row blocks nothing")
+               "fix is `%s`. ADVISORY: this row blocks nothing" % pwf_cmd("audit"))
 
 
 # ── the probe substitution table (pwf/references/handbook.md:159-167) ─────────────
@@ -1440,7 +1443,7 @@ def check_probe_substitution(name, body, res):
                + ". An item with no row is a promise the handbook breaks - and the "
                  "reader who finds it returns a QUESTION instead of the work. Give each "
                  "one a row naming it on the left (pwf/references/handbook.md:159-167); "
-                 "the fix for a shipped handbook is `pwf audit`. ADVISORY: this row "
+                 "the fix for a shipped handbook is `%s`. ADVISORY: this row " % pwf_cmd("audit") +
                  "blocks nothing")
 
 
@@ -1969,16 +1972,16 @@ def check_skill_scope_names(root, path, name, body, res):
 
 def print_usage(stream):
     stream.write(
-        "usage: pwf conform [--root DIR] [--json PATH] [--quiet] "
+        "usage: %s [--root DIR] [--json PATH] [--quiet] " % pwf_cmd("conform") +
         "[--ceiling N] [--strict-adopted]\n"
-        "       pwf conform --def <DEF-record.md>\n\n"
+        "       %s --def <DEF-record.md>\n\n" % pwf_cmd("conform") +
         "  Reports the decidable half of a handbook audit. Writes nothing.\n"
         "  Exit 0 clean, 1 findings, 2 an unreadable tree or file.\n")
     stream.flush()
 
 
 def run(argv):
-    parser = argparse.ArgumentParser(prog="pwf conform", add_help=False)
+    parser = argparse.ArgumentParser(prog=pwf_cmd("conform"), add_help=False)
     parser.add_argument("--root", default=".")
     parser.add_argument("--json", dest="json_path")
     parser.add_argument("--ceiling", type=int, default=DEFAULT_LENGTH_CEILING)
@@ -2132,7 +2135,8 @@ def run(argv):
                        "their tier's other half"
                        % (direct["under"], direct["flagged"]))
         if direct["flagged"]:
-            res.advise(direct_line, "rows above name each one; the fix is `pwf audit`. "
+            res.advise(direct_line, "rows above name each one; the fix is `%s`. "
+                        % pwf_cmd("audit") +
                        "ADVISORY: this row blocks nothing")
         else:
             res.count(direct_line)

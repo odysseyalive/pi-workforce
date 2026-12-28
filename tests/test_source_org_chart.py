@@ -420,7 +420,7 @@ class HeaderWriteRules(unittest.TestCase):
             os.makedirs(os.path.join(root, ".pi"))
             code, _out, err = quiet(org_chart.main, ["--root", root])
             self.assertEqual(code, 2)
-            self.assertIn("pwf audit --execute", err)
+            self.assertIn("workforce/bin/pwf audit --execute", err)
             self.assertFalse(os.path.exists(os.path.join(root, org_chart.CHART)))
         finally:
             shutil.rmtree(root)

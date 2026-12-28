@@ -75,8 +75,13 @@ Lists running background subagents with no argument, or stops one background sub
 ## Agent list and agent view inside Pi (TUI, on by default)
 
 When a session has live or recently finished agents, a list widget sits below the editor with
-main first, then each agent (task description first, activity/status, elapsed time, and
+main first, then each agent (short plain description first, state only when not simply running, elapsed time, and
 right-aligned tokens). It is hidden when no agent exists and works in both regular and fullscreen
+
+  The main work-list panel shows a running line only when something runs, in the list's
+  words (`Running: 1 agent, 2 scripts`), omitting zero counts and adding
+  `(1 waiting for the heavy queue)` only when something waits; no separate bottom status
+  line is drawn (the jury notice remains).
 TUI modes.
 
 | Context | Key | Action |

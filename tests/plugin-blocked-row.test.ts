@@ -360,7 +360,7 @@ test("6k(c) a row blocked on the user is handed out once, not worked, and named 
     assert.match(finalReply, /Deploy to production/, "the final reply names the blocked row");
     assert.match(host.lastWidget(), /blocked\s+Deploy to production/,
       "the final work-list status names the blocked row");
-    assert.match(host.lastStatus(), /^i1: 1 open/);
+    assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i1\b/);
   } finally {
     await host.shutdown();
   }

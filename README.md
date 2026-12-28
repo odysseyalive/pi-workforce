@@ -257,8 +257,16 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   with the spawn id, even while queued for a slot; when the child ends its result is delivered
   with `pi.sendMessage` (steer + triggerTurn), and turns end quietly while a child runs. Use
   `/subagent-stop [spawnId]` to list or stop one running agent. Each live or recently finished
-  agent gets a list row below the editor with name, task first, activity/status, elapsed time,
-  and right-aligned tokens; the `subagent` tool renders its call and result. The switcher is on
+  agent gets a list row below the editor with name, short plain description first, a state
+  only when it is not simply running (queued, waiting for the heavy queue, finished, stopped),
+  elapsed time, and right-aligned tokens; the raw latest tool call stays in the opened view,
+  not the row; the task description is guarded to one line of about 50 columns without leading
+  item codes, falling back to the held work-list row or the prompt's first sentence; the
+  `subagent` tool renders its call and result.
+- The main work-list panel's running line lists only non-zero activity in the list's words
+  (`Running: 1 agent, 2 scripts`), omits zero counts and the whole line when nothing runs,
+  and adds `(1 waiting for the heavy queue)` only when something waits. There is no
+  separate bottom status line; the jury notice remains. The switcher is on
   by default in TUI sessions (regular and fullscreen): Down from the editor enters the list when
   the editor is on its last line with no newer history or autocomplete; Up/Down select, Enter
   opens/switches, x stops the selected agent, ctrl+x ctrl+k stops all agents while the list has

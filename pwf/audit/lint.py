@@ -23,6 +23,8 @@ import shlex
 import shutil
 import sys
 
+from audit import pwf_command as pwf_cmd
+
 from audit import survey as survey_module
 
 AGENTS = ".pi/agents"
@@ -179,7 +181,7 @@ def lint(root):
 
 def print_usage(stream):
     stream.write(
-        "usage: pwf lint [--root DIR]\n\n"
+        "usage: %s [--root DIR]\n\n" % pwf_cmd("lint") +
         "Checks every .pi/agents/*.md: its ## Verification must name a\n"
         "literal command that exists, or say `none found` with a reason.\n"
         "Writes nothing. Exit 1 means at least one finding.\n")

@@ -21,6 +21,7 @@ import os
 import re
 
 from audit import survey as survey_module
+from audit import pwf_command as pwf_cmd
 
 WORKFORCE = os.path.join(".pi", "workforce")
 CHART = os.path.join(WORKFORCE, "org-chart.md")
@@ -106,7 +107,7 @@ def plan(root):
     """The changes the sync would make, as words a person reads. Never writes."""
     chart_path = os.path.join(root, CHART)
     if not os.path.isfile(chart_path):
-        return ["no chart at %s: run `pwf audit --execute` first" % CHART], []
+        return ["no chart at %s: run `%s` first" % (CHART, pwf_cmd("audit --execute"))], []
     text = read(chart_path)
     if not owned(root, chart_path, text):
         return ["%s is not owned by the audit record, or was hand-edited: not rewritten"

@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+import os as _os, sys as _sys
+_pkg = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+if _pkg not in _sys.path:
+    _sys.path.insert(0, _pkg)
+from audit import pwf_command as pwf_cmd
+
 """pwf release - cut a version and write the note from git subjects.
 
 Ported from opencode-workforce bin/owf cmd_release. `--review` prints the census and

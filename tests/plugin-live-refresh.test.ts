@@ -210,8 +210,8 @@ test("subagent slot acquire/release refreshes running counts while the child is 
     assert.match(result.content[0].text, new RegExp(result.details.spawnId));
     assert.match(result.content[0].text, /\/subagent-stop/);
 
-    await waitFor(() => existsSync(starts) && widgetText(host).includes("Running: 1 subagent, 0 scripts")
-      && /· 1 agent ·/.test(statusText(host)), 4000, "1 running subagent in widget/status");
+    await waitFor(() => existsSync(starts) && widgetText(host).includes("Running: 1 agent")
+      && !widgetText(host).includes("scripts"), 4000, "1 running subagent in widget");
     assert.equal(existsSync(release), false);
 
     writeFileSync(release, "go\n");
@@ -221,8 +221,7 @@ test("subagent slot acquire/release refreshes running counts while the child is 
         .find((spawn) => spawn.id === result.details.spawnId);
       return Boolean(row && row.state === "returned");
     }, 4000, "background subagent returned");
-    await waitFor(() => widgetText(host).includes("Running: 0 subagents, 0 scripts")
-      && /· 0 agents · 0 scripts$/.test(statusText(host)), 4000, "background subagent released");
+    await waitFor(() => !widgetText(host).includes("Running:"), 4000, "background subagent released");
     completed = true;
   } finally {
     if (!completed && existsSync(root)) {
@@ -239,22 +238,17 @@ test("periodic refresh runs only while a tool/background is active and clears on
   await host.emit("input", { source: "user", text: "Please implement timer refresh" });
 
   const beforeCall = host.widgets.length;
-  const beforeStatuses = host.statuses.length;
   await host.emit("tool_call", {
     toolCallId: "call-timer", toolName: "read", input: { path: "README.md" },
   });
-  await waitFor(() => host.widgets.length >= beforeCall + 3
-    && host.statuses.length >= beforeStatuses + 3, 1500, "periodic widget and status ticks");
-  assert.ok(host.statuses.length >= beforeStatuses + 3, "periodic status ticks");
+  await waitFor(() => host.widgets.length >= beforeCall + 3, 1500, "periodic widget ticks");
 
   await host.emit("tool_execution_end", {
     toolCallId: "call-timer", toolName: "read", isError: false, result: "ok", durationMs: 1,
   });
   const widgetsAfterEnd = host.widgets.length;
-  const statusesAfterEnd = host.statuses.length;
   await new Promise((resolve) => setTimeout(resolve, 180));
   assert.equal(host.widgets.length, widgetsAfterEnd, "timer stopped after the last tool finished");
-  assert.equal(host.statuses.length, statusesAfterEnd, "no status ticks after the last tool finished");
 
   await host.emit("tool_call", {
     toolCallId: "call-before-shutdown", toolName: "read", input: { path: "README.md" },
@@ -262,10 +256,8 @@ test("periodic refresh runs only while a tool/background is active and clears on
   await waitFor(() => host.widgets.length >= widgetsAfterEnd + 2, 1500, "ticks before shutdown");
   await host.emit("session_shutdown", {});
   const widgetsAfterShutdown = host.widgets.length;
-  const statusesAfterShutdown = host.statuses.length;
   await new Promise((resolve) => setTimeout(resolve, 180));
   assert.equal(host.widgets.length, widgetsAfterShutdown, "session_shutdown cleared the timer");
-  assert.equal(host.statuses.length, statusesAfterShutdown, "session_shutdown cleared status ticks");
 });
 
 test("heavy acquire/release and background register/end refresh immediately and live", { concurrency: false, timeout: 15000 }, async (t) => {
@@ -294,14 +286,12 @@ test("heavy acquire/release and background register/end refresh immediately and 
     heavyRun.on("error", reject);
     heavyRun.on("close", () => resolve());
   });
-  await waitFor(() => widgetText(host).includes("Running: 0 subagents, 1 script (1 heavy, 0 background)")
-    && /· 0 agents · 1 script$/.test(statusText(host)), 3000, "heavy active refresh");
+  await waitFor(() => widgetText(host).includes("Running: 1 script"), 3000, "heavy active refresh");
   await heavyExited;
   await host.emit("tool_execution_end", {
     toolCallId: "call-heavy", toolName: "bash", isError: false, result: "ok", durationMs: 1,
   });
-  assert.match(widgetText(host), /Running: 0 subagents, 0 scripts \(0 heavy, 0 background\)/);
-  assert.match(statusText(host), /· 0 agents · 0 scripts$/);
+  assert.doesNotMatch(widgetText(host), /Running:/);
 
   const sleeper = spawn("python3", ["-c", "import time; time.sleep(10)"], { stdio: "ignore" });
   const exited = new Promise<void>((resolve) => {
@@ -319,18 +309,16 @@ test("heavy acquire/release and background register/end refresh immediately and 
     toolCallId: "call-bg", input,
     content: [{ type: "text", text: `\nPWF_BG_PID=${sleeper.pid}\n` }],
   });
-  assert.match(widgetText(host), /Running: 0 subagents, 1 script \(0 heavy, 1 background\)/);
-  assert.match(statusText(host), /· 0 agents · 1 script$/);
+  assert.match(widgetText(host), /Running: 1 script/);
 
   await host.emit("tool_execution_end", {
     toolCallId: "call-bg", toolName: "bash", isError: false, result: "ok", durationMs: 1,
   });
-  assert.match(widgetText(host), /Running: 0 subagents, 1 script \(0 heavy, 1 background\)/);
+  assert.match(widgetText(host), /Running: 1 script/);
 
   sleeper.kill("SIGKILL");
   await exited;
-  await waitFor(() => widgetText(host).includes("Running: 0 subagents, 0 scripts (0 heavy, 0 background)")
-    && /· 0 agents · 0 scripts$/.test(statusText(host)), 2000, "background end refresh");
+  await waitFor(() => !widgetText(host).includes("Running:"), 2000, "background end refresh");
   const widgetsAfterEnd = host.widgets.length;
   await new Promise((resolve) => setTimeout(resolve, 180));
   assert.equal(host.widgets.length, widgetsAfterEnd, "timer stopped after background ended");
@@ -405,11 +393,11 @@ test("index widget shows a live agent row and timer updates elapsed while runnin
     const text = agentWidgetText(host);
     return /^↓ to select an agent$/m.test(text)
       && /^  ● main$/m.test(text)
-      && /worker\s+hold row task\s+read src\/app\.ts\s+\d+s\s+·\s+↓\s+0 tokens/.test(text);
+      && /worker\s+hold row task\s+\d+s\s+·\s+↓\s+0 tokens/.test(text);
   }, 4000, "live agent row in below-editor list");
   const beforeTicks = host.widgets.length;
   await waitFor(() => host.widgets.length >= beforeTicks + 2, 1500, "timer ticks while agent runs");
-  await waitFor(() => /worker\s+hold row task\s+read src\/app\.ts\s+[1-9]\d*s\s+·\s+↓\s+0 tokens/.test(agentWidgetText(host)),
+  await waitFor(() => /worker\s+hold row task\s+[1-9]\d*s\s+·\s+↓\s+0 tokens/.test(agentWidgetText(host)),
     4000, "timer updates elapsed seconds on the live agent row");
 
   await waitFor(() => existsSync(pidFile), 4000, "live child pid captured");
@@ -449,7 +437,7 @@ test("index widget shows a live agent row and timer updates elapsed while runnin
     /agent\s+worker\s+waiting for the heavy queue/, "system section to main shows waiting-heavy");
 
   writeFileSync(heavyStatePath, JSON.stringify({ version: 1, active: [], queue: [], notices: [] }));
-  await waitFor(() => /worker\s+hold row task\s+read src\/app\.ts\s+\d+s/.test(agentWidgetText(host))
+  await waitFor(() => /worker\s+hold row task\s+\d+s/.test(agentWidgetText(host))
     && !agentWidgetText(host).includes("waiting for the heavy queue"),
   4000, "timer refreshes running state after queue clears");
 

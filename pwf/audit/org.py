@@ -19,6 +19,7 @@ import os
 import sys
 
 from audit import chart as chart_module
+from audit import pwf_command as pwf_cmd
 from audit import survey as survey_module
 
 AGENTS = ".pi/agents"
@@ -61,7 +62,7 @@ def read(root):
 
 def print_usage(stream):
     stream.write(
-        "usage: pwf org [--root DIR] [--sync [--execute]]\n\n"
+        "usage: %s [--root DIR] [--sync [--execute]]\n\n" % pwf_cmd("org") +
         "Reads .pi/workforce/org-chart.md and .pi/agents/. Reports a\n"
         "chart role with no agent file, and an agent file with no chart role.\n"
         "Writes nothing unless --sync --execute is given. Exit 1 means drift,\n"
@@ -109,8 +110,8 @@ def run(argv):
 
     data = read(root)
     if data is None:
-        sys.stderr.write("pwf org: no %s; run `pwf audit --execute` first\n"
-                         % chart_module.CHART)
+        sys.stderr.write("pwf org: no %s; run `%s` first\n"
+                         % (chart_module.CHART, pwf_cmd("audit --execute")))
         return 2
 
     print("org     %s" % data["root"])

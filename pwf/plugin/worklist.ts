@@ -17,6 +17,7 @@ export interface WorkView {
 interface IssueSummaryWithState extends IssueSummary { state?: string; items?: any[] }
 
 export const SHORT_ASK_MAX = 120;
+export const AGENT_DESCRIPTION_MAX = 50;
 const DEFAULT_TERMINAL_WIDTH = 120;
 
 interface WidthHelpers {
@@ -215,29 +216,89 @@ export function renderAgentLines(agents?: Array<LiveAgentSnapshot | any>, width?
     const rawState = String(agent?.state ?? "");
     const state = rawState === "queued" ? "queued"
       : rawState === "waiting-heavy" || rawState === "waiting for the heavy queue"
-        ? "waiting for the heavy queue" : "running";
+        ? "waiting for the heavy queue" : rawState === "finished" ? "finished"
+          : rawState === "stopped" ? "stopped" : "running";
     const elapsed = agentElapsedSeconds(agent);
-    const task = shortAsk(agent?.task || agent?.description || "(no task)");
+    const task = shortAgentDescription(agent?.description, agent?.task, "") || "(no task)";
     const latest = clipText(agent?.latestTool || "no tool yet", 80) || "no tool yet";
     const row = `  agent  ${name}  ${state}  ${elapsed}s  task: ${task}  ·  last: ${latest}`;
     return visibleWidth(row) <= maxWidth ? row : cutToWidth(row, maxWidth, "...");
   });
 }
 
+/** Running line for the work list: only what runs, in the list's words. */
 export function renderActivityLine(activity: ActivityCounts): string {
-  return `Running: ${countLabel(activity.runningSubagents, "subagent", "subagents")}, ` +
-    `${countLabel(activity.runningScripts, "script", "scripts")} ` +
-    `(${activity.heavy} heavy, ${activity.background} background)`;
+  const parts: string[] = [];
+  if (activity.runningSubagents > 0) {
+    parts.push(countLabel(activity.runningSubagents, "agent", "agents"));
+  }
+  if (activity.runningScripts > 0) {
+    parts.push(countLabel(activity.runningScripts, "script", "scripts"));
+  }
+  if (!parts.length) return "";
+  let line = `Running: ${parts.join(", ")}`;
+  const waiting = Number(activity.waitingHeavy ?? 0);
+  if (Number.isFinite(waiting) && waiting > 0) {
+    line += ` (${waiting} waiting for the heavy queue)`;
+  }
+  return line;
 }
 
-export function renderStatusLine(issueId: string, open: number, activity?: ActivityCounts): string {
-  const base = `${issueId}: ${open} open`;
-  if (!activity) return base;
-  return `${base} · ${countLabel(activity.runningSubagents, "agent", "agents")} · ` +
-    countLabel(activity.runningScripts, "script", "scripts");
-}
 export function shortAsk(value: unknown): string {
   return clipVisibleText(value || "", SHORT_ASK_MAX);
+}
+
+const ITEM_CODE_PREFIX = /^(?:\[[A-Za-z]{1,3}\d+[a-z]?\]\s*|(?:[A-Za-z]{1,3}\d+[a-z]?|\d+[a-z]?)(?=$|[\s:.)\-\u2013\u2014]))[\s:.)\-\u2013\u2014]*/;
+
+function stripLeadingItemCode(text: string): string {
+  return text.replace(ITEM_CODE_PREFIX, "").replace(/\s+/g, " ").trim();
+}
+
+function cutDescriptionAtWord(text: string, max: number): string {
+  if (visibleWidth(text) <= max) return text;
+  const ellipsis = "...";
+  const budget = Math.max(1, max - visibleWidth(ellipsis));
+  const words = text.split(" ").filter(Boolean);
+  const kept: string[] = [];
+  let used = 0;
+  for (const word of words) {
+    const width = visibleWidth(word);
+    const next = used + (kept.length ? 1 : 0) + width;
+    if (next > budget) break;
+    kept.push(word);
+    used = next;
+  }
+  if (!kept.length) return cutToWidth(text, max, ellipsis);
+  return kept.join(" ") + ellipsis;
+}
+
+/** Guard one short plain agent description: first line, no leading item code, word cut. */
+export function normalizeAgentDescription(value: unknown, max = AGENT_DESCRIPTION_MAX): string {
+  const raw = String(value ?? "").replace(/\r\n?/g, "\n").split("\n")[0] ?? "";
+  const cleaned = stripLeadingItemCode(raw.replace(/\s+/g, " ").trim());
+  if (!cleaned) return "";
+  return cutDescriptionAtWord(cleaned, Math.max(4, Math.floor(Number(max) || AGENT_DESCRIPTION_MAX)));
+}
+
+/** First sentence of a prompt, without a leading item code. */
+export function firstPromptSentence(value: unknown): string {
+  const text = String(value ?? "").replace(/\r\n?/g, "\n");
+  const line = text.split("\n").map((part) => part.trim()).find(Boolean) ?? "";
+  if (!line) return "";
+  const cleaned = stripLeadingItemCode(line);
+  const match = cleaned.match(/^(.+?[.!?])(?=\s|$)/);
+  return match ? match[1] : cleaned;
+}
+
+/** Stored short agent description with held work-list row and first prompt sentence fallbacks. */
+export function shortAgentDescription(description: unknown, heldRow?: unknown, prompt?: unknown,
+  max = AGENT_DESCRIPTION_MAX): string {
+  const given = normalizeAgentDescription(description, max);
+  if (given) return given;
+  const held = normalizeAgentDescription(heldRow, max);
+  if (held) return held;
+  const sentence = firstPromptSentence(prompt);
+  return normalizeAgentDescription(sentence, max);
 }
 
 function rowDone(row: any): boolean {
@@ -266,7 +327,8 @@ export function renderWidget(work: WorkView, width?: number): string[] {
   // Live agents render in the shared below-editor list (agents-ui.ts), not this widget.
   if (Array.isArray(work.queueRows)) {
     const lines = renderVisibleList(work).split("\n");
-    if (work.activity) lines.splice(1, 0, renderActivityLine(work.activity));
+    const activityLine = work.activity ? renderActivityLine(work.activity) : "";
+    if (activityLine) lines.splice(1, 0, activityLine);
     return lines;
   }
   const count = openCountFor(work.issue, work.asks);
@@ -281,12 +343,14 @@ export function renderWidget(work: WorkView, width?: number): string[] {
     lines.push(`[ ] ${row.status}  ${row.issue ? `${row.issue}: ` : ""}${shortAsk(row.ask)}`);
   }
   if (lines.length === 1) lines.push("No open asks");
-  if (work.activity) lines.splice(1, 0, renderActivityLine(work.activity));
+  const activityLine = work.activity ? renderActivityLine(work.activity) : "";
+  if (activityLine) lines.splice(1, 0, activityLine);
   return lines;
 }
 
 export function renderSystemSection(work: WorkView, width?: number): string {
   const maxWidth = resolveTerminalWidth(width);
+  const activityLine = work.activity ? renderActivityLine(work.activity) : "";
   if (Array.isArray(work.queueRows)) {
     return [
       `Issue ${work.issue.id} (${work.issue.sha256})`,
@@ -295,7 +359,7 @@ export function renderSystemSection(work: WorkView, width?: number): string {
       "To finish a row, give status \"done\" and an optional one-line \"proof\"; the plugin attaches evidence itself; never edit owner or issue files.",
       "Mark a row blocked only when the user or the outside world must settle it; a row waiting on our own running agent stays open or waiting with waitingOn.",
       renderVisibleList(work),
-      ...(work.activity ? [renderActivityLine(work.activity)] : []),
+      ...(activityLine ? [activityLine] : []),
       ...renderAgentLines(work.agents, maxWidth),
     ].join("\n");
   }
@@ -314,7 +378,7 @@ export function renderSystemSection(work: WorkView, width?: number): string {
     "To finish a row, give status \"done\" and an optional one-line \"proof\"; the plugin attaches evidence itself; never edit owner or issue files.",
     "Mark a row blocked only when the user or the outside world must settle it; a row waiting on our own running agent stays open or waiting with waitingOn.",
     rows || "- No asks",
-    ...(work.activity ? [renderActivityLine(work.activity)] : []),
+    ...(activityLine ? [activityLine] : []),
     ...renderAgentLines(work.agents, maxWidth),
   ].join("\n");
 }

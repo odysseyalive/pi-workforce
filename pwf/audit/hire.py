@@ -25,6 +25,7 @@ import re
 import sys
 
 from audit import chart as chart_module
+from audit import pwf_command as pwf_cmd
 from audit import design as design_module
 from audit import survey as survey_module
 
@@ -358,12 +359,12 @@ def find_role(design_report, slug):
 
 def print_usage(stream):
     stream.write(
-        "usage: pwf hire <role> [--root DIR] [--dry-run]\n"
-        "       pwf hire --probe <role> [--root DIR] [--ask TEXT] [--timeout SECS]\n\n"
+        "usage: %s <role> [--root DIR] [--dry-run]\n" % pwf_cmd("hire") +
+        "       %s --probe <role> [--root DIR] [--ask TEXT] [--timeout SECS]\n\n" % pwf_cmd("hire") +
         "  <role>      a slug the project's org chart lists\n"
         "  --dry-run   print the agent file; write nothing\n"
         "  --probe     run the drafted handbook in one fresh subagent and report\n"
-        "              whether it could act (see `pwf hire --probe --help`)\n\n"
+        "              whether it could act (see `%s`)\n\n" % pwf_cmd("hire --probe --help") +
         "Writes .pi/agents/<role>.md. Never .claude/, CLAUDE.md, or AGENTS.md.\n")
     stream.flush()
 
@@ -408,18 +409,19 @@ def run(argv):
 
     config = chart_module.read_config(root)
     if config is None:
-        sys.stderr.write("pwf hire: no %s; run `pwf audit --execute` first\n"
-                         % chart_module.CONFIG)
+        sys.stderr.write("pwf hire: no %s; run `%s` first\n"
+                         % (chart_module.CONFIG, pwf_cmd("audit --execute")))
         return 2
     if config["setup"] != "configured":
-        sys.stderr.write("pwf hire: org-setup is %s; run `pwf audit --execute` "
-                         "after changing the marker\n" % config["setup"])
+        sys.stderr.write("pwf hire: org-setup is %s; run `%s` "
+                         "after changing the marker\n"
+                         % (config["setup"], pwf_cmd("audit --execute")))
         return 2
 
     chart_roles = chart_module.read_chart_roles(root)
     if chart_roles is None:
-        sys.stderr.write("pwf hire: no %s; run `pwf audit --execute` first\n"
-                         % chart_module.CHART)
+        sys.stderr.write("pwf hire: no %s; run `%s` first\n"
+                         % (chart_module.CHART, pwf_cmd("audit --execute")))
         return 2
     if slug not in chart_roles:
         sys.stderr.write("pwf hire: %r is not in the chart. Proposed: %s\n"
@@ -431,7 +433,8 @@ def run(argv):
     role = find_role(design_report, slug)
     if role is None:
         sys.stderr.write("pwf hire: the chart lists %r but this design no longer "
-                         "proposes it; re-run `pwf audit --execute`\n" % slug)
+                         "proposes it; re-run `%s`\n"
+                         % (slug, pwf_cmd("audit --execute")))
         return 2
 
     try:

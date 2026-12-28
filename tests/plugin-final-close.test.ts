@@ -175,8 +175,8 @@ test("closing the final row closes the issue and emits no loop, cap, or settle c
     "no workforce-loop, cap, or settle continuation is emitted");
   assert.equal(loadIssue(project, session, "i1").state, "closed");
   assertNoTrackedRows(project, session, "i1");
-  assert.deepEqual(host.statuses.at(-1), { name: "workforce", value: undefined },
-    "the panel status is cleared when the issue is closed and idle");
+  assert.equal(host.statuses.some((entry) => entry.name === "workforce"), false,
+    "no bottom status line is written");
   assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined },
     "the panel widget is cleared when the issue is closed and idle");
   const index = JSON.parse(readFileSync(join(project, ".pi", "workforce", "issues", "index.json"), "utf8"));
@@ -220,7 +220,7 @@ test("an earlier answered question and the final issue done leave no settle cont
   }
   assert.deepEqual(queueForSession(project, session).rows, [], "no tracked rows remain");
   for (const id of ["i1", "i2", "i3"]) assertNoTrackedRows(project, session, id);
-  assert.deepEqual(host.statuses.at(-1), { name: "workforce", value: undefined });
+  assert.equal(host.statuses.some((entry) => entry.name === "workforce"), false);
   assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined });
   await host.shutdown();
 });
@@ -251,7 +251,7 @@ test("a multi-open-row issue still continues and then closes cleanly on the fina
   assert.deepEqual(continuationEntries(end, endEvent), []);
   assert.equal(loadIssue(project, session, "i1").state, "closed");
   assertNoTrackedRows(project, session, "i1");
-  assert.deepEqual(host.statuses.at(-1), { name: "workforce", value: undefined });
+  assert.equal(host.statuses.some((entry) => entry.name === "workforce"), false);
   assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined });
   await host.shutdown();
 });
@@ -261,12 +261,13 @@ test("the panel returns while an own-session script runs and hides again once id
   const session = "ses-final-running";
   const host = await createHost(project, session);
   await host.emit("input", { source: "user", text: "Implement one short panel job and report back." });
-  assert.match(host.lastStatus(), /^i1: 1 open/, "an open row shows the panel");
+  assert.match(host.widgets.at(-1)?.value?.join("\n") ?? "", /WORK LIST\s+i1\b/,
+    "an open row shows the panel");
   await checklistWrite(host, project, session, "i1",
     [{ ask: "the one final job", status: "done", proof: "one edit" }], "c-done");
   assert.equal(loadIssue(project, session, "i1").state, "closed");
   assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined });
-  assert.deepEqual(host.statuses.at(-1), { name: "workforce", value: undefined });
+  assert.equal(host.statuses.some((entry) => entry.name === "workforce"), false);
 
   writeFileSync(join(heavy, "state.json"), JSON.stringify({
     version: 1, active: [{ id: "h-own", pid: process.pid, session, state: "active" }],
@@ -275,9 +276,8 @@ test("the panel returns while an own-session script runs and hides again once id
   await host.emit("tool_execution_end", {
     toolCallId: "refresh-own-script", toolName: "read", isError: false, result: "ok", durationMs: 1,
   });
-  assert.match(host.lastWidget(), /Running: 0 subagents, 1 script/,
+  assert.match(host.lastWidget(), /Running: 1 script/,
     "the panel returns while this session's own script runs");
-  assert.match(host.lastStatus(), /^i1: 0 open/);
 
   writeFileSync(join(heavy, "state.json"), JSON.stringify({
     version: 1, active: [{ id: "h-other", pid: process.pid, session: "other-session", state: "active" }],
@@ -288,6 +288,6 @@ test("the panel returns while an own-session script runs and hides again once id
   });
   assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined },
     "another session's script does not keep this panel visible");
-  assert.deepEqual(host.statuses.at(-1), { name: "workforce", value: undefined });
+  assert.equal(host.statuses.some((entry) => entry.name === "workforce"), false);
   await host.shutdown();
 });

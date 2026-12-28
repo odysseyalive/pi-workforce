@@ -148,7 +148,7 @@ class Gating(unittest.TestCase):
     def test_no_chart_is_refused(self):
         code, out, err = quiet(org_module.run, ["--root", self.root])
         self.assertEqual(2, code)
-        self.assertIn("run `pwf audit --execute` first", err)
+        self.assertIn("workforce/bin/pwf audit --execute", err)
 
     def test_a_missing_directory_exits_two(self):
         code, out, err = quiet(org_module.run,

@@ -44,6 +44,7 @@ import glob
 import os
 import re
 
+from audit import pwf_command as pwf_cmd
 from audit import stamp as stamp_module
 from audit import verdicts as verdicts_module
 
@@ -330,7 +331,7 @@ def collect_verdicts(root, names, ledger, problems, only_run=None, superseded=No
             continue
         if record.get("event") == "released" and name in out and at:
             out[name].append(_ev(at[0], at[1], "PASS", at[2],
-                                 "`pwf stamp --released` %s" % record.get("authority"), runs))
+                                 "`%s` %s" % (pwf_cmd("stamp --released"), record.get("authority")), runs))
     for path in sorted(glob.glob(os.path.join(root, PERSONNEL, "EMP-*.md"))):
         name = os.path.basename(path)[4:-3]
         if name not in out or not _inside(root, path):
@@ -396,9 +397,9 @@ def release_line(emp, evidence, ledger):
     amended = stamp_module.release_state(ledger, emp["rel"])
     if amended:
         return ("%s UNRELEASED - amended under `%s` at %s, and no re-probe PASS is recorded "
-                "(`pwf stamp --released`)"
+                "(`%s`)"
                 % (RELEASE_PREFIX, clean(amended.get("authority"), 120),
-                   clean(amended.get("at"), 20))), "UNRELEASED"
+                   clean(amended.get("at"), 20), pwf_cmd("stamp --released"))), "UNRELEASED"
     events = evidence.get(emp["name"]) or []
     if not events:
         return RELEASE_PREFIX + " not probed - no verdict on disk", "NOT-PROBED"

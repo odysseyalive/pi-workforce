@@ -1,6 +1,6 @@
 /** Shared agent list state, model, below-editor rendering, and key handling for live agents. */
 import type { LiveAgentSnapshot } from "./subagent.ts";
-import { cutToWidth, resolveTerminalWidth, visibleWidth } from "./worklist.ts";
+import { cutToWidth, normalizeAgentDescription, resolveTerminalWidth, visibleWidth } from "./worklist.ts";
 
 export const AGENT_LIST_WIDGET = "workforce-agents";
 export const MAIN_AGENT_ID = "main";
@@ -17,9 +17,8 @@ export interface AgentListRow {
   activity: string;
   elapsedSeconds?: number;
   tokens?: number;
-  state?: "queued" | "waiting-heavy" | "running" | "finished";
+  state?: "queued" | "waiting-heavy" | "running" | "finished" | "stopped";
   task?: string;
-  latestTool?: string;
   selected: boolean;
   open: boolean;
   spawnId?: string;
@@ -35,17 +34,18 @@ function oneLine(value: unknown): string {
   return String(value ?? "").replace(/\s+/g, " ").trim();
 }
 
-function normalizedState(value: unknown): "queued" | "waiting-heavy" | "running" | "finished" | undefined {
+function normalizedState(value: unknown): "queued" | "waiting-heavy" | "running" | "finished" | "stopped" | undefined {
   const raw = String(value ?? "");
-  if (raw === "queued") return "queued";
+  if (raw === "queued" || raw === "waiting for a slot") return "queued";
   if (raw === "waiting-heavy" || raw === "waiting for the heavy queue") return "waiting-heavy";
   if (raw === "running") return "running";
   if (raw === "finished") return "finished";
+  if (raw === "stopped" || raw === "aborted") return "stopped";
   return undefined;
 }
 
 export function agentTaskText(agent: any): string {
-  return oneLine(agent?.description) || oneLine(agent?.task);
+  return normalizeAgentDescription(agent?.description) || normalizeAgentDescription(agent?.task);
 }
 
 export function agentStateLabel(state: unknown): string {
@@ -53,6 +53,7 @@ export function agentStateLabel(state: unknown): string {
   if (normalized === "queued") return "queued";
   if (normalized === "waiting-heavy") return "waiting for the heavy queue";
   if (normalized === "finished") return "finished";
+  if (normalized === "stopped") return "stopped";
   return "running";
 }
 
@@ -61,9 +62,7 @@ export function agentActivityText(agent: any): string {
   if (state === "queued") return "queued";
   if (state === "waiting-heavy") return "waiting for the heavy queue";
   if (state === "finished") return "finished";
-  const latest = oneLine(agent?.latestTool);
-  if (latest) return latest;
-  if (state) return state;
+  if (state === "stopped") return "stopped";
   return "running";
 }
 
@@ -145,7 +144,6 @@ export function buildAgentListRows(agents?: Array<LiveAgentSnapshot | any> | nul
       tokens: normalizedTokens(agent?.tokens),
       state: normalizedState(agent?.state),
       task: agentTaskText(agent) || undefined,
-      latestTool: oneLine(agent?.latestTool) || undefined,
       selected: selectedId === rowId,
       open: openId === rowId,
       spawnId: rawSpawnId || undefined,
@@ -229,9 +227,7 @@ export function renderAgentListRow(row: AgentListRow, widthOrOptions?: number | 
   }
 
   const rawName = oneLine(row.name) || "agent";
-  const task = oneLine(row.task);
-  let activity = oneLine(row.activity) || agentStateLabel(row.state);
-  if (task && activity === task) activity = "";
+  const task = normalizeAgentDescription(row.task) || oneLine(row.task);
   const metrics = `${formatAgentElapsed(row.elapsedSeconds ?? 0)} · ${formatAgentTokens(row.tokens)}`;
   const metricsWidth = visibleWidth(metrics);
   const sep = "  ";
@@ -243,9 +239,10 @@ export function renderAgentListRow(row: AgentListRow, widthOrOptions?: number | 
     return cutToWidth(fallback, maxWidth, "...");
   }
 
-  const stateLabel = row.state && row.state !== "running" ? agentStateLabel(row.state) : "";
-  const stateReserve = row.state === "waiting-heavy" ? "waiting-heavy" : stateLabel;
-  let nameCap = Math.max(4, Math.min(24, contentBudget - (task || activity ? 8 : 0)));
+  const normalized = normalizedState(row.state);
+  const stateLabel = normalized && normalized !== "running" ? agentStateLabel(normalized) : "";
+  const stateReserve = normalized === "waiting-heavy" ? "waiting-heavy" : stateLabel;
+  let nameCap = Math.max(4, Math.min(24, contentBudget - (task ? 8 : 0)));
   if (stateReserve) {
     const reserveWidth = Math.min(visibleWidth(stateReserve), 13);
     const capForStatus = contentBudget - reserveWidth - (task ? 8 : 2);
@@ -256,9 +253,8 @@ export function renderAgentListRow(row: AgentListRow, widthOrOptions?: number | 
   const nameWidth = visibleWidth(name);
   let body = name;
 
-  const statusCandidates = row.state === "waiting-heavy"
-    ? [stateLabel || activity, "waiting-heavy", activity]
-    : stateLabel ? [stateLabel, activity] : [];
+  const statusCandidates = normalized === "waiting-heavy"
+    ? [stateLabel, "waiting-heavy"] : stateLabel ? [stateLabel] : [];
   const status = statusCandidates.find((candidate) => candidate
     && visibleWidth(candidate) <= contentBudget - nameWidth - sepWidth * 2 - 4) ?? "";
 
@@ -274,20 +270,13 @@ export function renderAgentListRow(row: AgentListRow, widthOrOptions?: number | 
       } else {
         const shownTask = visibleWidth(task) <= afterName ? task : cutToWidth(task, afterName, "...");
         body += sep + shownTask;
-        if (activity) {
-          const room = contentBudget - nameWidth - sepWidth - visibleWidth(shownTask) - sepWidth;
-          if (room >= 5) {
-            const shownActivity = visibleWidth(activity) <= room ? activity : cutToWidth(activity, room, "...");
-            if (shownActivity) body += sep + shownActivity;
-          }
-        }
       }
     }
-  } else if (activity) {
+  } else if (status) {
     const room = contentBudget - nameWidth - sepWidth;
     if (room >= 1) {
-      const shownActivity = visibleWidth(activity) <= room ? activity : cutToWidth(activity, room, "...");
-      if (shownActivity) body += sep + shownActivity;
+      const shownStatus = visibleWidth(status) <= room ? status : cutToWidth(status, room, "...");
+      if (shownStatus) body += sep + shownStatus;
     }
   }
 
@@ -367,7 +356,7 @@ export function createAgentListWidgetComponent(source: AgentListWidgetSource): A
 /** One short, single-line user notice after stopping an agent. */
 export function formatStoppedAgentLine(input: { name?: unknown; task?: unknown }, maxWidth = 100): string {
   const name = oneLine(input?.name) || "agent";
-  const task = oneLine(input?.task);
+  const task = normalizeAgentDescription(input?.task);
   const line = task ? `Stopped ${name}: ${task}` : `Stopped ${name}`;
   const max = Math.max(10, Math.floor(Number(maxWidth) || 100));
   return visibleWidth(line) <= max ? line : cutToWidth(line, max, "...");
@@ -377,7 +366,7 @@ export function formatStoppedAgentLine(input: { name?: unknown; task?: unknown }
 export function formatStoppedAgentsLine(inputs: Array<{ name?: unknown; task?: unknown }>, maxWidth = 100): string {
   const agents = (Array.isArray(inputs) ? inputs : []).map((input) => ({
     name: oneLine(input?.name) || "agent",
-    task: oneLine(input?.task),
+    task: normalizeAgentDescription(input?.task),
   }));
   if (!agents.length) return "";
   if (agents.length === 1) return formatStoppedAgentLine(agents[0], maxWidth);

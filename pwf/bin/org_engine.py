@@ -13,7 +13,11 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+PACKAGE_ROOT = str(Path(__file__).resolve().parents[1])
+if PACKAGE_ROOT not in sys.path:
+    sys.path.insert(0, PACKAGE_ROOT)
 import workforce_install
+from audit import pwf_command as pwf_cmd
 
 ROOT = workforce_install.ROOT
 PAYLOAD = workforce_install.PAYLOAD
@@ -221,12 +225,47 @@ def provenance_counts():
     return {"rows": len(rows)}
 
 
+def claude_paths_present(project):
+    return any((project / rel).exists() or (project / rel).is_symlink()
+               for rel in (".claude", "CLAUDE.md"))
+
+
+def owned_claude_targets(project):
+    """Ownership rows or audit-generated records that place Workforce files in Claude paths."""
+    owned = set()
+    try:
+        rows = workforce_install.parse_ownership(project)
+        for target in rows:
+            rel = Path(target).as_posix()
+            if rel == "CLAUDE.md" or rel == ".claude" or rel.startswith(".claude/"):
+                owned.add(rel)
+    except Exception:
+        pass
+    try:
+        record = load_audit_record(project)
+        for target in (record.get("generated") or {}):
+            rel = Path(target).as_posix()
+            if rel == "CLAUDE.md" or rel == ".claude" or rel.startswith(".claude/"):
+                owned.add(rel)
+    except Exception:
+        pass
+    return sorted(owned)
+
+
+def conformance_notes(project):
+    owned = owned_claude_targets(project)
+    if claude_paths_present(project) and not owned:
+        return ["Claude files present, left alone"]
+    return []
+
+
 def conformance_failures(project):
     failures = []
-    for forbidden in [project / ".claude", project / ".opencode", project / "CLAUDE.md"]:
-        if forbidden.exists() or forbidden.is_symlink():
-            failures.append("forbidden path present: %s" % forbidden)
-    if not failures and workforce_install.verify(project, quiet=True) != 0:
+    if (project / ".opencode").exists() or (project / ".opencode").is_symlink():
+        failures.append("forbidden path present: %s" % (project / ".opencode"))
+    for rel in owned_claude_targets(project):
+        failures.append("Workforce-owned file in Claude path: %s" % (project / rel))
+    if workforce_install.verify(project, quiet=True) != 0:
         failures.append("installed payload verification failed")
     for agent in roster(project):
         if agent["forbidden"]:
@@ -236,7 +275,10 @@ def conformance_failures(project):
 
 def cmd_conform(args):
     project = Path(args.project).resolve()
+    notes = conformance_notes(project)
     failures = conformance_failures(project)
+    for note in notes:
+        print("NOTE %s" % note)
     if failures:
         for failure in failures:
             print("FAIL %s" % failure)
@@ -339,7 +381,8 @@ def cmd_retire(args):
         return 2
     roles = chart_roles(project)
     if roles is None:
-        print("pwf retire: no chart under %s; run `pwf audit --execute` first" % project, file=sys.stderr)
+        print("pwf retire: no chart under %s; run `%s` first"
+              % (project, pwf_cmd("audit --execute")), file=sys.stderr)
         return 2
     if role not in roles:
         print("pwf retire: %s is not in the chart (%s)" % (role, ", ".join(roles) or "no roles"), file=sys.stderr)
@@ -409,7 +452,8 @@ def cmd_audit(args):
         names = sorted(a["name"] for a in roster(project) if a["name"])
         missing = [name for name in REQUIRED_AGENTS if name not in names]
         report = {"present": names, "required": REQUIRED_AGENTS, "missing": missing,
-                  "suggestedHires": ["pwf hire --name %s --description '...' --tools read" % name for name in missing]}
+                  "suggestedHires": ["%s --name %s --description '...' --tools read"
+                                       % (pwf_cmd("hire"), name) for name in missing]}
         if getattr(args, "json", False):
             print(json.dumps(report, indent=2, sort_keys=True))
         else:
@@ -434,6 +478,7 @@ def cmd_audit(args):
         "issues": {"total": len(issues), "open": sum(1 for row in issues if row.get("state") == "open"),
                    "closed": sum(1 for row in issues if row.get("state") == "closed")},
         "conformance": conformance_failures(project),
+        "notes": conformance_notes(project),
         "payloadFiles": len(workforce_install.read_manifest()),
     }
     if args.json:
@@ -447,6 +492,8 @@ def cmd_audit(args):
         print("issues total=%d open=%d closed=%d" % (
             report["issues"]["total"], report["issues"]["open"], report["issues"]["closed"]))
         print("payload files=%d" % report["payloadFiles"])
+        for note in report["notes"]:
+            print("note: %s" % note)
     for failure in report["conformance"]:
         print("FAIL %s" % failure, file=sys.stderr)
     return 1 if report["conformance"] else 0

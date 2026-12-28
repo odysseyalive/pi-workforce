@@ -152,6 +152,7 @@ import time
 import zipfile
 
 from audit import chart as chart_module
+from audit import pwf_command as pwf_cmd
 from audit import ledger as ledger_module
 from audit import survey as survey_module
 
@@ -1264,9 +1265,10 @@ def stamp_contracts(root, names=None, execute=False, restamp=False, authority_ar
                     excused.setdefault(why, []).append(name)
                     print("  ~ pre-existing %s  %s this run did not move: %s in %s. Left in "
                           "place for the operator: `review %s`, and where an authorized "
-                          "amendment moved it, `pwf stamp --execute --restamp --authority "
+                          "amendment moved it, `%s --execute --restamp --authority "
                           "<AMD record> --agent %s`."
-                          % (name, state, moved[1], where, name, name))
+                          % (name, state, moved[1], where, name,
+                             pwf_cmd("stamp"), name))
                     continue
                 if why == "held":
                     excused.setdefault(held_as, []).append(name)
@@ -1274,11 +1276,11 @@ def stamp_contracts(root, names=None, execute=False, restamp=False, authority_ar
                     print("  ~ held        %s  UNRELEASED since `%s` and not marked `%s in "
                           "run %s`%s: an audit's authority does not stamp text no probe has "
                           "passed. The MISMATCH stays. After the re-probe passes, restamp it "
-                          "under its AMD: `pwf stamp --execute --restamp --authority <AMD "
+                          "under its AMD: `%s --execute --restamp --authority <AMD "
                           "record> --agent %s`."
                           % (name, rec.get("authority") if rec else "?", DEGRADED_MARK,
                              os.path.basename(authority[1]),
-                             ", and " + held_why if held_why else "", name))
+                             ", and " + held_why if held_why else "", name, pwf_cmd("stamp")))
                     continue
                 if state == "MISMATCH":
                     print("  x MISMATCH    %s" % label)
@@ -1295,8 +1297,8 @@ def stamp_contracts(root, names=None, execute=False, restamp=False, authority_ar
                           "On mismatch): a legitimate amendment and an unauthorized edit are "
                           "indistinguishable from the hash, and re-stamping erases the only "
                           "evidence. Run `review %s`; where the amendment IS the "
-                          "authorization, `pwf stamp --execute --restamp --authority <AMD "
-                          "record> --agent %s`." % (name, name))
+                          "authorization, `%s --execute --restamp --authority <AMD "
+                          "record> --agent %s`." % (name, pwf_cmd("stamp"), name))
                 elif why == "authority":
                     print("      --authority %s does not name %s/%s.md, so it does not "
                           "authorize this one. Not written."
@@ -1425,8 +1427,9 @@ def stamp_contracts(root, names=None, execute=False, restamp=False, authority_ar
         counts["UNRELEASED"] += 1
         print("  ! UNRELEASED  %s  amended under `%s` at %s; no re-probe recorded since. An "
               "amended-but-unprobed handbook may not be delegated to (amend.md Step 6). "
-              "Record the PASS with `pwf stamp --released <probe report> --agent %s "
-              "--execute`." % (name, rec.get("authority"), rec.get("at"), name))
+              "Record the PASS with `%s --released <probe report> --agent %s "
+              "--execute`." % (name, rec.get("authority"), rec.get("at"), name,
+                               pwf_cmd("stamp")))
         if authority and authority[0] == "audit" and not any(
                 name in excused.get(cls, []) for cls in HELD_CLASSES + ("stopped", "degraded")):
             run = os.path.basename(authority[1])
@@ -1460,8 +1463,8 @@ def stamp_contracts(root, names=None, execute=False, restamp=False, authority_ar
     if (counts["MISMATCH"] or counts[STAMP_REMOVED]) and not restamp:
         print("A MISMATCH or STAMP-REMOVED is not written by --execute. Resolve it with "
               "`review <employee>`, or, where an authorized amendment is what moved the "
-              "contract, `pwf stamp --execute --restamp --authority <AMD record | audit run "
-              "dir>`.")
+              "contract, `%s --execute --restamp --authority <AMD record | audit run "
+              "dir>`." % pwf_cmd("stamp"))
     drift = report_symlink_drift(links_before, symlink_census(agents))
     if refused or counts["UNRELEASED"] or ledger_failed:
         return 1

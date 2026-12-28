@@ -11,6 +11,9 @@ import {
   formatAgentTokens, formatStoppedAgentLine, formatStoppedAgentsLine, formatTokenCount, renderAgentListLines,
   renderAgentListRow, syncAgentListState,
 } from "../pwf/plugin/agents-ui.ts";
+import {
+  firstPromptSentence, normalizeAgentDescription, shortAgentDescription,
+} from "../pwf/plugin/worklist.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 registerHooks({
@@ -103,10 +106,10 @@ test("agent list is hidden with no agents and puts main first with selection/ope
   assert.equal(lines.length, 6);
   assert.equal(lines[0], AGENT_LIST_HINT_LIST);
   assert.equal(lines[1], "> ● main");
-  assert.match(lines[2], /^  ○ coder  Implement feature X  read src\/app\.ts\s+13m 35s · ↓ 175\.3k tokens$/);
+  assert.match(lines[2], /^  ○ coder  Implement feature X\s+13m 35s · ↓ 175\.3k tokens$/);
   assert.match(lines[3], /^  ○ tester  Run the test suite  queued\s+45s · ↓ 0 tokens$/);
   assert.match(lines[4], /^  ○ writer  Wait for the heavy slot  waiting for the heavy queue\s+4s · ↓ 193\.2k tokens$/);
-  assert.match(lines[5], /^  ○ researcher  Read notes  running\s+3s · ↓ — tokens$/);
+  assert.match(lines[5], /^  ○ researcher  Read notes\s+3s · ↓ — tokens$/);
 
   const selected = createAgentListState({ selectedId: "a2", openId: "a1" });
   const selectedLines = renderAgentListLines(agents, selected, 120, now, { focused: true });
@@ -171,11 +174,10 @@ test("agent list rows fit narrow and 80-column terminals including ANSI and wide
     assert.equal(lines[1], "> ● main");
     assert.ok(lines[2].includes("13m 35s"), "elapsed stays visible at narrow widths");
     assert.ok(lines[2].includes("↓ 175.3k tokens"), "tokens stay visible at narrow widths");
-    assert.ok(lines[3].includes("\x1b[0m"), "ANSI activity resets styling after cutting");
   }
 });
 
-test("agent rows put task description first, keep status clear, and fall back to activity without a task", { concurrency: false }, () => {
+test("agent rows put the short description first, show state only when not running, and omit tool calls", { concurrency: false }, () => {
   const now = 1_700_000_000_000;
   const agents = [
     { spawnId: "a1", agent: "tester", task: "run API tests", description: "Run API tests",
@@ -188,14 +190,13 @@ test("agent rows put task description first, keep status clear, and fall back to
       startedAt: now - 2_000, latestTool: "read README.md", tokens: 300 },
   ];
   const lines = renderAgentListLines(agents, createAgentListState(), 120, now, { focused: true }).slice(2);
-  assert.match(lines[0], /^  ○ tester  Run API tests  bash for i in 1 2 3\s+/);
-  assert.match(lines[1], /^  ○ tester  Run UI tests  bash for i in 1 2 3\s+/);
+  assert.match(lines[0], /^  ○ tester  Run API tests\s+/);
+  assert.match(lines[1], /^  ○ tester  Run UI tests\s+/);
+  assert.doesNotMatch(lines[0], /bash for i in 1 2 3/, "raw tool call is not in the list row");
   assert.notEqual(lines[0].slice(0, 50), lines[1].slice(0, 50), "two similar testers stay distinguishable");
-  assert.ok(lines[0].indexOf("Run API tests") < lines[0].indexOf("bash for i in 1 2 3"),
-    "task description comes before current activity");
   assert.match(lines[2], /^  ○ writer  Hold for the slot  waiting for the heavy queue\s+4s · ↓ 0 tokens$/);
-  assert.match(lines[3], /^  ○ helper  read README\.md\s+2s · ↓ 300 tokens$/,
-    "missing task falls back to activity/state");
+  assert.match(lines[3], /^  ○ helper\s+2s · ↓ 300 tokens$/,
+    "missing task shows no raw activity");
   const queued = renderAgentListLines([
     { spawnId: "q1", agent: "tester", task: "Run queued checks", state: "queued", startedAt: now, tokens: 0 },
   ], createAgentListState(), 80, now, { focused: true })[2];
@@ -270,7 +271,7 @@ test("widget component uses render(width) at 80 and 110, right-aligns rows, and 
   assert.equal(formatStoppedAgentLine({ name: "tester", task: "Run 75-step loop" }),
     "Stopped tester: Run 75-step loop");
   assert.equal(formatStoppedAgentLine({ name: "tester", task: "line one\nline two" }),
-    "Stopped tester: line one line two", "stop notice stays on one line");
+    "Stopped tester: line one", "stop notice first line stays on one line");
   assert.ok(formatStoppedAgentLine({ name: "tester", task: "x".repeat(200) }, 40).length <= 42);
   assert.equal(formatStoppedAgentsLine([
     { name: "worker", task: "hold one" },
@@ -281,7 +282,7 @@ test("widget component uses render(width) at 80 and 110, right-aligns rows, and 
   assert.equal(formatStoppedAgentsLine([
     { name: "worker", task: "line one\nline two" },
     { name: "coder", task: "hold\ttwo" },
-  ]), "Stopped 2 agents: line one line two, hold two", "aggregate notice stays on one line");
+  ]), "Stopped 2 agents: line one, hold two", "aggregate notice stays on one line");
   assert.ok(formatStoppedAgentsLine([
     { name: "worker", task: "x".repeat(200) },
     { name: "coder", task: "y".repeat(200) },
@@ -476,7 +477,7 @@ test("workforce refresh renders agents below the editor with tokens and clears t
       const text = callText(AGENT_LIST_WIDGET);
       return Boolean(call) && Array.isArray(call.value)
         && text.includes("● main") && text.includes("worker")
-        && text.includes("read src/tokens.ts") && text.includes("↓ 1.2k tokens");
+        && text.includes("hold token task") && text.includes("↓ 1.2k tokens");
     }, 5000, "below-editor agent list with live tokens");
     const liveCall = lastCall(AGENT_LIST_WIDGET)!;
     assert.deepEqual(liveCall.options, { placement: "belowEditor" });
@@ -484,7 +485,9 @@ test("workforce refresh renders agents below the editor with tokens and clears t
     assert.equal(liveLines[0], AGENT_LIST_HINT_EDITOR, "editor focus hint sits above the list");
     assert.equal(liveLines[1], "  ● main", "main row is first with no selection marker until list focus");
     assert.ok(liveLines.some((line) =>
-      /^  ○ worker  hold token task  read src\/tokens\.ts\s+\d+s · ↓ 1\.2k tokens$/.test(line)));
+      /^  ○ worker  hold token task\s+\d+s · ↓ 1\.2k tokens$/.test(line)));
+    assert.equal(liveLines.some((line) => line.includes("read src/tokens.ts")), false,
+      "raw tool call is not in the list row");
     assert.equal(callText("workforce").includes("agent  worker"), false,
       "plain agent row is no longer in the main above-editor widget");
 
@@ -506,4 +509,30 @@ test("workforce refresh renders agents below the editor with tokens and clears t
       try { await emit("session_shutdown", {}); } catch { /* best-effort cleanup */ }
     }
   }
+});
+
+
+test("U2 description guard drops leading item codes, keeps the first line, and cuts at a word near 50 columns", { concurrency: false }, () => {
+  assert.equal(normalizeAgentDescription("I1: Implement installed pwf launcher"), "Implement installed pwf launcher");
+  assert.equal(normalizeAgentDescription("[L1b] Fix missing row"), "Fix missing row");
+  assert.equal(normalizeAgentDescription("L2. Do not hand passed rows out"), "Do not hand passed rows out");
+  assert.equal(normalizeAgentDescription("First line only\nsecond line"), "First line only");
+  assert.equal(normalizeAgentDescription("Fix the missing pwf command"), "Fix the missing pwf command");
+  const long = normalizeAgentDescription("Fix the long misnamed runner output without cutting any word in half anywhere");
+  assert.ok(long.length <= 50, `cut description stays near 50 columns: ${long.length}`);
+  assert.ok(long.endsWith("..."), "cut description carries an ellipsis");
+  assert.equal(long.includes("... ..."), false);
+  const stoppedRow = renderAgentListLines([
+    { spawnId: "s1", agent: "tester", description: "I1: Fix the widget layout with a very long phrase that goes past fifty columns", state: "stopped", startedAt: 1_700_000_000_000 - 4_000, tokens: 5 },
+  ], createAgentListState(), 120, 1_700_000_000_000, { focused: true })[2];
+  assert.match(stoppedRow, /^  ○ tester  Fix the widget layout with a very long phrase\.\.\.  stopped\s+4s · ↓ 5 tokens$/);
+});
+
+test("U2 description fallback uses the held work-list row, then the prompt's first sentence", { concurrency: false }, () => {
+  assert.equal(shortAgentDescription("", "I1: Add retry loop", "Prompt text. More."), "Add retry loop");
+  assert.equal(shortAgentDescription(undefined, undefined, "I1: Fix the widget. Second sentence."), "Fix the widget.");
+  assert.equal(shortAgentDescription("", "", "L1b: First line only\nsecond line ignored"), "First line only");
+  const longPrompt = "I1: " + "word ".repeat(20) + ". More.";
+  assert.equal(shortAgentDescription("", "", longPrompt), normalizeAgentDescription(firstPromptSentence(longPrompt)));
+  assert.ok(shortAgentDescription("", "", longPrompt).length <= 50);
 });

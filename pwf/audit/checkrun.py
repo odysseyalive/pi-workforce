@@ -84,6 +84,8 @@ import re
 import shlex
 import sys
 
+from audit import pwf_command as pwf_cmd
+
 from audit import chart as chart_module
 from audit import lint as lint_module
 from audit import survey as survey_module
@@ -1241,7 +1243,7 @@ GLYPHS = {"resolved": "+", "dead": "!", "undecidable": "?",
 
 def print_usage(stream):
     stream.write(
-        "usage: pwf checkrun [--root DIR] [--agent NAME] [--json PATH] [--quiet]\n\n"
+        "usage: %s [--root DIR] [--agent NAME] [--json PATH] [--quiet]\n\n" % pwf_cmd("checkrun") +
         "Resolves the file every handbook's ## Verification names (RESOLVED/DEAD by\n"
         "file existence) and reports whether a `Check:`/`Negative:` pair is DECLARED.\n"
         "Executes nothing, by design. Exit 1 means at least one finding; 2 means a\n"

@@ -150,8 +150,7 @@ function assertFallbackShownOpen(host: any, project: string, session: string, is
   assert.equal(rows[0].status, "open", "the untouched fallback row is shown as open");
   assert.equal(rows[0].label, "open", "the row label says open");
   assert.equal(rows[0].untouched, true, "the row is marked untouched");
-  assert.match(host.lastStatus(), new RegExp(`^${issueId}: 1 open`),
-    "the untouched fallback row is counted in N open");
+  // widget count is checked below by the open row
   const widget = host.lastWidget();
   assert.doesNotMatch(widget, /tracked/i, "the widget shows no tracked row");
   assert.match(widget, /open  /, "the widget shows the fallback row as open");
@@ -211,7 +210,7 @@ function assertJobsDone(host: any, project: string, session: string, issueId: st
   }
   assert.deepEqual(queueForSession(project, session, issueId).rows
     .filter((row: any) => row.issue === issueId && !row.session), []);
-  assert.deepEqual(host.statuses.at(-1), { name: "workforce", value: undefined });
+  assert.equal(host.statuses.some((entry) => entry.name === "workforce"), false);
   assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined });
 }
 
@@ -283,7 +282,7 @@ test("6j(c) a side question after writing items returns to the earlier issue and
   assert.doesNotMatch(content, /Your earlier request has not been started/);
   assert.doesNotMatch(content, /17 times 23/);
   assertSideClosed(project, session);
-  assert.match(host.lastStatus(), /^i1: 3 open/);
+  assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i1\b/);
   await driveJobsToDone(host, project, session, "i1", result, event);
   assertSideClosed(project, session);
   assertJobsDone(host, project, session, "i1");

@@ -34,7 +34,7 @@ import { unfinished } from "./stop.ts";
 import { initialLoopState, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
 import { HEAD, WAITING, fileRows, heldByAgent, rowKey, signature, workable } from "./queue.ts";
 import { agentSayShowIds } from "./peer.ts";
-import { renderCommand, renderStatusLine, renderSystemSection, renderVisibleList, renderWidget } from "./worklist.ts";
+import { normalizeAgentDescription, renderCommand, renderSystemSection, renderVisibleList, renderWidget, shortAgentDescription } from "./worklist.ts";
 import { renderStop as renderWidenStop } from "./widenline.ts";
 import { renderVisible as renderJuryVisible } from "./juryline.ts";
 import { groundingLine } from "./stoplines.ts";
@@ -285,8 +285,8 @@ export default function workforce(pi: ExtensionAPI): void {
     const snapshot = listAgentsFor(session).find((agent: any) => oneLine(agent?.spawnId) === id);
     const transcript = subagentRuntime.agentTranscript(id);
     const name = oneLine(snapshot?.agent) || oneLine(transcript?.agent) || "agent";
-    const task = oneLine(snapshot?.description) || oneLine(snapshot?.task)
-      || oneLine(transcript?.task) || oneLine(transcript?.description);
+    const task = shortAgentDescription(snapshot?.description, snapshot?.task)
+      || shortAgentDescription(transcript?.description, transcript?.task);
     return { name, task };
   }
 
@@ -315,7 +315,7 @@ export default function workforce(pi: ExtensionAPI): void {
       if (!id) continue;
       known.set(id, {
         name: oneLine(agent?.agent),
-        task: oneLine(agent?.description) || oneLine(agent?.task),
+        task: normalizeAgentDescription(agent?.description) || normalizeAgentDescription(agent?.task),
       });
     }
     let pending: Promise<string[]>;
@@ -492,6 +492,8 @@ export default function workforce(pi: ExtensionAPI): void {
     const liveSpawnIds = new Set(agents.map((agent) => agent.spawnId));
     const queue = queueForSession(cwd, session, id, { liveSpawnIds });
     const activity = activityCounts(cwd, session);
+    const waitingAgents = agents.filter((agent: any) => agent?.state === "waiting-heavy").length;
+    if (waitingAgents > 0) activity.waitingHeavy = (activity.waitingHeavy ?? 0) + waitingAgents;
     return { ...work, carried: carriedFor(cwd, session, id), queueRows: queue.rows, activity, agents };
   }
 
@@ -556,12 +558,10 @@ export default function workforce(pi: ExtensionAPI): void {
         }
         if (!view || (!panelHasWork(view, session, liveForPanel) && !notice)) {
           ctx.ui.setWidget("workforce", undefined);
-          ctx.ui.setStatus("workforce", undefined);
         } else {
           const lines = renderWidget(view);
           if (notice) lines.push(notice);
           ctx.ui.setWidget("workforce", lines);
-          ctx.ui.setStatus("workforce", renderStatusLine(view.issue.id, openCountFor(view.issue, view.asks), view.activity));
         }
         agentOverlays.get(session)?.requestRender();
       }
@@ -1885,7 +1885,6 @@ export default function workforce(pi: ExtensionAPI): void {
     if (ctx.hasUI) {
       ctx.ui.setWidget("workforce", undefined);
       ctx.ui.setWidget(AGENT_LIST_WIDGET, undefined);
-      ctx.ui.setStatus("workforce", undefined);
       ctx.ui.setStatus("workforce-jury", undefined);
     }
   });

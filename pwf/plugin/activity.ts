@@ -10,6 +10,7 @@ export interface ActivityCounts {
   runningScripts: number;
   heavy: number;
   background: number;
+  waitingHeavy: number;
 }
 
 function readState(file: string): any {
@@ -129,6 +130,20 @@ function activeHeavyTickets(session?: string): number {
   }
 }
 
+function waitingHeavyTickets(session?: string): number {
+  try {
+    const state = readState(join(heavyDirectory(), "state.json"));
+    const queue = Array.isArray(state?.queue) ? state.queue : [];
+    return queue.filter((ticket: any) =>
+      ticket && typeof ticket === "object" &&
+      (ticket.state === undefined || ticket.state === "queued") &&
+      (!session || ticket.session === session) &&
+      (pidNumber(ticket.pid) === undefined || pidAlive(ticket.pid))).length;
+  } catch {
+    return 0;
+  }
+}
+
 function runningBackgroundJobs(session?: string): number {
   try {
     const state = readState(join(backgroundDirectory(), "state.json"));
@@ -150,6 +165,7 @@ export function activityCounts(cwd: string, session?: string): ActivityCounts {
     runningScripts: heavy + background,
     heavy,
     background,
+    waitingHeavy: waitingHeavyTickets(ownSession),
   };
 }
 

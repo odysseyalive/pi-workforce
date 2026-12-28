@@ -32,6 +32,8 @@ import re
 import subprocess
 import sys
 
+from audit import pwf_command as pwf_cmd
+
 PROVENANCE = os.path.join("owf", "provenance.md")
 DEFAULT_UPSTREAM = os.path.expanduser("~/lab/claude-workforce")
 REVIEWED = re.compile(r"^UPSTREAM-REVIEWED:\s*`?([0-9a-f]{7,40})\b", re.M)
@@ -151,7 +153,7 @@ def run(argv):
         elif arg == "--json":
             as_json = True
         elif arg in ("-h", "--help"):
-            print("usage: pwf checksums [--root DIR] [--upstream DIR] [--json]\n\n"
+            print("usage: %s [--root DIR] [--upstream DIR] [--json]\n\n" % pwf_cmd("checksums") +
                   "Re-hashes every provenance row against the pinned source and checks that\n"
                   "each carried file exists. Names each upstream file added or changed since\n"
                   "the last review that no row or disposition covers. Exit 1 on any of them.\n")

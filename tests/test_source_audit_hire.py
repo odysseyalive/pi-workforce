@@ -258,7 +258,7 @@ class Gating(Project):
             write(bare, "app.py", "print(1)\n")
             code, out, err = run_hire(bare, "engineering")
             self.assertEqual(2, code)
-            self.assertIn("run `pwf audit --execute` first", err)
+            self.assertIn("workforce/bin/pwf audit --execute", err)
             self.assertFalse(os.path.exists(os.path.join(bare, ".pi")))
         finally:
             shutil.rmtree(bare, ignore_errors=True)

@@ -13,6 +13,11 @@ import tarfile
 import tempfile
 import urllib.request
 
+PACKAGE_ROOT = str(Path(__file__).resolve().parents[1])
+if PACKAGE_ROOT not in sys.path:
+    sys.path.insert(0, PACKAGE_ROOT)
+from audit import pwf_command as pwf_cmd
+
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ARCHIVE = "https://codeload.github.com/odysseyalive/pi-workforce/tar.gz/refs/heads/main"
 
@@ -117,7 +122,8 @@ def check_one(source, project, user=False):
     for target in sorted(set(owned) - desired):
         changes.append(target + " (retire)")
     if changes:
-        print("update: %d file(s) would change; run `pwf update`" % len(changes))
+        print("update: %d file(s) would change; run `%s`"
+              % (len(changes), pwf_cmd("update")))
         for target in changes[:12]:
             print("  %s" % target)
         return 1
@@ -170,7 +176,7 @@ def prepare_source(source, dry_run=False, local_checkout=False):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="pwf update", description="Update an existing Pi Workforce install")
+    parser = argparse.ArgumentParser(prog=pwf_cmd("update"), description="Update an existing Pi Workforce install")
     parser.add_argument("--project", nargs="?", const=".", default=None, metavar="DIR")
     parser.add_argument("--user", action="store_true")
     parser.add_argument("--all", action="store_true")

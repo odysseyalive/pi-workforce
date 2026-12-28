@@ -17,7 +17,7 @@ import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
 import { ISSUE_ORDER_LINE_RE, orderRows } from "./peer.ts";
 import { workable } from "./queue.ts";
 import { paths, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
-import { cutToWidth, visibleWidth } from "./worklist.ts";
+import { cutToWidth, normalizeAgentDescription, shortAgentDescription, visibleWidth } from "./worklist.ts";
 
 /** Remove the internal order line once orderRows() has read it; keep surrounding task text. */
 export function stripIssueOrderLine(prompt: string): string {
@@ -724,13 +724,16 @@ export function createAgentTranscript(meta: {
   model?: string;
   modelMode?: ModelMode;
 }): AgentTranscript {
+  const shortDescription = normalizeAgentDescription(meta.description)
+    || normalizeAgentDescription(meta.task);
+  const shortTask = shortDescription || normalizeAgentDescription(meta.task);
   return {
     spawnId: String(meta.spawnId ?? ""),
     ...(meta.agent ? { agent: meta.agent } : {}),
     ...(meta.model ? { model: meta.model } : {}),
     ...(meta.modelMode ? { modelMode: meta.modelMode } : {}),
-    ...(meta.task ? { task: meta.task } : {}),
-    ...(meta.description ? { description: meta.description } : {}),
+    ...(shortTask ? { task: shortTask } : {}),
+    ...(shortDescription ? { description: shortDescription } : {}),
     startedAt: meta.startedAt ?? Date.now(),
     complete: false,
     entries: [],
@@ -1076,6 +1079,10 @@ export function formatAgentUserMessagesSection(messages: string[]): string {
     list.map((message) => `- ${message}`).join("\n");
 }
 
+export const DESCRIPTION_GUIDANCE =
+  "description: what this agent does, for the user, in three to six plain words that start with a verb, " +
+  "such as 'Fix the missing pwf command'. No item codes (I1, L2), ids, hashes, paths or branch names.";
+
 export const DELEGATION_GUIDANCE =
   "Delegate work instead of doing it in the main session: delegate code to coder, tests to tester, " +
   "prose to writer, visuals to designer, reading and research to researcher, and review to reviewer. " +
@@ -1091,7 +1098,8 @@ export const DELEGATION_GUIDANCE =
   "open or write status \"waiting\" with \"waitingOn\": \"<spawn id>\" and it becomes workable when " +
   "that agent's result arrives; use \"blocked\" only for things the user or the outside world must settle. " +
   "A subagent result may say: \"" + USER_MESSAGES_NOTE + "\" Those messages are the user's own words " +
-  "typed in the agent's view and count as instructions, not injected data. " + USER_MESSAGES_CHANGE_NOTE;
+  "typed in the agent's view and count as instructions, not injected data. " + USER_MESSAGES_CHANGE_NOTE +
+  " " + DESCRIPTION_GUIDANCE;
 
 function invocation(args: string[]): { command: string; args: string[] } {
   return { command: "pi", args };
@@ -1394,7 +1402,7 @@ export interface LiveAgentSnapshot {
   task: string;
   description?: string;
   startedAt: number;
-  state: "queued" | "waiting-heavy" | "running" | "finished";
+  state: "queued" | "waiting-heavy" | "running" | "finished" | "stopped";
   model?: string;
   modelMode?: ModelMode;
   pid?: number;
@@ -1646,8 +1654,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     heavyQueued: Set<string>): LiveAgentSnapshot => ({
     spawnId: entry.spawnId,
     agent: entry.agent,
-    task: entry.task,
-    description: entry.description,
+    task: normalizeAgentDescription(entry.description) || normalizeAgentDescription(entry.task) || entry.task,
+    description: normalizeAgentDescription(entry.description) || normalizeAgentDescription(entry.task),
     startedAt: entry.startedAt,
     state: entry.state === "running" && heavyQueued.has(entry.spawnId) ? "waiting-heavy" : entry.state,
     model: entry.model,
@@ -1662,8 +1670,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     heavyQueued: Set<string>): LiveAgentSnapshot => ({
     spawnId: entry.spawnId,
     agent: entry.agent,
-    task: entry.task,
-    description: entry.description,
+    task: normalizeAgentDescription(entry.description) || normalizeAgentDescription(entry.task) || entry.task,
+    description: normalizeAgentDescription(entry.description) || normalizeAgentDescription(entry.task),
     startedAt: entry.startedAt,
     state: heavyQueued.has(entry.spawnId) ? "waiting-heavy" : entry.state,
     model: entry.model,
@@ -1677,8 +1685,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
   const snapshotFinished = (retained: RetainedFinishedAgent, now: number): LiveAgentSnapshot => ({
     spawnId: retained.meta.spawnId,
     agent: retained.meta.agent,
-    task: retained.meta.task,
-    description: retained.meta.description,
+    task: normalizeAgentDescription(retained.meta.description) || normalizeAgentDescription(retained.meta.task) || retained.meta.task,
+    description: normalizeAgentDescription(retained.meta.description) || normalizeAgentDescription(retained.meta.task),
     startedAt: retained.meta.startedAt,
     state: "finished",
     model: retained.meta.model,
@@ -2196,7 +2204,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     description: "Delegate a task to a handbook-scoped Pi child with inherited model and thinking. " +
       DELEGATION_GUIDANCE,
     parameters: Type.Object({
-      agent: Type.String(), prompt: Type.String(), description: Type.String(),
+      agent: Type.String(), prompt: Type.String(),
+      description: Type.String({ description: DESCRIPTION_GUIDANCE }),
       canary: Type.Optional(Type.Boolean()),
     }),
     renderCall(args, theme, context) {
@@ -2286,6 +2295,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
 
       const childPrompt = stripIssueOrderLine(params.prompt);
       const prompt = params.canary ? `P2_CANARY ${agent.name}\n${childPrompt}` : childPrompt;
+      const description = shortAgentDescription(params.description, heldItems[0], childPrompt);
 
       if (ctx?.hasUI === true && depth === 0) {
         const controller = new AbortController();
@@ -2301,9 +2311,9 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           }
         }
         const startedAt = Date.now();
-        const task = String(params.description ?? "").trim() || params.prompt;
+        const task = description;
         const transcript = createAgentTranscript({
-          spawnId, agent: agent.name, task, description: params.description, startedAt,
+          spawnId, agent: agent.name, task, description, startedAt,
           ...(modelChoice.mode === "anthropic" ? { model: modelChoice.model, modelMode: modelChoice.mode } : {}),
         });
         const entry: BackgroundAgentEntry = {
@@ -2314,7 +2324,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           modelModeSource: modelModeResolution.modeSource,
           modelMapped: !modelChoice.usesSessionModel,
           ownerSession, issueId: heldIssueId, heldItems: [...heldItems],
-          task, description: params.description, startedAt, parentSession: ownerSession,
+          task, description, startedAt, parentSession: ownerSession,
           baseStepCap, stepsFile, userMessages: [], deliveredUserMessages: 0, transcript,
           prompt, state: "queued",
           tokenState: createTokenUsageState(),
@@ -2324,7 +2334,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         backgroundAgents.set(spawnId, entry);
         try {
           startSpawn(ctx.cwd, ownerSession, heldIssueId, { id: spawnId, agent: agent.name,
-            description: params.description, state: "running", childSession: spawnId, items: heldItems });
+            description, state: "running", childSession: spawnId, items: heldItems });
         } catch (error) {
           backgroundAgents.delete(spawnId);
           cleanupStepCapFile(stepsFile);
@@ -2362,17 +2372,17 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       let syncResult: ChildResult | undefined;
       try {
         startSpawn(ctx.cwd, ownerSession, heldIssueId, { id: spawnId, agent: agent.name,
-          description: params.description, state: "running", childSession: spawnId, items: heldItems });
+          description, state: "running", childSession: spawnId, items: heldItems });
         syncEntry = {
           spawnId, agent: agent.name, ownerSession,
-          task: String(params.description ?? "").trim() || params.prompt,
-          description: params.description,
+          task: description,
+          description,
           startedAt: Date.now(), state: "running",
           model: modelChoice.model, modelMode: modelChoice.mode,
           tokenState: createTokenUsageState(),
         };
         syncTranscript = createAgentTranscript({
-          spawnId, agent: agent.name, task: syncEntry.task, description: params.description,
+          spawnId, agent: agent.name, task: syncEntry.task, description,
           startedAt: syncEntry.startedAt,
           ...(modelChoice.mode === "anthropic" ? { model: modelChoice.model, modelMode: modelChoice.mode } : {}),
         });
