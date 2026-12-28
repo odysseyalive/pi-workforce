@@ -12,6 +12,7 @@ import { agentSlotsSidecar, waitForAgentSlot } from "./agent-slots.ts";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
 import { isRefusedResult } from "./bash-refusal.ts";
 import { agentDir } from "./config.ts";
+import { jurorGitSettings } from "./guards.ts";
 import { heavyQueuedSessions, SCRIPT_DESCRIPTION_GUIDANCE } from "./heavy.ts";
 import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice, type ModelMode, type ModelModeSource, type ResolvedModelChoice } from "./model-modes.ts";
 import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, resumeSpawn, spawnHasWaitingRow, startSpawn } from "./issues.ts";
@@ -1194,6 +1195,7 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
     PI_WORKFORCE_PARENT: request.parentSession ?? spawnId,
     PI_WORKFORCE_STEPS: effectiveStepCap ? String(effectiveStepCap) : "",
   };
+  if (env.PI_WORKFORCE_JUROR) Object.assign(env, jurorGitSettings(env));
   if (request.stepsFile) env[PI_WORKFORCE_STEPS_FILE_ENV] = request.stepsFile;
   else delete env[PI_WORKFORCE_STEPS_FILE_ENV];
   let stderr = "";

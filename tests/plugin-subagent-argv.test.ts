@@ -32,6 +32,7 @@ test("runChild omits --no-context-files for write/test agents and keeps it for r
     DEPTH: process.env.PI_WORKFORCE_DEPTH,
     PARENT: process.env.PI_WORKFORCE_PARENT,
     STEPS: process.env.PI_WORKFORCE_STEPS,
+    LOCKS: process.env.GIT_OPTIONAL_LOCKS,
     PROVIDER_EXTENSION: process.env.PWF_PROVIDER_EXTENSION,
     WORKFORCE_EXTENSION: process.env.PWF_WORKFORCE_EXTENSION,
   };
@@ -52,12 +53,14 @@ test("runChild omits --no-context-files for write/test agents and keeps it for r
     restoreEnv("PI_WORKFORCE_DEPTH", saved.DEPTH);
     restoreEnv("PI_WORKFORCE_PARENT", saved.PARENT);
     restoreEnv("PI_WORKFORCE_STEPS", saved.STEPS);
+    restoreEnv("GIT_OPTIONAL_LOCKS", saved.LOCKS);
     restoreEnv("PWF_PROVIDER_EXTENSION", saved.PROVIDER_EXTENSION);
     restoreEnv("PWF_WORKFORCE_EXTENSION", saved.WORKFORCE_EXTENSION);
     rmSync(root, { recursive: true, force: true });
   });
   process.env.HOME = join(root, "home");
   process.env.PI_CODING_AGENT_DIR = agent;
+  delete process.env.GIT_OPTIONAL_LOCKS;
   for (const name of ["PI_WORKFORCE_CHILD", "PI_WORKFORCE_JUROR", "PI_WORKFORCE_DEPTH",
     "PI_WORKFORCE_PARENT", "PI_WORKFORCE_STEPS", "PWF_PROVIDER_EXTENSION", "PWF_WORKFORCE_EXTENSION"]) {
     delete process.env[name];
@@ -66,6 +69,7 @@ test("runChild omits --no-context-files for write/test agents and keeps it for r
   writeFileSync(join(bin, "pi"), [
     "#!/usr/bin/env node",
     'const fs = require("node:fs");',
+    `fs.appendFileSync(${JSON.stringify(join(root, "git-settings"))}, (process.env.GIT_OPTIONAL_LOCKS ?? "") + "\\n");`,
     `fs.appendFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)) + "\\n");`,
     `process.stdout.write(${JSON.stringify(JSON.stringify({ type: "session", id: "child-argv" }) + "\n")});`,
     `process.stdout.write(${JSON.stringify(JSON.stringify({
@@ -118,4 +122,11 @@ test("runChild omits --no-context-files for write/test agents and keeps it for r
   assert.equal(researcherArgs.includes("--no-context-files"), true,
     "readonly agents must keep --no-context-files");
   assert.equal(researcherArgs[researcherArgs.length - 1], "read it");
+
+  await runChild({
+    cwd: project, agentDir: agent, model: "stub/model", thinking: "off",
+    agent: { ...researcher, name: "juror" }, prompt: "judge it", spawnId: "spawn-argv-juror",
+  });
+  const settings = readFileSync(join(root, "git-settings"), "utf8").split("\n").slice(0, 3);
+  assert.deepEqual(settings, ["", "", "0"], "only a juror gets the git settings that keep reading commands from writing");
 });

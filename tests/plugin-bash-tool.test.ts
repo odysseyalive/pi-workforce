@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerHooks } from "node:module";
@@ -130,6 +130,50 @@ test("a command a juror may not run gives an ordinary result and never runs", as
   assert.equal((await h.call("echo fine")).result.content[0].text, "fine\n", "what a juror may run does run");
   assert.equal((await h.call("touch made.txt", "p", "powershell")).isError, true, "another tool keeps the block");
   assert.equal(existsSync(join(h.root, "made.txt")), false);
+});
+
+test("no program a juror's git command or the repository's config names is run", async (t) => {
+  const { jurorGitSettings, registerGuards } = await import("../pwf/plugin/guards.ts");
+  const h = await jurorHost(t, { override: true });
+  Object.assign(process.env, { GIT_CONFIG_NOSYSTEM: "1" });
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: h.root, encoding: "utf8" });
+  const marker = join(h.root, "ran");
+  const prog = join(h.root, "prog");
+  mkdirSync(join(h.root, "bin"));
+  for (const path of [prog, join(h.root, "bin", "git")]) {
+    writeFileSync(path, `#!/bin/sh\necho "$0" >> '${marker}'\ncat "$1" 2>/dev/null\n`, { mode: 0o755 });
+  }
+  git("init", "-q");
+  writeFileSync(join(h.root, ".gitattributes"), "*.x diff=x\n*.y filter=y\n");
+  for (const name of ["a.x", "a.y", "b"]) writeFileSync(join(h.root, name), "one\n");
+  git("add", ".");
+  git("-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "one");
+  for (const name of ["a.x", "b"]) writeFileSync(join(h.root, name), "two\n");
+  for (const key of ["diff.external", "diff.x.textconv", "diff.x.command", "core.fsmonitor", "filter.y.smudge"]) git("config", key, prog);
+  git("status");
+  assert.equal(existsSync(marker), true, "without the rule the config's program runs");
+  rmSync(marker);
+  Object.assign(process.env, jurorGitSettings(process.env));
+  registerGuards(h.pi);
+  const R = h.root;
+  for (const command of [
+    `GIT_EXTERNAL_DIFF=${prog} git diff`, `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0=${prog} git diff`,
+    `GIT_TRACE=${marker} git log`, `PATH=${R}/bin git log`, `${R}/bin/git log`,
+    `git grep -nO${prog} two`, `git grep --op=${prog} two`, `git grep --ope=${prog} two`,
+    `git diff $'--output=${marker}'`, `git diff --{output=${marker},stat}`, `X=--output=${marker}; git diff $X`,
+    `git diff \${X:---output=${marker}}`, "git cat-file --filters HEAD:a.y", "git cat-file --textconv HEAD:a.x",
+  ]) {
+    const { isError, result } = await h.call(command);
+    assert.deepEqual([isError, result.details.status], [false, "refused"], command);
+    assert.equal(existsSync(marker), false, command);
+  }
+  for (const [command, shown] of [
+    ["git diff", /-one\n\+two/], ["git diff --stat", /2 files changed/], ["git log -p", /\+one/], ["git show HEAD:a.x", /^one\n$/],
+    ["git blame a.x", /Not Committed Yet/], ["git status --short", /^ M a\.x\n M b\n/], ["git grep -n two", /b:1:two/],
+  ] as Array<[string, RegExp]>) {
+    assert.match((await h.call(command)).result.content[0].text, shown, command);
+    assert.equal(existsSync(marker), false, command);
+  }
 });
 
 test("without our bash tool, and for everybody else, a refused command is still blocked", async (t) => {

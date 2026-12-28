@@ -118,6 +118,8 @@ function bashProtectedTargetReason(target: string): string | undefined {
 export interface GuardShellToken {
   value: string;
   unquotedPrefix: number;
+  /** Where the token ends in the command. */
+  end: number;
 }
 
 /** Shell-aware tokens with the leading unquoted character count, so quoted `>` stays data. */
@@ -126,7 +128,10 @@ export interface GuardShellSegment {
   heredocs: string[];
 }
 
-export function parseGuardShellCommands(command: string): GuardShellSegment[] {
+/** `visit` sees each character the shell acts on: not escaped, not in single quotes or a comment. */
+export function parseGuardShellCommands(
+  command: string, visit?: (index: number, quoted: boolean) => void,
+): GuardShellSegment[] {
   const segments: GuardShellSegment[] = [];
   let tokens: GuardShellToken[] = [];
   let token = "";
@@ -147,7 +152,7 @@ export function parseGuardShellCommands(command: string): GuardShellSegment[] {
   };
   const flushToken = () => {
     if (hasToken) {
-      tokens.push({ value: token, unquotedPrefix });
+      tokens.push({ value: token, unquotedPrefix, end: index });
       token = "";
       unquotedPrefix = 0;
       prefixStillUnquoted = true;
@@ -204,6 +209,7 @@ export function parseGuardShellCommands(command: string): GuardShellSegment[] {
         index += 2;
         continue;
       }
+      visit?.(index, true);
       appendQuoted(ch);
       index++;
       continue;
@@ -225,6 +231,7 @@ export function parseGuardShellCommands(command: string): GuardShellSegment[] {
       index++;
       continue;
     }
+    visit?.(index, false);
     if (ch === " " || ch === "\t" || ch === "\r") {
       flushToken();
       index++;
@@ -390,36 +397,75 @@ export function isJurorRole(env: NodeJS.ProcessEnv = process.env): boolean {
   return String(env.PI_WORKFORCE_CHILD ?? "").trim() === "juror";
 }
 
-function hasJurorShellSubstitution(command: string): boolean {
-  let quote: "'" | '"' | null = null;
-  for (let index = 0; index < command.length; index++) {
-    const ch = command[index];
-    if (quote === "'") {
-      if (ch === "'") quote = null;
-      continue;
-    }
-    if (quote === '"') {
-      if (ch === "\\") { index++; continue; }
-      if (ch === '"') { quote = null; continue; }
-      if (ch === "`" || (ch === "$" && command[index + 1] === "(")) return true;
-      continue;
-    }
-    if (ch === "\\") { index++; continue; }
-    if (ch === "'") { quote = "'"; continue; }
-    if (ch === '"') { quote = '"'; continue; }
-    if (ch === "`" || (ch === "$" && command[index + 1] === "(")) return true;
-    if ((ch === "<" || ch === ">") && command[index + 1] === "(") return true;
+/** The commands above that have an option which writes a file or runs a program. */
+const JUROR_COMMANDS_WITH_RISKS = new Set(["file", "find", "git", "printf", "rg", "sed", "sort", "xxd"]);
+const SYSTEM_COMMAND = /^\/(?:usr\/(?:local\/)?)?s?bin\/[^/]+$/;
+
+/** A character the shell acts on where a juror's command would do more than it shows, or more than
+ * parseGuardShellCommands sees. Every `>` but to /dev/null or another descriptor counts, and so does
+ * a redirection without a space before it, since it would stay part of the word. */
+function jurorShellDetail(text: string, index: number, quoted: boolean): string | undefined {
+  const at = (pattern: RegExp) => { pattern.lastIndex = index; return pattern.test(text); };
+  if (at(/`|\$(?:\(|\\\n)/y) || (!quoted && at(/[<>]\(/y))) return "shell substitution";
+  if (at(/\$(?:\[|\{(?!\w+\}))/y) || (!quoted && at(/\$['"]|\r(?!\n)|(?<=\\[<>])&/y))) {
+    return "a shell form that cannot be checked; write the text out in plain quotes";
   }
-  return false;
+  if (quoted) return undefined;
+  if (at(/[()]/y)) return "parentheses; run the commands without them, or quote them";
+  if (at(/<<(?!<)/y)) return "here document";
+  if (at(/>/y) && !at(/(?<=(?:^|[\s;|>])(?:\d*|&))>(?:&(?:\d+|-)|>?[ \t]*\/dev\/null)(?=$|[\s;&|<>])/y)) return "output redirection";
+  if (at(/</y) && !at(/(?<=(?:^|[\s;|])\d*)<(?:<<)?(?![<>&#(\\])/y)) return "input redirection without a space before it";
+  return undefined;
+}
+
+/** The first of these options, also when a long one is shortened or a short one is bundled, as in
+ * sort --out=x, sort -ro x and git grep -nO. `valued` are the letters that take the rest as value. */
+function refusedOption(args: string[], words: string[], letters = "", valued = ""): string | undefined {
+  const bundled = new RegExp(`^-(?!-)[^${letters}${valued}]*[${letters}]`);
+  return args.find((arg) => {
+    const long = /^--([^=]+)/.exec(arg)?.[1];
+    return long ? words.some((word) => word.startsWith(long)) : bundled.test(arg);
+  });
+}
+
+// Part of a sed pattern: a bracket that holds the delimiter is left out, sed versions read it differently.
+const SED_CLASS = String.raw`\[:\w+:\]|\\(?![\]\\\n])`;
+const SED_PATTERN = (end: string) =>
+  String.raw`(?:\\[\s\S]|\[(?:\^|(?!\^))(?:${SED_CLASS}|(?!${end})[^\[\\\n])(?:${SED_CLASS}|(?!${end})[^\]\[\\\n])*\]|(?!${end})[^\\\[\n])*`;
+/** One step of a sed script that only prints or changes the output. */
+const SED_READING_STEP = new RegExp([
+  String.raw`[\s;{}!,$]|[+~]?\d+|#[^\n]*|/${SED_PATTERN("/")}/[IM]*`,
+  String.raw`[pPdDqQ=nNhHgGxlFz]|[aicrR][^\n]*|[btT:][ \t]*[^\s;}]*`,
+  String.raw`[sy]([^\\\n])${SED_PATTERN(String.raw`\1`)}\1(?:\\[\s\S]|(?!\1)[^\\])*\1[gpiImM\d]*`,
+].join("|"), "gy");
+
+function jurorSedDetail(args: string[]): string | undefined {
+  const scripts: string[] = [];
+  const operands: string[] = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === "--") { operands.push(...args.slice(index + 1)); break; }
+    if (!/^-./.test(arg)) { operands.push(arg); continue; }
+    const script = /^(?:-[nrEsuzb]*e|--expression=)([\s\S]*)$/.exec(arg);
+    if (script) scripts.push(script[1] || (args[++index] ?? ""));
+    else if (!/^(?:-[nrEsuzb]+|--(?:quiet|silent|posix|debug|regexp-extended|separate|unbuffered|null-data|zero-terminated|sandbox))$/.test(arg)) {
+      return `the sed option ${arg} is not allowed, only -n, -E, -r, -s, -u, -z and -e are: others edit files or run a script file`;
+    }
+  }
+  const script = scripts.length ? scripts.join("\n") : operands[0] ?? "";
+  return script.replace(SED_READING_STEP, "")
+    ? "this sed script can write a file or run a command, or cannot be checked" : undefined;
+}
+
+/** Where the git subcommand is. Another folder is fine, as after cd; -c, --git-dir and the like can bring a program to run. */
+function gitSubcommandIndex(args: string[]): number {
+  let index = 0;
+  while (args[index] === "--no-pager" || (args[index] === "-C" && index + 1 < args.length)) index += args[index] === "-C" ? 2 : 1;
+  return index;
 }
 
 function jurorReadOnlyCommandDetail(name: string, args: string[]): string | undefined {
-  if (name === "sed") {
-    if (args.some((arg) => arg === "--in-place" || arg.startsWith("--in-place=") || /^-[A-Za-z]*i/.test(arg))) {
-      return "sed in-place edits files";
-    }
-    return undefined;
-  }
+  if (name === "sed") return jurorSedDetail(args);
   if (name === "find") {
     const dangerous = new Set(["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls", "-fprint", "-fprint0", "-fprintf"]);
     if (args.some((arg) => dangerous.has(arg) || /^-(?:exec|execdir|ok|okdir|fls|fprint|fprint0|fprintf)(?:=|$)/.test(arg))) {
@@ -428,28 +474,30 @@ function jurorReadOnlyCommandDetail(name: string, args: string[]): string | unde
     return undefined;
   }
   if (name === "sort") {
-    if (args.some((arg) => arg === "-o" || arg === "--output" || arg.startsWith("--output=") ||
-      arg === "--compress-program" || arg.startsWith("--compress-program=") || (/^-o./.test(arg)))) {
-      return "sort can write files or run a compressor";
-    }
-    return undefined;
+    return refusedOption(args, ["output", "compress-program"], "o", "kStT") && "sort can write files or run a compressor";
   }
-  if (name === "rg") {
-    if (args.some((arg) => arg === "--pre" || arg.startsWith("--pre="))) return "rg --pre runs a command";
-    return undefined;
+  if (name === "rg") return refusedOption(args, ["pre", "hostname-bin"]) && "rg --pre and --hostname-bin run a command";
+  if (name === "file") return refusedOption(args, ["compile"], "C", "eFfmP") && "file -C writes a magic file";
+  if (name === "printf") {
+    return /^-v|%[^a-zA-Z%]*[hjlLtz]*n/.test(args[args[0] === "--" ? 1 : 0] ?? "") ? "printf -v and %n set a variable" : undefined;
+  }
+  if (name === "xxd") {
+    const { operands } = bashCommandOperands(args, new Set(["-c", "-cols", "-g", "-groupsize", "-l", "-len", "-n", "-name", "-o", "-s", "-seek", "-R"]));
+    return operands.length > 1 ? "xxd writes to its second file" : undefined;
   }
   if (name === "git") {
-    // Another folder is fine, as after cd; -c, --git-dir and the like can bring a program to run.
-    let index = 0;
-    while (args[index] === "--no-pager" || (args[index] === "-C" && index + 1 < args.length)) index += args[index] === "-C" ? 2 : 1;
+    const index = gitSubcommandIndex(args);
     const subcommand = args[index];
     if (subcommand?.startsWith("-")) return `the option ${subcommand} is not allowed before the git subcommand, only -C <path> and --no-pager are`;
     if (!subcommand || !JUROR_GIT_READ_ONLY_SUBCOMMANDS.has(subcommand)) {
       return `${subcommand ? `the subcommand ${subcommand} is not` : "a subcommand is missing;"} one of the read-only git subcommands ` +
         [...JUROR_GIT_READ_ONLY_SUBCOMMANDS].join(", ");
     }
-    // Some subcommands take a shortened option, such as git grep --open-files.
-    const option = args.slice(index + 1).find((arg) => /^(?:--(?:ou|ext|textc|open)|-O)/.test(arg));
+    const rest = args.slice(index + 1);
+    const option = subcommand === "cat-file" ? refusedOption(rest, ["filters", "textconv"])
+      : subcommand === "status" ? refusedOption(rest, ["verbose"], "v", "u") // its diff has no --no-textconv
+      : refusedOption(rest.filter((arg) => arg !== "--text"), ["output", "ext-diff", "textconv", "open-files-in-pager"],
+        subcommand === "grep" ? "O" : "", "efmABC");
     if (option) return `the git option ${option} can write a file or run a helper`;
     return undefined;
   }
@@ -462,34 +510,74 @@ export function jurorBashBlockReason(command: string): string | undefined {
   return detail && `P03_JUROR_GUARD: refusing ${detail}; ${JUROR_READ_ONLY_GUIDANCE}`;
 }
 
+/** The words of one command without its redirections, and which of them is the command. */
+function jurorCommand({ tokens }: GuardShellSegment): { words: GuardShellToken[]; start: number } {
+  const { consumed } = scanBashRedirections(tokens);
+  const words = tokens.filter((_token, index) => !consumed.has(index));
+  return { words, start: bashCommandStart(words.map((word) => word.value)) };
+}
+
 /** What a juror may not run in this command, if anything. */
 function jurorRefusal(command: string): string | undefined {
   const text = String(command ?? "");
-  if (!text.trim()) return undefined;
-  if (hasJurorShellSubstitution(text)) {
-    return "shell substitution";
-  }
-  for (const segment of parseGuardShellCommands(text)) {
-    const tokens = segment.tokens;
-    const scan = scanBashRedirections(tokens);
-    if (scan.targets.length) {
-      return "output redirection";
-    }
-    const words = tokens.filter((_token, index) => !scan.consumed.has(index)).map((token) => token.value);
-    const start = bashCommandStart(words);
+  let refusal: string | undefined;
+  const expansions: number[] = [];
+  const segments = parseGuardShellCommands(text, (index, quoted) => {
+    refusal ??= jurorShellDetail(text, index, quoted);
+    // $HOME is a path; every other variable, also an empty one, can make another word.
+    if (/^\$(?!\{?HOME\b)[\w{@*#?!$-]/.test(text.slice(index, index + 7)) || (!quoted && text[index] === "{")) expansions.push(index);
+  });
+  if (refusal) return refusal;
+  let from = 0;
+  for (const segment of segments) {
+    const { words, start } = jurorCommand(segment);
+    const before = words.slice(0, start).map((word) => word.value);
+    if (before.some(bashIsEnvAssignment)) return "variable assignment";
+    if (before.some((word) => BASH_SHELL_PREFIXES.has(bashCommandName(word)))) return "shell command wrapper";
+    const to = segment.tokens[segment.tokens.length - 1].end;
+    const unread = expansions.some((index) => index >= from && index < to && (text[index] === "$" ||
+      /,|\{[^}]*\.\./.test(text.slice(index, segment.tokens.find((token) => token.end > index)!.end))));
+    from = to;
     if (start >= words.length) continue;
-    if (words.slice(0, start).some((word) => BASH_SHELL_PREFIXES.has(bashCommandName(word)))) {
-      return "shell command wrapper";
+    const word = words[start].value;
+    const name = bashCommandName(word);
+    if (word.includes("/") && !SYSTEM_COMMAND.test(word)) return `command "${word}", which is outside the system folders`;
+    if (!JUROR_READ_ONLY_COMMANDS.has(name)) return `command "${name}"`;
+    if (unread && JUROR_COMMANDS_WITH_RISKS.has(name)) {
+      return `command "${name}": a variable or {a,b} can hide an option; write the words out, or put the text in single quotes`;
     }
-    const name = bashCommandName(words[start]);
-    const args = words.slice(start + 1);
-    if (!JUROR_READ_ONLY_COMMANDS.has(name)) {
-      return `command "${name}"`;
-    }
-    const detail = jurorReadOnlyCommandDetail(name, args);
+    const detail = jurorReadOnlyCommandDetail(name, words.slice(start + 1).map((arg) => arg.value));
     if (detail) return `command "${name}": ${detail}`;
   }
   return undefined;
+}
+
+/** A juror's command with the options that keep git from the diff and textconv programs a
+ * repository's own config names. No option does that for filter.<name>.clean, merge.<name>.driver,
+ * gpg.program and the diff inside a submodule: those can still run. */
+export function jurorSafeCommand(command: string): string {
+  let safe = command;
+  for (const segment of parseGuardShellCommands(command).reverse()) {
+    const { words, start } = jurorCommand(segment);
+    if (start >= words.length || bashCommandName(words[start].value) !== "git") continue;
+    const args = words.slice(start + 1);
+    const subcommand = args[gitSubcommandIndex(args.map((arg) => arg.value))];
+    if (!subcommand || !["blame", "diff", "log", "show"].includes(subcommand.value)) continue;
+    safe = `${safe.slice(0, subcommand.end)} --no-ext-diff --no-textconv${safe.slice(subcommand.end)}`;
+  }
+  return safe;
+}
+
+/** Git settings for a juror's process: no file watcher from a repository's config is started, and
+ * no reading command writes the index or runs the hook for that. */
+export function jurorGitSettings(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const count = Number(env.GIT_CONFIG_COUNT) || 0;
+  return {
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_CONFIG_COUNT: String(count + 1),
+    [`GIT_CONFIG_KEY_${count}`]: "core.fsmonitor",
+    [`GIT_CONFIG_VALUE_${count}`]: "false",
+  };
 }
 
 function bashIsEnvAssignment(token: string): boolean {
@@ -1484,6 +1572,8 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
         // A juror reports what it finds; a command it may not run is no error of the session.
         if (refusal && answerWithoutRunning(pi, event, `Not run, ${refusal}. ${JUROR_READ_ONLY_GUIDANCE}`)) return;
         if (refusal) return { block: true, reason: jurorBashBlockReason(command)! };
+        const safe = jurorSafeCommand(command);
+        if (safe !== command) { (event.input as any).command = safe; command = safe; }
       }
       if (process.env.PI_WORKFORCE_TZ !== "off") {
         const zoned = applyZoneCommand(ctx.cwd, command);

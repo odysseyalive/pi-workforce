@@ -101,4 +101,5 @@ uses read-only shell commands (`cat`, `grep`, `ls`, `find`, `wc`, `head`, `tail`
 re-run work to check it: a script with side effects would do its work twice. A claim that
 something was run is checked against the turn's recorded output, not by running it again.
 The guard blocks other commands for the juror role: loops, `$(...)`, `python3`, `xargs` and `uniq`
-never run, so do not try them. `git -C <path> log` works for another folder.
+never run, so do not try them. Neither do `X=1 git log`, `git diff $X`, `(cd a; ls)`, `cat a>b` and
+`sed -f`: write each word out. `git -C <path> log` works for another folder.

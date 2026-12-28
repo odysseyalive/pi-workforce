@@ -8,7 +8,7 @@ import { createAskFile } from "../pwf/plugin/asks.ts";
 import { backgroundGraceMs, extractBackgroundLog, extractBackgroundPid, isBackgroundCommand, isLongScriptCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand } from "../pwf/plugin/background.ts";
 import { dispatchBlockReason } from "../pwf/plugin/dispatch.ts";
 import { evaluateBrowserProof, evaluateEvidence, isBrowserProofTool } from "../pwf/plugin/evaluators.ts";
-import { isFetchCommand, isJurorRole, isProtectedBashWrite, isTestCommand, jurorBashBlockReason, needsStdinWarning, protectedPathReason, registerGuards } from "../pwf/plugin/guards.ts";
+import { isFetchCommand, isJurorRole, isProtectedBashWrite, isTestCommand, jurorBashBlockReason, jurorGitSettings, jurorSafeCommand, needsStdinWarning, protectedPathReason, registerGuards } from "../pwf/plugin/guards.ts";
 import { commandDigest, heavyAdvisory, heavyLane, isHeavyCommand, isHeavyReleaseCommand, releaseAdvisory, waitForHeavySlot } from "../pwf/plugin/heavy.ts";
 import { readMemory } from "../pwf/plugin/memory.ts";
 import { parsePeerEnvelope, peerFrom, peerWords } from "../pwf/plugin/peer.ts";
@@ -2204,12 +2204,94 @@ test("juror read-only commands and file reads remain allowed", { concurrency: fa
       toolName: "bash", toolCallId: `call-juror-allowed-${index}`, input,
     }, ctx);
     assert.equal(result, undefined, command);
-    assert.equal(input.command, command, command);
+    assert.equal(input.command, jurorSafeCommand(command), command);
   }
   const readResult = await handlers.get("tool_call")!({
     toolName: "read", toolCallId: "call-juror-read", input: { path: "long.py" },
   }, ctx);
   assert.equal(readResult, undefined, "jurors keep file reads");
+});
+
+test("a juror's command that hides a write or a program is refused", () => {
+  const R = "/tmp/r";
+  const refused: Record<string, string[]> = {
+    "variables before or between commands": [
+      `GIT_EXTERNAL_DIFF=${R}/prog git diff`,
+      `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0=${R}/prog git diff`,
+      `GIT_TRACE=${R}/marker git log`,
+      `PATH=${R}/bin git log`,
+      `PATH=${R}/bin; git log`,
+      `PATH+=:${R}/cat x`,
+      "printf -v PATH x; git log",
+      "printf '%s%n' abc PATH; git log",
+      "env -S 'touch x'",
+      "sudo -s",
+    ],
+    "a command by its path": [`${R}/bin/git log`, "./git log", "~/bin/cat x", "/usr/bin/../../tmp/r/git log"],
+    "shortened and bundled options": [
+      `git grep -nO${R}/prog two`, `git grep --op=${R}/prog two`, `git grep --ope=${R}/prog two`, "git grep -lO two",
+      "git diff --out=x", "git log --ext-d", "git log -p --textconv",
+      "git cat-file --filters HEAD:a", "git cat-file --textconv HEAD:a", "git cat-file --text HEAD:a", "git cat-file --fil HEAD:a",
+      "git status -v", "git status -sv", "git status --verb",
+      "sort --out=x a", "sort -ro x a", "sort -uox a", "sort --comp=prog a",
+      "rg --pre=prog a", "rg --hostname-bin prog a",
+      "file -bC -m x", "file --comp -m x", "xxd a b", "xxd -r -c 16 a b",
+    ],
+    "expansions": [
+      `git diff $'--output=${R}/marker'`, `git diff --{output=${R}/marker,stat}`,
+      `X=--output=${R}/marker; git diff $X`, `git diff \${X:---output=${R}/marker}`,
+      "git diff $X", "git diff \"$X\"", "git diff --out$1put=x", "git diff $\"--output=x\"", "sort {-o,x} a", "sort -{o..o} a",
+      "find . $X", "echo $'\\'' ; touch x #'", "echo $[PATH=1]", "echo ${X:=1}", "echo ${X@P}", "echo $\\\n(touch x)",
+    ],
+    "sed": [
+      "sed -n 'w x' a", "sed -n '1,3w x' a", "sed 's/a/b/w x' a", "sed 's/a/b/gw x' a", "sed 's/a/b/e' a", "sed 's|a|b|pe' a",
+      "sed e a", "sed '1e touch x' a", "sed '/a/{p;w x\n}' a", "sed -n 'b\nw n' a", "sed -n -e p -e 'w x' a", "sed --expression='w x' a",
+      "sed 's/[/]/p/w x/' a", "sed -f x a", "sed -nf x a", "sed --fi=x a", "sed -Ei s/a/b/ a", "sed -ni p a", "sed --in s/a/b/ a", "sed -l 5 p a",
+    ],
+    "redirections and joined words": [
+      "cat a>x", "cat a>>x", "echo a&>x", "echo a >&x", "echo a 2>x", "cat <>x", "echo a >&2/x", "echo a > /dev/null/../x",
+      "find . -delete</dev/null", "find . -delete>/dev/null", "find . -fprint x", "(find . -delete)", "cat () { touch x; }; cat",
+      "echo a \\>&touch x", "ls # it's\necho $(touch x) #'", "cat <#'\ntouch x #'", "cat x\r#;touch y", "cat <<E\n$(touch x)\nE",
+    ],
+  };
+  for (const [kind, commands] of Object.entries(refused)) {
+    for (const command of commands) assert.match(jurorBashBlockReason(command) ?? "", /P03_JUROR_GUARD/, `${kind}: ${command}`);
+  }
+});
+
+test("a juror's ordinary reading commands are not refused", () => {
+  const allowed = [
+    "git log --oneline -20", "git log -p -3 -- pwf/plugin", "git log --stat --since=2.days", "git log --format='%h %s' -5",
+    "git log -SOpen --oneline", "git log -L1,20:docs/OUTPUT.md", "git log --author='A B' --grep='fix(a|b)'", "git log --all --graph",
+    "git -C /a log -1", "git -C /a -C b diff --stat", "git --no-pager -C /a show HEAD", "git -C ~/a status -sb", "git -C \"$HOME/a\" log",
+    "git diff HEAD~1 -- a.ts", "git diff --text --word-diff", "git diff --output-indicator-new=+", "git diff @{u}..HEAD", "git show HEAD@{1}:a.ts", "git show 'HEAD^{tree}'",
+    "git show --stat HEAD", "git grep -n 'a$'", "git grep -nE '\\{[a-z]+\\}' HEAD -- '*.ts'", "git grep -l -e Open", "git status", "git status --short -uno",
+    "git blame -L 10,20 a.ts", "git cat-file -p HEAD", "git cat-file --batch-check", "git ls-files --others --exclude-standard", "git rev-parse --show-toplevel",
+    "git describe --tags --always", "git shortlog -sn HEAD", "/usr/bin/git log", "/bin/cat a",
+    "git log --oneline | head -5", "git diff --stat 2>/dev/null | tail -3", "git show HEAD:a.ts | grep -n 'x' | wc -l", "git log -1 2>&1 | cat",
+    "cat a.ts | sort | head", "cat a >/dev/null 2>&1 && echo same", "ls -la; pwd", "cd a && git log -1", "ls || echo none", "! grep -q a b",
+    "grep -n '${NAME}' a.sh", "grep -rn '$(' pwf", "grep -E '^(a|b){2,3}$' a", "grep -n \"foo$\" a", "grep -c \"$USER\" a", "rg -n '\\{a,b\\}' src", "rg \"end$\" src", "rg -g '*.ts' 'a > b' .", "rg 'x' src/*.ts",
+    "sed -n '1,20p' a", "sed -n 5p a", "sed -n '$p' a", "sed -n '/^## A/,/^## B/p' a", "sed -n '/[0-9][[:space:]]w x/p' a", "sed -n '10,20p;20q' a", "sed -n -e 1p -e 3p a",
+    "sed 's/write/w e/g' a", "sed -E 's|(a)/b|\\1|' a", "sed '/^#/d; s/ *$//' a", "sed -n '/we/{=;p}' a", "sed '$!d' a", "sed -n '2~3p' a", "sed -ne '/[\\.]x/I p' a",
+    "find . -name '*.ts'", "find . -name *.md -maxdepth 2", "find a -type f -newer b -printf '%p\\n'", "find . \\( -name a -o -name b \\) -print", "find ~/a -size +1M",
+    "sort -t: -k2,2n a", "sort -k 2 -to a", "sort -rn a", "sort -u a b", "diff -u a b", "diff -r a b", "diff <a b", "wc -l < a", "cat <<< text",
+    "file -b a", "xxd -l 64 a", "xxd -s +8 -c 16 a", "printf '%s\\n' a", "echo \"$PATH\"", "echo a{b,c}", "stat -c '%s' a", "sha256sum a b", "tail -n +5 a", "ls # it's a comment",
+  ];
+  assert.ok(allowed.length >= 30);
+  for (const command of allowed) assert.equal(jurorBashBlockReason(command), undefined, command);
+});
+
+test("a juror's git runs without the diff programs of a repository's config", () => {
+  const off = " --no-ext-diff --no-textconv";
+  for (const [command, safe] of [
+    ["git diff", `git diff${off}`],
+    ["cd a && git -C 'b c' diff --stat; git log -1 | cat", `cd a && git -C 'b c' diff${off} --stat; git log${off} -1 | cat`],
+    ["2>/dev/null /usr/bin/git --no-pager 'show' HEAD", `2>/dev/null /usr/bin/git --no-pager 'show'${off} HEAD`],
+    ["git blame a", `git blame${off} a`],
+    ["git status; git grep diff; grep 'git diff' a; echo git log", "git status; git grep diff; grep 'git diff' a; echo git log"],
+  ]) assert.equal(jurorSafeCommand(command), safe);
+  assert.deepEqual(jurorGitSettings({ GIT_CONFIG_COUNT: "2" }),
+    { GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_COUNT: "3", GIT_CONFIG_KEY_2: "core.fsmonitor", GIT_CONFIG_VALUE_2: "false" });
 });
 
 test("non-juror roles keep their existing bash behavior", { concurrency: false }, async (t) => {
