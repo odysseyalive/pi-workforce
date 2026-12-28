@@ -259,7 +259,7 @@ test("carriedDocket selection: open rows only, newest wins, skip current, metada
   const issues = [
     {
       id: "i1", state: "open", title: "Older work",
-      askFull: "Investigate intermittent 403 errors in /home/francis/private/secret.txt",
+      askFull: "Investigate intermittent 403 errors in /home/user/private/secret.txt",
       peer: { from: "peer-z", re: "abcd/i2" },
       items: [{ ask: "Investigate intermittent 403 errors on the gateway", status: "tracked", fallback: true }],
     },
@@ -272,7 +272,7 @@ test("carriedDocket selection: open rows only, newest wins, skip current, metada
     {
       id: "i3", state: "open", title: "Newest work",
       askFull: "Run the gateway tests.",
-      peer: { from: "/home/francis/private/peer-secret" },
+      peer: { from: "/home/user/private/peer-secret" },
       items: [{ ask: "Run the gateway tests.", status: "open", kinds: ["work"], senses: ["touch"] },
         { ask: "Why did the lantern crash on purpose?", status: "open", kinds: ["history"], senses: ["hearing"] }],
     },
@@ -299,7 +299,7 @@ test("carriedDocket selection: open rows only, newest wins, skip current, metada
   assert.deepEqual(all.issues.map((issue) => issue.issue), ["i3"],
     "only the newest contributing issue wins each sense/kind");
   assert.equal(all.issues[0].peer, "peer", "path-shaped peer sender is sanitized");
-  assert.equal(JSON.stringify(all).includes("/home/francis"), false, "no private paths leak");
+  assert.equal(JSON.stringify(all).includes("/home/user"), false, "no private paths leak");
 
 
   const skipped = selectCarriedDocket(issues, { skip: "i3", mainOnly: false });
