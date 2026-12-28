@@ -178,11 +178,9 @@ test("the answering reply is judged once; later replies on the answered issue do
   const answerEvent = turnEnd("391");
   const answerResult = await host.emit("turn_end", answerEvent);
   assert.equal(jurorCalls(starts).length, 1, "the answering turn seats and is judged");
-  const answerJury = customEntries(answerResult, answerEvent).find((entry: any) =>
-    entry.customType === "workforce-jury");
-  assert.ok(answerJury, "jury line is handed to the model");
-  assert.equal(answerJury.display, false, "jury line stays model-only");
-  assert.match(answerJury.content, /Last juror pass/);
+  assert.equal(customEntries(answerResult, answerEvent).some((entry: any) =>
+    entry.customType === "workforce-jury" || entry.customType === "workforce-jury-no"), false,
+  "the routine verdict is a TUI-only entry, not a model custom_message");
   assert.match(jurorCalls(starts)[0].prompt, /17 times 23/);
   assert.match(jurorCalls(starts)[0].prompt, /391/);
   const answered = loadIssue(project, session, "i1");

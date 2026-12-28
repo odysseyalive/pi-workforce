@@ -166,10 +166,8 @@ test("work-list widget and loop continuation refresh live", { concurrency: false
   assert.equal(entries[loopIndex].display, false, "loop prompt stays model-only");
   assert.match(entries[loopIndex].content, /PLAN THIS ASK AND DO NOT WORK IT YET/);
   assert.match(entries[loopIndex].content, /Wire the refreshed widget/);
-  const stopEntry = entries.find((entry) => entry.customType === "workforce-stop");
-  assert.ok(stopEntry, "turn_end emits the internal stop line");
-  assert.equal(stopEntry.display, false, "stop line stays model-only");
-  assert.match(stopEntry.content, /Stop says: GROUNDING/);
+  assert.equal(entries.some((entry) => entry.customType === "workforce-stop"), false,
+    "Stop lines are TUI-only entries and do not enter model context");
 });
 
 function turnEnd(text: string): any {
@@ -196,7 +194,7 @@ async function writeChecklistRows(host: any, project: string, session: string, i
   });
 }
 
-test("internal stop, promise, asks, plan, and gate continuations stay model-only", { concurrency: false }, async (t) => {
+test("promise, asks, plan, and gate continuations stay model-only; Stop lines stay out of model context", { concurrency: false }, async (t) => {
   const { project } = isolated(t);
   const offHost = await createHost(t, project, "ses-hidden-off");
 
@@ -204,10 +202,8 @@ test("internal stop, promise, asks, plan, and gate continuations stay model-only
   const asksEvent = turnEnd("Done.");
   const asksResult = await offHost.emit("turn_end", asksEvent);
   assert.equal(asksResult?.continue, true);
-  const stop = customEntries(asksResult, asksEvent).find((entry) => entry.customType === "workforce-stop");
-  assert.ok(stop, "stop line is handed to the model");
-  assert.equal(stop.display, false, "stop line is hidden from the user");
-  assert.match(stop.content, /Stop says: GROUNDING/);
+  assert.equal(customEntries(asksResult, asksEvent).some((entry) => entry.customType === "workforce-stop"), false,
+    "Stop lines are TUI-only entries and do not enter model context");
   const asks = customEntries(asksResult, asksEvent).find((entry) => entry.customType === "workforce-asks");
   assert.ok(asks, "asks continuation is handed to the model");
   assert.equal(asks.display, false, "asks continuation is hidden from the user");

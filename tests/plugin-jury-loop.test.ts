@@ -194,11 +194,9 @@ test("a loop work turn judges only the handed-out row and a plan turn seats no j
   assert.match(planEntry?.content ?? "", /PLAN THIS ASK AND DO NOT WORK IT YET/);
   assert.match(planEntry?.content ?? "", /Alpha fixture/);
   assert.equal(planEntry?.display, false, "loop prompt stays model-only");
-  const firstJury = customEntries(first, firstEvent).find((entry: any) =>
-    entry.customType === "workforce-jury");
-  assert.ok(firstJury, "jury line is handed to the model");
-  assert.equal(firstJury.display, false, "jury line stays model-only");
-  assert.match(firstJury.content, /Last juror pass/);
+  assert.equal(customEntries(first, firstEvent).some((entry: any) =>
+    entry.customType === "workforce-jury"), false,
+  "routine verdict stays a TUI-only entry, not a model custom_message");
   const callsBeforePlan = jurorCalls(starts).length;
   assert.equal(callsBeforePlan, 1, "the initial reply is judged");
 
@@ -219,13 +217,12 @@ test("a loop work turn judges only the handed-out row and a plan turn seats no j
   const workEvent = turnEnd("Implemented the Alpha fixture.");
   const work = await host.emit("turn_end", workEvent);
   assert.equal(work?.continue, true);
-  const workJuryEntries = customEntries(work, workEvent).filter((entry: any) =>
-    entry.customType === "workforce-jury" || entry.customType === "workforce-jury-no");
-  assert.ok(workJuryEntries.length > 0, "negative jury verdict is handed to the model");
-  assert.ok(workJuryEntries.every((entry: any) => entry.display === false),
-    "jury and jury-no lines stay model-only");
-  const juryNo = workJuryEntries.find((entry: any) => entry.customType === "workforce-jury-no");
+  const workEntries = customEntries(work, workEvent);
+  assert.equal(workEntries.some((entry: any) => entry.customType === "workforce-jury"), false,
+    "routine verdict stays out of model context");
+  const juryNo = workEntries.find((entry: any) => entry.customType === "workforce-jury-no");
   assert.ok(juryNo, "jury-no continuation is emitted");
+  assert.equal(juryNo.display, false, "jury-no continuation stays model-only");
   assert.match(juryNo.content, /Stop hook reported a problem/);
   const calls = jurorCalls(starts);
   assert.equal(calls.length, callsBeforePlan + 1, "the work turn is judged");

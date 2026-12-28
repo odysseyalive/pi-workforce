@@ -111,7 +111,7 @@ function ledgerRecords(project: string, session: string): any[] {
   return readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }
 
-test("print mode turn_end drops trailing custom messages at final answer and keeps stop text in the ledger", { concurrency: false }, async (t) => {
+test("print mode turn_end leaves no trailing entries or custom messages at final answer", { concurrency: false }, async (t) => {
   const { project } = isolated(t);
   process.env.PI_WORKFORCE_LOOP = "off";
   const session = "ses-print-stop";
@@ -131,15 +131,12 @@ test("print mode turn_end drops trailing custom messages at final answer and kee
   assert.equal(entries.some((entry: any) => entry?.customType === "workforce-stop"), false);
 
   const records = ledgerRecords(project, session);
-  const dropped = records.find((record) => record.kind === "print_dropped");
-  assert.ok(dropped, "print mode records the dropped trailing message in the ledger");
-  const stop = dropped.entries.find((entry: any) => entry.customType === "workforce-stop");
-  assert.ok(stop, "the stop line entry is recorded");
-  assert.match(stop.content, /Stop says: GROUNDING 0 reads/);
+  assert.equal(records.some((record) => record.kind === "print_dropped"), false,
+    "nothing trailing was added, so nothing had to be dropped");
   await host.shutdown();
 });
 
-test("rpc and json turn_end keep trailing custom messages and write no print_dropped record", { concurrency: false }, async (t) => {
+test("rpc and json turn_end add no stop/jury custom messages and write no print_dropped record", { concurrency: false }, async (t) => {
   const { project } = isolated(t);
   process.env.PI_WORKFORCE_LOOP = "off";
   for (const mode of ["rpc", "json"] as const) {
@@ -153,8 +150,11 @@ test("rpc and json turn_end keep trailing custom messages and write no print_dro
     const result = await host.emit("turn_end", event);
     assert.notEqual(result?.continue, true);
     const entries = result?.entries ?? event.entries;
-    assert.ok(entries.some((entry: any) => entry?.customType === "workforce-stop"),
-      `${mode} mode still returns the workforce-stop entry`);
+    assert.equal(entries.some((entry: any) =>
+      entry?.customType === "workforce-stop" || entry?.customType === "workforce-jury"), false,
+    `${mode} mode adds no Stop or jury custom_message to model context`);
+    assert.equal(entries.some((entry: any) => /Stop says:|Judge says:/.test(String(entry?.content ?? ""))), false,
+      `${mode} mode adds no Stop or verdict text to model context`);
     const records = ledgerRecords(project, session);
     assert.equal(records.some((record) => record.kind === "print_dropped"), false,
       `${mode} mode does not suppress entries`);
@@ -162,7 +162,7 @@ test("rpc and json turn_end keep trailing custom messages and write no print_dro
   }
 });
 
-test("real pi -p prints the final assistant answer when workforce-stop is written", { concurrency: false, timeout: 60000 }, async (t) => {
+test("real pi -p prints only the final assistant answer with no stop line", { concurrency: false, timeout: 60000 }, async (t) => {
   const { root, home, agent, project, sessions } = isolated(t);
   const provider = fileURLToPath(new URL("./probes/fixtures/scripted-provider.ts", import.meta.url));
   const plugin = fileURLToPath(new URL("../pwf/plugin/index.ts", import.meta.url));
@@ -198,10 +198,10 @@ test("real pi -p prints the final assistant answer when workforce-stop is writte
   assert.equal(result.status, 0, result.stderr);
   assert.ok((result.stdout ?? "").trim().length > 0, `stdout was empty; stderr: ${result.stderr}`);
   assert.match(result.stdout, /UNSCRIPTED:/);
+  assert.doesNotMatch(result.stdout, /Stop says:|GROUNDING|WIDEN|Judge says:/,
+    "print mode shows no TUI-only stop or verdict lines");
 
   const records = ledgerRecords(project, session);
-  const dropped = records.find((record) => record.kind === "print_dropped");
-  assert.ok(dropped, "the real print run recorded the dropped stop line");
-  assert.ok(dropped.entries.some((entry: any) => entry.customType === "workforce-stop" &&
-    /Stop says: GROUNDING 0 reads/.test(entry.content)));
+  assert.equal(records.some((record) => record.kind === "print_dropped"), false,
+    "the real print run leaves nothing trailing to drop");
 });

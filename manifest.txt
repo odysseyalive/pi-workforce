@@ -123,6 +123,7 @@ pwf/plugin/stop.ts	0644
 pwf/plugin/stoplines.ts	0644
 pwf/plugin/subagent.ts	0644
 pwf/plugin/timezone.ts	0644
+pwf/plugin/tui-lines.ts	0644
 pwf/plugin/verdict.ts	0644
 pwf/plugin/widenline.ts	0644
 pwf/plugin/worklist-continue.ts	0644

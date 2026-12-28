@@ -40,8 +40,8 @@ import { HEAD, WAITING, fileRows, heldByAgent, rowKey, signature, workable } fro
 import { agentSayShowIds } from "./peer.ts";
 import { modelRowName, normalizeAgentDescription, renderCommand, renderSystemSection, renderVisibleList, renderWidget, shortAgentDescription, shortRowText } from "./worklist.ts";
 import { renderStop as renderWidenStop } from "./widenline.ts";
-import { renderVisible as renderJuryVisible } from "./juryline.ts";
 import { groundingLine } from "./stoplines.ts";
+import { JURY_ENTRY_TYPE, JUDGE_STATUS_KEY, STOP_ENTRY_TYPE, WHY_ENTRY_TYPE, registerTuiLineRenderers, stopEntryData, verdictEntryData, whyEntryData } from "./tui-lines.ts";
 
 function assistantText(message: any): string {
   if (!Array.isArray(message?.content)) return "";
@@ -106,6 +106,7 @@ interface AgentOverlayController {
 
 export default function workforce(pi: ExtensionAPI): void {
   process.env.PWF_WORKFORCE_EXTENSION = fileURLToPath(import.meta.url);
+  registerTuiLineRenderers(pi);
   let activityChanged: ((ctx: ExtensionContext, session: string, reason?: string) => void) | undefined;
   const reportActivityChange = (ctx: any, session: string, reason?: string) => {
     activityChanged?.(ctx, session, reason);
@@ -113,6 +114,24 @@ export default function workforce(pi: ExtensionAPI): void {
   let agentsChanged: ((ctx: ExtensionContext, session: string, agents: LiveAgentSnapshot[]) => void) | undefined;
   const reportAgentsChange = (ctx: any, session: string, agents: LiveAgentSnapshot[]) => {
     agentsChanged?.(ctx, session, agents);
+  };
+  const tuiMode = (ctx: ExtensionContext): boolean => Boolean(ctx && ctx.mode === "tui" && ctx.hasUI);
+  const appendTuiEntry = (ctx: ExtensionContext, customType: string, data: any): void => {
+    if (!tuiMode(ctx)) return;
+    const api: any = pi as any;
+    if (typeof api.appendEntry !== "function") return;
+    try { api.appendEntry(customType, data); }
+    catch (error) { degrade(ctx, "tui_entry", error); }
+  };
+  const setJudgeStatus = (ctx: ExtensionContext, message: string | undefined): void => {
+    if (!ctx?.hasUI) return;
+    try { (ctx.ui as any)?.setStatus?.(JUDGE_STATUS_KEY, message); } catch { /* status advisory */ }
+  };
+  const judgeReadingStatus = (seats: unknown, fallback: unknown): string => {
+    const list = Array.isArray(seats) ? seats.filter(Boolean).map((seat) => String(seat)) : [];
+    const raw = list.length ? list.join(", ") : (oneLine(fallback) || "reply");
+    const label = raw.length > 60 ? raw.slice(0, 57) + "..." : raw;
+    return "Judge is reading: " + label;
   };
   const liveAgents = new Map<string, LiveAgentSnapshot[]>();
   const agentListStates = new Map<string, AgentListState>();
@@ -601,7 +620,7 @@ export default function workforce(pi: ExtensionAPI): void {
 
   function clearJuryNotice(ctx: ExtensionContext, session: string): void {
     const notice = juryNotices.get(session);
-    if (ctx.hasUI) ctx.ui.setStatus("workforce-jury", undefined);
+    setJudgeStatus(ctx, undefined);
     if (!notice) return;
     juryNotices.delete(session);
     juryRowKeys.delete(session);
@@ -622,7 +641,7 @@ export default function workforce(pi: ExtensionAPI): void {
   function setJuryCapNotice(ctx: ExtensionContext, session: string, issueId: string,
     message: string, rowAsk?: string): void {
     juryNotices.set(session, { issueId, ...(rowAsk ? { rowAsk } : {}), message });
-    if (ctx.hasUI) ctx.ui.setStatus("workforce-jury", message);
+    setJudgeStatus(ctx, message);
     // Pi's TUI appends a warning notify as a permanent chat line; the cap notice lives in
     // the refreshed widget/status carrier there so closing the ask removes it. Other hosts
     // still get the one-shot notification, with a matching clear when the notice goes.
@@ -898,9 +917,8 @@ export default function workforce(pi: ExtensionAPI): void {
   function unjudgedNotice(ctx: ExtensionContext, session: string, issueId: string,
     rowKey: string, diagnostic: string): void {
     const message = `Workforce jury ${issueId}: unjudged verdict (${diagnostic}); not judged.`;
-    if (ctx?.hasUI) {
-      try { ctx.ui.setStatus("workforce-jury", message); } catch { /* status advisory */ }
-    }
+    setJudgeStatus(ctx, message);
+    appendTuiEntry(ctx, JURY_ENTRY_TYPE, verdictEntryData({ verdict: null, diagnostic }));
     notify(ctx, message, "warning");
     const keys = unjudgedRows.get(session) ?? new Set<string>();
     keys.add([issueId, rowKey || ""].join("\0"));
@@ -984,31 +1002,35 @@ export default function workforce(pi: ExtensionAPI): void {
         continue;
       }
       try {
-        const outcome = await judgeAndRecord({
-          cwd: ctx.cwd, sessionId: session,
-          issue: { ...issue, id: snapshot.issueId,
-            kinds: Array.isArray(snapshot.useKinds) ? snapshot.useKinds : issue.kinds,
-            senses: Array.isArray(snapshot.useSenses) ? snapshot.useSenses : issue.senses },
-          ask: snapshot.askText || issueAskFull(issue) || issue.ask || "", reply: snapshot.reply || "",
-          evidence: Array.isArray(snapshot.evidence) ? snapshot.evidence : [],
-          docket: { senses: Array.isArray(snapshot.seats) ? snapshot.seats : [],
-            asks: Array.isArray(snapshot.asks) ? snapshot.asks : [] },
-          missing: Array.isArray(snapshot.missing) ? snapshot.missing : [],
-          trips: Array.isArray(snapshot.trips) ? snapshot.trips : [],
-          sampled: Boolean(snapshot.sampled), model: `${ctx.model.provider}/${ctx.model.id}`,
-          thinking: ctx.thinkingLevel, agentDir: agentDir(),
-          sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR, modelRegistry: ctx.modelRegistry,
-          turn: snapshot.turn ?? null,
-        });
+        setJudgeStatus(ctx, judgeReadingStatus(snapshot.seats,
+          snapshot.askText || snapshot.rowAsk || snapshot.issueId));
+        let outcome: any;
+        try {
+          outcome = await judgeAndRecord({
+            cwd: ctx.cwd, sessionId: session,
+            issue: { ...issue, id: snapshot.issueId,
+              kinds: Array.isArray(snapshot.useKinds) ? snapshot.useKinds : issue.kinds,
+              senses: Array.isArray(snapshot.useSenses) ? snapshot.useSenses : issue.senses },
+            ask: snapshot.askText || issueAskFull(issue) || issue.ask || "", reply: snapshot.reply || "",
+            evidence: Array.isArray(snapshot.evidence) ? snapshot.evidence : [],
+            docket: { senses: Array.isArray(snapshot.seats) ? snapshot.seats : [],
+              asks: Array.isArray(snapshot.asks) ? snapshot.asks : [] },
+            missing: Array.isArray(snapshot.missing) ? snapshot.missing : [],
+            trips: Array.isArray(snapshot.trips) ? snapshot.trips : [],
+            sampled: Boolean(snapshot.sampled), model: `${ctx.model.provider}/${ctx.model.id}`,
+            thinking: ctx.thinkingLevel, agentDir: agentDir(),
+            sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR, modelRegistry: ctx.modelRegistry,
+            turn: snapshot.turn ?? null,
+          });
+        } finally {
+          setJudgeStatus(ctx, undefined);
+        }
         if (!isJudged(outcome.record) || !outcome.verdict) {
           unjudgedNotice(ctx, session, snapshot.issueId, snapshot.rowKey || "",
             outcome.diagnostic || outcome.record.diagnostic || "no verdict");
           continue;
         }
-        if (ctx.hasUI) { try { ctx.ui.setStatus("workforce-jury", undefined); } catch { /* status advisory */ } }
-        const juryText = renderJuryVisible(outcome.record);
-        if (juryText) outEntries.push({ type: "custom_message", customType: "workforce-jury",
-          content: juryText, display: false });
+        appendTuiEntry(ctx, JURY_ENTRY_TYPE, verdictEntryData(outcome.record));
         if (shouldContinue(outcome.record)) {
           const rounds = Number(snapshot.rounds ?? 0);
           const nextRounds = rounds + 1;
@@ -1914,16 +1936,22 @@ export default function workforce(pi: ExtensionAPI): void {
             addPendingJury(ctx, snapshot);
             return { continue: false, entries: event.entries };
           }
-          const outcome = await judgeAndRecord({
-            cwd: ctx.cwd, sessionId: session,
-            issue: { ...targetIssue, id: targetId, kinds: useKinds, senses: useSenses },
-            ask: askText, reply, evidence: evidenceRows, docket, missing: missingChannels,
-            trips: decision.trips, sampled: decision.sampled,
-            model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
-            agentDir: agentDir(), sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
-            modelRegistry: ctx.modelRegistry,
-            turn: (event as any).turnIndex ?? (event as any).turn ?? null,
-          });
+          setJudgeStatus(ctx, judgeReadingStatus(decision.seats, askText || targetId));
+          let outcome: any;
+          try {
+            outcome = await judgeAndRecord({
+              cwd: ctx.cwd, sessionId: session,
+              issue: { ...targetIssue, id: targetId, kinds: useKinds, senses: useSenses },
+              ask: askText, reply, evidence: evidenceRows, docket, missing: missingChannels,
+              trips: decision.trips, sampled: decision.sampled,
+              model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
+              agentDir: agentDir(), sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
+              modelRegistry: ctx.modelRegistry,
+              turn: (event as any).turnIndex ?? (event as any).turn ?? null,
+            });
+          } finally {
+            setJudgeStatus(ctx, undefined);
+          }
           if (!isJudged(outcome.record) || !outcome.verdict) {
             unjudgedNotice(ctx, session, targetId, rowKeyNow,
               outcome.diagnostic || outcome.record.diagnostic || "no verdict");
@@ -1932,12 +1960,9 @@ export default function workforce(pi: ExtensionAPI): void {
             unjudgedRows.set(session, keys);
             return { continue: false, entries: event.entries, unjudged: true };
           }
-          if (ctx.hasUI) { try { ctx.ui.setStatus("workforce-jury", undefined); } catch { /* status advisory */ } }
-          const juryText = renderJuryVisible(outcome.record);
-          if (juryText) event.entries.push({ type: "custom_message", customType: "workforce-jury",
-            content: juryText, display: false });
-          // Routine verdicts stay in the model-only jury line and record; only the cap-3
-          // user-action notice (setJuryCapNotice) reaches the user.
+          appendTuiEntry(ctx, JURY_ENTRY_TYPE, verdictEntryData(outcome.record));
+          // Routine verdicts stay in the TUI entry and record; the cap-3 user-action notice
+          // (setJuryCapNotice) and hidden continuations still reach the model/UI as before.
           if (shouldContinue(outcome.record)) {
             juryRounds.set(session, rounds + 1);
             if (rounds + 1 < 3) {
@@ -1954,6 +1979,33 @@ export default function workforce(pi: ExtensionAPI): void {
         } catch (error) { degrade(ctx, "jury", error); }
         return { continue: false, entries: event.entries };
       };
+      try {
+        const stopClaim = claimTrips({ reply, evidence: evidenceRows, injected: Boolean(issue.injected),
+          scopeEvidence: rowEvidenceNow, hearing: rowHearingNow,
+          incoming: rowAskNow || incomingNow, running: (liveAgents.get(session) ?? []).length,
+          testimony: issue.injected ? (issueAskFull(issue, work.asks) || work.asks.prompt || issue.ask || "") : "" });
+        const stopWebTool = hasWebSearchTool(activeToolsNow);
+        const stopRowWidened = askAlreadyFired(session, issueId, rowAskNow);
+        const stopTrips = stopClaim.trips.filter((trip: string) =>
+          trip !== "stuck" || (stopWebTool && !stopRowWidened));
+        const stopStuck = stopWebTool && !stopRowWidened ? stopClaim.stuck : null;
+        const stopTags = rowTagChoice(workedNow?.row, issue.kinds, issue.senses);
+        const stopKinds = stopTags.kinds.map((kind: any) =>
+          typeof kind === "string" ? hitForKind(kind) : kind).filter(Boolean) as any[];
+        const stopAsk: any = { injected: Boolean(issue.injected), senses: stopTags.senses,
+          kinds: stopKinds.concat(gateTrips(stopTrips)),
+          ...(stopStuck ? { blocker: stopStuck } : {}) };
+        const stopAsks = asksLine(work.asks.prompt || issue.ask || "", reply);
+        const stopNeeded = blockingSenses(stopAsk);
+        const stopMissing = stopNeeded.filter((sense: string) => (numericCounts[sense] ?? 0) <= 0);
+        const stopGrounding = groundingLine(evidenceRows);
+        const stopWiden = renderWidenStop({
+          turn: (event as any).turnIndex ?? (event as any).turn ?? null,
+          kinds: stopTags.kinds, needed: stopNeeded, missing: stopMissing,
+          sampled: false, asks: stopAsks || null,
+        });
+        appendTuiEntry(ctx, STOP_ENTRY_TYPE, stopEntryData(stopGrounding, stopWiden));
+      } catch (error) { degrade(ctx, "stop_lines", error); }
       let sideWork: { issue: any; asks: any } | undefined;
       if (answeredSide && lastSideId) {
         try {
@@ -2012,18 +2064,11 @@ export default function workforce(pi: ExtensionAPI): void {
           kinds: gateKinds.concat(gateTrips(trips)),
           ...(stuckClaim ? { blocker: stuckClaim } : {}) };
         const line = asksLine(work.asks.prompt || issue.ask || "", reply);
-        const neededSenses = blockingSenses(askForGate);
-        const missingSenses = neededSenses.filter((sense) => (numericCounts[sense] ?? 0) <= 0);
-        const stopLine = groundingLine(evidenceRows) + "\n" + renderWidenStop({
-          turn: (event as any).turnIndex ?? (event as any).turn ?? null,
-          kinds: gateTags.kinds, needed: neededSenses, missing: missingSenses,
-          sampled: false, asks: line || null,
-        });
-        event.entries.push({ type: "custom_message", customType: "workforce-stop",
-          content: stopLine, display: false });
         const gateSkipped = skipGateTurn.delete(session);
         const promise = unfinished(reply, { running });
         if (promise) {
+          appendTuiEntry(ctx, WHY_ENTRY_TYPE, whyEntryData("gate",
+            "reply promised work and ended: " + oneLine(promise)));
           refreshWorkforceUi(ctx, session, issueId);
           skipGateTurn.add(session);
           return {
@@ -2035,6 +2080,8 @@ export default function workforce(pi: ExtensionAPI): void {
         }
         if (line && !asksSent.has(key)) {
           asksSent.add(key);
+          appendTuiEntry(ctx, WHY_ENTRY_TYPE, whyEntryData("gate",
+            "the ASKS line fired: sections missing for the requests"));
           skipGateTurn.add(session);
           refreshWorkforceUi(ctx, session, issueId);
           return {
@@ -2056,6 +2103,8 @@ export default function workforce(pi: ExtensionAPI): void {
             const countsForAsk = { ...numericCounts, hearing: rowHearingNow };
             const reason = askWidenInstruction(ctx, session, rowAskNow, causeBlocker,
               countsForAsk, askEvidence);
+            appendTuiEntry(ctx, WHY_ENTRY_TYPE, whyEntryData("stuck",
+              "no hearing source opened for the cause ask"));
             skipGateTurn.add(session);
             refreshWorkforceUi(ctx, session, issueId);
             return {
@@ -2079,6 +2128,10 @@ export default function workforce(pi: ExtensionAPI): void {
             const reason = decision.block && decision.reason
               ? decision.reason
               : reasonFor(["hearing"], askStuck as any, gateUnused, countsForStuck);
+            const blockerText = oneLine(stuckClaim);
+            appendTuiEntry(ctx, WHY_ENTRY_TYPE, whyEntryData("stuck",
+              "blocker reported and no hearing source opened" +
+                (blockerText ? ": " + (blockerText.length > 120 ? blockerText.slice(0, 117) + "..." : blockerText) : "")));
             skipGateTurn.add(session);
             refreshWorkforceUi(ctx, session, issueId);
             return {
@@ -2095,6 +2148,8 @@ export default function workforce(pi: ExtensionAPI): void {
           if (loop && loop.phase === "plan" && loop.planned && reply.trim()) {
             const bad = planCheck(reply, loop.planned);
             if (bad) {
+              appendTuiEntry(ctx, WHY_ENTRY_TYPE, whyEntryData("gate",
+                "the plan turn did not name the ask"));
               skipGateTurn.add(session);
               refreshWorkforceUi(ctx, session, issueId);
               return {
@@ -2113,6 +2168,8 @@ export default function workforce(pi: ExtensionAPI): void {
             const input = { required: gateTags.senses as any, counts: sessionChannels, reply,
               corrected: false, openCount: openCount(work.asks) };
             persistGate(ctx.cwd, session, issueId, "continue", input, decision.missing as any);
+            appendTuiEntry(ctx, WHY_ENTRY_TYPE, whyEntryData("gate",
+              "blocked on " + ((decision.missing || []).join(", ") || "an unopened channel")));
             skipGateTurn.add(session);
             refreshWorkforceUi(ctx, session, issueId);
             return {
@@ -2744,7 +2801,7 @@ export default function workforce(pi: ExtensionAPI): void {
     if (ctx.hasUI) {
       ctx.ui.setWidget("workforce", undefined);
       ctx.ui.setWidget(AGENT_LIST_WIDGET, undefined);
-      ctx.ui.setStatus("workforce-jury", undefined);
     }
+    setJudgeStatus(ctx, undefined);
   });
 }

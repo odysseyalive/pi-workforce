@@ -241,8 +241,9 @@ test("a running script of this session suppresses jury seating; another session'
   const idleResult = await host.emit("turn_end", idleEvent);
   assert.equal(jurorCalls(starts).length, 2,
     "the deferred busy turn and the idle answering turn are each judged once when idle");
-  assert.ok(customEntries(idleResult, idleEvent).some((entry: any) =>
-    entry.customType === "workforce-jury"), "the idle answering turn is still judged");
+  assert.equal(customEntries(idleResult, idleEvent).some((entry: any) =>
+    entry.customType === "workforce-jury"), false,
+  "the idle answering turn's routine verdict stays TUI-only");
   assert.equal(host.notifications.filter((entry) =>
     /^Workforce jury i2: yes/.test(entry.message)).length, 0,
     "a routine yes verdict is not notified to the user");
@@ -312,8 +313,9 @@ test("an interim reply while a live agent of this session runs does not seat a j
     const idleEvent = turnEnd("72");
     const idleResult = await host.emit("turn_end", idleEvent);
     assert.equal(jurorCalls(starts).length, 1, "the idle answering turn still seats the jury");
-    assert.ok(customEntries(idleResult, idleEvent).some((entry: any) =>
-      entry.customType === "workforce-jury"));
+    assert.equal(customEntries(idleResult, idleEvent).some((entry: any) =>
+      entry.customType === "workforce-jury"), false,
+    "the idle answering turn's routine verdict stays TUI-only");
     assert.equal(host.notifications.some((entry) =>
       /^Workforce jury /.test(entry.message)), false,
     "routine verdicts are not notified");
