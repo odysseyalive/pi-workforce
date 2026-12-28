@@ -107,6 +107,115 @@ CLAUDE_HOOK_EVENT_MAP = {
 }
 CLAUDE_HOOK_UNSUPPORTED_EVENTS = ("Notification", "PostCompact")
 
+# Event-specific matcher domains. Tool events match Claude tool names; other
+# events match their own source/reason/agent/trigger value, never a tool name.
+CLAUDE_HOOK_EVENT_INFO = {
+    "PreToolUse": {
+        "kind": "tool", "matchOn": "tool_name",
+        "piEvents": ["tool_call"],
+    },
+    "PostToolUse": {
+        "kind": "tool", "matchOn": "tool_name",
+        "piEvents": ["tool_result"],
+    },
+    "UserPromptSubmit": {
+        "kind": "none", "matchOn": None,
+        "piEvents": ["input"],
+    },
+    "Stop": {
+        "kind": "none", "matchOn": None,
+        "piEvents": ["turn_end"],
+    },
+    "SubagentStart": {
+        "kind": "agent-type", "matchOn": "agent_type",
+        "piEvents": [],
+    },
+    "SubagentStop": {
+        "kind": "agent-type", "matchOn": "agent_type",
+        "piEvents": ["agent_settled"],
+    },
+    "PreCompact": {
+        "kind": "compact-trigger", "matchOn": "reason",
+        "allowed": ["manual", "auto"],
+        "piEvents": ["session_before_compact"],
+        "valueMap": {
+            "manual": {"piEvent": "session_before_compact",
+                       "reason": "manual", "piReasons": ["manual"]},
+            "auto": {"piEvent": "session_before_compact",
+                     "reason": ["threshold", "overflow"],
+                     "piReasons": ["threshold", "overflow"]},
+        },
+    },
+    "PostCompact": {
+        "kind": "compact-trigger", "matchOn": "reason",
+        "allowed": ["manual", "auto"],
+        "piEvents": [],
+        "valueMap": {
+            "manual": {"piEvent": "session_compact",
+                       "reason": "manual", "piReasons": ["manual"]},
+            "auto": {"piEvent": "session_compact",
+                     "reason": ["threshold", "overflow"],
+                     "piReasons": ["threshold", "overflow"]},
+        },
+    },
+    "SessionStart": {
+        "kind": "start-source", "matchOn": "reason",
+        "allowed": ["startup", "resume", "clear", "compact"],
+        "piEvents": ["session_start", "session_compact"],
+        "valueMap": {
+            "startup": {"piEvent": "session_start",
+                        "reason": "startup", "piReasons": ["startup"]},
+            "resume": {"piEvent": "session_start",
+                       "reason": "resume", "piReasons": ["resume"]},
+            "clear": {"piEvent": "session_start",
+                      "reason": "new", "piReasons": ["new"]},
+            "compact": {"piEvent": "session_compact",
+                        "reason": None, "piReasons": []},
+        },
+    },
+    "SessionEnd": {
+        "kind": "end-reason", "matchOn": "reason",
+        "allowed": ["clear", "logout", "prompt_input_exit",
+                    "bypass_permissions_disabled", "other"],
+        "piEvents": ["session_shutdown"],
+    },
+    "Notification": {
+        "kind": "notification-type", "matchOn": "notification_type",
+        "allowed": ["permission_prompt", "idle_prompt", "auth_success",
+                    "elicitation_dialog"],
+        "piEvents": [],
+    },
+}
+
+HOOK_EVENT_LABELS = {
+    "PreToolUse": "Before",
+    "PostToolUse": "After",
+    "UserPromptSubmit": "Prompt",
+    "SessionStart": "Session start",
+    "Stop": "Stop",
+    "SubagentStart": "Subagent start",
+    "SubagentStop": "Subagent stop",
+    "SessionEnd": "Session end",
+    "PreCompact": "Before compact",
+    "PostCompact": "After compact",
+    "Notification": "Notification",
+}
+
+
+def hook_display_context(event, matcher):
+    label = HOOK_EVENT_LABELS.get(str(event), str(event))
+    text = "" if matcher is None else str(matcher).strip()
+    if text and text != "*":
+        return "%s %s" % (label, text)
+    return label
+
+
+def hook_display_script(item):
+    script = item.get("script")
+    if script:
+        return str(script)
+    return "inline shell: %s" % (item.get("command") or "<empty>")
+
 # Claude tool names that map to Pi tools for hook matchers and deny rules.
 HOOK_TOOL_MAP = dict(CLAUDE_TOOL_MAP)
 HOOK_TOOL_MAP.update({"Agent": "subagent", "Question": "question"})
@@ -1751,7 +1860,41 @@ def _plain_path_like(text):
                 "=" not in str(text) and "--" not in str(text))
 
 
+_HOOK_SECRET_TOKEN_RX = re.compile(
+    r"(?i)(?:bearer\s+\S+|(?:sk|pk|rk|ghp|gho|ghs|ghu|glpat|xox[baprs]|AIza)"
+    r"[-_A-Za-z0-9]{8,})")
+_HOOK_SECRET_FLAG_RX = re.compile(
+    r"(?i)^--?(?:token|secret|password|passwd|api[_-]?key|apikey|authorization|"
+    r"auth|cookie|credential|private[_-]?key|access[_-]?key|bearer|key|sig|"
+    r"signature)$")
+_HOOK_ASSIGN_RX = re.compile(
+    r"(?i)(?:^|[\s;&|,(])([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(\S+)")
+_HOOK_PATH_EXTS = (
+    ".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".rb",
+    ".pl", ".php", ".lua", ".ps1", ".txt", ".json", ".jsonl", ".md",
+    ".yaml", ".yml", ".toml", ".lock", ".log",
+)
+
+
+def _hook_token_is_pathlike(token):
+    text = str(token or "").strip().strip("'\"")
+    if not text:
+        return False
+    if "/" in text or "\\" in text:
+        return True
+    if text.startswith(("$", "~", "./", "../", ".")):
+        return True
+    lower = text.lower()
+    return any(lower.endswith(ext) for ext in _HOOK_PATH_EXTS)
+
+
+def _hook_secret_flag_name(token):
+    flag = str(token or "").split("=", 1)[0]
+    return bool(_HOOK_SECRET_FLAG_RX.match(flag))
+
+
 def _hook_command_looks_secret(command):
+    """Narrow secret detector for hook commands (no false path/filename hits)."""
     if not isinstance(command, str):
         return False
     text = command.strip()
@@ -1759,7 +1902,47 @@ def _hook_command_looks_secret(command):
         return False
     if _plain_path_like(text):
         return False
-    return _text_looks_secret(text)
+    if _HOOK_SECRET_TOKEN_RX.search(text):
+        return True
+    if URL_SECRET_RX.search(text):
+        return True
+    for match in _HOOK_ASSIGN_RX.finditer(text):
+        name, raw_value = match.group(1), match.group(2).strip("'\"")
+        if (_name_is_sensitive(name) and raw_value and
+                not PLACEHOLDER_RX.match(raw_value)):
+            return True
+    try:
+        tokens = shlex.split(text, posix=True)
+    except Exception:
+        tokens = [part.strip("'\"") for part in
+                  re.findall(r'"[^"]*"|\'[^\']*\'|[^\s;&|()<>]+', text)]
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in ("&&", "||", ";", "|", "&", "(", ")", "{", "}"):
+            index += 1
+            continue
+        if token.startswith("-") and token not in ("-", "--"):
+            if "=" in token:
+                flag, value = token.split("=", 1)
+                if (_hook_secret_flag_name(flag) and value and
+                        not PLACEHOLDER_RX.match(value.strip())):
+                    return True
+            elif _hook_secret_flag_name(token):
+                if index + 1 < len(tokens):
+                    value = tokens[index + 1]
+                    if (value and not value.startswith("-") and
+                            not PLACEHOLDER_RX.match(value.strip()) and
+                            not _hook_token_is_pathlike(value)):
+                        return True
+            index += 1
+            continue
+        if (not _hook_token_is_pathlike(token) and
+                not PLACEHOLDER_RX.match(token.strip()) and
+                len(token) >= 16 and _looks_tokenish(token)):
+            return True
+        index += 1
+    return False
 
 
 def _script_path_looks_secret(value):
@@ -1871,57 +2054,160 @@ def _hook_script_token(token):
     return False
 
 
+HOOK_INTERPRETER_LANGS = {
+    "sh": "bash", "bash": "bash", "dash": "bash", "zsh": "bash",
+    "ksh": "bash", "fish": "bash",
+    "python": "python", "python2": "python", "python3": "python", "py": "python",
+    "node": "node", "nodejs": "node",
+    "ruby": "ruby", "perl": "perl", "php": "php", "lua": "lua",
+    "pwsh": "powershell", "powershell": "powershell",
+}
+HOOK_INLINE_FLAGS = {
+    "python": ("-c", "-m"),
+    "node": ("-e", "--eval", "-p", "--print"),
+    "bash": ("-c", "-s"),
+    "ruby": ("-e",),
+    "perl": ("-e", "-E"),
+    "php": ("-r",),
+    "lua": ("-e",),
+    "powershell": ("-Command", "-c", "-EncodedCommand", "-e"),
+}
+HOOK_OPTION_ARG_FLAGS = {
+    "python": ("-X", "-W", "--check-hash-based-pycs"),
+    "node": ("-r", "--require", "--loader", "--import", "--experimental-loader",
+             "--conditions", "-C", "--inspect-port"),
+    "bash": ("-o", "+o", "--rcfile", "--init-file"),
+    "ruby": ("-I", "-r", "-C"),
+    "perl": ("-I", "-M", "-m"),
+}
+HOOK_SHELL_SEPARATORS = ("&&", "||", ";", "|", "&", "(", ")", "{", "}")
+
+
+def _hook_split_shell(command):
+    try:
+        parts = shlex.split(command, posix=True)
+    except Exception:
+        parts = [part.strip("'\"") for part in
+                 re.findall(r'"[^"]*"|\'[^\']*\'|[^\s;&|()<>]+', command)]
+    segments = [[]]
+    skip_next = False
+    for part in parts:
+        if part in HOOK_SHELL_SEPARATORS:
+            if segments[-1]:
+                segments.append([])
+            skip_next = False
+            continue
+        if part in (">", ">>", "<", "<<", "2>", "2>>", "&>"):
+            skip_next = True
+            continue
+        if skip_next:
+            skip_next = False
+            continue
+        if re.match(r"^\d*[<>]", part):
+            continue
+        segments[-1].append(part)
+    return [segment for segment in segments if segment]
+
+
+def _interpreter_script_arg(lang, args):
+    inline_flags = HOOK_INLINE_FLAGS.get(lang, ())
+    with_arg = HOOK_OPTION_ARG_FLAGS.get(lang, ())
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            index += 1
+            continue
+        if arg == "-":
+            return None
+        if arg in inline_flags:
+            return None
+        if arg.startswith("-") and not arg.startswith("--"):
+            short_inline = [flag for flag in inline_flags
+                            if flag.startswith("-") and not flag.startswith("--")
+                            and len(flag) == 2]
+            if any(flag[1] in arg[1:] for flag in short_inline):
+                return None
+        if arg in with_arg:
+            index += 2
+            continue
+        if arg.startswith("-"):
+            index += 1
+            continue
+        return arg
+    return None
+
+
+def _analyze_hook_command_scripts(command, args):
+    """Return ordered descriptors with role script/interpreter + invocation."""
+    command = command if isinstance(command, str) else str(command or "")
+    descriptors = []
+
+    def add_descriptor(token, role, invocation):
+        token = str(token or "").strip()
+        if not token:
+            return
+        for existing in descriptors:
+            if (existing["path"], existing["role"], existing["invocation"]) == (
+                    token, role, invocation):
+                return
+        descriptors.append({"path": token, "role": role,
+                            "invocation": invocation})
+
+    def handle_words(words):
+        if not words:
+            return
+        while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            words = words[1:]
+        if not words:
+            return
+        first = words[0]
+        base = os.path.basename(first)
+        if base == "env":
+            rest = words[1:]
+            while rest:
+                if rest[0] in ("-i", "-0", "--ignore-environment", "--null"):
+                    rest = rest[1:]
+                    continue
+                if rest[0] == "-u" and len(rest) > 1:
+                    rest = rest[2:]
+                    continue
+                if rest[0].startswith("-"):
+                    rest = rest[1:]
+                    continue
+                if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", rest[0]):
+                    rest = rest[1:]
+                    continue
+                break
+            if rest:
+                handle_words(rest)
+            return
+        if first in ("source", "."):
+            if len(words) > 1 and not words[1].startswith("-"):
+                add_descriptor(words[1], "script", "interpreter")
+            return
+        if base in HOOK_INTERPRETER_LANGS:
+            add_descriptor(first, "interpreter", "executable")
+            lang = HOOK_INTERPRETER_LANGS[base]
+            script = _interpreter_script_arg(lang, words[1:])
+            if script:
+                add_descriptor(script, "script", "interpreter")
+            return
+        if _hook_script_token(first) or "/" in first:
+            add_descriptor(first, "script", "direct")
+
+    if args:
+        handle_words([command.strip()] + [str(arg) for arg in args])
+        return descriptors
+    for segment in _hook_split_shell(command):
+        handle_words(segment)
+    return descriptors
+
+
 def extract_hook_scripts(command, args):
     """Return script/path tokens as written that a hook command invokes."""
-    command = command if isinstance(command, str) else str(command or "")
-    args = list(args or [])
-    tokens = []
-    if args:
-        if _hook_script_token(command) or "/" in command or command.startswith(
-                ("$CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}")):
-            tokens.append(command.strip())
-        else:
-            base = os.path.basename(command.strip())
-            if base in ("sh", "bash", "dash", "zsh", "ksh", "fish",
-                        "python", "python3", "node", "ruby", "perl", "php"):
-                for arg in args:
-                    if isinstance(arg, str) and (_hook_script_token(arg) or
-                                                 "/" in arg):
-                        tokens.append(arg.strip())
-                        break
-    else:
-        try:
-            parts = shlex.split(command, posix=True)
-        except Exception:
-            parts = [part.strip("\"'") for part in
-                     re.findall(r'"[^"]*"|\'[^\']*\'|[^\s;&|()<>]+', command)]
-        interpreters = ("sh", "bash", "dash", "zsh", "ksh", "fish",
-                        "python", "python3", "node", "ruby", "perl", "php")
-        pending_script = False
-        for part in parts:
-            if part in ("&&", "||", ";", "|", "&", "(", ")", "{", "}"):
-                pending_script = False
-                continue
-            if part in interpreters or part in ("exec", "source", "."):
-                pending_script = True
-                continue
-            if part.startswith("-"):
-                if pending_script and part in ("-c", "-e", "-m"):
-                    pending_script = False
-                continue
-            if "=" in part and not part.startswith("="):
-                pending_script = False
-                continue
-            if pending_script:
-                if _hook_script_token(part) or "/" in part or "." in part:
-                    if part not in tokens:
-                        tokens.append(part)
-                pending_script = False
-                continue
-            if _hook_script_token(part):
-                if part not in tokens:
-                    tokens.append(part)
-    return tokens
+    return [item["path"] for item in _analyze_hook_command_scripts(command, args)
+            if item.get("role") == "script"]
 
 
 def _resolve_script_for_check(token, project):
@@ -1940,69 +2226,213 @@ def _resolve_script_for_check(token, project):
     return os.path.normpath(os.path.join(str(project), text))
 
 
-def validate_script_token(token, project):
+def _bare_command_name(token):
+    text = str(token or "").strip()
+    if not text:
+        return False
+    return not any(ch in text for ch in ("/", "\\", "$", "~")) and not text.startswith(".")
+
+
+def validate_script_token(token, project, mode="direct", role="script"):
+    if role == "interpreter" and _bare_command_name(token):
+        name = str(token).strip()
+        found = shutil.which(name)
+        if not found:
+            for directory in (os.environ.get("PATH") or "").split(os.pathsep):
+                if not directory:
+                    continue
+                candidate = os.path.join(directory, name)
+                if os.path.islink(candidate):
+                    status = "symlink"
+                    reason = "hook interpreter %s is a symlink" % token
+                elif not os.path.exists(candidate):
+                    continue
+                elif not os.path.isfile(candidate):
+                    status = "notRegular"
+                    reason = "hook interpreter %s is not a regular file" % token
+                elif (os.stat(candidate).st_mode & 0o111) == 0:
+                    status = "notExecutable"
+                    reason = "hook interpreter %s is not executable" % token
+                elif (os.stat(candidate).st_mode & 0o444) == 0:
+                    status = "notReadable"
+                    reason = "hook interpreter %s is not readable" % token
+                else:
+                    status = "ok"
+                    reason = "hook interpreter %s is present and executable" % token
+                return {
+                    "path": token, "role": role, "invocation": "executable",
+                    "status": status, "reason": reason,
+                }
+            return {
+                "path": token, "role": role, "invocation": "executable",
+                "status": "missing",
+                "reason": "hook interpreter %s is missing (not found on PATH)" % token,
+            }
+        return {
+            "path": token, "role": role, "invocation": "executable",
+            "status": "ok",
+            "reason": "hook interpreter %s is present and executable" % token,
+        }
     abs_path = _resolve_script_for_check(token, project)
     if abs_path is None:
         return {
-            "path": token,
+            "path": token, "role": role, "invocation": mode,
             "status": "inline",
             "reason": "script path uses an unresolved or home variable; not checked as a file",
         }
+    label = "hook interpreter" if role == "interpreter" else "hook script"
     if os.path.islink(abs_path):
         status = "symlink"
-        reason = "hook script %s is a symlink" % token
+        reason = "%s %s is a symlink" % (label, token)
     elif not os.path.exists(abs_path):
         status = "missing"
-        reason = "hook script %s is missing" % token
+        reason = "%s %s is missing" % (label, token)
     elif not os.path.isfile(abs_path):
         status = "notRegular"
-        reason = "hook script %s is not a regular file" % token
-    elif (os.stat(abs_path).st_mode & 0o111) == 0:
-        status = "notExecutable"
-        reason = "hook script %s is not executable" % token
+        reason = "%s %s is not a regular file" % (label, token)
     else:
-        status = "ok"
-        reason = "hook script %s is present and executable" % token
-    return {"path": token, "status": status, "reason": reason}
+        bits = os.stat(abs_path).st_mode
+        requires_exec = role == "interpreter" or mode == "direct"
+        if requires_exec and (bits & 0o111) == 0:
+            status = "notExecutable"
+            reason = "%s %s is not executable" % (label, token)
+        elif (bits & 0o444) == 0:
+            status = "notReadable"
+            reason = "%s %s is not readable" % (label, token)
+        else:
+            status = "ok"
+            if requires_exec:
+                reason = "%s %s is present and executable" % (label, token)
+            else:
+                reason = ("%s %s is present and readable (run by interpreter)" %
+                          (label, token))
+    return {"path": token, "role": role, "invocation": mode,
+            "status": status, "reason": reason}
 
 
 def validate_hook_scripts(command, args, project):
-    tokens = extract_hook_scripts(command, args)
-    if not tokens:
+    descriptors = _analyze_hook_command_scripts(command, args)
+    scripts = [item for item in descriptors if item.get("role") == "script"]
+    if not scripts:
         reason = ("inline shell command" if not args
                   else "direct command without a script path")
-        return [{"path": None, "status": "inline", "reason": reason}]
-    return [validate_script_token(token, project) for token in tokens]
+        return [{"path": None, "role": "inline", "invocation": "inline",
+                 "status": "inline", "reason": reason}]
+    results = []
+    for item in descriptors:
+        results.append(validate_script_token(
+            item["path"], project,
+            mode=item.get("invocation", "direct"), role=item.get("role", "script")))
+    return results
 
 
-def analyze_claude_matcher(matcher):
-    """Return (exact_tokens_or_None, unsupported_tokens, invalid_reason, is_regex)."""
+def analyze_hook_matcher(event, matcher):
+    """Analyze a Claude matcher in the domain of its event."""
     text = "" if matcher is None else str(matcher)
-    if text.strip() in ("", "*"):
-        return [], [], None, False
-    if re.match(r"^[A-Za-z0-9_\-\s,|*]+$", text):
-        tokens = [part.strip() for part in re.split(r"[|,]", text) if part.strip()]
-        unsupported = []
-        for token in tokens:
-            if token == "*":
-                continue
-            if token in HOOK_TOOL_MAP:
-                continue
-            if re.match(r"^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$", token):
-                continue
-            unsupported.append(token)
-        return tokens, unsupported, None, False
-    try:
-        re.compile(text)
-    except re.error as error:
-        return None, [], "invalid matcher regex %r: %s" % (text, error), True
+    info = CLAUDE_HOOK_EVENT_INFO.get(
+        str(event), {"kind": "unknown", "matchOn": None, "piEvents": []})
+    kind = info.get("kind", "unknown")
+    stripped = text.strip()
+    is_wildcard = stripped in ("", "*")
+    tokens = None
     unsupported = []
-    for name in sorted(set(list(CLAUDE_UNKNOWN_TOOL_NAMES) + ["Artifact"])):
-        if name in HOOK_TOOL_MAP:
-            continue
-        if re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(name), text):
-            unsupported.append(name)
-    return None, unsupported, None, True
+    matcher_error = None
+    is_regex = False
+    if is_wildcard:
+        tokens = []
+    elif re.match(r"^[A-Za-z0-9_\-\s,|*]+$", text):
+        tokens = [part.strip() for part in re.split(r"[|,]", text) if part.strip()]
+        if kind == "tool":
+            for token in tokens:
+                if token == "*":
+                    continue
+                if token in HOOK_TOOL_MAP:
+                    continue
+                if re.match(r"^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$", token):
+                    continue
+                unsupported.append(token)
+        elif kind in ("start-source", "compact-trigger", "end-reason",
+                      "notification-type"):
+            allowed = set(info.get("allowed") or [])
+            for token in tokens:
+                if token == "*":
+                    continue
+                if token not in allowed:
+                    unsupported.append(token)
+        elif kind == "none":
+            for token in tokens:
+                if token != "*":
+                    unsupported.append(token)
+        elif kind in ("agent-type", "unknown"):
+            pass
+    else:
+        is_regex = True
+        try:
+            re.compile(text)
+        except re.error as error:
+            matcher_error = "invalid matcher regex %r: %s" % (text, error)
+        if not matcher_error and kind == "tool":
+            for name in sorted(set(list(CLAUDE_UNKNOWN_TOOL_NAMES) + ["Artifact"])):
+                if name in HOOK_TOOL_MAP:
+                    continue
+                if re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(name),
+                             text):
+                    unsupported.append(name)
+        elif not matcher_error and kind == "none":
+            unsupported.append(text)
+    wildcard_match = is_wildcard or (tokens is not None and "*" in tokens) or is_regex
+    supported_tokens = []
+    if tokens is not None:
+        for token in tokens:
+            if token == "*" or token in unsupported:
+                continue
+            if kind == "none":
+                continue
+            supported_tokens.append(token)
+    value_map = info.get("valueMap") or {}
+    allowed_values = list(info.get("allowed") or []) or None
+    pi_events = []
+    if kind == "tool":
+        pi_events = list(info.get("piEvents") or [])
+    elif kind == "agent-type":
+        if wildcard_match or supported_tokens:
+            pi_events = list(info.get("piEvents") or [])
+    elif kind == "none":
+        if wildcard_match:
+            pi_events = list(info.get("piEvents") or [])
+    elif kind in ("start-source", "compact-trigger", "end-reason",
+                  "notification-type"):
+        if wildcard_match:
+            pi_events = list(info.get("piEvents") or [])
+        elif supported_tokens:
+            if kind == "start-source":
+                for token in supported_tokens:
+                    ev = (value_map.get(token) or {}).get("piEvent")
+                    if ev and ev not in pi_events:
+                        pi_events.append(ev)
+            else:
+                pi_events = list(info.get("piEvents") or [])
+    return {
+        "kind": kind,
+        "matchOn": info.get("matchOn"),
+        "tokens": tokens,
+        "unsupported": unsupported,
+        "invalid": matcher_error,
+        "isRegex": is_regex,
+        "isWildcard": is_wildcard,
+        "wildcardMatch": wildcard_match,
+        "supportedTokens": supported_tokens,
+        "allowedValues": allowed_values,
+        "valueMap": value_map,
+        "piEvents": pi_events,
+    }
+
+
+def analyze_claude_matcher(matcher, event="PreToolUse"):
+    """Return (exact_tokens_or_None, unsupported_tokens, invalid_reason, is_regex)."""
+    result = analyze_hook_matcher(event, matcher)
+    return (result["tokens"], result["unsupported"], result["invalid"],
+            result["isRegex"])
 
 
 def unsupported_claude_tool_names():
@@ -3318,21 +3748,33 @@ class Converter(object):
                 return
         self._manifest_unavailable.append(entry)
 
-    def _warn_secret_hook(self, source_rel):
+    def _warn_secret_hook(self, source_rel, event=None, matcher="", script=None,
+                          command=None):
         source_rel = str(source_rel).replace(os.sep, "/")
-        if source_rel in self._secret_warning_sources:
+        script_label = script if script else "inline shell command"
+        script_label = _display_path(str(script_label))
+        event_text = "" if event is None else str(event)
+        matcher_text = "" if matcher is None else str(matcher)
+        key = (source_rel, event_text, matcher_text, str(script_label),
+               sha_bytes(str(command or "")))
+        if key in self._secret_warning_sources:
             return
-        self._secret_warning_sources.add(source_rel)
-        message = ("warning: secret-looking hook command in %s (kept verbatim for "
-                   "execution; redacted in reports)" % source_rel)
+        self._secret_warning_sources.add(key)
+        message = (
+            "warning: secret-looking hook command in %s "
+            "(event=%s matcher=%r script=%s; kept verbatim for execution; "
+            "redacted in reports)" % (
+                source_rel, event_text, matcher_text, script_label))
         try:
-            sys.stderr.write("warning: " + message + "\n")
+            sys.stderr.write(message + "\n")
             sys.stderr.flush()
         except Exception:
             pass
         self.add_warning({
             "kind": "hook-secret", "source": source_rel,
-            "sourceRelative": source_rel, "message": message})
+            "sourceRelative": source_rel, "event": event_text,
+            "matcher": matcher_text, "script": script_label,
+            "message": message})
 
     def _own_workflow_hook_token(self, token):
         text = str(token or "").strip()
@@ -3426,6 +3868,8 @@ class Converter(object):
             "source": source_rel,
             "script": validation.get("path"),
             "path": validation.get("path"),
+            "role": validation.get("role", "script"),
+            "invocation": validation.get("invocation"),
             "status": validation.get("status"),
             "reason": validation.get("reason"),
         }
@@ -3580,8 +4024,10 @@ class Converter(object):
                 "reason": excluded + "; not carried"})
             return None
 
-        event_supported = event in CLAUDE_HOOK_EVENT_MAP
-        pi_event = CLAUDE_HOOK_EVENT_MAP.get(event)
+        event_supported = bool(CLAUDE_HOOK_EVENT_MAP.get(event))
+        matcher_info = analyze_hook_matcher(event, matcher)
+        pi_events = list(matcher_info.get("piEvents") or [])
+        pi_event = pi_events[0] if pi_events else None
         if not event_supported:
             self._add_manifest_unavailable({
                 "kind": "event", "event": str(event), "matcher": str(matcher),
@@ -3589,30 +4035,51 @@ class Converter(object):
                 "reason": ("Claude hook event %s has no Pi hook event; hook never fires" %
                            event)})
             not_protected.append("event %s has no Pi hook event; hook never fires" % event)
-        tokens, unsupported_tools, matcher_error, is_regex = analyze_claude_matcher(matcher)
+        matcher_error = matcher_info.get("invalid")
         if matcher_error:
             self._add_manifest_unavailable({
                 "kind": "matcher", "event": str(event), "matcher": str(matcher),
                 "source": source_rel, "reason": matcher_error})
             not_protected.append(matcher_error)
-        for tool_name in unsupported_tools:
-            self._add_manifest_unavailable({
-                "kind": "tool", "event": str(event), "matcher": str(matcher),
-                "tool": tool_name, "source": source_rel,
-                "reason": ("Claude tool %s has no Pi equivalent; matcher token never fires in Pi" %
-                           tool_name)})
-        if unsupported_tools:
-            not_protected.append(
-                "matcher includes unsupported Claude tool(s): %s" %
-                ", ".join(unsupported_tools))
+        matcher_kind = matcher_info.get("kind", "unknown")
+        unsupported_values = list(matcher_info.get("unsupported") or [])
+        for value in unsupported_values:
+            if matcher_kind == "tool":
+                self._add_manifest_unavailable({
+                    "kind": "tool", "event": str(event), "matcher": str(matcher),
+                    "tool": value, "source": source_rel,
+                    "reason": ("Claude tool %s has no Pi equivalent; matcher token never fires in Pi" %
+                               value)})
+            else:
+                self._add_manifest_unavailable({
+                    "kind": "matcher", "event": str(event), "matcher": str(matcher),
+                    "value": value, "matcherKind": matcher_kind,
+                    "source": source_rel,
+                    "reason": ("Claude %s matcher value %r is not valid for this event; "
+                               "token never matches in Pi" % (event, value))})
+        if unsupported_values:
+            if matcher_kind == "tool":
+                not_protected.append(
+                    "matcher includes unsupported Claude tool(s): %s" %
+                    ", ".join(unsupported_values))
+            else:
+                not_protected.append(
+                    "matcher includes unsupported %s value(s): %s" %
+                    (event, ", ".join(unsupported_values)))
         carried = True
-        if event_supported and not is_regex and tokens is not None:
-            if tokens and "*" not in tokens and not any(t in HOOK_TOOL_MAP or
-                    re.match(r"^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$", t)
-                    for t in tokens):
-                carried = False
+        tokens = matcher_info.get("tokens")
+        supported_tokens = list(matcher_info.get("supportedTokens") or [])
+        wildcard_match = bool(matcher_info.get("wildcardMatch"))
+        if matcher_error:
+            carried = False
         if not event_supported:
             carried = False
+        if matcher_kind == "none" and not wildcard_match:
+            carried = False
+        elif matcher_kind in ("tool", "start-source", "compact-trigger",
+                              "end-reason", "notification-type"):
+            if tokens is not None and not wildcard_match and not supported_tokens:
+                carried = False
         if async_flag and event == "PreToolUse":
             self._add_manifest_unavailable({
                 "kind": "async", "event": str(event), "matcher": str(matcher),
@@ -3623,17 +4090,30 @@ class Converter(object):
                 "async PreToolUse hook cannot block the tool call in Pi")
 
         script_validations = validate_hook_scripts(command, args, self.project)
+        fault_statuses = ("missing", "notExecutable", "notReadable",
+                          "notRegular", "symlink")
         for validation in script_validations:
-            if validation.get("status") in ("missing", "notExecutable",
-                                            "notRegular", "symlink"):
+            if validation.get("status") in fault_statuses:
                 self._add_manifest_unavailable({
                     "kind": "script", "event": str(event), "matcher": str(matcher),
                     "source": source_rel, "script": validation.get("path"),
+                    "role": validation.get("role", "script"),
                     "status": validation.get("status"),
                     "reason": validation.get("reason")})
 
         if hook_value_looks_secret(command, args, env):
-            self._warn_secret_hook(source_rel)
+            secret_script = None
+            for validation in script_validations:
+                if validation.get("path") and validation.get("role") == "script":
+                    secret_script = validation.get("path")
+                    break
+            if secret_script is None:
+                for validation in script_validations:
+                    if validation.get("path"):
+                        secret_script = validation.get("path")
+                        break
+            self._warn_secret_hook(source_rel, event, matcher,
+                                   secret_script, command)
 
         dedupe = hook_dedupe_key(event, matcher, command, args, env)
         scope_key = (scope.get("kind"), scope.get("name"))
@@ -3648,12 +4128,34 @@ class Converter(object):
             alt_seed = "%s|%s|%s|%s" % (dedupe, scope.get("kind"),
                                         scope.get("name"), origin.get("file"))
             hook_id = "hook-" + sha_bytes(alt_seed)[:8]
+        primary_validation = next(
+            (v for v in script_validations if v.get("role") == "script"),
+            script_validations[0])
+        interpreter_validation = next(
+            (v for v in script_validations if v.get("role") == "interpreter"),
+            None)
+        matcher_semantics = {
+            "kind": matcher_kind,
+            "matchOn": matcher_info.get("matchOn"),
+            "piEvents": list(pi_events),
+        }
+        if matcher_info.get("allowedValues"):
+            matcher_semantics["validValues"] = list(
+                matcher_info.get("allowedValues"))
+        if matcher_info.get("valueMap"):
+            matcher_semantics["valueMap"] = copy.deepcopy(
+                matcher_info.get("valueMap"))
         entry = {
             "id": hook_id,
             "dedupeKey": dedupe,
             "event": event,
             "matcher": matcher,
+            "matcherKind": matcher_kind,
+            "matcherField": matcher_info.get("matchOn"),
+            "matcherValues": matcher_info.get("allowedValues"),
+            "matcherSemantics": matcher_semantics,
             "piEvent": pi_event,
+            "piEvents": list(pi_events),
             "command": command,
             "args": args,
             "env": env,
@@ -3667,10 +4169,12 @@ class Converter(object):
             "source": source_rel,
             "sources": [source_rel],
             "carried": carried,
-            "script": script_validations[0].get("path"),
+            "script": primary_validation.get("path"),
             "scripts": script_validations,
-            "scriptValidation": script_validations[0],
+            "scriptValidation": primary_validation,
         }
+        if interpreter_validation is not None:
+            entry["interpreterValidation"] = interpreter_validation
         if not_protected:
             entry["notProtectedInPi"] = "; ".join(not_protected)
         self._manifest_hooks[group_key] = entry
@@ -3759,7 +4263,8 @@ class Converter(object):
         "SubagentStop": ("agent_settled", "nearest child agent_settled event"),
         "PreCompact": ("session_before_compact", "Pi session_before_compact event"),
         "PostCompact": (None, "no Pi hook event; hook never fires"),
-        "SessionStart": ("session_start", "Pi session_start event"),
+        "SessionStart": ("session_start", "Pi session_start event (compact matcher uses session_compact)"),
+        "SubagentStart": (None, "no Pi hook event; hook never fires"),
         "SessionEnd": ("session_shutdown", "Pi session_shutdown event"),
     }
 
@@ -4401,12 +4906,11 @@ class Converter(object):
             for key in sorted(old_keys & new_keys):
                 old_item = old_map[key]
                 new_item = new_map[key]
-                old_safe = {k: old_item.get(k) for k in
-                            ("event", "matcher", "sources", "script", "carried",
-                             "status", "source", "parsed")}
-                new_safe = {k: new_item.get(k) for k in
-                            ("event", "matcher", "sources", "script", "carried",
-                             "status", "source", "parsed")}
+                diff_fields = ("event", "matcher", "matcherKind", "matcherField",
+                               "matcherSemantics", "piEvent", "piEvents", "sources",
+                               "script", "carried", "status", "source", "parsed")
+                old_safe = {k: old_item.get(k) for k in diff_fields}
+                new_safe = {k: new_item.get(k) for k in diff_fields}
                 if old_safe != new_safe:
                     changed.append(key)
             return sorted(old_keys - new_keys), sorted(new_keys - old_keys), changed
@@ -4442,6 +4946,8 @@ class Converter(object):
                 origin = entry.get("origin", {})
                 kind = ("settings-hook" if origin.get("kind") == "settings"
                         else "frontmatter-hook")
+                summary_text = "%s: %s" % (
+                    hook_display_context(event, matcher), script_display)
                 reason = ("carry hook %s matcher=%r script=%s into "
                           ".pi/workforce/claude-hooks.json? run pwf convert --apply "
                           "--accept-hooks; without consent it is not carried" % (
@@ -4450,6 +4956,7 @@ class Converter(object):
                     "kind": kind,
                     "event": event,
                     "matcher": matcher,
+                    "summary": summary_text,
                     "command": display.get("command"),
                     "script": display.get("script"),
                     "piEvent": entry.get("piEvent"),
@@ -5427,6 +5934,10 @@ class Converter(object):
                              "--keep-clash %s" % (
                                  kind, item.get("name"), item.get("name"),
                                  item.get("name"), item.get("name")))
+                elif kind in ("settings-hook", "frontmatter-hook"):
+                    short = "accept with --accept-hooks (listed under Hooks carried into Pi)"
+                elif kind == "settings-deny":
+                    short = "accept with --accept-hooks (listed under Deny rules carried into Pi)"
                 elif item.get("options"):
                     rec = next((opt for opt in item["options"]
                                 if opt.get("recommended")), item["options"][0])
@@ -5515,10 +6026,48 @@ class Converter(object):
                 item.get("targetRelative", item.get("target"))))
         lines.append("")
         lines.append("## Needs a decision")
+        hook_decision_groups = OrderedDict()
         for item in needs:
-            lines.append("- %s: %s (%s)" % (
-                item.get("kind", "file"), item.get("sourceRelative", item.get("source")),
-                item.get("reason", "")))
+            kind = item.get("kind")
+            if kind not in ("settings-hook", "frontmatter-hook"):
+                continue
+            source = item.get("sourceRelative", item.get("source"))
+            if item.get("script"):
+                script_display = str(item.get("script"))
+            else:
+                script_display = "inline shell: %s" % (
+                    item.get("command") or "<empty>")
+            context = hook_display_context(item.get("event"), item.get("matcher", ""))
+            group_key = (kind, str(source), script_display)
+            contexts = hook_decision_groups.setdefault(group_key, [])
+            if context not in contexts:
+                contexts.append(context)
+        emitted_hook_decisions = set()
+        for item in needs:
+            kind = item.get("kind", "file")
+            source = item.get("sourceRelative", item.get("source"))
+            if kind in ("settings-hook", "frontmatter-hook"):
+                if item.get("script"):
+                    script_display = str(item.get("script"))
+                else:
+                    script_display = "inline shell: %s" % (
+                        item.get("command") or "<empty>")
+                group_key = (kind, str(source), script_display)
+                if group_key in emitted_hook_decisions:
+                    continue
+                emitted_hook_decisions.add(group_key)
+                contexts = hook_decision_groups.get(group_key, [])
+                lines.append("- %s: %s — %s: %s (accept with --accept-hooks)" % (
+                    kind, source, ", ".join(contexts), script_display))
+            elif kind == "settings-deny":
+                rules = item.get("rules") or []
+                detail = "; ".join(str(rule) for rule in rules) if rules else str(
+                    item.get("reason", ""))
+                lines.append("- %s: %s (%s; accept with --accept-hooks)" % (
+                    kind, source, detail))
+            else:
+                lines.append("- %s: %s (%s)" % (
+                    kind, source, item.get("reason", "")))
         if other_lost:
             lines.append("")
             lines.append("## Not carried over")
@@ -5532,33 +6081,48 @@ class Converter(object):
                 lines.append("- %s:%s %s" % (item.get("file"), item.get("line"), item.get("text")))
         if report.get("hooks"):
             lines.extend(["", "## Hooks carried into Pi"])
+            hook_groups = OrderedDict()
             for item in report["hooks"]:
+                script_display = hook_display_script(item)
                 validation = item.get("scriptValidation") or {}
                 script_state = validation.get("status")
-                script_token = item.get("script")
-                if script_token:
-                    script_display = script_token
-                else:
-                    script_display = "inline shell: %s" % (
-                        item.get("command") or "<empty>")
-                carried_state = "carried" if item.get("carried") else "not carried"
-                details = carried_state
-                if script_state:
-                    details += "; script %s" % script_state
+                details = []
+                if not item.get("carried"):
+                    details.append("not carried")
+                elif script_state and script_state not in ("ok", "inline"):
+                    details.append("script %s" % script_state)
+                detail_text = (" (%s)" % "; ".join(details)) if details else ""
                 suffix = ""
                 if item.get("notProtectedInPi"):
                     suffix = " — NOT PROTECTED IN PI: %s" % item["notProtectedInPi"]
-                lines.append("- %s matcher=%r script=%s (%s)%s" % (
-                    item.get("event"), item.get("matcher", ""), script_display,
-                    details, suffix))
+                group_key = (script_display, detail_text, suffix)
+                context = hook_display_context(item.get("event"),
+                                               item.get("matcher", ""))
+                contexts = hook_groups.setdefault(group_key, [])
+                if context not in contexts:
+                    contexts.append(context)
+            for (script_display, detail_text, suffix), contexts in hook_groups.items():
+                lines.append("- %s: %s%s%s" % (
+                    ", ".join(contexts), script_display, detail_text, suffix))
         if report.get("hookScripts"):
             lines.extend(["", "## Hook script validation"])
+            script_groups = OrderedDict()
             for item in report["hookScripts"]:
-                script_display = item.get("script") or item.get("path") or (
-                    "<inline shell command>")
-                lines.append("- %s %s: script=%s status=%s (%s)" % (
-                    item.get("hookId"), item.get("event"), script_display,
-                    item.get("status"), item.get("reason", "")))
+                script_display = item.get("script") or item.get("path")
+                if not script_display and item.get("status") == "inline":
+                    continue
+                if not script_display:
+                    script_display = "<inline shell command>"
+                status = item.get("status")
+                reason = item.get("reason", "")
+                group_key = (script_display, status, reason)
+                script_groups[group_key] = script_groups.get(group_key, 0) + 1
+            for (script_display, status, reason), _count in script_groups.items():
+                if status == "ok":
+                    lines.append("- %s: ok" % script_display)
+                else:
+                    lines.append("- %s: %s (%s)" % (
+                        script_display, status, reason))
         if report.get("denyRules"):
             lines.extend(["", "## Deny rules carried into Pi"])
             for item in report["denyRules"]:
@@ -5576,8 +6140,8 @@ class Converter(object):
             lines.extend(["", "## Unavailable / NOT PROTECTED in Pi"])
             for item in report["unavailable"]:
                 labels = [str(item.get("kind", "unavailable"))]
-                for key in ("event", "matcher", "tool", "field", "script", "status",
-                            "source"):
+                for key in ("event", "matcher", "tool", "value", "field", "script",
+                            "role", "status", "source"):
                     if item.get(key) not in (None, ""):
                         labels.append("%s=%s" % (key, item.get(key)))
                 lines.append("- %s — NOT PROTECTED IN PI: %s" % (

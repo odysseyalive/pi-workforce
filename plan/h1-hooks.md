@@ -55,7 +55,13 @@ redacted command as executable, and never leak raw secrets into reports. Shape:
     "dedupeKey": "<sha256 hex of canonical [event, matcher, command, args, env]>",
     "event": "PreToolUse",
     "matcher": "Bash|Edit|MultiEdit",
+    "matcherKind": "tool",
+    "matcherField": "tool_name",
+    "matcherValues": null,
+    "matcherSemantics": {"kind": "tool", "matchOn": "tool_name",
+                         "piEvents": ["tool_call"]},
     "piEvent": "tool_call",
+    "piEvents": ["tool_call"],
     "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/guard.sh",
     "args": [],
     "env": {},
@@ -68,6 +74,11 @@ redacted command as executable, and never leak raw secrets into reports. Shape:
     "scope": {"kind": "skill|agent|project", "name": "x"},
     "sources": [".claude/settings.json", ".claude/settings.local.json"],
     "carried": true,
+    "script": "$CLAUDE_PROJECT_DIR/.claude/hooks/guard.sh",
+    "scripts": [{"path": "$CLAUDE_PROJECT_DIR/.claude/hooks/guard.sh",
+                 "role": "script", "invocation": "direct", "status": "ok"}],
+    "scriptValidation": {"path": "$CLAUDE_PROJECT_DIR/.claude/hooks/guard.sh",
+                         "role": "script", "invocation": "direct", "status": "ok"},
     "notProtectedInPi": "reason text (only when unenforced)"
   }],
   "denyRules": [{
@@ -99,13 +110,33 @@ redacted command as executable, and never leak raw secrets into reports. Shape:
 - `timeoutSec`: integer when settings specify a timeout, `null` for the documented per-event
   default (UserPromptSubmit 30 s, SessionEnd 1.5 s, otherwise 600 s — confirm the otherwise
   value on the Claude hooks docs page in step 1).
-- Secret-looking commands/args: print a warning line naming the source file and continue; no
-  refusal. The manifest keeps the executable command; reports/ledgers use redacted descriptions
+- Secret-looking commands/args: print a warning line naming the source file and hook
+  (event/matcher/script) and continue; no refusal. The manifest keeps the executable command; reports/ledgers use redacted descriptions
   only, never the executable command. A privacy test must prove no private absolute paths,
   session dumps, or secrets appear in reports/logs.
 - `notProtectedInPi` is present only where something is truly not enforced (missing Pi event or
   tool, async guard, unreadable rule/matcher). Working carried hooks have no such line; they
   are listed as carried with event and script.
+- Event matchers are event-specific, never assumed to be tool names. `matcherKind` /
+  `matcherSemantics.matchOn` are `tool`/`tool_name` for PreToolUse/PostToolUse,
+  `start-source`/`reason` for SessionStart (`startup` -> session_start reason startup,
+  `resume` -> resume, `clear` -> Pi new session reason `new`, `compact` -> session_compact
+  after compaction), `agent-type`/`agent_type` for SubagentStart/SubagentStop,
+  `compact-trigger`/`reason` for PreCompact (`manual` -> manual, `auto` -> threshold/overflow),
+  `end-reason`/`reason` for SessionEnd, `notification-type` for Notification, and `none` for
+  Stop/UserPromptSubmit. Valid domain values are carried with `matcherValues`, `piEvents`, and
+  `valueMap`; only values outside the event's domain (or tools with no Pi equivalent) are
+  listed in `unavailable` and `NOT PROTECTED IN PI`. `piEvents` records every Pi event the hook
+  maps to (for wildcard SessionStart, both session_start and session_compact).
+- Script validation distinguishes direct invocation from interpreter invocation. A directly
+  invoked script must be executable (`missing`/`notExecutable`/`notReadable`/`notRegular`/
+  `symlink`); an interpreter-started script (`python3`, `python3 -I`, `bash`, `node`, ...)
+  only needs to be readable, while the interpreter executable itself keeps the executable
+  checks. Script rows carry `role` (`script`/`interpreter`) and `invocation`
+  (`direct`/`interpreter`/`executable`/`inline`).
+- Secret-looking hook warnings name the hook (`event`, `matcher`, `script`, source file),
+  warn without refusing, and use a narrow command detector that ignores paths, long script
+  filenames, and non-secret option names. The warning is also recorded in `warnings`.
 
 ## Deny-rule runtime evaluator (`pwf/plugin/deny-rules.ts` + wiring)
 

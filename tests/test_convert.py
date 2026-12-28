@@ -1183,6 +1183,16 @@ class HooksManifestTests(ConvertTestBase):
 
     def test_fixture_manifest_schema_dedupe_frontmatter_validation(self):
         self._copy_hooks_fixture()
+        write(self.claude("settings.local.json"), json.dumps({
+            "hooks": {"PreToolUse": [{"matcher": "Bash|Edit", "hooks": [
+                {"type": "command",
+                 "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/guard.sh",
+                 "env": {"SAFE_FLAG": "1"}}]}]}}))
+        settings_path = self.claude("settings.json")
+        settings = json.loads(settings_path.read_text())
+        settings["hooks"]["PreToolUse"][0]["hooks"].append({
+            "type": "command", "command": ".claude/hooks/missing.sh"})
+        settings_path.write_text(json.dumps(settings, indent=2) + "\n")
         report = self.convert(apply=True, accept_hooks=True)
         manifest_path = self.project / ".pi" / "workforce" / "claude-hooks.json"
         self.assertTrue(manifest_path.is_file())
@@ -1328,6 +1338,290 @@ class HooksManifestTests(ConvertTestBase):
                               if u.get("kind") == "script" and
                               u.get("status") == "ok"])
 
+    def test_event_specific_matchers_carry_with_semantics(self):
+        for name in ("session-start.sh", "session-compact.sh", "subagent.sh",
+                     "precompact.sh", "session-end.sh", "stop.sh", "prompt.sh"):
+            write(self.claude("hooks/" + name), "#!/bin/sh\nexit 0\n", 0o755)
+        write(self.claude("settings.json"), json.dumps({
+            "hooks": {
+                "SessionStart": [
+                    {"matcher": "startup|resume", "hooks": [
+                        {"type": "command",
+                         "command": ".claude/hooks/session-start.sh"}]},
+                    {"matcher": "startup|resume|clear", "hooks": [
+                        {"type": "command",
+                         "command": ".claude/hooks/session-start.sh"}]},
+                    {"matcher": "compact", "hooks": [
+                        {"type": "command",
+                         "command": ".claude/hooks/session-compact.sh"}]},
+                    {"matcher": "bogus", "hooks": [
+                        {"type": "command",
+                         "command": ".claude/hooks/session-start.sh"}]}],
+                "SubagentStop": [
+                    {"matcher": "helper", "hooks": [
+                        {"type": "command", "command": ".claude/hooks/subagent.sh"}]}],
+                "SubagentStart": [
+                    {"matcher": "helper", "hooks": [
+                        {"type": "command", "command": ".claude/hooks/subagent.sh"}]}],
+                "PreCompact": [
+                    {"matcher": "manual|auto", "hooks": [
+                        {"type": "command", "command": ".claude/hooks/precompact.sh"}]}],
+                "SessionEnd": [
+                    {"matcher": "logout", "hooks": [
+                        {"type": "command",
+                         "command": ".claude/hooks/session-end.sh"}]}],
+                "Stop": [
+                    {"matcher": "", "hooks": [
+                        {"type": "command", "command": ".claude/hooks/stop.sh"}]}],
+                "UserPromptSubmit": [
+                    {"matcher": "", "hooks": [
+                        {"type": "command", "command": ".claude/hooks/prompt.sh"}]}],
+            }}))
+        report = self.convert(apply=True, accept_hooks=True)
+        manifest = self._manifest()
+        by_event_matcher = {(h["event"], h["matcher"]): h
+                            for h in manifest["hooks"]}
+        start = by_event_matcher[("SessionStart", "startup|resume")]
+        self.assertTrue(start["carried"])
+        self.assertEqual("start-source", start["matcherKind"])
+        self.assertEqual("reason", start["matcherField"])
+        self.assertEqual("session_start", start["piEvent"])
+        self.assertEqual(["session_start"], start["piEvents"])
+        self.assertIn("startup", start["matcherValues"])
+        self.assertIn("resume", start["matcherValues"])
+        value_map = start["matcherSemantics"]["valueMap"]
+        self.assertEqual("startup", value_map["startup"]["reason"])
+        self.assertEqual("resume", value_map["resume"]["reason"])
+        self.assertEqual("new", value_map["clear"]["reason"])
+        self.assertEqual("session_compact", value_map["compact"]["piEvent"])
+        start_clear = by_event_matcher[
+            ("SessionStart", "startup|resume|clear")]
+        self.assertTrue(start_clear["carried"])
+        self.assertEqual(["session_start"], start_clear["piEvents"])
+        compact = by_event_matcher[("SessionStart", "compact")]
+        self.assertTrue(compact["carried"])
+        self.assertEqual("session_compact", compact["piEvent"])
+        self.assertEqual(["session_compact"], compact["piEvents"])
+        bogus = by_event_matcher[("SessionStart", "bogus")]
+        self.assertFalse(bogus["carried"])
+        self.assertIn("bogus", bogus["notProtectedInPi"])
+        substop = by_event_matcher[("SubagentStop", "helper")]
+        self.assertTrue(substop["carried"])
+        self.assertEqual("agent-type", substop["matcherKind"])
+        self.assertEqual("agent_type", substop["matcherField"])
+        self.assertEqual("agent_settled", substop["piEvent"])
+        substart = by_event_matcher[("SubagentStart", "helper")]
+        self.assertFalse(substart["carried"])
+        self.assertEqual("agent-type", substart["matcherKind"])
+        self.assertIn("SubagentStart", substart["notProtectedInPi"])
+        precompact = by_event_matcher[("PreCompact", "manual|auto")]
+        self.assertTrue(precompact["carried"])
+        self.assertEqual("compact-trigger", precompact["matcherKind"])
+        self.assertEqual("session_before_compact", precompact["piEvent"])
+        self.assertEqual(["threshold", "overflow"],
+                         precompact["matcherSemantics"]["valueMap"]["auto"]["piReasons"])
+        session_end = by_event_matcher[("SessionEnd", "logout")]
+        self.assertTrue(session_end["carried"])
+        self.assertEqual("end-reason", session_end["matcherKind"])
+        self.assertEqual("reason", session_end["matcherField"])
+        self.assertEqual("session_shutdown", session_end["piEvent"])
+        stop = by_event_matcher[("Stop", "")]
+        self.assertTrue(stop["carried"])
+        self.assertEqual("none", stop["matcherKind"])
+        self.assertEqual("turn_end", stop["piEvent"])
+        prompt = by_event_matcher[("UserPromptSubmit", "")]
+        self.assertTrue(prompt["carried"])
+        self.assertEqual("none", prompt["matcherKind"])
+        self.assertEqual("input", prompt["piEvent"])
+        self.assertEqual([], [u for u in manifest["unavailable"]
+                              if u.get("kind") == "tool"])
+        matcher_values = {u.get("value") for u in manifest["unavailable"]
+                          if u.get("kind") == "matcher"}
+        self.assertEqual({"bogus"}, matcher_values)
+        for valid in ("startup", "resume", "clear", "compact", "manual", "auto",
+                      "logout", "helper"):
+            self.assertNotIn(valid, matcher_values)
+        self.assertTrue(any(u.get("kind") == "event" and
+                            u.get("event") == "SubagentStart"
+                            for u in manifest["unavailable"]))
+        report_hooks = {(h["event"], h["matcher"]): h for h in report["hooks"]}
+        self.assertEqual("start-source",
+                         report_hooks[("SessionStart", "startup|resume")]["matcherKind"])
+        self.assertEqual(["session_compact"],
+                         report_hooks[("SessionStart", "compact")]["piEvents"])
+
+    def test_interpreter_scripts_need_readable_not_executable(self):
+        write(self.claude("hooks/x.py"), "print('x')\n", 0o644)
+        write(self.claude("hooks/x.sh"), "#!/bin/sh\nexit 0\n", 0o644)
+        write(self.claude("hooks/x.js"), "// js\n", 0o644)
+        write(self.claude("hooks/direct-not-exec.sh"),
+              "#!/bin/sh\nexit 0\n", 0o644)
+        write(self.claude("hooks/unreadable.py"), "print('x')\n", 0o000)
+        write(self.claude("hooks/python3"), "#!/bin/sh\nexit 0\n", 0o644)
+        write(self.claude("settings.json"), json.dumps({
+            "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+                {"type": "command",
+                 "command": 'python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/x.py'},
+                {"type": "command", "command": "python3 -I .claude/hooks/x.py"},
+                {"type": "command", "command": "bash .claude/hooks/x.sh"},
+                {"type": "command", "command": "node .claude/hooks/x.js"},
+                {"type": "command",
+                 "command": ".claude/hooks/direct-not-exec.sh"},
+                {"type": "command",
+                 "command": "python3 .claude/hooks/missing.py"},
+                {"type": "command",
+                 "command": "python3 .claude/hooks/unreadable.py"},
+                {"type": "command",
+                 "command": ".claude/hooks/python3 .claude/hooks/x.py"},
+            ]}]}}))
+        report = self.convert(apply=True, accept_hooks=True)
+        manifest = self._manifest()
+        by_command = {h["command"]: h for h in manifest["hooks"]}
+        expected_paths = {
+            'python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/x.py':
+                "$CLAUDE_PROJECT_DIR/.claude/hooks/x.py",
+            "python3 -I .claude/hooks/x.py": ".claude/hooks/x.py",
+            "bash .claude/hooks/x.sh": ".claude/hooks/x.sh",
+            "node .claude/hooks/x.js": ".claude/hooks/x.js",
+        }
+        for command, script_path in expected_paths.items():
+            hook = by_command[command]
+            self.assertEqual("ok", hook["scriptValidation"]["status"], command)
+            self.assertEqual(script_path, hook["scriptValidation"]["path"], command)
+            self.assertEqual("script", hook["scriptValidation"]["role"], command)
+            self.assertEqual("interpreter",
+                             hook["scriptValidation"]["invocation"], command)
+            self.assertEqual("ok", hook["interpreterValidation"]["status"], command)
+            self.assertNotIn("notProtectedInPi", hook, command)
+        direct = by_command[".claude/hooks/direct-not-exec.sh"]
+        self.assertEqual("notExecutable", direct["scriptValidation"]["status"])
+        self.assertEqual("direct", direct["scriptValidation"]["invocation"])
+        missing = by_command["python3 .claude/hooks/missing.py"]
+        self.assertEqual("missing", missing["scriptValidation"]["status"])
+        unreadable = by_command["python3 .claude/hooks/unreadable.py"]
+        self.assertEqual("notReadable", unreadable["scriptValidation"]["status"])
+        explicit_interp = by_command[
+            ".claude/hooks/python3 .claude/hooks/x.py"]
+        self.assertEqual("ok", explicit_interp["scriptValidation"]["status"])
+        self.assertEqual("notExecutable",
+                         explicit_interp["interpreterValidation"]["status"])
+        self.assertEqual(".claude/hooks/python3",
+                         explicit_interp["interpreterValidation"]["path"])
+        statuses = {(u.get("script"), u.get("status")) for u in manifest["unavailable"]
+                    if u.get("kind") == "script"}
+        self.assertIn((".claude/hooks/direct-not-exec.sh", "notExecutable"), statuses)
+        self.assertIn((".claude/hooks/missing.py", "missing"), statuses)
+        self.assertIn((".claude/hooks/unreadable.py", "notReadable"), statuses)
+        self.assertIn((".claude/hooks/python3", "notExecutable"), statuses)
+        self.assertNotIn(("$CLAUDE_PROJECT_DIR/.claude/hooks/x.py", "ok"), statuses)
+        self.assertNotIn((".claude/hooks/x.sh", "notExecutable"), statuses)
+        script_rows = {r.get("script"): r.get("status")
+                       for r in manifest["hookScripts"]}
+        self.assertEqual("ok", script_rows.get(".claude/hooks/x.sh"))
+        self.assertEqual("notReadable", script_rows.get(".claude/hooks/unreadable.py"))
+        self.assertTrue(any(h.get("command") ==
+                            'python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/x.py'
+                            for h in report["hooks"]))
+
+    def test_markdown_report_groups_equal_scripts_and_uses_short_hook_lines(self):
+        write(self.claude("hooks/guard.sh"), "#!/bin/sh\nexit 0\n", 0o755)
+        write(self.claude("settings.json"), json.dumps({
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "Bash", "hooks": [
+                        {"type": "command", "command": ".claude/hooks/guard.sh"}]},
+                    {"matcher": "Edit", "hooks": [
+                        {"type": "command", "command": ".claude/hooks/guard.sh"}]}],
+                "PostToolUse": [
+                    {"matcher": "Write", "hooks": [
+                        {"type": "command", "command": ".claude/hooks/guard.sh"}]}],
+            }}))
+        code, out, err = self.run_cli("--text")
+        self.assertEqual(0, code, err)
+        hooks_section = out.split("## Hooks carried into Pi", 1)[1].split(
+            "\n## ", 1)[0]
+        guard_lines = [line for line in hooks_section.splitlines()
+                       if "guard.sh" in line]
+        self.assertEqual(1, len(guard_lines), hooks_section)
+        self.assertIn("Before Bash", guard_lines[0])
+        self.assertIn("Before Edit", guard_lines[0])
+        self.assertIn("After Write", guard_lines[0])
+        self.assertIn(": .claude/hooks/guard.sh", guard_lines[0])
+        self.assertNotIn("matcher=", hooks_section)
+        needs_section = out.split("## Needs a decision", 1)[1].split("\n## ", 1)[0]
+        need_lines = [line for line in needs_section.splitlines()
+                      if "guard.sh" in line]
+        self.assertEqual(1, len(need_lines), needs_section)
+        self.assertIn("Before Bash, Before Edit, After Write", need_lines[0])
+        self.assertNotIn("carry hook", needs_section)
+        self.assertLess(len(need_lines[0]), 200)
+        summary = out.split("## Converted", 1)[0]
+        self.assertNotIn("carry hook PreToolUse", summary)
+        report = self.convert(apply=False)
+        self.assertEqual(3, len([h for h in report["hooks"]
+                                 if h["command"] == ".claude/hooks/guard.sh"]))
+        self.assertEqual(3, len([x for x in report["needsDecision"]
+                                 if x.get("kind") == "settings-hook"]))
+
+    def test_secret_warning_names_hook_and_ignores_long_script_filenames(self):
+        secret = "HOOK-TOKEN-SECRET-678"
+        write(self.claude("hooks/session-start-context-injector.py"),
+              "print('ok')\n", 0o644)
+        write(self.claude("hooks/secret-hook.py"), "print('ok')\n", 0o644)
+        command_without_secret = (
+            'python3 "$CLAUDE_PROJECT_DIR"/'
+            ".claude/hooks/session-start-context-injector.py")
+        command_with_secret = (
+            "python3 .claude/hooks/secret-hook.py --token " + secret)
+        write(self.claude("settings.local.json"), json.dumps({
+            "hooks": {
+                "SessionStart": [
+                    {"matcher": "startup|resume", "hooks": [
+                        {"type": "command", "command": command_without_secret}]}],
+                "PreToolUse": [
+                    {"matcher": "Bash", "hooks": [
+                        {"type": "command", "command": command_with_secret}]}],
+            }}))
+        code, out, err = self.run_cli("--apply", "--accept-hooks", "--text")
+        self.assertEqual(0, code, err)
+        warning_lines = [line for line in err.splitlines()
+                         if "secret-looking" in line]
+        self.assertEqual(1, len(warning_lines), err)
+        warning_line = warning_lines[0]
+        self.assertIn(".claude/settings.local.json", warning_line)
+        self.assertIn("event=PreToolUse", warning_line)
+        self.assertIn("matcher='Bash'", warning_line)
+        self.assertIn("script=.claude/hooks/secret-hook.py", warning_line)
+        self.assertNotIn(secret, warning_line)
+        report = json.loads((self.project / ".pi" / "workforce" /
+                             "convert-report.json").read_text())
+        warnings = [w for w in report["warnings"]
+                    if w.get("kind") == "hook-secret"]
+        self.assertEqual(1, len(warnings))
+        warning = warnings[0]
+        self.assertEqual("PreToolUse", warning["event"])
+        self.assertEqual("Bash", warning["matcher"])
+        self.assertEqual(".claude/hooks/secret-hook.py", warning["script"])
+        self.assertIn(".claude/settings.local.json", warning["message"])
+        self.assertNotIn(secret, warning["message"])
+        by_script = {h["script"]: h for h in report["hooks"]}
+        no_secret_hook = by_script[
+            "$CLAUDE_PROJECT_DIR/.claude/hooks/session-start-context-injector.py"]
+        self.assertEqual(command_without_secret, no_secret_hook["command"])
+        self.assertNotIn("<redacted", no_secret_hook["command"])
+        secret_hook = by_script[".claude/hooks/secret-hook.py"]
+        self.assertIn("<redacted", secret_hook["command"])
+        manifest = self._manifest()
+        manifest_commands = {h["command"] for h in manifest["hooks"]}
+        self.assertIn(command_without_secret, manifest_commands)
+        self.assertIn(command_with_secret, manifest_commands)
+        report_md = (self.project / ".pi" / "workforce" /
+                     "convert-report.md").read_text()
+        self.assertIn("event=PreToolUse", report_md)
+        self.assertIn("secret-hook.py", report_md)
+        self.assertNotIn(secret, report_md)
+        self.assertNotIn(secret, out)
+
     def test_dry_run_lists_each_hook_and_deny_and_executes_no_scripts(self):
         self._copy_hooks_fixture()
         marker = self.project / "marker.txt"
@@ -1355,16 +1649,18 @@ class HooksManifestTests(ConvertTestBase):
         deny_section = out.split("## Deny rules carried into Pi", 1)[1].split(
             "\n## ", 1)[0]
         for item in report["hooks"]:
-            lines = [line for line in hooks_section.splitlines()
-                     if line.startswith("- " + str(item["event"]) + " ")]
+            context = cc.hook_display_context(item["event"], item.get("matcher", ""))
             target = item.get("script") or ("inline shell: " + str(item.get("command")))
-            self.assertTrue(any(target in line for line in lines),
-                            (item["event"], target, lines))
-            line = [line for line in lines if target in line][0]
+            lines = [line for line in hooks_section.splitlines()
+                     if line.startswith("- ") and target in line and
+                     context in line]
+            self.assertTrue(lines, (item["event"], context, target, hooks_section))
             if item.get("notProtectedInPi"):
-                self.assertIn("NOT PROTECTED IN PI:", line)
+                self.assertTrue(any("NOT PROTECTED IN PI:" in line for line in lines),
+                                lines)
             elif item.get("carried"):
-                self.assertNotIn("NOT PROTECTED IN PI:", line)
+                self.assertTrue(any("NOT PROTECTED IN PI:" not in line for line in lines),
+                                lines)
         for item in report["denyRules"]:
             lines = [line for line in deny_section.splitlines()
                      if line.startswith("- " + str(item["raw"]) + " ")]
