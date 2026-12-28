@@ -74,6 +74,39 @@ test("widen and grounding lines describe senses visibly", () => {
   assert.match(groundingLine([]), /GROUNDING 0 reads/);
 });
 
+test("grounding counts MCP web_fetch page reads and their variants", () => {
+  assert.match(groundingLine([
+    { name: "mcp__e2e_proof_mcp__web_fetch", input: { url: "https://example.com/a" } },
+    { name: "mcp__e2e-proof-mcp__web-fetch", input: { url: "https://example.com/a" } },
+    { name: "web_fetch", input: { url: "https://example.com/b" } },
+  ]), /^Stop says: GROUNDING 3 reads · 2 distinct$/);
+  assert.match(groundingLine([
+    { name: "mcp__e2e_proof_mcp__web_fetch", input: { url: "https://example.com/a" } },
+  ]), /^Stop says: GROUNDING 1 reads · 1 distinct$/);
+});
+
+test("grounding counts e2e-proof-mcp page fetches recorded in codemode rows", () => {
+  assert.match(groundingLine([{
+    name: "codemode",
+    input: { code: `const a = await tools.mcp__e2e_proof_mcp__web_fetch({ url: "https://example.com/a" });\n` +
+      `const b = await tools.mcp__e2e_proof_mcp__web_fetch({ url: "https://example.com/b" });` },
+    output: "Script completed",
+  }]), /^Stop says: GROUNDING 2 reads · 2 distinct$/);
+  assert.match(groundingLine([{
+    name: "codemode",
+    input: { code: `await tools.mcp__e2e_proof_mcp__web_fetch({ url: "https://example.com/a" });\n` +
+      `await tools.mcp__e2e_proof_mcp__web_fetch({ url: "https://example.com/a" });` },
+  }]), /^Stop says: GROUNDING 2 reads · 1 distinct$/);
+  assert.match(groundingLine([{
+    name: "codemode",
+    input: { code: "return await api('e2e-proof-mcp')" },
+    output: "mcp__e2e_proof_mcp__web_fetch https://example.com/c",
+  }]), /^Stop says: GROUNDING 1 reads · 1 distinct$/);
+  assert.match(groundingLine([
+    { name: "codemode", input: { code: "return await tools.read({ path: 'a.ts' })" }, output: "Script completed" },
+  ]), /GROUNDING 0 reads/);
+});
+
 test("jury lines show verdict and seats/trips", () => {
   const record = parseLast(JSON.stringify({
     turn: 3, seats: ["hearing"], trips: ["absence"], sampled: false,
