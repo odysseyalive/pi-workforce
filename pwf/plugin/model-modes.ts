@@ -1158,7 +1158,9 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   const prospectiveOverride = parseOverrideObject(prospectiveRaw, targetPath);
   const provisionalUser = scope === "all" ? prospectiveOverride : userRead.override;
   // The user's own file never takes over a provider of a project they have not agreed to.
-  const agreedBefore = modelDecision(cwd, projectChoiceKey(projectRead.override), agentRoot) === "yes";
+  // A yes to going back to one model is none to the provider and the rows that lie in the same file.
+  const agreedBefore = projectRead.override.mode !== "single"
+    && modelDecision(cwd, projectChoiceKey(projectRead.override), agentRoot) === "yes";
   const provisionalProject = scope === "project" ? prospectiveOverride : agreedBefore ? projectRead.override : {};
   const provisional = assembleResolution(base, provisionalUser, provisionalProject, paths, dataPath);
   const targetProvider = requestedProvider ?? provisional.provider;

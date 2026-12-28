@@ -1923,6 +1923,18 @@ test("/model-mode --project is the user's yes, and names what it turns on", { co
   assert.equal(workerModel(project, agent), "stub/session-model");
 });
 
+test("/model-mode single --project is no yes to the login that lies in the project's file", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  writeChoice(paths.project, { provider: "paid", agents: { worker: { model: "costly-1" } } });
+  const h = await openSession(t, project, undefined);
+  await h.modelMode("single --project");
+  await h.modelMode("anthropic --all");
+  assert.equal(JSON.parse(readFileSync(paths.user, "utf8")).provider, "anthropic");
+  // What the file brings is still new to the user when they turn it on, so it is named.
+  assert.match(await h.modelMode("anthropic --project"), /^- worker: costly-1 through your paid login, thinking medium$/m);
+});
+
 test("the model cannot agree for the user", { concurrency: false }, async (t) => {
   const { agent, project } = isolated(t);
   const paths = modelModesPaths(project, agent);
