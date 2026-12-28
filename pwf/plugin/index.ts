@@ -6,7 +6,8 @@ import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { activityCounts } from "./activity.ts";
-import { AGENT_LIST_WIDGET, createAgentListState, renderAgentListLines, syncAgentListState, type AgentListState } from "./agents-ui.ts";
+import { AGENT_LIST_WIDGET, MAIN_AGENT_ID, createAgentListState, renderAgentListLines, syncAgentListState, type AgentListState } from "./agents-ui.ts";
+import { installAgentListEditor, type AgentListEditorBinding } from "./agent-editor.ts";
 import { discoverAgents } from "./agents.ts";
 import { openCount } from "./asks.ts";
 import { asksPathFor, captureLastGood, checkAsksFile, recoverAsksFile, resolveAsksTarget, saveLastGood } from "./asks-recovery.ts";
@@ -80,6 +81,7 @@ export default function workforce(pi: ExtensionAPI): void {
   };
   const liveAgents = new Map<string, LiveAgentSnapshot[]>();
   const agentListStates = new Map<string, AgentListState>();
+  const agentEditorBindings = new Map<string, AgentListEditorBinding>();
   const agentListState = (session: string): AgentListState => {
     let state = agentListStates.get(session);
     if (!state) {
@@ -181,6 +183,24 @@ export default function workforce(pi: ExtensionAPI): void {
   function notify(ctx: ExtensionContext, message: string, kind: "info" | "warning" = "info"): void {
     if (ctx.hasUI) ctx.ui.notify(message, kind);
     else process.stderr.write(message + "\n");
+  }
+
+  function stopAgentFromList(ctx: ExtensionContext, session: string, id: string): void {
+    try {
+      const result = subagentRuntime.stopAgent(ctx, id, session);
+      if (result && typeof (result as Promise<boolean>).then === "function") {
+        (result as Promise<boolean>).catch((error) => degrade(ctx, "agent_list_stop", error));
+      }
+    } catch (error) { degrade(ctx, "agent_list_stop", error); }
+  }
+
+  function stopAllAgentsFromList(ctx: ExtensionContext, session: string): void {
+    try {
+      const result = subagentRuntime.stopAllAgents(ctx, session);
+      if (result && typeof (result as Promise<string[]>).then === "function") {
+        (result as Promise<string[]>).catch((error) => degrade(ctx, "agent_list_stop_all", error));
+      }
+    } catch (error) { degrade(ctx, "agent_list_stop_all", error); }
   }
 
   function markAskRepair(session: string, info: AsksRepairInfo): void {
@@ -350,6 +370,10 @@ export default function workforce(pi: ExtensionAPI): void {
         const agents = liveAgents.get(session) ?? [];
         const listState = agentListState(session);
         syncAgentListState(listState, agents);
+        const editorBinding = agentEditorBindings.get(session);
+        if (editorBinding && !agents.length && editorBinding.focus === "list") {
+          editorBinding.setFocus("editor");
+        }
         const agentLines = renderAgentListLines(agents, listState);
         if (agentLines.length) {
           ctx.ui.setWidget(AGENT_LIST_WIDGET, agentLines, { placement: "belowEditor" });
@@ -1338,8 +1362,38 @@ export default function workforce(pi: ExtensionAPI): void {
     },
   });
 
+  pi.on("session_start", async (_event, ctx) => {
+    try {
+      const session = sessionId(ctx);
+      sessionContexts.set(session, ctx);
+      if (ctx.mode !== "tui" || !ctx.hasUI) return;
+      const existing = agentEditorBindings.get(session);
+      if (existing) {
+        existing.dispose(ctx);
+        agentEditorBindings.delete(session);
+      }
+      const binding = installAgentListEditor(ctx, {
+        state: agentListState(session),
+        getAgents: () => liveAgents.get(session) ?? [],
+        onOpen: (id) => {
+          if (id === MAIN_AGENT_ID) agentEditorBindings.get(session)?.setFocus("editor");
+          // Item 11 opens the agent conversation overlay for non-main ids.
+        },
+        onStopAgent: (id) => stopAgentFromList(ctx, session, id),
+        onStopAll: () => stopAllAgentsFromList(ctx, session),
+        onChange: () => refreshWorkforceUi(ctx, session, currentIssue.get(session)),
+      });
+      if (binding) agentEditorBindings.set(session, binding);
+    } catch (error) { degrade(ctx, "agent_editor_install", error); }
+  });
+
   pi.on("session_shutdown", async (_event, ctx) => {
     const session = sessionId(ctx);
+    const editorBinding = agentEditorBindings.get(session);
+    agentEditorBindings.delete(session);
+    if (editorBinding) {
+      try { editorBinding.dispose(ctx); } catch { /* editor cleanup must not block shutdown */ }
+    }
     stopActivityTimer(session);
     activeTools.delete(session);
     liveAgents.delete(session);

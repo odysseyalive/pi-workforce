@@ -780,6 +780,8 @@ export interface SubagentRuntime {
   agentSnapshots: (session: string) => LiveAgentSnapshot[];
   liveAgents: () => LiveAgentSnapshot[];
   liveAgentPids: () => number[];
+  stopAgent: (ctx: any, spawnId: string, session?: string) => Promise<boolean>;
+  stopAllAgents: (ctx: any, session?: string) => Promise<string[]>;
 }
 
 export interface SubagentToolOptions {
@@ -1058,6 +1060,38 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     }
   };
 
+  const stopBackgroundEntry = async (entry: BackgroundAgentEntry, ctx: any): Promise<void> => {
+    entry.stopReason = "user";
+    try { entry.controller.abort(); } catch { /* abort is best effort */ }
+    await Promise.race([
+      entry.promise.catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, stopWaitMs)),
+    ]);
+    if (!entry.finished && entry.stopReason !== "shutdown") {
+      try {
+        finishSpawn(entry.cwd, entry.ownerSession, entry.issueId, entry.spawnId, "handoff", "stopped by user");
+      } catch (error) {
+        process.stderr.write(`Workforce subagent stop cleanup degraded for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}\n`);
+      }
+    }
+    notifyAgents(ctx, entry.ownerSession, "stop");
+  };
+
+  const stopAgent = async (ctx: any, spawnId: string, session?: string): Promise<boolean> => {
+    const id = String(spawnId ?? "").trim();
+    const entry = backgroundAgents.get(id);
+    if (!entry) return false;
+    if (session && entry.ownerSession !== session) return false;
+    await stopBackgroundEntry(entry, ctx);
+    return true;
+  };
+
+  const stopAllAgents = async (ctx: any, session?: string): Promise<string[]> => {
+    const entries = [...backgroundAgents.values()].filter((entry) => !session || entry.ownerSession === session);
+    await Promise.all(entries.map((entry) => stopBackgroundEntry(entry, ctx)));
+    return entries.map((entry) => entry.spawnId);
+  };
+
   if (typeof (pi as any).registerCommand === "function") {
     (pi as any).registerCommand("subagent-stop", {
       description: "List running background subagents, or stop one with /subagent-stop <spawnId>",
@@ -1073,20 +1107,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           notifyCommand(ctx, `No running background subagent with id ${id}`, "warning");
           return;
         }
-        entry.stopReason = "user";
-        try { entry.controller.abort(); } catch { /* abort is best effort */ }
-        await Promise.race([
-          entry.promise.catch(() => undefined),
-          new Promise((resolve) => setTimeout(resolve, stopWaitMs)),
-        ]);
-        if (!entry.finished && entry.stopReason !== "shutdown") {
-          try {
-            finishSpawn(entry.cwd, entry.ownerSession, entry.issueId, entry.spawnId, "handoff", "stopped by user");
-          } catch (error) {
-            process.stderr.write(`Workforce subagent stop cleanup degraded for ${id}: ${error instanceof Error ? error.message : String(error)}\n`);
-          }
-        }
-        notifyAgents(ctx, entry.ownerSession, "stop");
+        await stopBackgroundEntry(entry, ctx);
         notifyCommand(ctx, `Stopped background subagent ${id}.`);
       },
     });
@@ -1393,5 +1414,5 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     },
   });
 
-  return { refreshAgents, agentSnapshots, liveAgents, liveAgentPids };
+  return { refreshAgents, agentSnapshots, liveAgents, liveAgentPids, stopAgent, stopAllAgents };
 }

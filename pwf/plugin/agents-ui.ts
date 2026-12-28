@@ -1,4 +1,4 @@
-/** Shared agent list state, model, and below-editor rendering for live agents. */
+/** Shared agent list state, model, below-editor rendering, and key handling for live agents. */
 import type { LiveAgentSnapshot } from "./subagent.ts";
 import { cutToWidth, resolveTerminalWidth, visibleWidth } from "./worklist.ts";
 
@@ -183,4 +183,225 @@ export function renderAgentListRow(row: AgentListRow, width?: number): string {
 export function renderAgentListLines(agents?: Array<LiveAgentSnapshot | any> | null,
   state?: Partial<AgentListState>, width?: number, now = Date.now()): string[] {
   return buildAgentListRows(agents, state, now).map((row) => renderAgentListRow(row, width));
+}
+
+let piMatchesKey: ((data: string, key: string) => boolean) | undefined;
+try {
+  const tui: any = await import("@earendil-works/pi-tui");
+  if (typeof tui?.matchesKey === "function") piMatchesKey = tui.matchesKey;
+} catch {
+  // Standalone host tests do not map Pi's package table; use the legacy key fallback below.
+}
+
+const FALLBACK_KEYS: Record<string, string[]> = {
+  up: ["\x1b[A", "\x1bOA"],
+  down: ["\x1b[B", "\x1bOB"],
+  enter: ["\r", "\n"],
+  escape: ["\x1b"],
+  x: ["x"],
+  "ctrl+x": ["\x18"],
+  "ctrl+k": ["\x0b"],
+};
+
+export function matchesAgentKey(data: string, key: string): boolean {
+  if (piMatchesKey) {
+    try {
+      if (piMatchesKey(data, key)) return true;
+    } catch { /* fall through to the legacy key table */ }
+  }
+  const fallback = FALLBACK_KEYS[key];
+  return fallback ? fallback.includes(data) : false;
+}
+
+export function isPrintableInput(data: string): boolean {
+  if (typeof data !== "string" || data.length === 0) return false;
+  for (const char of data) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 32 || code === 127) return false;
+  }
+  return true;
+}
+
+export interface EditorBottomSnapshot {
+  atLastLine: boolean;
+  hasNewerHistory: boolean;
+  autocompleteOpen: boolean;
+  degraded?: string[];
+}
+
+export function editorCanEnterList(snapshot?: Partial<EditorBottomSnapshot> | null): boolean {
+  if (!snapshot) return false;
+  return Boolean(snapshot.atLastLine) && !snapshot.hasNewerHistory && !snapshot.autocompleteOpen;
+}
+
+/**
+ * Read the editor state needed before Down may move into the agent list.
+ * Pi's Editor exposes isOnLastVisualLine(), getCursor(), getLines(), historyIndex
+ * and isShowingAutocomplete(). Missing history introspection degrades to keeping
+ * Down in the editor (never steal a key we cannot prove is spare).
+ */
+export function readEditorBottomSnapshot(editor: any): EditorBottomSnapshot {
+  const degraded: string[] = [];
+  let visualLast: boolean | undefined;
+  if (typeof editor?.isOnLastVisualLine === "function") {
+    try { visualLast = Boolean(editor.isOnLastVisualLine()); }
+    catch { degraded.push("isOnLastVisualLine"); }
+  }
+  let logicalLast: boolean | undefined;
+  if (typeof editor?.getCursor === "function" && typeof editor?.getLines === "function") {
+    try {
+      const cursor = editor.getCursor();
+      const lines = editor.getLines();
+      if (cursor && Number.isFinite(Number(cursor.line)) && Array.isArray(lines) && lines.length > 0) {
+        logicalLast = Number(cursor.line) === lines.length - 1;
+      } else {
+        degraded.push("cursor");
+      }
+    } catch {
+      degraded.push("cursor");
+    }
+  }
+  let atLastLine = false;
+  if (visualLast !== undefined && logicalLast !== undefined) atLastLine = visualLast && logicalLast;
+  else if (logicalLast !== undefined) atLastLine = logicalLast;
+  else if (visualLast !== undefined) atLastLine = visualLast;
+  else degraded.push("lastLine");
+
+  let hasNewerHistory = true;
+  const historyIndex = editor?.historyIndex;
+  if (typeof historyIndex === "number" && Number.isFinite(historyIndex)) {
+    hasNewerHistory = historyIndex > -1;
+  } else if (typeof editor?.historyManager?.index === "number" && Number.isFinite(editor.historyManager.index)) {
+    hasNewerHistory = editor.historyManager.index > -1;
+  } else {
+    degraded.push("historyIndex");
+  }
+
+  let autocompleteOpen = false;
+  if (typeof editor?.isShowingAutocomplete === "function") {
+    try { autocompleteOpen = Boolean(editor.isShowingAutocomplete()); }
+    catch { degraded.push("autocomplete"); autocompleteOpen = true; }
+  } else if (editor && typeof editor === "object" && "autocompleteState" in editor) {
+    autocompleteOpen = editor.autocompleteState !== null && editor.autocompleteState !== undefined;
+  } else {
+    degraded.push("autocomplete");
+  }
+
+  return { atLastLine, hasNewerHistory, autocompleteOpen, degraded };
+}
+
+export type AgentListFocus = "editor" | "list";
+
+export interface AgentListKeyState {
+  focus: AgentListFocus;
+  pendingCtrlX: boolean;
+}
+
+export interface AgentListKeyRow {
+  id: string;
+  kind?: "main" | "agent";
+  spawnId?: string;
+}
+
+export interface AgentListKeyInput {
+  data: string;
+  focus: AgentListFocus;
+  pendingCtrlX?: boolean;
+  selectedId: string;
+  rows?: AgentListKeyRow[] | null;
+  editorBottom?: Partial<EditorBottomSnapshot> | null;
+}
+
+export type AgentListKeyAction =
+  | "pass"
+  | "consume"
+  | "enter-list"
+  | "return-editor"
+  | "select"
+  | "open"
+  | "stop-agent"
+  | "stop-all";
+
+export interface AgentListKeyDecision {
+  action: AgentListKeyAction;
+  state: AgentListKeyState;
+  selectedId?: string;
+  targetId?: string;
+  passData?: string;
+}
+
+function keyDecision(action: AgentListKeyAction, focus: AgentListFocus, pendingCtrlX: boolean,
+  extra: Partial<AgentListKeyDecision> = {}): AgentListKeyDecision {
+  return { action, state: { focus, pendingCtrlX }, ...extra };
+}
+
+/**
+ * Pure key/state transition for the editor/list focus model. It never mutates its
+ * input; callers apply decision.state and decision.selectedId to shared state.
+ */
+export function handleAgentListKey(input: AgentListKeyInput): AgentListKeyDecision {
+  const data = String(input?.data ?? "");
+  const focus: AgentListFocus = input?.focus === "list" ? "list" : "editor";
+  const rows = Array.isArray(input?.rows) ? input!.rows! : [];
+  const ids = rows.map((row) => String(row?.id ?? "")).filter(Boolean);
+  const rowById = new Map(rows.map((row) => [String(row?.id ?? ""), row]));
+  const requested = String(input?.selectedId ?? "").trim();
+  const selectedId = ids.includes(requested) ? requested : MAIN_AGENT_ID;
+  const pending = Boolean(input?.pendingCtrlX);
+
+  if (focus === "editor") {
+    if (matchesAgentKey(data, "down") && rows.length > 0 && editorCanEnterList(input?.editorBottom)) {
+      return keyDecision("enter-list", "list", false, { selectedId });
+    }
+    return keyDecision("pass", "editor", false, { selectedId, passData: data });
+  }
+
+  if (data === "\x18\x0b") {
+    return keyDecision("stop-all", "list", false, { selectedId });
+  }
+  if (pending && matchesAgentKey(data, "ctrl+x")) {
+    return keyDecision("consume", "list", true, { selectedId });
+  }
+  if (pending && matchesAgentKey(data, "ctrl+k")) {
+    return keyDecision("stop-all", "list", false, { selectedId });
+  }
+  if (matchesAgentKey(data, "ctrl+x")) {
+    return keyDecision("consume", "list", true, { selectedId });
+  }
+  if (matchesAgentKey(data, "ctrl+k")) {
+    return keyDecision("consume", "list", false, { selectedId });
+  }
+  if (matchesAgentKey(data, "escape")) {
+    return keyDecision("return-editor", "editor", false, { selectedId });
+  }
+  if (matchesAgentKey(data, "up")) {
+    const index = ids.indexOf(selectedId);
+    if (index <= 0) return keyDecision("return-editor", "editor", false, { selectedId });
+    return keyDecision("select", "list", false, { selectedId: ids[index - 1] });
+  }
+  if (matchesAgentKey(data, "down")) {
+    const index = ids.indexOf(selectedId);
+    if (index >= 0 && index < ids.length - 1) {
+      return keyDecision("select", "list", false, { selectedId: ids[index + 1] });
+    }
+    return keyDecision("consume", "list", false, { selectedId });
+  }
+  if (matchesAgentKey(data, "enter")) {
+    const row = rowById.get(selectedId);
+    const isMain = selectedId === MAIN_AGENT_ID || row?.kind === "main";
+    return keyDecision("open", isMain ? "editor" : "list", false, {
+      selectedId,
+      targetId: isMain ? MAIN_AGENT_ID : selectedId,
+    });
+  }
+  if (matchesAgentKey(data, "x")) {
+    const row = rowById.get(selectedId);
+    const isMain = selectedId === MAIN_AGENT_ID || row?.kind === "main";
+    if (isMain) return keyDecision("consume", "list", false, { selectedId });
+    return keyDecision("stop-agent", "list", false, { selectedId, targetId: selectedId });
+  }
+  if (isPrintableInput(data)) {
+    return keyDecision("return-editor", "editor", false, { selectedId, passData: data });
+  }
+  return keyDecision("consume", "list", false, { selectedId });
 }
