@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Workforce update helper tests: project/user update, content refresh, no-create."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -109,6 +110,31 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(b"would change", result.stdout)
         self.assertIn("hand edit", installed.read_text(encoding="utf-8"))
+
+    def test_update_never_overwrites_model_mode_overrides(self):
+        self.install_project()
+        self.assertEqual(self.run_cmd([str(self.checkout / "install"), "--user", "--quiet"]).returncode, 0)
+        project_override = self.project / ".pi" / "workforce" / "model-modes.json"
+        user_override = self.agent / "workforce" / "model-modes.json"
+        project_payload = json.dumps({"mode": "anthropic", "provider": "radius",
+                                      "agents": {"worker": {"model": "claude-opus-5-6"}}}) + "\n"
+        user_payload = json.dumps({"mode": "single", "agents": {"coder": {"thinking": "low"}}}) + "\n"
+        project_override.write_text(project_payload, encoding="utf-8")
+        user_override.parent.mkdir(parents=True, exist_ok=True)
+        user_override.write_text(user_payload, encoding="utf-8")
+        source = self.checkout / "pwf" / "plugin" / "worklist.ts"
+        source.write_text(source.read_text(encoding="utf-8") + "\n// override-safe-update\n", encoding="utf-8")
+        helper = self.project / ".pi" / "workforce" / "bin" / "workforce_update.py"
+        env = dict(self.env, PI_WORKFORCE_REPO_DIR=str(self.checkout))
+        result = subprocess.run([sys.executable, str(helper), "--all"], env=env, cwd=str(self.project),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(project_override.read_text(encoding="utf-8"), project_payload)
+        self.assertEqual(user_override.read_text(encoding="utf-8"), user_payload)
+        self.assertIn("override-safe-update",
+                      (self.project / ".pi" / "extensions" / "workforce" / "worklist.ts").read_text(encoding="utf-8"))
+        self.assertEqual(workforce_install.verify(self.project), 0)
+        self.assertEqual(workforce_install.verify(self.agent, user=True), 0)
 
     def test_update_never_creates_missing_install(self):
         helper_source = ROOT / "pwf" / "bin" / "workforce_update.py"

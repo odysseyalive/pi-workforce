@@ -13,17 +13,18 @@ written is reported as drift, never silently replaced (hard invariant I4).
 The one thing this file does not carry is a model or an effort level. That is deliberate, and
 it is the next section.
 
-## One model, inherited
+## One model by default; optional Anthropic map
 
-Every role in this org, in every tier, runs on the model the session already chose. There is no
-per-role model, no per-lane model, and no effort ladder. `pwf doctor` reports the model in use;
-nothing here names one.
+In the default `single` mode every role in this org, in every tier, runs on the model the
+session already chose. There is no per-role model, no per-lane model, and no effort ladder in
+this file or in a handbook. `pwf doctor` reports the model in use; nothing here names one.
 
-The reason is the machine this project serves: a local install loads one model at a time, so a
-lane table would be a second source of truth beside a fact the session already holds. The
-upstream template's model pool, effort ladder, budget questions, lane table and per-employee
-pins were dropped for that reason (`plan/opencode-workforce.md`, open question 3). Nothing may
-add a per-role model or effort field without reopening that question.
+An optional `anthropic` mode (`/model-mode anthropic`) reads the separate shipped
+`agent-models.json` map and optional user/project `model-modes.json` override files; it never
+changes the main session or adds a field here. The upstream template's model pool, effort
+ladder, budget questions and lane table stay out of org config for that reason
+(`plan/opencode-workforce.md`, open question 3). Handbooks and this file still name no
+model/thinking/effort field.
 
 ## Tiers
 

@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Live model-mode proof: provider radius fixture, real coder/worker children, child sessions."""
+from __future__ import print_function
+
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import time
+
+import phase1a as harness
+
+ROOT = Path(__file__).resolve().parents[2]
+PROVIDER = ROOT / "tests" / "probes" / "fixtures" / "model-mode-provider.ts"
+
+
+def read_jsonl(path):
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def wait_for(check, timeout=20.0, label="condition", rpc=None):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if rpc is not None:
+            rpc.poll_read(0.05)
+        else:
+            time.sleep(0.05)
+        value = check()
+        if value:
+            return value
+    raise AssertionError("timed out waiting for %s" % label)
+
+
+def issue_spawn(state, session, agent, require_returned=True):
+    for path in sorted((state / "issues").glob(session + ".i*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        for row in data.get("spawns", []):
+            if row.get("agent") != agent:
+                continue
+            if require_returned and row.get("state") == "running":
+                continue
+            if not row.get("childSession"):
+                continue
+            return row
+    return None
+
+
+def wait_idle(rpc, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rpc.poll_read(0.05)
+        response = rpc.call({"type": "get_state"})
+        data = response.get("data") or {}
+        if not data.get("isStreaming") and not data.get("pendingMessageCount"):
+            return
+        time.sleep(0.05)
+    raise AssertionError("parent session did not become idle")
+
+
+def session_files(sessions, session_id):
+    return sorted(path for path in sessions.rglob("*.jsonl") if session_id in path.name)
+
+
+def assistant_messages(path):
+    found = []
+    for record in read_jsonl(path):
+        message = record.get("message")
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            found.append(message)
+    return found
+
+
+def main():
+    temp = Path(tempfile.mkdtemp(prefix="pwf-model-modes-e2e-"))
+    harness.EVIDENCE = temp / "evidence"
+    harness.EVIDENCE.mkdir(parents=True)
+    checks = []
+    try:
+        home, agent, sessions, project = [temp / name for name in ("home", "agent", "sessions", "project")]
+        for directory in (home, agent, sessions, project):
+            directory.mkdir(parents=True)
+        trace = temp / "trace.jsonl"
+        trace.write_text("", encoding="utf-8")
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "LANG": os.environ.get("LANG", "C.UTF-8"),
+            "HOME": str(home),
+            "PI_CODING_AGENT_DIR": str(agent),
+            "PI_CODING_AGENT_SESSION_DIR": str(sessions),
+            "PI_OFFLINE": "1",
+            "PI_SKIP_VERSION_CHECK": "1",
+            "PI_WORKFORCE_GATE": "off",
+            "PI_WORKFORCE_LOOP": "off",
+            "PI_WORKFORCE_JURY": "off",
+            "PWF_PROVIDER_EXTENSION": str(PROVIDER),
+            "PWF_MODEL_MODE_TRACE": str(trace),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+        }
+        installed = harness.run_command([str(ROOT / "install"), "--project", str(project)], project, env, "install")
+        checks.append(("project install", installed.returncode == 0))
+        extension = project / ".pi" / "extensions" / "workforce" / "index.ts"
+        override = project / ".pi" / "workforce" / "model-modes.json"
+        override.parent.mkdir(parents=True, exist_ok=True)
+        # radius fixture has Opus and Sonnet (no Fable); override the advisor row and provider for this test only.
+        override.write_text(json.dumps({
+            "provider": "radius",
+            "agents": {"advisor": {"model": "claude-opus-5-6", "thinking": "high"}},
+        }, indent=2) + "\n", encoding="utf-8")
+
+        args = [
+            "pi", "--mode", "rpc", "--agent-dir", str(agent), "--session-dir", str(sessions),
+            "--session-id", "model-modes-live", "--no-extensions", "--no-skills",
+            "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-mcp", "--offline",
+            "--model", "pwf-scripted/scripted-a", "--thinking", "low", "--tools", "subagent,read,bash,model_mode",
+            "-e", str(PROVIDER), "-e", str(extension),
+        ]
+        rpc = harness.Rpc(args, project, env, "rpc-live")
+        try:
+            initial_status = rpc.command_until(
+                "/model-mode status",
+                lambda record: record.get("type") == "extension_ui_request"
+                and record.get("method") == "notify"
+                and "Mode: single" in record.get("message", ""),
+            )
+            initial_text = initial_status.get("message", "")
+            checks.append(("single status previews anthropic mode per agent",
+                           "Mode: single" in initial_text
+                           and "- coder: pwf-scripted/scripted-a (session model), thinking low (session)" in initial_text
+                           and "anthropic mode: radius/claude-opus-5-6, thinking high" in initial_text
+                           and "anthropic mode: radius/claude-sonnet-5-6, thinking medium" in initial_text))
+
+            command = rpc.command_until(
+                "/model-mode anthropic --project",
+                lambda record: record.get("type") == "extension_ui_request"
+                and record.get("method") == "notify"
+                and "Model mode set to anthropic" in record.get("message", ""),
+            )
+            message = command.get("message", "")
+            checks.append(("command switches to anthropic with provider radius and no billing line",
+                           "Model mode set to anthropic for this project" in message
+                           and "Billing:" not in message
+                           and "Anthropic subscription auth is active." not in message
+                           and "Disable this warning" not in message
+                           and "/login" not in message))
+            saved = json.loads(override.read_text(encoding="utf-8"))
+            checks.append(("command preserves provider and agent override rows",
+                           saved.get("mode") == "anthropic" and saved.get("provider") == "radius"
+                           and saved.get("agents", {}).get("advisor", {}).get("model") == "claude-opus-5-6"))
+
+            status = rpc.command_until(
+                "/model-mode status",
+                lambda record: record.get("type") == "extension_ui_request"
+                and record.get("method") == "notify"
+                and "Mode: anthropic" in record.get("message", ""),
+            )
+            status_text = status.get("message", "")
+            checks.append(("status shows project scope and radius Opus/Sonnet rows",
+                           "Choice: this project" in status_text
+                           and "coder: radius/claude-opus-5-6, thinking high" in status_text
+                           and "worker: radius/claude-sonnet-5-6, thinking medium" in status_text))
+
+            state = project / ".pi" / "workforce"
+            response = rpc.call({"type": "prompt", "message": "MM_CODER"})
+            checks.append(("coder prompt accepted", bool(response.get("success"))))
+            coder_row = wait_for(lambda: issue_spawn(state, "model-modes-live", "coder"),
+                                 20, "coder child returned", rpc)
+            wait_idle(rpc)
+
+            response = rpc.call({"type": "prompt", "message": "MM_WORKER"})
+            checks.append(("worker prompt accepted", bool(response.get("success"))))
+            worker_row = wait_for(lambda: issue_spawn(state, "model-modes-live", "worker"),
+                                  20, "worker child returned", rpc)
+            wait_idle(rpc)
+
+            response = rpc.call({"type": "prompt", "message": "MM_TOOL_SINGLE"})
+            checks.append(("tool prompt accepted", bool(response.get("success"))))
+            wait_for(lambda: json.loads(override.read_text(encoding="utf-8")).get("mode") == "single",
+                     20, "model_mode tool switches project back to single", rpc)
+            wait_idle(rpc)
+            tool_saved = json.loads(override.read_text(encoding="utf-8"))
+            checks.append(("model_mode tool switches project to single and preserves overrides",
+                           tool_saved.get("mode") == "single"
+                           and tool_saved.get("provider") == "radius"
+                           and tool_saved.get("agents", {}).get("advisor", {}).get("model") == "claude-opus-5-6"))
+        finally:
+            rpc_code = rpc.close()
+        checks.append(("parent RPC exits cleanly", rpc_code == 0))
+
+        coder_files = session_files(sessions, coder_row.get("childSession", ""))
+        worker_files = session_files(sessions, worker_row.get("childSession", ""))
+        coder_msgs = [msg for path in coder_files for msg in assistant_messages(path)]
+        worker_msgs = [msg for path in worker_files for msg in assistant_messages(path)]
+        checks.append(("coder child session file shows radius Opus 5.6 high",
+                       bool(coder_files) and any(
+                           msg.get("provider") == "radius" and msg.get("model") == "claude-opus-5-6"
+                           and msg.get("thinkingLevel") == "high" for msg in coder_msgs)))
+        checks.append(("worker child session file shows radius Sonnet 5.6 medium",
+                       bool(worker_files) and any(
+                           msg.get("provider") == "radius" and msg.get("model") == "claude-sonnet-5-6"
+                           and msg.get("thinkingLevel") == "medium" for msg in worker_msgs)))
+        parent_files = session_files(sessions, "model-modes-live")
+        parent_changes = []
+        parent_messages = []
+        for path in parent_files:
+            for record in read_jsonl(path):
+                if record.get("type") == "model_change":
+                    parent_changes.append((record.get("provider"), record.get("modelId")))
+                message = record.get("message")
+                if isinstance(message, dict) and message.get("role") == "assistant":
+                    parent_messages.append((message.get("provider"), message.get("model")))
+        checks.append(("main session keeps its /model selection",
+                       bool(parent_files)
+                       and all(provider == "pwf-scripted" and model == "scripted-a"
+                               for provider, model in parent_changes + parent_messages)))
+        failed = [name for name, ok in checks if not ok]
+        for name, ok in checks:
+            print("%s %s" % ("PASS" if ok else "FAIL", name))
+        print("Model modes live: %s" % ("FAIL" if failed else "PASS"))
+        if failed:
+            print("coder files: %r worker files: %r parent files: %r" % (coder_files, worker_files, parent_files))
+            for label, msgs in (("coder", coder_msgs), ("worker", worker_msgs),
+                                ("parent", parent_messages), ("parent_changes", parent_changes)):
+                print("%s: %s" % (label, json.dumps(msgs, default=str)[:2000]))
+        return 1 if failed else 0
+    finally:
+        shutil.rmtree(str(temp), ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

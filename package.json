@@ -7,7 +7,7 @@
   "scripts": {
     "test": "node --test tests/*.test.ts",
     "test:python": "python3 -m unittest discover -s tests -p 'test_*.py' -v",
-    "test:e2e": "python3 tests/e2e/phase1a.py && python3 tests/e2e/phase1b.py && python3 tests/e2e/phase1c.py && python3 tests/e2e/phase2.py && python3 tests/e2e/phase3.py",
+    "test:e2e": "python3 tests/e2e/phase1a.py && python3 tests/e2e/phase1b.py && python3 tests/e2e/phase1c.py && python3 tests/e2e/phase2.py && python3 tests/e2e/phase3.py && python3 tests/e2e/model_modes.py",
     "test:release": "python3 tests/test_release.py && python3 tools/audit_rules.py",
     "test:probes": "python3 tests/probes/run.py",
     "platform": "python3 tests/probes/report.py"

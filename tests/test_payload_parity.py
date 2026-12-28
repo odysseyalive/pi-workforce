@@ -122,6 +122,22 @@ class PayloadParityTests(unittest.TestCase):
         self.assertIn("plain words", readme)
         self.assertIn("plain words", commands)
 
+    def test_model_mode_skill_and_data_map_are_shipped(self):
+        skill = (ROOT / "pwf" / "skills" / "model-mode" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Switch the agents to Anthropic models, back to one model, or show which models my agents use.", skill)
+        self.assertNotIn("model:", skill.split("\n---\n", 1)[0])
+        self.assertIn("model_mode", skill)
+        self.assertIn("action", skill)
+        self.assertIn("scope", skill)
+        self.assertIn("Billing: with a Claude subscription login", skill)
+        self.assertNotIn("Disable this warning", skill)
+        data = json.loads((ROOT / "pwf" / "data" / "agent-models.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["defaultMode"], "single")
+        self.assertEqual(data["provider"], "anthropic")
+        self.assertEqual(data["agents"]["code-design-advisor"], {"model": "claude-opus-5-6", "thinking": "high"})
+        self.assertEqual(data["agents"]["deadcode-gardener"], {"model": "claude-opus-5-6", "thinking": "high"})
+        self.assertEqual(data["agents"]["juror"], {"model": "session", "thinking": "session"})
+
     def test_thresholds_and_task_kinds_carry_the_source_tables(self):
         thresholds = json.loads((ROOT / "pwf" / "data" / "thresholds.json").read_text(encoding="utf-8"))
         self.assertEqual(thresholds["samples"]["blind"], 20)
