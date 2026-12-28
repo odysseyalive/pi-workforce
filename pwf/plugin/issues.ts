@@ -1,9 +1,10 @@
 /** Checksummed issue records and per-session project index. */
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
+import { ASK_STATUSES, type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
 import { classifyPrompt, type Sense, type TaskKind } from "./classify.ts";
-import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, pruneFile, readFile as readChecklist, reminderLine, untouchedFallbackCount, untitledIssues, wantsChecklist } from "./checklist.ts";
+import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, parseChecklistText, pruneFile, readFile as readChecklist, reminderLine, untouchedFallbackCount, untitledIssues, wantsChecklist } from "./checklist.ts";
+import { asksPathFor, readLastGood, reconstructAskFile, saveLastGood } from "./asks-recovery.ts";
 import { fileRows, queueRows, quiet } from "./queue.ts";
 import { peerFrom, peerShownWords, peerWords, shownPeerBody, type PeerInfo } from "./peer.ts";
 import {
@@ -619,7 +620,22 @@ export function answerSideIssue(cwd: string, sessionId: string, issueId: string,
 }
 
 export function loadAskFile(cwd: string, sessionId: string, issueId: string): AskFile {
-  return readJsonFile<AskFile>(join(paths(cwd).asks, `${safeId(sessionId)}.${safeId(issueId)}.json`));
+  const path = asksPathFor(cwd, sessionId, issueId);
+  let text: string;
+  try {
+    text = readBytesNoFollow(path).toString("utf8");
+  } catch (error: any) {
+    if (error?.code !== "ENOENT") throw error;
+    return reconstructAskFile(cwd, sessionId, issueId).file;
+  }
+  if (parseChecklistText(text).file) {
+    try { return JSON.parse(text) as AskFile; } catch { /* fall through */ }
+  }
+  const lastGood = readLastGood(cwd, path);
+  if (lastGood) {
+    try { return JSON.parse(lastGood.text) as AskFile; } catch { /* fall through */ }
+  }
+  return reconstructAskFile(cwd, sessionId, issueId).file;
 }
 
 export function loadIssue(cwd: string, sessionId: string, issueId: string): IssueRecord {
@@ -840,8 +856,10 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
     const id = safeId(issueId);
     const asksPath = join(paths(cwd).asks, `${session}.${id}.json`);
     if (!existsSync(asksPath)) return 0;
-    const raw = readChecklist(readBytesNoFollow(asksPath).toString("utf8"));
+    const rawText = readBytesNoFollow(asksPath).toString("utf8");
+    const raw = readChecklist(rawText);
     if (!raw) return 0;
+    saveLastGood(cwd, asksPath, rawText);
     const issues = loadSessionIssues(cwd, session);
     let issue = issues.find((row) => row && row.id === id);
     if (!issue) { issue = loadIssue(cwd, session, id); issues.push(issue); }
@@ -951,6 +969,119 @@ export function updateQueueItem(cwd: string, currentSession: string, row: any, c
     if (index) writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:updateQueueItem");
     return true;
   });
+}
+
+/** Tick or add one checklist row safely, then absorb marks and close finished issues immediately. */
+export interface MarkAskResult {
+  issueId: string;
+  targetIssue: string;
+  targetSession: string;
+  path: string;
+  ask: string;
+  item: string;
+  status: string;
+  proof?: string;
+  location: "items" | "carried" | "added";
+  closed: boolean;
+  openCount: number;
+}
+export function markAskRow(cwd: string, sessionId: string, issueId: string,
+  input: { item: string; status: string; proof?: string }): MarkAskResult {
+  const session = safeId(sessionId);
+  const id = safeId(issueId);
+  const asksPath = asksPathFor(cwd, session, id);
+  const rawItem = String(input?.item ?? "").trim();
+  if (!rawItem) throw new Error("item is required");
+  const status = String(input?.status ?? "").trim().toLowerCase().replace(/\.+$/, "");
+  if (!ASK_STATUSES.includes(status as any)) {
+    throw new Error(`unknown ask status: ${status || "(empty)"}; use one of ${ASK_STATUSES.join(", ")}`);
+  }
+  const proof = input.proof === undefined || input.proof === null ? undefined : askCut(input.proof);
+  const itemText = askCut(rawItem);
+  const result = withStateLock(cwd, () => {
+    let data: any;
+    if (existsSync(asksPath)) {
+      const text = readBytesNoFollow(asksPath).toString("utf8");
+      if (parseChecklistText(text).file) {
+        data = JSON.parse(text);
+      } else {
+        const lastGood = readLastGood(cwd, asksPath);
+        if (lastGood) data = JSON.parse(lastGood.text);
+        else data = JSON.parse(reconstructAskFile(cwd, session, id).text);
+      }
+    } else {
+      data = JSON.parse(reconstructAskFile(cwd, session, id).text);
+    }
+    if (!data || typeof data !== "object" || Array.isArray(data)) data = {};
+    data.version = data.version ?? 1;
+    data.issue = data.issue || id;
+    if (typeof data.prompt !== "string") data.prompt = "";
+    if (typeof data.title !== "string") data.title = "";
+    if (!Array.isArray(data.items)) data.items = [];
+    if (!Array.isArray(data.carried)) data.carried = [];
+    const norm = (value: unknown) => String(value ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+    let needle = norm(rawItem);
+    if (needle.endsWith("...")) needle = needle.slice(0, -3).trim();
+    const exact = (entry: any) => Boolean(entry && typeof entry === "object" && !entry.channel &&
+      norm(entry.ask) === needle);
+    const partial = (entry: any) => Boolean(entry && typeof entry === "object" && !entry.channel &&
+      norm(entry.ask) && norm(entry.ask).includes(needle));
+    let location: MarkAskResult["location"] = "items";
+    let row: any = data.items.find(exact);
+    if (!row) {
+      const matches = data.items.filter(partial);
+      if (matches.length === 1) row = matches[0];
+    }
+    if (!row) {
+      row = data.carried.find(exact);
+      if (row) location = "carried";
+      else {
+        const matches = data.carried.filter(partial);
+        if (matches.length === 1) { row = matches[0]; location = "carried"; }
+      }
+    }
+    let targetIssue = id;
+    let targetSession = session;
+    if (!row) {
+      row = { ask: itemText, status };
+      data.items.push(row);
+      location = "added";
+    } else if (location === "carried") {
+      if (typeof row.issue === "string" && row.issue.trim()) targetIssue = row.issue.trim();
+      if (typeof row.session === "string" && row.session.trim()) targetSession = row.session.trim();
+    }
+    row.status = status;
+    if (proof !== undefined) {
+      if (proof) row.proof = proof;
+      else delete row.proof;
+    }
+    if (row.fallback === true) delete row.fallback;
+    writeOwnedJsonAdopting(cwd, asksPath, data, "pwf/plugin/issues.ts:workforce_done");
+    saveLastGood(cwd, asksPath, JSON.stringify(data, null, 2) + "\n");
+    return { ask: String(row.ask || itemText), targetIssue, targetSession, location };
+  });
+  // Absorb outside the lock so the mark, carried issue closure, and prune all land at once.
+  absorbSessionChecklist(cwd, session, id);
+  const target = loadIssue(cwd, result.targetSession, result.targetIssue);
+  const current = result.targetSession === session && result.targetIssue === id
+    ? target : loadIssue(cwd, session, id);
+  const asks = loadAskFile(cwd, session, id);
+  const open = result.targetSession === session && result.targetIssue === id
+    ? openCountFor(current, asks)
+    : openCountFor(target, loadAskFile(cwd, result.targetSession, result.targetIssue));
+  return {
+    issueId: result.targetIssue,
+    targetIssue: result.targetIssue,
+    targetSession: result.targetSession,
+    path: asksPath,
+    ask: result.ask,
+    item: rawItem,
+    status,
+    ...(proof ? { proof } : {}),
+    location: result.location,
+    closed: Boolean(target && target.state === "closed"),
+    openCount: open,
+  };
 }
 
 export function loadLatestWork(cwd: string, sessionId: string): { issue: IssueRecord; asks: AskFile } | undefined {

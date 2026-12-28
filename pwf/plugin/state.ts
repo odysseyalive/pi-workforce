@@ -107,6 +107,10 @@ export function atomicWriteJson(path: string, value: unknown): void {
   atomicBytes(path, Buffer.from(JSON.stringify(value, null, 2) + "\n", "utf8"));
 }
 
+export function atomicWriteText(path: string, text: string): void {
+  atomicBytes(path, Buffer.from(String(text), "utf8"));
+}
+
 function ownerPath(cwd: string, target: string): string {
   const root = paths(cwd).root;
   const rel = relative(root, target);
@@ -175,6 +179,12 @@ export function writeOwnedFile(cwd: string, target: string, contentPath: string,
 export function writeOwnedJsonAdopting(cwd: string, target: string, value: unknown, source: string): void {
   if (existsSync(target)) assertRegularNoFollow(target);
   atomicWriteJson(target, value);
+  writeOwner(cwd, target, source);
+}
+
+export function writeOwnedTextAdopting(cwd: string, target: string, text: string, source: string): void {
+  if (existsSync(target)) assertRegularNoFollow(target);
+  atomicBytes(target, Buffer.from(String(text), "utf8"));
   writeOwner(cwd, target, source);
 }
 

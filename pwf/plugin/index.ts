@@ -1,5 +1,6 @@
 /** Pi Workforce: work tree, one-shot gate, bounded plan/work loop, and question UI. */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -7,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { activityCounts } from "./activity.ts";
 import { discoverAgents } from "./agents.ts";
 import { openCount } from "./asks.ts";
+import { asksPathFor, captureLastGood, checkAsksFile, recoverAsksFile, resolveAsksTarget, saveLastGood } from "./asks-recovery.ts";
 import { blueprintAskItems, currentBlueprintSteps } from "./blueprint.ts";
 import { asksLine, itemDone, opensIssue, sideQuestion } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
@@ -16,7 +18,7 @@ import { delegationReminder, file_change, inChildSession, isCountedTool, isSubag
 import { blockingSenses, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck } from "./gate.ts";
 import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
-import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedFor, checklistPrompt, createIssue, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markReminderDue, openCountFor, queueForSession, recordAnswerReply, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
+import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedFor, checklistPrompt, createIssue, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
 import { composePrompt, continuationReason, runJuror, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerDegraded, ledgerInput, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
@@ -36,6 +38,13 @@ import { groundingLine } from "./stoplines.ts";
 function assistantText(message: any): string {
   if (!Array.isArray(message?.content)) return "";
   return message.content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("\n");
+}
+
+interface AsksRepairInfo {
+  path: string;
+  issueId: string;
+  message: string;
+  source?: string;
 }
 
 function toolResultText(result: any): string {
@@ -70,6 +79,8 @@ export default function workforce(pi: ExtensionAPI): void {
   };
   const liveAgents = new Map<string, LiveAgentSnapshot[]>();
   const currentIssue = new Map<string, string>();
+  const asksWrites = new Map<string, { path: string; captured?: string }>();
+  const asksRepairs = new Map<string, Map<string, AsksRepairInfo>>();
   const sideIssues = new Map<string, Set<string>>();
   const checklistSynced = new Set<string>();
   const loops = new Map<string, LoopState>();
@@ -160,6 +171,63 @@ export default function workforce(pi: ExtensionAPI): void {
   function notify(ctx: ExtensionContext, message: string, kind: "info" | "warning" = "info"): void {
     if (ctx.hasUI) ctx.ui.notify(message, kind);
     else process.stderr.write(message + "\n");
+  }
+
+  function markAskRepair(session: string, info: AsksRepairInfo): void {
+    const map = asksRepairs.get(session) ?? new Map<string, AsksRepairInfo>();
+    map.set(info.path, info);
+    asksRepairs.set(session, map);
+  }
+
+  function clearAskRepair(session: string, path?: string): void {
+    const map = asksRepairs.get(session);
+    if (!map) return;
+    if (path) map.delete(path);
+    else map.clear();
+    if (!map.size) asksRepairs.delete(session);
+  }
+
+  function pendingAskRepairs(session: string): AsksRepairInfo[] {
+    return [...(asksRepairs.get(session)?.values() ?? [])];
+  }
+
+  function consumeAskRepair(session: string, issueId?: string): AsksRepairInfo | undefined {
+    const map = asksRepairs.get(session);
+    if (!map || !map.size) return undefined;
+    let chosen: AsksRepairInfo | undefined;
+    if (issueId) chosen = [...map.values()].find((info) => info.issueId === issueId);
+    if (!chosen) chosen = map.values().next().value as AsksRepairInfo | undefined;
+    if (!chosen) return undefined;
+    map.delete(chosen.path);
+    if (!map.size) asksRepairs.delete(session);
+    return chosen;
+  }
+
+  function checkAndRecoverAsks(ctx: ExtensionContext, session: string, issueId?: string): AsksRepairInfo | undefined {
+    if (!issueId) return undefined;
+    try {
+      const path = asksPathFor(ctx.cwd, session, issueId);
+      const check = checkAsksFile(path);
+      if (!check.exists || check.valid) return undefined;
+      let recovered: any;
+      try {
+        recovered = withStateLock(ctx.cwd, () => recoverAsksFile(ctx.cwd, session, issueId));
+      } catch (error) {
+        degrade(ctx, "asks_recovery", error);
+        recovered = undefined;
+      }
+      const message = `Workforce asks repair: ${path} the file was not valid JSON (${check.error || "invalid JSON"}); ` +
+        (recovered?.recovered
+          ? `it was restored from ${recovered.source}; `
+          : "the plugin is using the issue record or last-good copy; ") +
+        "write the whole file as valid JSON now, or tick rows with workforce_done { item, status, proof }.";
+      const info: AsksRepairInfo = { path, issueId, message, ...(recovered?.source ? { source: recovered.source } : {}) };
+      markAskRepair(session, info);
+      return info;
+    } catch (error) {
+      degrade(ctx, "asks_recovery", error);
+      return undefined;
+    }
   }
 
   function sameRowAsk(left: unknown, right: unknown): boolean {
@@ -260,8 +328,14 @@ export default function workforce(pi: ExtensionAPI): void {
 
   function refreshWorkforceUi(ctx: ExtensionContext, session: string, issueId?: string) {
     try {
+      const preferredId = issueId ?? currentIssue.get(session);
+      if (preferredId) checkAndRecoverAsks(ctx, session, preferredId);
       const notice = activeJuryNotice(ctx, session);
-      const view = buildWorkView(ctx.cwd, session, issueId);
+      let view = buildWorkView(ctx.cwd, session, issueId);
+      if (view && view.issue.id !== preferredId) {
+        const repaired = checkAndRecoverAsks(ctx, session, view.issue.id);
+        if (repaired) view = buildWorkView(ctx.cwd, session, issueId);
+      }
       if (ctx.hasUI) {
         if (!view) {
           ctx.ui.setWidget("workforce", undefined);
@@ -350,6 +424,67 @@ export default function workforce(pi: ExtensionAPI): void {
     if (loop) loop.questionStop = true;
   });
 
+  pi.registerTool({
+    name: "workforce_done",
+    label: "Workforce Done",
+    description: "Tick or add a row in the current Workforce issue asks checklist " +
+      "(status: done, answered, dropped, standing, blocked, waiting, open, or working)",
+    promptSnippet: "Tick or add a Workforce asks row with optional one-line proof",
+    promptGuidelines: [
+      "Use workforce_done { item, status, proof } to tick an asks row for the current issue; " +
+        "valid whole-file asks writes are still allowed.",
+    ],
+    parameters: Type.Object({
+      item: Type.String({ description: "The row ask to update, or the new row text" }),
+      status: Type.String({ description: "done, answered, dropped, standing, blocked, waiting, open, or working" }),
+      proof: Type.Optional(Type.String({ description: "Optional one-line proof or reason" })),
+    }),
+    executionMode: "sequential",
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      const session = sessionId(ctx);
+      sessionContexts.set(session, ctx);
+      let issueId = currentIssue.get(session);
+      if (!issueId) {
+        try {
+          issueId = resolveCurrentWork(ctx.cwd, session)?.issue.id
+            ?? loadLatestWork(ctx.cwd, session)?.issue.id;
+        } catch { issueId = undefined; }
+      }
+      if (!issueId) {
+        return {
+          content: [{ type: "text", text: "workforce_done: no current Workforce issue" }],
+          details: { status: "error" }, isError: true,
+        };
+      }
+      try {
+        const result = markAskRow(ctx.cwd, session, issueId, {
+          item: params.item, status: params.status,
+          ...(params.proof !== undefined ? { proof: params.proof } : {}),
+        });
+        currentIssue.set(session, issueId);
+        clearAskRepair(session, result.path);
+        refreshWorkforceUi(ctx, session, issueId);
+        const proofText = result.proof ? ` (proof: ${result.proof})` : "";
+        const carried = result.location === "carried" && result.targetIssue !== issueId
+          ? ` (carried row from ${result.targetIssue})` : "";
+        const closeText = result.closed
+          ? ` Issue ${result.targetIssue} closed.`
+          : ` ${result.openCount} open.`;
+        const text = `Marked "${result.ask}" ${result.status}${proofText}${carried}.${closeText}`;
+        return {
+          content: [{ type: "text", text }],
+          details: { status: "ok", ...result },
+        };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return {
+          content: [{ type: "text", text: `workforce_done failed: ${message}` }],
+          details: { status: "error", error: message }, isError: true,
+        };
+      }
+    },
+  });
+
   pi.on("input", async (event, ctx) => {
     if (event.source === "extension") return { action: "continue" };
     const session = sessionId(ctx);
@@ -429,7 +564,16 @@ export default function workforce(pi: ExtensionAPI): void {
     process.env.PI_WORKFORCE_SESSION_ID = session;
     process.env.PI_WORKFORCE_PROJECT_DIR = ctx.cwd;
     try {
+      const preId = currentIssue.get(session);
+      if (preId) checkAndRecoverAsks(ctx, session, preId);
       const view = refreshWorkforceUi(ctx, session, currentIssue.get(session));
+      const repairs = pendingAskRepairs(session);
+      if (repairs.length) {
+        _event.systemPromptOptions.sections["workforce-repair"] = repairs
+          .map((info) => info.message)
+          .concat("Repair the asks checklist now by writing the whole valid JSON file, or use workforce_done to tick rows.")
+          .join("\n");
+      }
       if (!view) return;
       const work = view;
       currentIssue.set(session, work.issue.id);
@@ -470,6 +614,16 @@ export default function workforce(pi: ExtensionAPI): void {
     try {
       if (inChildSession()) return;
       const name = String(event.toolName || "");
+      if (["write", "edit", "patch"].includes(name.toLowerCase()) && event.toolCallId) {
+        const input = event.input ?? {};
+        const target = resolveAsksTarget(ctx.cwd, (input as any).path ?? (input as any).file_path);
+        if (target) {
+          let captured: string | undefined;
+          try { captured = captureLastGood(ctx.cwd, target.path); }
+          catch { captured = undefined; }
+          asksWrites.set(event.toolCallId, { path: target.path, captured });
+        }
+      }
       const state = currentGuardState(session);
       if (isSubagentTool(name)) {
         state.dispatched = true;
@@ -487,25 +641,72 @@ export default function workforce(pi: ExtensionAPI): void {
     const session = sessionId(ctx);
     try {
       const name = String(event.toolName || "").toLowerCase();
+      const additions: any[] = [];
+      const pendingAsk = event.toolCallId ? asksWrites.get(event.toolCallId) : undefined;
+      if (event.toolCallId) asksWrites.delete(event.toolCallId);
+      if (!inChildSession() && !event.isError && ["write", "edit", "patch"].includes(name)) {
+        const input = (event as any).input ?? {};
+        const rawPath = pendingAsk?.path ?? (input as any).path ?? (input as any).file_path;
+        const target = resolveAsksTarget(ctx.cwd, rawPath);
+        if (target) {
+          const check = checkAsksFile(target.path);
+          if (check.exists && !check.valid) {
+            let recovered: any;
+            try {
+              recovered = withStateLock(ctx.cwd, () => recoverAsksFile(ctx.cwd, target.session, target.issue,
+                { capturedText: pendingAsk?.captured, createMissing: true }));
+            } catch (error) { degrade(ctx, "asks_recovery", error); }
+            const info: AsksRepairInfo = {
+              path: target.path,
+              issueId: target.issue,
+              source: recovered?.source,
+              message: `Workforce asks repair: ${target.path} the file was not valid JSON ` +
+                `(${check.error || "invalid JSON"}); ` +
+                (recovered?.recovered
+                  ? `it was restored from ${recovered.source}; `
+                  : "the plugin is using the issue record or last-good copy; ") +
+                "write the whole file as valid JSON now, or tick rows with workforce_done { item, status, proof }.",
+            };
+            markAskRepair(session, info);
+            additions.push({
+              type: "text",
+              text: `[workforce] ${target.path}: the file was not valid JSON, your change was undone; ` +
+                "write the whole file as valid JSON, or use workforce_done { item, status, proof }." +
+                (recovered?.recovered ? ` Restored from ${recovered.source}.` : ""),
+            });
+          } else if (check.exists && check.valid) {
+            if (check.text !== undefined) saveLastGood(ctx.cwd, target.path, check.text);
+            clearAskRepair(session, target.path);
+          }
+        }
+      }
       if (isSubagentTool(name)) {
         if (!inChildSession()) currentGuardState(session).dispatched = true;
+        if (additions.length) return { content: [...(event.content ?? []), ...additions] };
         return;
       }
-      if (inChildSession()) return;
-      if (!isCountedTool(name)) return;
-      const state = currentGuardState(session);
-      if (state.dispatched) return;
-      state.calls += 1;
-      if (state.calls % REMINDER_EVERY !== 0) return;
-      if (!discoverAgents(ctx.cwd).length) return;
-      return { content: [...(event.content ?? []), { type: "text", text: delegationReminder(state.calls) }] };
-    } catch { /* delegation reminder is advisory; never fail a tool result */ }
+      if (inChildSession()) {
+        if (additions.length) return { content: [...(event.content ?? []), ...additions] };
+        return;
+      }
+      if (isCountedTool(name)) {
+        const state = currentGuardState(session);
+        if (!state.dispatched) {
+          state.calls += 1;
+          if (state.calls % REMINDER_EVERY === 0 && discoverAgents(ctx.cwd).length) {
+            additions.push({ type: "text", text: delegationReminder(state.calls) });
+          }
+        }
+      }
+      if (additions.length) return { content: [...(event.content ?? []), ...additions] };
+    } catch { /* delegation reminder and asks recovery are advisory; never fail a tool result */ }
   });
 
   pi.on("tool_execution_end", async (event, ctx) => {
     const session = sessionId(ctx);
     sessionContexts.set(session, ctx);
     const active = activeTools.get(session);
+    if (event.toolCallId) asksWrites.delete(event.toolCallId);
     if (event.toolCallId && active) {
       active.delete(event.toolCallId);
       if (active.size === 0) activeTools.delete(session);
@@ -563,10 +764,14 @@ export default function workforce(pi: ExtensionAPI): void {
     const reply = assistantText(event.message);
     try {
       const sessionChannels = channels.get(session) ?? emptyChannels();
+      if (issueId) checkAndRecoverAsks(ctx, session, issueId);
       if (!issueId) {
         const resolved = resolveCurrentWork(ctx.cwd, session);
         issueId = resolved?.issue.id;
-        if (issueId) currentIssue.set(session, issueId);
+        if (issueId) {
+          currentIssue.set(session, issueId);
+          checkAndRecoverAsks(ctx, session, issueId);
+        }
       }
       ledgerTurnEnd(ctx.cwd, session, issueId, reply, toolCounts.get(session) ?? 0, sessionChannels);
       if (!issueId) return;
@@ -581,6 +786,18 @@ export default function workforce(pi: ExtensionAPI): void {
       refreshWorkforceUi(ctx, session, issueId);
       // Pi fires turn_end after every model response; only a finished reply is judged.
       if (Array.isArray((event as any).toolResults) && (event as any).toolResults.length > 0) return;
+      const repair = consumeAskRepair(session, issueId);
+      if (repair) {
+        refreshWorkforceUi(ctx, session, issueId);
+        return {
+          entries: [
+            ...(event.entries ?? []),
+            { type: "custom_message", customType: "workforce-repair",
+              content: repair.message, display: false },
+          ],
+          continue: true,
+        };
+      }
       let answeredSide = false;
       let lastSideId: string | undefined;
       const pendingSide = sideIssues.get(session);
@@ -1109,6 +1326,8 @@ export default function workforce(pi: ExtensionAPI): void {
     liveAgents.delete(session);
     sessionContexts.delete(session);
     currentIssue.delete(session);
+    asksWrites.clear();
+    asksRepairs.delete(session);
     sideIssues.delete(session);
     toolCounts.delete(session);
     channels.delete(session);

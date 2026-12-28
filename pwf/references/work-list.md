@@ -105,8 +105,10 @@ never points at a deleted job.
 
 ## Working the list
 
-- Work the rows in order. Update the status in the file as each one finishes, so the list the
-  user sees is true.
+- Work the rows in order. Update the status as each one finishes, so the list the user sees is
+  true. Prefer the `workforce_done` tool with `{item, status, proof}` (it updates the current
+  issue or a carried row atomically and absorbs the mark at once); valid whole-file writes of
+  the asks checklist are still allowed.
 - The visible list shows the first five open rows of the whole session/project queue, one line
   each (`status  shortened ask`), followed by `and N more items` when the queue is larger. The
   rows shown are the rows the session can mark; rows outside the head stay on the record and

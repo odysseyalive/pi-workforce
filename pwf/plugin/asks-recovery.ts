@@ -1,0 +1,232 @@
+/** Last-good asks copies, validation, and safe recovery from broken checklist JSON. */
+import { existsSync, readdirSync } from "node:fs";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { type AskFile } from "./asks.ts";
+import { askCut, carry as carryChecklist, parseChecklistText, type ChecklistFile } from "./checklist.ts";
+import { atomicWriteText, paths, readBytesNoFollow, safeId, writeOwnedTextAdopting } from "./state.ts";
+
+export interface AsksCheck {
+  path: string;
+  exists: boolean;
+  valid: boolean;
+  error?: string;
+  text?: string;
+  file?: ChecklistFile;
+}
+
+export interface RecoveredAsks {
+  path: string;
+  recovered: boolean;
+  valid: boolean;
+  exists: boolean;
+  error?: string;
+  source?: "captured" | "last-good" | "issue-record" | "skeleton";
+  text: string;
+  file?: ChecklistFile;
+}
+
+export function asksPathFor(cwd: string, sessionId: string, issueId: string): string {
+  return join(paths(cwd).asks, `${safeId(sessionId)}.${safeId(issueId)}.json`);
+}
+
+/** Resolve a tool-written path only when it is a direct file in this project's asks dir. */
+export function resolveAsksTarget(cwd: string, rawPath: unknown): { path: string; session: string; issue: string } | undefined {
+  const input = String(rawPath ?? "").trim();
+  if (!input) return undefined;
+  const asksRoot = resolve(paths(cwd).asks);
+  const full = resolve(cwd, input);
+  const rel = relative(asksRoot, full);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel) || rel.includes("/") || rel.includes("\\")) return undefined;
+  if (!/^[A-Za-z0-9._-]+\.json$/.test(rel)) return undefined;
+  const match = /^(.*)\.([^.]+)\.json$/.exec(rel);
+  if (!match) return undefined;
+  return { path: full, session: match[1], issue: match[2] };
+}
+
+function lastGoodPath(cwd: string, asksPath: string): string {
+  const name = basename(asksPath).replace(/[^A-Za-z0-9._-]/g, "_");
+  return join(paths(cwd).root, "last-good", "asks", name);
+}
+
+function readTextIfPresent(path: string): string | undefined {
+  if (!existsSync(path)) return undefined;
+  try {
+    return readBytesNoFollow(path).toString("utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+export function checkAsksFile(path: string): AsksCheck {
+  const exists = existsSync(path);
+  if (!exists) return { path, exists: false, valid: false, error: "missing" };
+  let text: string;
+  try {
+    text = readBytesNoFollow(path).toString("utf8");
+  } catch (error) {
+    return {
+      path, exists: true, valid: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  const parsed = parseChecklistText(text);
+  if (!parsed.file) {
+    return { path, exists: true, valid: false, text, error: parsed.error || "invalid JSON" };
+  }
+  return { path, exists: true, valid: true, text, file: parsed.file };
+}
+
+/** Keep a raw valid asks copy outside the issue/owner files, under .pi/workforce. */
+export function saveLastGood(cwd: string, asksPath: string, text: string): boolean {
+  const raw = String(text ?? "");
+  if (!parseChecklistText(raw).file) return false;
+  try {
+    atomicWriteText(lastGoodPath(cwd, asksPath), raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readLastGood(cwd: string, asksPath: string): { text: string; file: ChecklistFile } | undefined {
+  const text = readTextIfPresent(lastGoodPath(cwd, asksPath));
+  if (text === undefined) return undefined;
+  const parsed = parseChecklistText(text);
+  if (!parsed.file) return undefined;
+  return { text, file: parsed.file };
+}
+
+/** Capture the current valid file before a write/edit tool touches it. */
+export function captureLastGood(cwd: string, asksPath: string): string | undefined {
+  const check = checkAsksFile(asksPath);
+  if (!check.exists || !check.valid || check.text === undefined) return undefined;
+  saveLastGood(cwd, asksPath, check.text);
+  return check.text;
+}
+
+function readIssueRecord(cwd: string, sessionId: string, issueId: string): any | undefined {
+  const target = join(paths(cwd).issues, `${safeId(sessionId)}.${safeId(issueId)}.json`);
+  if (!existsSync(target)) return undefined;
+  try {
+    const data = JSON.parse(readBytesNoFollow(target).toString("utf8"));
+    return data && typeof data === "object" && !Array.isArray(data) ? data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readSessionIssues(cwd: string, sessionId: string): any[] {
+  const directory = paths(cwd).issues;
+  const session = safeId(sessionId);
+  let names: string[] = [];
+  try { names = readdirSync(directory); } catch { return []; }
+  const issues: any[] = [];
+  for (const name of names) {
+    if (!name.startsWith(session + ".i") || !name.endsWith(".json")) continue;
+    try {
+      const data = JSON.parse(readBytesNoFollow(join(directory, name)).toString("utf8"));
+      if (data && typeof data === "object" && data.id) issues.push(data);
+    } catch { /* skip unreadable */ }
+  }
+  issues.sort((a, b) => Number(/^i(\d+)$/.exec(a.id)?.[1] || 0) -
+    Number(/^i(\d+)$/.exec(b.id)?.[1] || 0));
+  return issues;
+}
+
+/** Build a valid asks file from the issue record, or a minimal skeleton when absent. */
+export function reconstructAskFile(cwd: string, sessionId: string, issueId: string):
+  { file: AskFile; text: string; source: "issue-record" | "skeleton" } {
+  const session = safeId(sessionId);
+  const id = safeId(issueId);
+  const issue = readIssueRecord(cwd, session, id);
+  if (!issue) {
+    const file: AskFile = { version: 1, issue: id, prompt: "", title: "", items: [], carried: [] };
+    return { file, text: JSON.stringify(file, null, 2) + "\n", source: "skeleton" };
+  }
+  const items = (Array.isArray(issue.items) ? issue.items : [])
+    .filter((item: any) => item && !item.channel && item.fallback !== true &&
+      typeof item.ask === "string" && item.ask.trim())
+    .map((item: any) => {
+      const out: any = { ask: askCut(item.ask), status: String(item.status || "open") };
+      if (typeof item.proof === "string" && item.proof.trim()) out.proof = askCut(item.proof);
+      if (typeof item.reason === "string" && item.reason.trim()) out.reason = askCut(item.reason);
+      if (typeof item.waitingOn === "string" && item.waitingOn.trim()) out.waitingOn = askCut(item.waitingOn);
+      if (typeof item.from === "string" && item.from.trim()) out.from = askCut(item.from);
+      return out;
+    });
+  let carried: any[] = [];
+  try {
+    const rows = carryChecklist({ sessionID: session, issues: readSessionIssues(cwd, session) } as any, { skip: id });
+    carried = rows.map((row: any) => ({
+      issue: row.issue ?? null,
+      ask: row.ask,
+      status: row.status ?? "open",
+    }));
+  } catch {
+    carried = [];
+  }
+  const file: AskFile = {
+    version: 1,
+    issue: id,
+    prompt: askCut(issue.ask || ""),
+    title: askCut(issue.title || ""),
+    items,
+    carried,
+  };
+  return { file, text: JSON.stringify(file, null, 2) + "\n", source: "issue-record" };
+}
+
+export function recoverAsksFile(cwd: string, sessionId: string, issueId: string,
+  options: { capturedText?: string; createMissing?: boolean } = {}): RecoveredAsks {
+  const session = safeId(sessionId);
+  const id = safeId(issueId);
+  const path = asksPathFor(cwd, session, id);
+  const check = checkAsksFile(path);
+  if (check.exists && check.valid) {
+    return { path, recovered: false, valid: true, exists: true, text: check.text!, file: check.file };
+  }
+  if (!check.exists && !options.createMissing) {
+    return { path, recovered: false, valid: false, exists: false, error: "missing", text: "" };
+  }
+  let text: string | undefined;
+  let source: RecoveredAsks["source"];
+  if (options.capturedText && parseChecklistText(options.capturedText).file) {
+    text = options.capturedText;
+    source = "captured";
+  }
+  if (text === undefined) {
+    const lastGood = readLastGood(cwd, path);
+    if (lastGood) {
+      text = lastGood.text;
+      source = "last-good";
+    }
+  }
+  if (text === undefined) {
+    const rebuilt = reconstructAskFile(cwd, session, id);
+    text = rebuilt.text;
+    source = rebuilt.source;
+  }
+  const parsed = parseChecklistText(text);
+  if (!parsed.file) {
+    // Reconstruction should always be valid; fall back to the minimal skeleton defensively.
+    const skeleton: AskFile = { version: 1, issue: id, prompt: "", title: "", items: [], carried: [] };
+    text = JSON.stringify(skeleton, null, 2) + "\n";
+    source = "skeleton";
+  }
+  writeOwnedTextAdopting(cwd, path, text,
+    source === "captured" ? "pwf/plugin/asks-recovery.ts:restoreCaptured" :
+      source === "last-good" ? "pwf/plugin/asks-recovery.ts:restoreLastGood" :
+        "pwf/plugin/asks-recovery.ts:reconstruct");
+  saveLastGood(cwd, path, text);
+  const finalCheck = checkAsksFile(path);
+  return {
+    path,
+    recovered: true,
+    valid: true,
+    exists: true,
+    error: check.error,
+    source,
+    text,
+    file: finalCheck.file,
+  };
+}

@@ -147,6 +147,19 @@ export function openFile(issueId: string, prompt: string, carried: ChecklistRow[
   return { version: 1, issue: issueId, prompt: askCut(prompt), title: "", items: [],
     carried: carried || [] };
 }
+export function parseChecklistText(text: string): { file: ChecklistFile | null; error?: string } {
+  const raw = String(text ?? "");
+  if (!raw.trim()) return { file: null, error: "empty file" };
+  let data: any;
+  try { data = JSON.parse(raw); } catch (error) {
+    return { file: null, error: error instanceof Error ? error.message : String(error) };
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return { file: null, error: "asks checklist must be a JSON object" };
+  }
+  const file = readFile(raw);
+  return file ? { file } : { file: null, error: "asks checklist could not be read" };
+}
 export function readFile(text: string): ChecklistFile | null {
   let data: any;
   try { data = JSON.parse(text); } catch { return null; }
@@ -388,6 +401,8 @@ export const ASKS_RULES =
   "\"status\": \"open\"}; break a long or multi-part request into one row per separate thing to " +
   "do, rather than copying the whole request into one row. The work list shows each row as " +
   "its status followed by that shortened paraphrase. Give the issue a short \"title\" of a few words. " +
+  "To tick a row, prefer the workforce_done tool with {\"item\": <row ask>, \"status\": <status>, " +
+  "\"proof\": <optional one-line>}; valid whole-file writes of the asks checklist are still allowed. " +
   "To finish a row, write status \"done\" and an optional one-line \"proof\"; the plugin attaches " +
   "evidence itself; never edit owner or issue files. Use \"answered\" when the work was answering " +
   "it; one the user withdrew or sent by mistake is \"dropped\". An open-ended instruction with no finish " +
