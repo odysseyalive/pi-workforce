@@ -503,8 +503,14 @@ function peerPointerAsk(text: unknown, showId: string, oldAsk?: string): boolean
   return new RegExp("\\bagent-say show\\s+" + id + "\\b").test(value);
 }
 
+export interface ResolvedPeerShow {
+  issueId: string;
+  fullAsk: string;
+}
+
 /** Replace a peer pointer row ("not read yet") with the message body shown by agent-say show. */
-export function resolvePeerShow(cwd: string, sessionId: string, showId: string, output: string): boolean {
+export function resolvePeerShow(cwd: string, sessionId: string, showId: string, output: string,
+  onResolved?: (resolved: ResolvedPeerShow) => void): boolean {
   const id = String(showId || "").trim();
   if (!id) return false;
   const shown = shownPeerBody(output, id);
@@ -584,14 +590,16 @@ export function resolvePeerShow(cwd: string, sessionId: string, showId: string, 
         writeOwnedJsonAdopting(cwd, asksPath, asks, "pwf/plugin/issues.ts:resolvePeerShow");
         changed = true;
       }
-      if (!issueChanged) continue;
-      issue.updatedAt = utcNow();
-      assertOwnedWritable(cwd, issuePath);
-      writeOwnedJson(cwd, issuePath, issue, "pwf/plugin/issues.ts:resolvePeerShow");
-      Object.assign(summary, summaryOf(issue, asks ?? {
-        version: STATE_VERSION, issue: issue.id, prompt: "", title: issue.title, items: [], carried: [],
-      } as AskFile));
-      changed = true;
+      if (issueChanged) {
+        issue.updatedAt = utcNow();
+        assertOwnedWritable(cwd, issuePath);
+        writeOwnedJson(cwd, issuePath, issue, "pwf/plugin/issues.ts:resolvePeerShow");
+        Object.assign(summary, summaryOf(issue, asks ?? {
+          version: STATE_VERSION, issue: issue.id, prompt: "", title: issue.title, items: [], carried: [],
+        } as AskFile));
+        changed = true;
+      }
+      onResolved?.({ issueId: issue.id, fullAsk });
     }
     if (changed) {
       assertOwnedWritable(cwd, p.index);

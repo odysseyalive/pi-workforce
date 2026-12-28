@@ -1596,8 +1596,14 @@ export default function workforce(pi: ExtensionAPI): void {
           if (exitCode === undefined || Number(exitCode) === 0) {
             const output = toolResultText(result);
             for (const id of showIds) {
-              try { resolvePeerShow(ctx.cwd, session, id, output); }
-              catch (error) { degrade(ctx, "peer_show", error); }
+              try {
+                resolvePeerShow(ctx.cwd, session, id, output, (resolved) => {
+                  const active = currentIssue.get(session);
+                  if (active && active !== resolved.issueId) return;
+                  currentItemHints.set(session, resolved.fullAsk);
+                  issueInputText.set(session, { issueId: resolved.issueId, text: resolved.fullAsk });
+                });
+              } catch (error) { degrade(ctx, "peer_show", error); }
             }
           }
         }
