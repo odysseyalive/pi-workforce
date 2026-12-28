@@ -364,6 +364,27 @@ export function formatStoppedAgentLine(input: { name?: unknown; task?: unknown }
   return visibleWidth(line) <= max ? line : cutToWidth(line, max, "...");
 }
 
+/** One short, single-line user notice for stop-all: names the count and clips each task. */
+export function formatStoppedAgentsLine(inputs: Array<{ name?: unknown; task?: unknown }>, maxWidth = 100): string {
+  const agents = (Array.isArray(inputs) ? inputs : []).map((input) => ({
+    name: oneLine(input?.name) || "agent",
+    task: oneLine(input?.task),
+  }));
+  if (!agents.length) return "";
+  if (agents.length === 1) return formatStoppedAgentLine(agents[0], maxWidth);
+  const max = Math.max(10, Math.floor(Number(maxWidth) || 100));
+  const prefix = `Stopped ${agents.length} agents: `;
+  const tasks = agents.map((agent) => agent.task || agent.name);
+  const full = prefix + tasks.join(", ");
+  if (visibleWidth(full) <= max) return full;
+  const available = Math.max(1, max - visibleWidth(prefix) - 2 * (tasks.length - 1));
+  const perTask = Math.max(4, Math.floor(available / tasks.length));
+  const clipped = tasks.map((task) =>
+    visibleWidth(task) <= perTask ? task : cutToWidth(task, perTask, "..."));
+  const line = prefix + clipped.join(", ");
+  return visibleWidth(line) <= max ? line : cutToWidth(line, max, "...");
+}
+
 let piMatchesKey: ((data: string, key: string) => boolean) | undefined;
 try {
   const tui: any = await import("@earendil-works/pi-tui");

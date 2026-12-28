@@ -8,7 +8,7 @@ import { join } from "node:path";
 import {
   AGENT_LIST_HINT_EDITOR, AGENT_LIST_HINT_LIST, AGENT_LIST_WIDGET, MAIN_AGENT_ID,
   buildAgentListRows, createAgentListState, createAgentListWidgetComponent, formatAgentElapsed,
-  formatAgentTokens, formatStoppedAgentLine, formatTokenCount, renderAgentListLines,
+  formatAgentTokens, formatStoppedAgentLine, formatStoppedAgentsLine, formatTokenCount, renderAgentListLines,
   renderAgentListRow, syncAgentListState,
 } from "../pwf/plugin/agents-ui.ts";
 
@@ -272,6 +272,20 @@ test("widget component uses render(width) at 80 and 110, right-aligns rows, and 
   assert.equal(formatStoppedAgentLine({ name: "tester", task: "line one\nline two" }),
     "Stopped tester: line one line two", "stop notice stays on one line");
   assert.ok(formatStoppedAgentLine({ name: "tester", task: "x".repeat(200) }, 40).length <= 42);
+  assert.equal(formatStoppedAgentsLine([
+    { name: "worker", task: "hold one" },
+    { name: "coder", task: "hold two" },
+  ]), "Stopped 2 agents: hold one, hold two", "stop-all stays one aggregate line");
+  assert.equal(formatStoppedAgentsLine([{ name: "coder", task: "hold two" }]),
+    "Stopped coder: hold two", "single stop-all keeps the single-agent format");
+  assert.equal(formatStoppedAgentsLine([
+    { name: "worker", task: "line one\nline two" },
+    { name: "coder", task: "hold\ttwo" },
+  ]), "Stopped 2 agents: line one line two, hold two", "aggregate notice stays on one line");
+  assert.ok(formatStoppedAgentsLine([
+    { name: "worker", task: "x".repeat(200) },
+    { name: "coder", task: "y".repeat(200) },
+  ], 60).length <= 62, "aggregate notice clips to the width");
 });
 
 test("selection marker and hint follow list focus; hint is hidden with no agents and clipped by width", { concurrency: false }, () => {

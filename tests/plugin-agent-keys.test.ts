@@ -686,10 +686,40 @@ test("index wires session_start editor install, list keys to shared state and ru
     rows = loadIssue(project, session, "i1").spawns;
     assert.equal(rows.find((row) => row.id === secondId)?.state, "handoff");
     await waitFor(() => uiHarness.notifications.some((message) => message === "Stopped coder: hold two"),
-      2000, "stop-all notice names each stopped agent and its task");
+      2000, "single-agent stop-all names the stopped agent and its task");
+
+    // Two-agent stop-all emits one aggregate line, not one Stopped line per agent.
+    await waitFor(() => uiHarness.text(AGENT_LIST_WIDGET) === "", 3000, "agent list hidden when empty");
+    const beforeTwoAgentStop = uiHarness.notifications.length;
+    const third = await tools.get("subagent").execute("call-keys-3",
+      { agent: "worker", prompt: "hold three", description: "hold three" }, undefined, undefined, ctx);
+    const fourth = await tools.get("subagent").execute("call-keys-4",
+      { agent: "coder", prompt: "hold four", description: "hold four" }, undefined, undefined, ctx);
+    assert.equal(third.details.status, "running");
+    assert.equal(fourth.details.status, "running");
+    await waitFor(() => {
+      const text = uiHarness.text(AGENT_LIST_WIDGET);
+      return text.includes("worker") && text.includes("coder");
+    }, 5000, "two live agents visible before two-agent stop-all");
+    editor.handleInput("\x1b[B");
+    editor.handleInput("\x18");
+    editor.handleInput("\x0b");
+    await waitFor(() => {
+      rows = loadIssue(project, session, "i1").spawns;
+      const thirdRow = rows.find((row) => row.id === third.details.spawnId);
+      const fourthRow = rows.find((row) => row.id === fourth.details.spawnId);
+      return Boolean(thirdRow && thirdRow.state !== "running"
+        && fourthRow && fourthRow.state !== "running")
+        && uiHarness.text(AGENT_LIST_WIDGET) === "";
+    }, 6000, "ctrl+x ctrl+k stopped both live agents");
+    await waitFor(() => uiHarness.notifications.slice(beforeTwoAgentStop)
+      .some((message) => message.startsWith("Stopped ")), 2000, "two-agent stop notice emitted");
+    const stoppedNotices = uiHarness.notifications.slice(beforeTwoAgentStop)
+      .filter((message) => message.startsWith("Stopped "));
+    assert.deepEqual(stoppedNotices, ["Stopped 2 agents: hold three, hold four"],
+      "two-agent stop-all emits exactly one aggregate line and no per-agent Stopped lines");
 
     // List focus resets to editor when the list hides; typing keeps the preserved draft.
-    await waitFor(() => uiHarness.text(AGENT_LIST_WIDGET) === "", 3000, "agent list hidden when empty");
     editor.handleInput("!");
     assert.equal(editor.getText(), "draft text!", "typing after the list closes goes to the preserved editor text");
 
