@@ -1339,6 +1339,30 @@ class HooksManifestTests(ConvertTestBase):
                               if u.get("kind") == "script" and
                               u.get("status") == "ok"])
 
+    def test_matchers_and_timeouts_that_claude_code_accepts_are_carried(self):
+        write(self.claude("hooks/any.sh"), "#!/bin/sh\nexit 0\n", 0o755)
+
+        def entry(matcher, timeout):
+            return {"matcher": matcher, "hooks": [
+                {"type": "command", "command": ".claude/hooks/any.sh",
+                 "timeout": timeout}]}
+        write(self.claude("settings.json"), json.dumps({"hooks": {
+            "PreToolUse": [entry("mcp__my-shop__*", 2), entry("Edit|*", 3)],
+            "Stop": [entry("ignored", 0.5)],
+            "UserPromptSubmit": [entry("^ignored", 4)],
+            "SessionStart": [entry("fork", 5)],
+            "SessionEnd": [entry("resume", 1.5)]}}))
+        self.convert(apply=True, accept_hooks=True)
+        hooks = self._manifest()["hooks"]
+        self.assertEqual({
+            "mcp__my-shop__*": 2, "Edit|*": 3, "ignored": 0.5, "^ignored": 4,
+            "fork": 5, "resume": 1.5},
+            {h["matcher"]: h["timeoutSec"] for h in hooks})
+        for hook in hooks:
+            self.assertTrue(hook["carried"], hook["matcher"])
+            self.assertTrue(hook["piEvents"], hook["matcher"])
+            self.assertNotIn("notProtectedInPi", hook)
+
     def test_event_specific_matchers_carry_with_semantics(self):
         for name in ("session-start.sh", "session-compact.sh", "subagent.sh",
                      "precompact.sh", "session-end.sh", "stop.sh", "prompt.sh"):
@@ -1410,7 +1434,7 @@ class HooksManifestTests(ConvertTestBase):
         self.assertTrue(substop["carried"])
         self.assertEqual("agent-type", substop["matcherKind"])
         self.assertEqual("agent_type", substop["matcherField"])
-        self.assertEqual("agent_settled", substop["piEvent"])
+        self.assertEqual("turn_end", substop["piEvent"])
         substart = by_event_matcher[("SubagentStart", "helper")]
         self.assertFalse(substart["carried"])
         self.assertEqual("agent-type", substart["matcherKind"])
@@ -2218,7 +2242,7 @@ class ConvertCheckHookExecutionTests(ConvertTestBase):
         self.assertEqual("clear", start["source"])
         stop = json.loads((out / "Stop.json").read_text())
         self.assertFalse(stop["stop_hook_active"])
-        self.assertIn("stop_reason", stop)
+        self.assertIn("last_assistant_message", stop)
         substop = json.loads((out / "SubagentStop.json").read_text())
         self.assertEqual("helper", substop["agent_type"])
         end = json.loads((out / "SessionEnd.json").read_text())

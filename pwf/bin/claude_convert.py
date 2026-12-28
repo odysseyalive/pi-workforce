@@ -104,7 +104,7 @@ CLAUDE_HOOK_EVENT_MAP = {
     "UserPromptSubmit": "input",
     "SessionStart": "session_start",
     "Stop": "turn_end",
-    "SubagentStop": "agent_settled",
+    "SubagentStop": "turn_end",
     "SessionEnd": "session_shutdown",
     "PreCompact": "session_before_compact",
 }
@@ -135,7 +135,7 @@ CLAUDE_HOOK_EVENT_INFO = {
     },
     "SubagentStop": {
         "kind": "agent-type", "matchOn": "agent_type",
-        "piEvents": ["agent_settled"],
+        "piEvents": ["turn_end"],
     },
     "PreCompact": {
         "kind": "compact-trigger", "matchOn": "reason",
@@ -163,7 +163,7 @@ CLAUDE_HOOK_EVENT_INFO = {
     },
     "SessionStart": {
         "kind": "start-source", "matchOn": "reason",
-        "allowed": ["startup", "resume", "clear", "compact"],
+        "allowed": ["startup", "resume", "clear", "fork", "compact"],
         "piEvents": ["session_start", "session_compact"],
         "valueMap": {
             "startup": {"piEvent": "session_start",
@@ -172,13 +172,15 @@ CLAUDE_HOOK_EVENT_INFO = {
                        "reason": "resume", "piReasons": ["resume"]},
             "clear": {"piEvent": "session_start",
                       "reason": "new", "piReasons": ["new"]},
+            "fork": {"piEvent": "session_start",
+                     "reason": "fork", "piReasons": ["fork"]},
             "compact": {"piEvent": "session_compact",
                         "reason": None, "piReasons": []},
         },
     },
     "SessionEnd": {
         "kind": "end-reason", "matchOn": "reason",
-        "allowed": ["clear", "logout", "prompt_input_exit",
+        "allowed": ["clear", "resume", "logout", "prompt_input_exit",
                     "bypass_permissions_disabled", "other"],
         "piEvents": ["session_shutdown"],
     },
@@ -2343,7 +2345,7 @@ def analyze_hook_matcher(event, matcher):
     is_regex = False
     if is_wildcard:
         tokens = []
-    elif re.match(r"^[A-Za-z0-9_\-\s,|*]+$", text):
+    elif re.match(r"^(?:[A-Za-z0-9_\-\s,|]|(?<![^\s,|])\*(?![^\s,|]))+$", text):
         tokens = [part.strip() for part in re.split(r"[|,]", text) if part.strip()]
         if kind == "tool":
             for token in tokens:
@@ -2362,10 +2364,6 @@ def analyze_hook_matcher(event, matcher):
                     continue
                 if token not in allowed:
                     unsupported.append(token)
-        elif kind == "none":
-            for token in tokens:
-                if token != "*":
-                    unsupported.append(token)
         elif kind in ("agent-type", "unknown"):
             pass
     else:
@@ -2381,8 +2379,6 @@ def analyze_hook_matcher(event, matcher):
                 if re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(name),
                              text):
                     unsupported.append(name)
-        elif not matcher_error and kind == "none":
-            unsupported.append(text)
     wildcard_match = is_wildcard or (tokens is not None and "*" in tokens) or is_regex
     supported_tokens = []
     if tokens is not None:
@@ -2401,8 +2397,8 @@ def analyze_hook_matcher(event, matcher):
         if wildcard_match or supported_tokens:
             pi_events = list(info.get("piEvents") or [])
     elif kind == "none":
-        if wildcard_match:
-            pi_events = list(info.get("piEvents") or [])
+        # Claude Code ignores a matcher on an event that has none.
+        pi_events = list(info.get("piEvents") or [])
     elif kind in ("start-source", "compact-trigger", "end-reason",
                   "notification-type"):
         if wildcard_match:
@@ -3961,12 +3957,9 @@ class Converter(object):
                 if isinstance(raw_timeout, bool):
                     raise ValueError("boolean")
                 numeric = float(raw_timeout)
-                if numeric <= 0:
+                if not 0 < numeric < float("inf"):
                     raise ValueError("not positive")
-                if numeric.is_integer():
-                    timeout_sec = int(numeric)
-                else:
-                    timeout_sec = int(numeric)
+                timeout_sec = int(numeric) if numeric.is_integer() else numeric
             except (TypeError, ValueError):
                 self._add_manifest_unavailable({
                     "kind": "field", "event": str(event), "matcher": str(matcher),
@@ -4077,9 +4070,7 @@ class Converter(object):
             carried = False
         if not event_supported:
             carried = False
-        if matcher_kind == "none" and not wildcard_match:
-            carried = False
-        elif matcher_kind in ("tool", "start-source", "compact-trigger",
+        if matcher_kind in ("tool", "start-source", "compact-trigger",
                               "end-reason", "notification-type"):
             if tokens is not None and not wildcard_match and not supported_tokens:
                 carried = False
@@ -4263,7 +4254,7 @@ class Converter(object):
         "UserPromptSubmit": ("input", "nearest Pi event is input (before_agent_start also runs)"),
         "Notification": (None, "no Pi hook event; hook never fires"),
         "Stop": ("turn_end", "nearest Pi continuation event"),
-        "SubagentStop": ("agent_settled", "nearest child agent_settled event"),
+        "SubagentStop": ("turn_end", "Pi turn_end event of the agent's own process"),
         "PreCompact": ("session_before_compact", "Pi session_before_compact event"),
         "PostCompact": (None, "no Pi hook event; hook never fires"),
         "SessionStart": ("session_start", "Pi session_start event (compact matcher uses session_compact)"),
@@ -6682,7 +6673,7 @@ def _hook_check_payload(entry, project):
             "startup")
     elif event == "Stop":
         payload["stop_hook_active"] = False
-        payload["stop_reason"] = "end_turn"
+        payload["last_assistant_message"] = "convert check synthetic reply"
     elif event in ("SubagentStop", "SubagentStart"):
         agent_type = None
         for token in _hook_check_matcher_tokens(matcher):
@@ -6692,6 +6683,8 @@ def _hook_check_payload(entry, project):
         payload["agent_type"] = agent_type or "convert-check-agent"
         payload["agent_id"] = "pwf-convert-check-agent"
         payload["stop_hook_active"] = False
+        payload["agent_transcript_path"] = ""
+        payload["last_assistant_message"] = "convert check synthetic reply"
     elif event == "SessionEnd":
         payload["reason"] = _hook_check_event_value(
             event, matcher,
