@@ -80,6 +80,7 @@ pwf/platform.md	0644
 pwf/plugin/activity.ts	0644
 pwf/plugin/agent-slots.ts	0644
 pwf/plugin/agents.ts	0644
+pwf/plugin/asks-recovery.ts	0644
 pwf/plugin/asks.ts	0644
 pwf/plugin/background.ts	0644
 pwf/plugin/blueprint.ts	0644
