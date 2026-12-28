@@ -90,6 +90,16 @@ Choose how you want to log in, with an account or an API key, and then the provi
 
 You see the models from the providers you're logged in to. Press `Ctrl+S` on one to make it the default for new sessions.
 
+**Connecting to Claude? Use an API key, not your Claude subscription.** Anthropic says the subscription login is [meant for Claude Code and its own apps](https://code.claude.com/docs/en/legal-and-compliance), and that it can enforce this without notice. An API key is the safe way in, and you pay per token for what you use.
+
+Create a key in the [Claude Console](https://platform.claude.com/settings/keys). Then run this in a normal terminal, not inside Pi, and paste the key when it asks:
+
+```bash
+pi auth login anthropic --api-key
+```
+
+This keeps the key in Pi. Don't put it in your shell settings, such as `~/.zshrc`. Claude Code can find it there too, and once it uses the key, you pay per token instead of using your Claude plan. And never paste a key into a chat.
+
 ### 2. Choose the mode for your agents
 
 The mode decides which model your agents use and which login pays for it. That makes it a choice about quality and money.
@@ -100,19 +110,13 @@ The mode decides which model your agents use and which login pays for it. That m
 /model-mode single
 ```
 
-**Anthropic mode** gives most of the default agents a Claude model that fits their job. A few, such as the juror that checks answers, stay on your session's model. Log in to Anthropic first:
-
-```text
-/login anthropic
-```
-
-Then switch:
+**Anthropic mode** gives most of the default agents a Claude model that fits their job. A few, such as the juror that checks answers, stay on your session's model. Add your Anthropic API key first, as shown in part 1. Then switch:
 
 ```text
 /model-mode anthropic
 ```
 
-Pi tells you who bills you when you switch. A Claude subscription doesn't cover this: use through Pi is billed per token, on top of your plan. An API key is billed per token too.
+Pi tells you who bills you when you switch. An API key is billed per token, separately from any Claude plan you have.
 
 You can also reach the Claude models through another login you have in Pi. Replace `radius` with yours:
 
