@@ -115,6 +115,10 @@ function installFakePi(root: string): void {
     "      let record; try { record = JSON.parse(line); } catch { continue; }",
     "      if (record.type === 'prompt' && !started) {",
     "        started = true;",
+    "        if (String(record.message ?? '').startsWith('fail')) {",
+    "          emit({ type: 'response', id: record.id, command: 'prompt', success: false, error: 'simulated child failure' });",
+    "          return;",
+    "        }",
     "        emit({ type: 'response', id: record.id, command: 'prompt', success: true, data: { disposition: 'started' } });",
     "        run(String(record.message ?? ''));",
     "      }",
@@ -546,6 +550,48 @@ test("switching while a background agent runs leaves it on its model, and resume
   assert.equal(argValue(calls[0], "--thinking"), "medium");
   assert.equal(argValue(calls[1], "--model"), "anthropic/claude-sonnet-5-6", "resume keeps original model");
   assert.equal(argValue(calls[1], "--thinking"), "medium", "resume keeps original thinking");
+});
+
+test("background async run failures name the effective single-mode command scope", { concurrency: false, timeout: 20000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "worker");
+  installFakePi(root);
+  const paths = modelModesPaths(project, agent);
+
+  // All-projects (user) choice: the failure text names --all, not --project.
+  writeFileSync(paths.user, JSON.stringify({ mode: "anthropic" }, null, 2) + "\n");
+  createIssue(project, "bg-fail-all", "Background failure all");
+  const allHost = await createSubagentHost(project, "bg-fail-all", { registry: makeRegistry() });
+  const allStarted = await allHost.tools.get("subagent").execute("call-bg-fail-all",
+    { agent: "worker", prompt: "fail all", description: "background fail all" }, undefined, undefined, allHost.ctx);
+  assert.equal(allStarted.details.status, "running");
+  await waitFor(() => allHost.messages.length === 1, 6000, "background all-scope failure");
+  const allText = allHost.messages[0].message.content;
+  assert.match(allText, /simulated child failure/);
+  assert.match(allText, /\/model-mode single --all/);
+  assert.doesNotMatch(allText, /\/model-mode single --project/);
+
+  // Project choice wins over the user file: the failure text names --project.
+  writeFileSync(paths.project, JSON.stringify({ mode: "anthropic" }, null, 2) + "\n");
+  createIssue(project, "bg-fail-project", "Background failure project");
+  const projectHost = await createSubagentHost(project, "bg-fail-project", { registry: makeRegistry() });
+  const projectStarted = await projectHost.tools.get("subagent").execute("call-bg-fail-project",
+    { agent: "worker", prompt: "fail project", description: "background fail project" }, undefined, undefined, projectHost.ctx);
+  assert.equal(projectStarted.details.status, "running");
+  await waitFor(() => projectHost.messages.length === 1, 6000, "background project-scope failure");
+  const projectText = projectHost.messages[0].message.content;
+  assert.match(projectText, /simulated child failure/);
+  assert.match(projectText, /\/model-mode single --project/);
+  assert.doesNotMatch(projectText, /\/model-mode single --all/);
+
+  // Resuming the retained background agent keeps the original project scope text.
+  const resumed = await projectHost.runtime.sendAgentMessage(projectHost.ctx, projectStarted.details.spawnId, "fail again");
+  assert.equal(resumed.ok, true, JSON.stringify(resumed));
+  await waitFor(() => projectHost.messages.length === 2, 6000, "resumed background failure");
+  const resumedText = projectHost.messages[1].message.content;
+  assert.match(resumedText, /simulated child failure/);
+  assert.match(resumedText, /\/model-mode single --project/);
+  assert.doesNotMatch(resumedText, /\/model-mode single --all/);
 });
 
 test("agent start failure names the model and gives the two ways out without spawning or falling back", { concurrency: false, timeout: 10000 }, async (t) => {

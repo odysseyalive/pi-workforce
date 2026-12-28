@@ -11,7 +11,7 @@ import { agentSlotsSidecar, waitForAgentSlot } from "./agent-slots.ts";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
 import { agentDir } from "./config.ts";
 import { heavyQueuedSessions } from "./heavy.ts";
-import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoice, validateAgentModelChoice, type ModelMode, type ResolvedModelChoice } from "./model-modes.ts";
+import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoice, validateAgentModelChoice, type ModelMode, type ModelModeSource, type ResolvedModelChoice } from "./model-modes.ts";
 import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, resumeSpawn, spawnHasWaitingRow, startSpawn } from "./issues.ts";
 import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
 import { ISSUE_ORDER_LINE_RE, orderRows } from "./peer.ts";
@@ -1440,6 +1440,7 @@ interface BackgroundAgentMeta {
   model: string;
   thinking: string;
   modelMode?: ModelMode;
+  modelModeSource?: ModelModeSource;
   modelMapped?: boolean;
   ownerSession: string;
   issueId: string;
@@ -1932,7 +1933,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           providerModelId: entry.model.includes("/") ? entry.model.slice(entry.model.indexOf("/") + 1) : undefined,
           usesSessionModel: false, usesSessionThinking: false, usesSession: false, mapped: true,
         };
-        result = { ...result, error: formatAgentRunFailure(entry.agent, modeChoice, result.error || result.status) };
+        result = { ...result, error: formatAgentRunFailure(entry.agent, modeChoice, result.error || result.status, entry.modelModeSource) };
       }
       entry.control = undefined;
       finalizeAgentTranscript(entry.transcript, result);
@@ -1968,6 +1969,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
             spawnId: entry.spawnId, agent: entry.agent, agentDef: entry.agentDef,
             cwd: entry.cwd, agentDir: entry.agentDir, sessionDir: entry.sessionDir,
             model: entry.model, thinking: entry.thinking, ...(entry.modelMode ? { modelMode: entry.modelMode } : {}),
+            ...(entry.modelModeSource ? { modelModeSource: entry.modelModeSource } : {}),
             ...(entry.modelMapped !== undefined ? { modelMapped: entry.modelMapped } : {}),
             ownerSession: entry.ownerSession, issueId: entry.issueId,
             heldItems: [...entry.heldItems], task: entry.task, description: entry.description,
@@ -2045,8 +2047,13 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       }
     }
     const controller = new AbortController();
+    const modelModeSource = meta.modelModeSource ?? (() => {
+      try { return loadModelModes({ cwd: meta.cwd, agentDir: meta.agentDir }).modeSource; }
+      catch { return undefined; }
+    })();
     const entry: BackgroundAgentEntry = {
       ...meta,
+      ...(modelModeSource ? { modelModeSource } : {}),
       userMessages,
       controller,
       prompt: message,
@@ -2301,6 +2308,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           controller, cwd: ctx.cwd, agentDir: agentDir(),
           sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
           model: modelChoice.model, thinking: modelChoice.thinking, modelMode: modelChoice.mode,
+          modelModeSource: modelModeResolution.modeSource,
           modelMapped: !modelChoice.usesSessionModel,
           ownerSession, issueId: heldIssueId, heldItems: [...heldItems],
           task, description: params.description, startedAt, parentSession: ownerSession,
