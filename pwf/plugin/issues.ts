@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { ASK_STATUSES, clipAskText, type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
 import { classifyPrompt, hitForKind, SENSES, type Sense, type TaskKind } from "./classify.ts";
 import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, isUserHeld, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, promptHoldSpec, pruneFile, readFile as readChecklist, reminderLine, statusWord, tagRow, TRACKED, untitledIssues, wantsChecklist, countAsks, holdsWholeMessage, releaseUnchecked, stampItem } from "./checklist.ts";
-import { asksPathFor, knownRows, readLastGood, reconstructAskFile, saveLastGood, writeAsksFile } from "./asks-recovery.ts";
+import { asksPathFor, earlierRowStates, knownRows, readLastGood, reconstructAskFile, rememberRows, rowState, saveLastGood, writeAsksFile } from "./asks-recovery.ts";
 import { fileRows, queueRows, quiet, carriedRow } from "./queue.ts";
 import { SHORT_ROW_MAX, requestShortText, shortRowText } from "./short-text.ts";
 import { peerFrom, peerShownWords, peerWords, shownPeerBody, type PeerInfo } from "./peer.ts";
@@ -1682,6 +1682,7 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
     const raw = readChecklist(rawText);
     if (!raw) return 0;
     const known = knownRows(cwd, asksPath);
+    const earlier = earlierRowStates(cwd, asksPath);
     const issues = loadSessionIssues(cwd, session);
     let issue = issues.find((row) => row && row.id === id);
     if (!issue) { issue = loadIssue(cwd, session, id); issues.push(issue); }
@@ -1709,7 +1710,8 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
       if (keptIssue.length !== (issue.items ?? []).length) { issue.items = keptIssue; droppedIssueWhole = true; }
     }
     // Only what the session edited is a mark. Every other row is a copy, maybe an old one: it takes
-    // the status of the issue record instead of overwriting it.
+    // the status of the issue record instead of overwriting it. So does an edit that only repeats
+    // an earlier state, where it would reopen a finished row or free one that the user holds.
     const others = new Map<string, SessionLedger | null>();
     const recorded = (row: any, carried: boolean): any => {
       let owner: any = issue;
@@ -1721,12 +1723,14 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
       const rows = (owner?.items ?? []).filter((item: any) => item && !item.channel && askCut(item.ask) === row.ask);
       return rows.find((item: any) => item.fallback !== true) ?? rows[0];
     };
+    const undoes = (row: any, item: any) => !itemDone(row) && !sameAskText(row.ask, marked) &&
+      (itemDone(item) || (isUserHeld(item) && !isUserHeld(row))) && earlier.has(rowState(row));
     const rawBefore = JSON.stringify(raw);
     const copies = new Map<any, boolean>();
     for (const [rows, carried] of [[raw.items, false], [raw.carried, true]] as const) {
       for (const row of rows) {
-        const item = known.has(JSON.stringify(row)) ? recorded(row, carried) : undefined;
-        if (!item) continue;
+        const item = recorded(row, carried);
+        if (!item || !(known.has(JSON.stringify(row)) || undoes(row, item))) continue;
         // absorbFile drops an unsplit request that the file no longer holds, so that row stays in.
         if (!carried && row.fallback === true) row.status = statusWord(item) || "open";
         else copies.set(row, carried);
@@ -1799,6 +1803,7 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
     }
     const pruned = pruneFile(raw);
     let readText = rawText;
+    rememberRows(cwd, asksPath, rawText);
     if (pruned !== raw || droppedRawWhole || JSON.stringify(raw) !== rawBefore) {
       const next = {
         version: 1, issue: pruned.issue || id, prompt: pruned.prompt,

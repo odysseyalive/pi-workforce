@@ -104,6 +104,46 @@ test("a direct edit of a carried copy counts, in the current file and in an olde
   }
 });
 
+for (const status of ["done", "answered", "dropped", "waiting: user"]) {
+  test(`an old copy of the list written back does not undo ${status}`, { concurrency: false }, (t) => {
+    const { project } = isolated(t);
+    fiveIssues(project);
+    const [home, copy] = ["i1", "i5"].map((issue) => readAsks(project, issue));
+    markAskRow(project, S, "i5", { item: PUMP, status, proof: "Seen to" });
+    round(project);
+    for (let n = 1; n <= 3; n += 1) {
+      // As the file was, and as the model remembers it: without the fields the plugin adds.
+      editAsks(project, "i1", (data) => { data.items = n === 1 ? home.items
+        : home.items.map(({ ask, status, proof }: any) => ({ ask, status, ...(proof ? { proof } : {}) })); });
+      editAsks(project, "i5", (data) => { data.carried = copy.carried; });
+      round(project);
+      const row = rowOf(project, "i1");
+      assert.deepEqual([row.status, row.proof], [status, "Seen to"], `round ${n}`);
+      assert.equal(rowOf(project, "i1", DOOR).status, "open", `round ${n}`);
+      const left = readAsks(project, "i1").items.find((item: any) => item.ask === PUMP);
+      assert.equal(left?.status, status === "waiting: user" ? status : undefined, `round ${n}: the file agrees`);
+    }
+  });
+}
+
+test("an edit that says something new still reopens a finished row, and so does workforce_done", { concurrency: false }, (t) => {
+  const { project } = isolated(t);
+  fiveIssues(project);
+  const finish = () => { markAskRow(project, S, "i1", { item: PUMP, status: "done", proof: "Repaired" }); round(project); };
+  finish();
+  editAsks(project, "i1", (data) => { data.items.push({ ask: PUMP, status: "open", proof: "It leaks again" }); });
+  round(project);
+  assert.deepEqual([rowOf(project, "i1").status, rowOf(project, "i1").proof], ["open", "It leaks again"]);
+  finish();
+  editAsks(project, "i1", (data) => { data.items.push({ ask: PUMP, status: "blocked" }); });
+  round(project);
+  assert.equal(rowOf(project, "i1").status, "blocked");
+  finish();
+  markAskRow(project, S, "i1", { item: PUMP, status: "open" });
+  round(project);
+  assert.equal(rowOf(project, "i1").status, "open");
+});
+
 test("a whole message that was marked done through a copy stays done", { concurrency: false }, (t) => {
   const { project } = isolated(t);
   const message = "Repair the pump and paint the door";

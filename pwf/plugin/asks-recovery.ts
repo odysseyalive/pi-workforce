@@ -2,8 +2,8 @@
 import { existsSync, readdirSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { clipAskText, type AskFile } from "./asks.ts";
-import { askCut, carry as carryChecklist, parseChecklistText, readFile, tagRow, type ChecklistFile } from "./checklist.ts";
-import { atomicWriteText, paths, readBytesNoFollow, safeId, writeOwnedJsonAdopting, writeOwnedTextAdopting } from "./state.ts";
+import { askCut, canonicalStatus, carry as carryChecklist, parseChecklistText, readFile, tagRow, type ChecklistFile } from "./checklist.ts";
+import { atomicWriteText, paths, readBytesNoFollow, safeId, sha256, writeOwnedJsonAdopting, writeOwnedTextAdopting } from "./state.ts";
 
 export interface AsksCheck {
   path: string;
@@ -82,6 +82,7 @@ export function saveLastGood(cwd: string, asksPath: string, text: string): boole
   const raw = String(text ?? "");
   if (!parseChecklistText(raw).file) return false;
   try {
+    rememberRows(cwd, asksPath, raw);
     atomicWriteText(lastGoodPath(cwd, asksPath), raw);
     return true;
   } catch {
@@ -106,6 +107,32 @@ function rowTexts(text: string | undefined): Set<string> {
  * the file is an edit by the session; one of these may be older than the issue record. */
 export function knownRows(cwd: string, asksPath: string): Set<string> {
   return rowTexts(readTextIfPresent(lastGoodPath(cwd, asksPath)));
+}
+
+const MAX_ROW_STATES = 1000;
+const rowStatesPath = (cwd: string, asksPath: string) =>
+  join(paths(cwd).root, "last-good", "row-states", basename(lastGoodPath(cwd, asksPath)));
+/** What a row says about its job, without the short text and tags that the plugin adds itself. */
+export function rowState(row: any): string {
+  return sha256(JSON.stringify([askCut(row.ask), row.session ?? "", canonicalStatus(row.status),
+    ...[row.proof, row.reason, row.waitingOn].map(askCut)])).slice(0, 16);
+}
+
+/** Every state (rowState) in which a row of this file was read or written so far, the newest last.
+ * An edited row in one of these says nothing new: it may come from an old copy of the list. */
+export function earlierRowStates(cwd: string, asksPath: string): Set<string> {
+  try { return new Set(JSON.parse(readTextIfPresent(rowStatesPath(cwd, asksPath)) ?? "[]")); }
+  catch { return new Set(); }
+}
+
+export function rememberRows(cwd: string, asksPath: string, text: string): void {
+  const file = readFile(text);
+  const states = earlierRowStates(cwd, asksPath);
+  const before = states.size;
+  for (const row of [...(file?.items ?? []), ...(file?.carried ?? [])]) states.add(rowState(row));
+  if (states.size === before) return;
+  try { atomicWriteText(rowStatesPath(cwd, asksPath), JSON.stringify([...states].slice(-MAX_ROW_STATES)) + "\n"); }
+  catch { /* like the last-good copy: it must not stop the list from being saved */ }
 }
 
 /** Write a checklist file the plugin changed itself, so those changes do not count as edits. Rows

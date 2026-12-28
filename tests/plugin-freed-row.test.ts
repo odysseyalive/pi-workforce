@@ -908,6 +908,27 @@ test("10: an old checklist does not reopen a finished released row, nor free one
   }
 });
 
+test("the list from before the release, written back, does not reopen the finished row; a new hold holds", SLOW, async (t) => {
+  const held = await heldSession(t, "freed-written-back", "acknowledged", [TOUCH_ROW, WHY_ROW]);
+  const path = join(held.project, ".pi", "workforce", "asks", held.session + ".i1.json");
+  const old = JSON.parse(readFileSync(path, "utf8")).items;
+  await held.say("go on");
+  await held.run();
+  await held.mark(TOUCH_ROW, "done");
+  await held.rewrite(old);
+  assert.equal(held.row(TOUCH_ROW).status, "done");
+  const { jurors } = await held.finish();
+  assert.equal(jurors.filter(judges(TOUCH_ROW)).length, 1);
+  assert.deepEqual([held.row(TOUCH_ROW).status, held.row(TOUCH_ROW).freed], ["done", "checked"]);
+  // The same text can also be a new hold, so an open row is held: until the next message.
+  assert.equal(held.row(WHY_ROW).status, "waiting: user");
+  await held.say("go on");
+  assert.equal(held.row(WHY_ROW).status, "open");
+  await held.mark(WHY_ROW, "waiting: user");
+  await held.rewrite([{ ask: WHY_ROW, status: "open" }]);
+  assert.equal(held.row(WHY_ROW).status, "waiting: user", "an old copy does not free it");
+});
+
 test("a closed message's old checklist copy does not hold a released row again", SLOW, async (t) => {
   const held = await heldSession(t, "freed-closed-copy");
   await held.say("Thanks for the note.");
