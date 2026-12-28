@@ -194,15 +194,28 @@ def cmd_checksums(args):
     rows = payload_hashes()
     result = {"payload": rows, "payloadFiles": len(rows), "payloadHash": hashlib.sha256(
         "".join(row["sha256"] or "" for row in rows).encode("utf-8")).hexdigest()}
-    verify = workforce_install.verify(project, quiet=True)
-    result["installedVerify"] = "PASS" if verify == 0 else "FAIL"
+    root, user, kind = workforce_install.active_install(project)
+    problems = []
+    if kind == "checkout":
+        result["installedVerify"] = "NONE"
+    else:
+        try:
+            problems = workforce_install.verify_failures(root, user=user)
+        except workforce_install.InstallError as error:
+            problems = [str(error)]
+        result["installedVerify"] = "PASS" if not problems else "FAIL"
+        result["installedScope"] = kind
+        if problems:
+            result["installedProblems"] = problems
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
         for row in rows:
             print("%s  %s" % (row["sha256"], row["source"]))
+        for problem in problems:
+            print("FAIL %s" % problem)
         print("installedVerify=%s" % result["installedVerify"])
-    return 0 if verify == 0 or not (project / ".pi" / "workforce" / "installed.tsv").exists() else 1
+    return 1 if problems else 0
 
 
 def platform_counts():
@@ -233,14 +246,19 @@ def claude_paths_present(project):
 def owned_claude_targets(project):
     """Ownership rows or audit-generated records that place Workforce files in Claude paths."""
     owned = set()
-    try:
-        rows = workforce_install.parse_ownership(project)
-        for target in rows:
-            rel = Path(target).as_posix()
-            if rel == "CLAUDE.md" or rel == ".claude" or rel.startswith(".claude/"):
-                owned.add(rel)
-    except Exception:
-        pass
+    scopes = [(Path(project), False)]
+    user_root = workforce_install.user_install_root()
+    if user_root is not None and Path(user_root) != Path(project):
+        scopes.append((Path(user_root), True))
+    for root, user in scopes:
+        try:
+            rows = workforce_install.parse_ownership(root, user)
+            for target in rows:
+                rel = Path(target).as_posix()
+                if rel == "CLAUDE.md" or rel == ".claude" or rel.startswith(".claude/"):
+                    owned.add(rel)
+        except Exception:
+            pass
     try:
         record = load_audit_record(project)
         for target in (record.get("generated") or {}):
@@ -252,11 +270,24 @@ def owned_claude_targets(project):
     return sorted(owned)
 
 
+def active_install_problems(project):
+    root, user, kind = workforce_install.active_install(project)
+    if kind == "checkout":
+        return kind, []
+    try:
+        return kind, workforce_install.verify_failures(root, user=user)
+    except workforce_install.InstallError as error:
+        return kind, [str(error)]
+
+
 def conformance_notes(project):
+    notes = []
     owned = owned_claude_targets(project)
     if claude_paths_present(project) and not owned:
-        return ["Claude files present, left alone"]
-    return []
+        notes.append("Claude files present, left alone")
+    if workforce_install.active_install(project)[2] == "checkout":
+        notes.append("no installed payload to verify (checkout)")
+    return notes
 
 
 def conformance_failures(project):
@@ -265,8 +296,11 @@ def conformance_failures(project):
         failures.append("forbidden path present: %s" % (project / ".opencode"))
     for rel in owned_claude_targets(project):
         failures.append("Workforce-owned file in Claude path: %s" % (project / rel))
-    if workforce_install.verify(project, quiet=True) != 0:
+    kind, problems = active_install_problems(project)
+    if problems:
         failures.append("installed payload verification failed")
+        for problem in problems:
+            failures.append("installed payload: %s" % problem)
     for agent in roster(project):
         if agent["forbidden"]:
             failures.append("agent %s names forbidden model/thinking field" % agent["file"])
@@ -501,12 +535,23 @@ def cmd_audit(args):
 
 def cmd_companion(args):
     project = Path(args.project).resolve()
+    root, user, kind = workforce_install.active_install(project)
+    if kind == "project":
+        extension = root / ".pi" / "extensions" / "workforce" / "index.ts"
+        wf_heavy = root / ".pi" / "workforce" / "bin" / "wf-heavy"
+        wf_bg_watch = root / ".pi" / "workforce" / "bin" / "wf-bg-watch"
+    elif kind == "user":
+        extension = root / "extensions" / "workforce" / "index.ts"
+        wf_heavy = root / "workforce" / "bin" / "wf-heavy"
+        wf_bg_watch = root / "workforce" / "bin" / "wf-bg-watch"
+    else:
+        extension = PAYLOAD / "plugin" / "index.ts"
+        wf_heavy = PAYLOAD / "bin" / "wf-heavy"
+        wf_bg_watch = PAYLOAD / "bin" / "wf-bg-watch"
     checks = {
-        "extension": (project / ".pi" / "extensions" / "workforce" / "index.ts").is_file(),
-        "wf-heavy": (project / ".pi" / "workforce" / "bin" / "wf-heavy").is_file()
-        and os.access(str(project / ".pi" / "workforce" / "bin" / "wf-heavy"), os.X_OK),
-        "wf-bg-watch": (project / ".pi" / "workforce" / "bin" / "wf-bg-watch").is_file()
-        and os.access(str(project / ".pi" / "workforce" / "bin" / "wf-bg-watch"), os.X_OK),
+        "extension": extension.is_file(),
+        "wf-heavy": wf_heavy.is_file() and os.access(str(wf_heavy), os.X_OK),
+        "wf-bg-watch": wf_bg_watch.is_file() and os.access(str(wf_bg_watch), os.X_OK),
         "platform": (PAYLOAD / "platform.md").is_file(),
         "provenance": (PAYLOAD / "provenance.md").is_file(),
     }

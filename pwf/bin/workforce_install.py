@@ -166,6 +166,69 @@ def payload_file(source):
     return PAYLOAD / path
 
 
+def payload_user_install_root():
+    """Agent root when the running payload is a user install, else None.
+
+    A project install carries the same `installed.tsv` beside the payload, but its
+    targets start with `.pi/`; user-install targets are relative to the agent root.
+    """
+    ownership = PAYLOAD / "installed.tsv"
+    if not ownership.is_file():
+        return None
+    try:
+        rows = parse_ownership_file(ownership)
+    except InstallError:
+        return None
+    for target in rows:
+        if target == ".pi" or target.startswith(".pi/"):
+            return None
+    return installed_install_root()
+
+
+def user_install_root():
+    """Existing user install this running pwf belongs to, else None."""
+    payload_root = payload_user_install_root()
+    if payload_root is not None and (payload_root / USER_OWNERSHIP).exists():
+        return payload_root
+    agent_root = user_agent_root()
+    if (agent_root / USER_OWNERSHIP).exists():
+        return agent_root
+    return None
+
+
+def active_install(project):
+    """(root, user, kind) for the install in use: project, user, or checkout."""
+    project = Path(project)
+    if (project / ownership_relative(False)).exists():
+        return project, False, "project"
+    agent_root = user_install_root()
+    if agent_root is not None:
+        return agent_root, True, "user"
+    return None, False, "checkout"
+
+
+def verify_failures(project, user=False):
+    """Problems for one install without printing; empty when it verifies."""
+    project = Path(project).resolve()
+    rows = parse_ownership(project, user)
+    if not rows:
+        return ["no installed payload: %s" % (project / ownership_relative(user))]
+    failures = []
+    for target, row in sorted(rows.items()):
+        path = project / target
+        if path.is_symlink() or not path.is_file():
+            failures.append("%s: missing or not regular" % target)
+            continue
+        actual = digest(path)
+        if actual != row["sha256"]:
+            failures.append("%s: sha256 differs" % target)
+        actual_mode = stat.S_IMODE(path.stat().st_mode)
+        if actual_mode != row["mode"]:
+            failures.append("%s: mode %04o expected %04o" % (target, actual_mode, row["mode"]))
+    failures.extend(verify_ts_imports(project, rows))
+    return failures
+
+
 def atomic_write(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".%s." % path.name, dir=str(path.parent))
@@ -423,19 +486,7 @@ def verify(project, quiet=False, user=False):
         if not quiet:
             print("no installed payload: %s" % (project / ownership_relative(user)))
         return 1
-    failures = []
-    for target, row in sorted(rows.items()):
-        path = project / target
-        if path.is_symlink() or not path.is_file():
-            failures.append("%s: missing or not regular" % target)
-            continue
-        actual = digest(path)
-        if actual != row["sha256"]:
-            failures.append("%s: sha256 differs" % target)
-        actual_mode = stat.S_IMODE(path.stat().st_mode)
-        if actual_mode != row["mode"]:
-            failures.append("%s: mode %04o expected %04o" % (target, actual_mode, row["mode"]))
-    failures.extend(verify_ts_imports(project, rows))
+    failures = verify_failures(project, user)
     if failures:
         for failure in failures:
             print("FAIL %s" % failure)

@@ -185,6 +185,61 @@ class OrgCliTests(unittest.TestCase):
         err = roster.stderr.decode()
         self.assertIn("workforce/bin/pwf audit --execute", err)
 
+    def test_audit_and_conform_use_user_install_when_project_has_none(self):
+        self.project.mkdir()
+        agent = Path(self.env["PI_CODING_AGENT_DIR"])
+        self.assertEqual(workforce_install.install(agent, user=True), 0)
+        installed_pwf = agent / "workforce" / "bin" / "pwf"
+
+        audit = subprocess.run([str(installed_pwf), "audit", "--project", str(self.project)],
+                               env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               check=False, timeout=15)
+        self.assertEqual(audit.returncode, 0, audit.stdout.decode() + audit.stderr.decode())
+        combined = audit.stdout.decode() + audit.stderr.decode()
+        self.assertNotIn("verification failed", combined)
+        checkout_audit = self.run_pwf("audit")
+        self.assertEqual(checkout_audit.returncode, 0,
+                         checkout_audit.stdout.decode() + checkout_audit.stderr.decode())
+
+        conform = self.run_pwf("conform")
+        self.assertEqual(conform.returncode, 0, conform.stdout.decode() + conform.stderr.decode())
+        companion = self.run_pwf("companion")
+        self.assertEqual(companion.returncode, 0,
+                         companion.stdout.decode() + companion.stderr.decode())
+        checksums = self.run_pwf("checksums", "--json")
+        self.assertEqual(checksums.returncode, 0,
+                         checksums.stdout.decode() + checksums.stderr.decode())
+        self.assertEqual(json.loads(checksums.stdout.decode())["installedVerify"], "PASS")
+
+        changed = agent / "extensions" / "workforce" / "index.ts"
+        changed.write_text(changed.read_text(encoding="utf-8") + "\n// changed\n", encoding="utf-8")
+        tampered = subprocess.run([str(installed_pwf), "audit", "--project", str(self.project)],
+                                  env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  check=False, timeout=15)
+        self.assertEqual(tampered.returncode, 1)
+        text = tampered.stdout.decode() + tampered.stderr.decode()
+        self.assertIn("installed payload verification failed", text)
+        self.assertIn("extensions/workforce/index.ts", text)
+        self.assertIn("sha256 differs", text)
+        conform = self.run_pwf("conform")
+        self.assertEqual(conform.returncode, 1)
+        self.assertIn("extensions/workforce/index.ts", conform.stdout.decode())
+
+    def test_audit_checkout_without_install_gives_note_not_failure(self):
+        self.project.mkdir()
+        audit = self.run_pwf("audit")
+        self.assertEqual(audit.returncode, 0, audit.stdout.decode() + audit.stderr.decode())
+        text = audit.stdout.decode() + audit.stderr.decode()
+        self.assertNotIn("verification failed", text)
+        self.assertIn("no installed payload to verify (checkout)", text)
+        conform = self.run_pwf("conform")
+        self.assertEqual(conform.returncode, 0, conform.stdout.decode() + conform.stderr.decode())
+        self.assertIn("NOTE no installed payload to verify (checkout)", conform.stdout.decode())
+        checksums = self.run_pwf("checksums", "--json")
+        self.assertEqual(checksums.returncode, 0,
+                         checksums.stdout.decode() + checksums.stderr.decode())
+        self.assertEqual(json.loads(checksums.stdout.decode())["installedVerify"], "NONE")
+
 
 if __name__ == "__main__":
     unittest.main()
