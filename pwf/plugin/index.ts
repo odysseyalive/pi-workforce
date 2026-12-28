@@ -2965,7 +2965,8 @@ export default function workforce(pi: ExtensionAPI): void {
         }
         const steps = currentBlueprintSteps(readBytesNoFollow(file).toString("utf8"));
         await withRequest(ctx, `Continue from the blueprint in ${rel}`, (issueId) => {
-          const added = appendAskItems(ctx.cwd, session, issueId, blueprintAskItems(steps, rel));
+          const loaded = [...loadAskFile(ctx.cwd, session, issueId).items, ...loadIssue(ctx.cwd, session, issueId).items];
+          const added = appendAskItems(ctx.cwd, session, issueId, blueprintAskItems(steps, rel, loaded));
           refreshWorkforceUi(ctx, session, issueId);
           notify(ctx, `Workforce blueprint: ${added} row(s) added`);
         });

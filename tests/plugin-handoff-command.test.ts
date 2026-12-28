@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { onlyPicksUp } from "../pwf/plugin/checklist.ts";
-import { absorbAllSessionChecklists, loadIssue, loadSessionIssues, markAskRow, queueForSession, writeQueueFile } from "../pwf/plugin/issues.ts";
+import { absorbAllSessionChecklists, appendAskItems, loadIssue, loadSessionIssues, markAskRow, queueForSession, writeQueueFile } from "../pwf/plugin/issues.ts";
 import { resetReportState } from "../pwf/plugin/report.ts";
 import { HANDOFF_ENTRY_TYPE } from "../pwf/plugin/tui-lines.ts";
 
@@ -190,6 +190,58 @@ test("a blueprint loads as the first input of a session and after a finished req
   await h.blueprint("plan/fence.md");
   assert.equal(h.of("info").at(-1), "Workforce blueprint: 0 row(s) added");
   assert.deepEqual(openRows(project, "i2"), steps);
+});
+
+/** A blueprint with one section; a step with a leading "x " is ticked. */
+const plan = (project: string, ...steps: string[]) => writeFileSync(join(project, "fence.md"),
+  "## Now\n" + steps.map((step) => step.startsWith("x ") ? `- [x] ${step.slice(2)}\n` : `- [ ] ${step}\n`).join(""));
+const everyRow = (project: string) => loadIssue(project, S, "i1").items.map((item: any) => `${item.ask}: ${item.status}`).sort();
+
+test("a blueprint loaded again adds the new step only, also after steps were done, ticked or moved", alone, async (t) => {
+  const project = isolated(t);
+  const h = await host(t, project);
+  const added = async (...steps: string[]) => {
+    plan(project, ...steps);
+    await h.blueprint("fence.md");
+    return Number(/(\d+) row/.exec(h.of("info").at(-1)!)![1]);
+  };
+  assert.equal(await added("A", "B", "C", "D"), 4);
+  for (const item of ["A", "B"]) markAskRow(project, S, "i1", { item, status: "done" });
+  // B is done, but nobody ticked it in the file yet.
+  assert.equal(await added("x A", "B", "C", "D", "H"), 1);
+  assert.deepEqual(openRows(project, "i1"), ["C", "D", "H"]);
+  assert.equal(await added("x A", "B", "New first", "H", "D", "C"), 1);
+  assert.deepEqual(everyRow(project), ["A: done", "B: done", "C: open", "D: open", "H: open", "New first: open"]);
+  assert.equal(await added("x A", "B", "New first", "H", "D", "C"), 0);
+});
+
+test("two equal steps in one section are two rows, and a third one is a third", alone, async (t) => {
+  const project = isolated(t);
+  const h = await host(t, project);
+  const load = async (...steps: string[]) => { plan(project, ...steps); await h.blueprint("fence.md"); return h.of("info").at(-1)!; };
+  assert.match(await load("Oil the gate", "Wait", "Oil the gate"), /: 3 row/);
+  assert.match(await load("Oil the gate", "Wait", "Oil the gate"), /: 0 row/);
+  absorbAllSessionChecklists(project, S);
+  assert.deepEqual(openRows(project, "i1"), ["Oil the gate", "Wait", "Oil the gate"]);
+  assert.match(await load("x Oil the gate", "Wait", "Oil the gate"), /: 0 row/);
+  assert.match(await load("x Oil the gate", "Wait", "Oil the gate", "Oil the gate"), /: 1 row/);
+});
+
+test("rows that an older version loaded, named by position, do not come back", alone, async (t) => {
+  const project = isolated(t);
+  const h = await host(t, project);
+  await h.emit("input", { source: "interactive", text: "continue from fence.md" });
+  const long = "Set the post ".repeat(30).trim();
+  const old = ["A", "B", "Twice", "Twice", long];
+  appendAskItems(project, S, "i1", old.map((ask, index) => ({ ask, status: "open", from: `fence.md#Now:${index + 1}` })));
+  markAskRow(project, S, "i1", { item: "A", status: "done" });
+  plan(project, "x A", "B", "Twice", "Twice", long, "Twice", "H");
+  await h.blueprint("fence.md");
+  assert.equal(h.of("info").at(-1), "Workforce blueprint: 2 row(s) added");
+  assert.deepEqual(everyRow(project).filter((row: string) => /^(A|B|H|Twice):/.test(row)),
+    ["A: done", "B: open", "H: open", "Twice: open", "Twice: open", "Twice: open"]);
+  await h.blueprint("fence.md");
+  assert.equal(h.of("info").at(-1), "Workforce blueprint: 0 row(s) added");
 });
 
 test("a wrong blueprint path is answered with one sentence that says what to type", alone, async (t) => {

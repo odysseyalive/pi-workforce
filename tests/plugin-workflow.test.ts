@@ -109,7 +109,8 @@ test("blueprint takes only the current open section and stops before its human g
   const steps = currentBlueprintSteps(markdown);
   assert.deepEqual(steps.map((step) => step.text), ["First", "Second"]);
   const rows = blueprintAskItems(steps, "plan/test.md");
-  assert.equal(rows[0].from, "plan/test.md#Current:1");
+  assert.match(rows[0].from!, /^plan\/test\.md#[0-9a-f]{12}$/);
+  assert.notEqual(rows[0].from, rows[1].from);
   assert.equal(rows.every((row) => row.status === "open"), true);
 });
 

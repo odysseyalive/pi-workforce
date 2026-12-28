@@ -1405,8 +1405,11 @@ export function appendAskItems(cwd: string, sessionId: string, issueId: string, 
     const request = additions.some((item) => replacesRequest(issue, item)) ? []
       : openFallbackRows(issue, { includeAgents: true }).filter((item) =>
         !asks.items.some((row) => sameAskText(row.ask, item.ask))) as AskItem[];
+    // Finished rows are only in the record: the file was pruned of them.
+    const finished = (issue.items ?? []).filter((item) => itemDone(item) &&
+      !asks.items.some((row) => sameAskText(row.ask, item.ask)));
     asks.items.push(...additions);
-    issue.items = rowsKeepingRelease(issue, [...request, ...asks.items]);
+    issue.items = rowsKeepingRelease(issue, [...request, ...finished, ...asks.items]);
     issue.state = "open";
     clearAnswer(issue);
     issue.updatedAt = utcNow();
