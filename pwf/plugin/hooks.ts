@@ -1,4 +1,5 @@
-/** Runtime runner for carried Claude hooks and deny rules.
+/** Runtime runner for carried Claude hooks and deny rules. The events that are not a tool call
+ * are in session-hooks.ts.
  *
  * Registered before registerGuards in index.ts so PreToolUse/PostToolUse rules
  * apply to main sessions, children, print/json/rpc modes, and codemode nested
@@ -11,7 +12,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "./config.ts";
 import { evaluateClaudeDenyRules, normalizePiToolName, sameMcpToolName, validateManifestDenyRules, type ValidatedDenyRule } from "./deny-rules.ts";
-import { reportNotice } from "./report.ts";
+import { reportDegrade, reportNotice } from "./report.ts";
 import { readBytesNoFollow } from "./state.ts";
 
 export const CLAUDE_HOOKS_MANIFEST_REL = ".pi/workforce/claude-hooks.json";
@@ -26,6 +27,13 @@ const HOOK_TIMEOUT_DEFAULTS: Record<string, number> = {
   SessionEnd: 1.5,
 };
 const DEFAULT_HOOK_TIMEOUT_SEC = 600;
+const SESSION_END_MAX_SEC = 60;
+/** How long output is still read after a hook has ended, as in Claude Code. */
+const HOOK_DRAIN_MS = 10_000;
+/** Longest text of one hook that is handed to the model, as in Claude Code. */
+const MAX_HOOK_CONTEXT_CHARS = 10_000;
+/** Set in the environment of a session whose project the user did not trust, so its agents know. */
+const HOOKS_UNTRUSTED_ENV = "PI_WORKFORCE_HOOKS_UNTRUSTED";
 
 export interface HookEntry {
   id: string;
@@ -105,6 +113,11 @@ export interface InterpretedHookOutput {
   failureNotice?: string;
   failClosed: boolean;
   plainToModel: string;
+  /** `continue: false`: the hook wants the turn to end. */
+  endTurn: boolean;
+  /** Text for the user (`systemMessage`). */
+  systemMessage?: string;
+  suppressOriginalPrompt: boolean;
 }
 
 function isPlainObject(value: unknown): value is Record<string, any> {
@@ -133,7 +146,10 @@ function hookLabel(hook: HookEntry): string {
 
 export function resolveHookTimeoutSec(hook: { event?: string; timeoutSec?: unknown }): number {
   const configured = hook?.timeoutSec;
-  if (typeof configured === "number" && Number.isFinite(configured) && configured > 0) return configured;
+  if (typeof configured === "number" && Number.isFinite(configured) && configured > 0) {
+    // Leaving a session never waits longer than this, whatever the hook asks for.
+    return hook.event === "SessionEnd" ? Math.min(configured, SESSION_END_MAX_SEC) : configured;
+  }
   return HOOK_TIMEOUT_DEFAULTS[String(hook?.event ?? "")] ?? DEFAULT_HOOK_TIMEOUT_SEC;
 }
 
@@ -153,9 +169,10 @@ export function parseHookOutput(stdout: string): ParsedHookOutput {
   return { plain: text };
 }
 
-/** Exact tokens of a matcher, or undefined when Claude Code reads it as a regular expression. */
+/** Exact tokens of a matcher, or undefined when Claude Code reads it as a regular expression.
+ * A `*` that stands alone between separators is a token, as the converter reads it. */
 function matcherTokens(matcher: string): string[] | undefined {
-  return /^[A-Za-z0-9_\-\s,|]+$/.test(matcher)
+  return /^(?:[A-Za-z0-9_\-\s,|]|(?<![^\s,|])\*(?![^\s,|]))+$/.test(matcher)
     ? matcher.split(/[|,]/).map((token) => token.trim()).filter(Boolean) : undefined;
 }
 
@@ -189,7 +206,7 @@ export function matchedClaudeToolName(
   const mcp = claudeToolName.startsWith("mcp");
   const tokens = matcherTokens(text);
   if (tokens) {
-    if (!tokens.length) return configuredName;
+    if (!tokens.length || tokens.includes("*")) return configuredName;
     return tokens.find((token) => token === claudeToolName ||
       (mcp && token.startsWith("mcp") && sameMcpToolName(token, claudeToolName)));
   }
@@ -648,11 +665,6 @@ function matchedInvocationsForHook(
   return out;
 }
 
-function envValue(ctx: any, key: string): string {
-  const value = ctx?.[key];
-  return value === undefined || value === null ? "" : String(value);
-}
-
 function sessionInfo(ctx: any): { sessionId: string; transcriptPath: string } {
   const manager = ctx?.sessionManager;
   let sessionId = "";
@@ -675,6 +687,7 @@ export function runHookProcess(
   env: NodeJS.ProcessEnv,
   stdinText: string,
   timeoutSec = resolveHookTimeoutSec(hook),
+  signal?: AbortSignal,
 ): Promise<HookProcessResult> {
   return new Promise((resolveResult) => {
     const useArgs = hook.args.length > 0;
@@ -689,14 +702,29 @@ export function runHookProcess(
     let stderrTruncated = false;
     let timedOut = false;
     let spawnError: string | undefined;
-    const started = Date.now();
     const timeoutMs = Math.max(1, Math.ceil(timeoutSec * 1000));
     let child: ReturnType<typeof spawn>;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let drain: ReturnType<typeof setTimeout> | undefined;
+    const kill = () => {
+      const pid = child?.pid;
+      try {
+        if (pid && process.platform !== "win32") process.kill(-pid, "SIGKILL");
+        else child?.kill("SIGKILL");
+      } catch {
+        try { child?.kill("SIGKILL"); } catch { /* already gone */ }
+      }
+      const killFallback = setTimeout(() => {
+        settle({ exitCode: null, signal: null, stdout, stderr, timedOut, stdoutTruncated, stderrTruncated });
+      }, Math.min(500, Math.max(50, timeoutMs)));
+      if (typeof (killFallback as any).unref === "function") (killFallback as any).unref();
+    };
     const settle = (result: HookProcessResult) => {
       if (settled) return;
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
+      if (drain !== undefined) clearTimeout(drain);
+      signal?.removeEventListener("abort", kill);
       resolveResult(result);
     };
     const append = (stream: "stdout" | "stderr", chunk: Buffer) => {
@@ -733,21 +761,23 @@ export function runHookProcess(
     } catch { /* child exited before stdin write */ }
     timer = setTimeout(() => {
       timedOut = true;
-      const pid = child?.pid;
-      try {
-        if (pid && process.platform !== "win32") process.kill(-pid, "SIGKILL");
-        else child?.kill("SIGKILL");
-      } catch {
-        try { child?.kill("SIGKILL"); } catch { /* already gone */ }
-      }
-      const killFallback = setTimeout(() => {
-        settle({ exitCode: null, signal: null, stdout, stderr, timedOut: true, stdoutTruncated, stderrTruncated });
-      }, Math.min(500, Math.max(50, timeoutMs)));
-      if (typeof (killFallback as any).unref === "function") (killFallback as any).unref();
+      kill();
     }, timeoutMs);
+    if (signal?.aborted) kill();
+    else signal?.addEventListener("abort", kill, { once: true });
     child.once("error", (error: any) => {
       spawnError = error?.code ? String(error.code) : String(error);
       settle({ exitCode: null, signal: null, stdout, stderr, timedOut, spawnError, stdoutTruncated, stderrTruncated });
+    });
+    // A program the hook left running can keep its output open; the hook itself has ended.
+    child.once("exit", (code, signal) => {
+      if (timedOut || settled) return;
+      if (timer !== undefined) clearTimeout(timer);
+      drain = setTimeout(() => {
+        settle({ exitCode: code, signal: signal ?? null, stdout, stderr, timedOut, stdoutTruncated, stderrTruncated });
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, Math.min(HOOK_DRAIN_MS, timeoutMs));
     });
     child.once("close", (code, signal) => {
       settle({ exitCode: code, signal: signal ?? null, stdout, stderr, timedOut,
@@ -817,6 +847,10 @@ function mapPostToolResponse(candidate: ClaudeToolInvocation, event: any): Recor
   return response;
 }
 
+function isStopEvent(eventName: string): boolean {
+  return eventName === "Stop" || eventName === "SubagentStop";
+}
+
 export function interpretHookResult(hook: HookEntry, result: HookProcessResult, eventName: string): InterpretedHookOutput {
   const label = hookLabel(hook);
   const parsed = parseHookOutput(result.stdout);
@@ -825,35 +859,31 @@ export function interpretHookResult(hook: HookEntry, result: HookProcessResult, 
     additionalContext: [],
     failClosed: false,
     plainToModel: "",
+    endTurn: false,
+    suppressOriginalPrompt: false,
+  };
+  // A guard before a tool call that cannot do its work stops the call. Any other event goes on,
+  // unless the hook itself says that its failure blocks.
+  const cannotRun = (message: string): InterpretedHookOutput => {
+    if (eventName === "PreToolUse" || hook.onFailure === "block") {
+      return { ...out, decision: "deny", failClosed: true, reason: message };
+    }
+    return { ...out, failureNotice: message };
   };
   if (result.timedOut) {
-    out.decision = "deny";
-    out.failClosed = true;
-    out.reason = `Claude hook ${label} timed out after ${resolveHookTimeoutSec(hook)}s`;
-    return out;
+    return cannotRun(`Claude hook ${label} timed out after ${resolveHookTimeoutSec(hook)}s`);
   }
   if (result.spawnError) {
-    out.decision = "deny";
-    out.failClosed = true;
-    out.reason = `Claude hook ${label} could not start (${result.spawnError})`;
-    return out;
+    return cannotRun(`Claude hook ${label} could not start (${result.spawnError})`);
   }
   const code = result.exitCode;
   if (code === 126 || code === 127) {
-    out.decision = "deny";
-    out.failClosed = true;
     const detail = oneLineOf(result.stderr);
-    out.reason = `Claude hook ${label} did not start: the script, or a command in it, is missing or not ` +
-      `executable (exit ${code})${detail ? `: ${detail}` : ""}`;
-    return out;
+    return cannotRun(`Claude hook ${label} did not start: the script, or a command in it, is missing or not ` +
+      `executable (exit ${code})${detail ? `: ${detail}` : ""}`);
   }
-  if (code === 2) {
-    out.decision = "deny";
-    out.reason = clip(result.stderr.trim() || "it exited 2", 4000);
-    out.reason = `Claude hook ${label} blocked: ${out.reason}`;
-    return out;
-  }
-  if (code !== 0) {
+  const json = parsed.json;
+  if (code !== 0 && code !== 2 && (!json || hook.onFailure === "block")) {
     const message = oneLineOf(result.stderr || result.stdout || `exit code ${String(code ?? "signal")}`);
     if (hook.onFailure === "block") {
       out.decision = "deny";
@@ -863,13 +893,34 @@ export function interpretHookResult(hook: HookEntry, result: HookProcessResult, 
     out.failureNotice = `Claude hook ${label} failed (exit ${String(code ?? "signal")}): ${message}`;
     return out;
   }
-  if (parsed.plain && plainStdoutVisibleToModel(eventName)) out.plainToModel = parsed.plain.trim();
-  const json = parsed.json;
+  if (code === 2) {
+    // An interpreter that does not find its script also exits 2; that is no reason to go on.
+    if (isStopEvent(eventName) && !result.stdout.trim() && /no such file|can't open/i.test(result.stderr)) {
+      return cannotRun(`Claude hook ${label} did not start (exit 2): ${oneLineOf(result.stderr)}`);
+    }
+    const said = result.stderr.trim() || (json?.decision === "block" ? oneLine(json.reason) : "");
+    out.decision = "deny";
+    out.reason = `Claude hook ${label} blocked: ${clip(said || "it exited 2", 4000)}`;
+  }
+  if (parsed.plain && code === 0 && plainStdoutVisibleToModel(eventName)) {
+    out.plainToModel = clip(parsed.plain.trim(), MAX_HOOK_CONTEXT_CHARS);
+  }
   if (!json) return out;
+  if (typeof json.systemMessage === "string" && json.systemMessage.trim()) {
+    out.systemMessage = `Claude hook ${label}: ${clip(json.systemMessage.trim())}`;
+  }
+  if (json.continue === false) {
+    out.endTurn = true;
+    if (eventName === "UserPromptSubmit" && out.decision !== "deny") {
+      out.decision = "deny";
+      out.reason = `Claude hook ${label} blocked: ${oneLine(json.stopReason ?? "it ended the turn")}`;
+    }
+  }
   const hso = isPlainObject(json.hookSpecificOutput) ? json.hookSpecificOutput : undefined;
   if (hso) {
     const matchingEvent = hso.hookEventName === eventName;
-    const decision = hso.permissionDecision;
+    out.suppressOriginalPrompt = hso.suppressOriginalPrompt === true;
+    const decision = out.decision === "deny" ? undefined : hso.permissionDecision;
     if (decision === "deny") {
       out.decision = "deny";
       out.reason = `Claude hook ${label} denied: ${oneLine(hso.permissionDecisionReason ?? "permission denied")}`;
@@ -880,7 +931,7 @@ export function interpretHookResult(hook: HookEntry, result: HookProcessResult, 
       out.decision = "allow";
     }
     if (matchingEvent && typeof hso.additionalContext === "string" && hso.additionalContext.trim()) {
-      out.additionalContext.push(hso.additionalContext);
+      out.additionalContext.push(clip(hso.additionalContext, MAX_HOOK_CONTEXT_CHARS));
     }
   }
   if (json.decision === "block" && out.decision !== "deny") {
@@ -903,31 +954,34 @@ function dedupeHooks(hooks: HookEntry[]): HookEntry[] {
   return out;
 }
 
-function hookEnv(hook: HookEntry, baseEnv: NodeJS.ProcessEnv, vars: {
-  cwd: string;
-  sessionId: string;
-  transcriptPath: string;
-  claudeToolName: string;
-  eventName: string;
-}): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...baseEnv, ...hook.env };
-  env.CLAUDE_PROJECT_DIR = vars.cwd;
-  env.CLAUDE_SESSION_ID = vars.sessionId;
-  env.CLAUDE_TRANSCRIPT_PATH = vars.transcriptPath;
-  env.CLAUDE_TOOL_NAME = vars.claudeToolName;
-  env.CLAUDE_HOOK_EVENT = vars.eventName;
+function hookEnv(hook: HookEntry, payload: Record<string, any>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...hook.env };
+  env.CLAUDE_PROJECT_DIR = payload.cwd;
+  env.CLAUDE_SESSION_ID = payload.session_id;
+  env.CLAUDE_TRANSCRIPT_PATH = payload.transcript_path;
+  env.CLAUDE_TOOL_NAME = payload.tool_name ?? "";
+  env.CLAUDE_HOOK_EVENT = payload.hook_event_name;
   return env;
 }
 
-function payloadFor(candidate: ClaudeToolInvocation, eventName: string, ctx: any, event: any): Record<string, any> {
+/** The input fields every event has. In an agent, session_id is the session that started it and
+ * agent_id and agent_type name the agent, as in Claude Code. */
+function commonPayload(eventName: string, ctx: any): Record<string, any> {
   const { sessionId, transcriptPath } = sessionInfo(ctx);
-  const cwd = resolve(String(ctx?.cwd ?? process.cwd()));
-  const payload: Record<string, any> = {
+  const agent = process.env.PI_WORKFORCE_CHILD;
+  return {
     hook_event_name: eventName,
-    session_id: sessionId,
+    session_id: (agent && process.env.PI_WORKFORCE_PARENT) || sessionId,
     transcript_path: transcriptPath,
-    cwd,
+    cwd: resolve(String(ctx?.cwd ?? process.cwd())),
     permission_mode: typeof ctx?.permissionMode === "string" && ctx.permissionMode ? ctx.permissionMode : "default",
+    ...(agent ? { agent_id: sessionId, agent_type: agent } : {}),
+  };
+}
+
+function payloadFor(candidate: ClaudeToolInvocation, eventName: string, ctx: any, event: any): Record<string, any> {
+  const payload: Record<string, any> = {
+    ...commonPayload(eventName, ctx),
     tool_use_id: String(event?.toolCallId ?? ""),
     tool_name: candidate.claudeToolName,
     tool_input: candidate.toolInput,
@@ -936,74 +990,95 @@ function payloadFor(candidate: ClaudeToolInvocation, eventName: string, ctx: any
   return payload;
 }
 
-interface HookRunContext {
-  eventName: string;
-  ctx: any;
-  event: any;
-  hooks: HookEntry[];
-  invocations: ClaudeToolInvocation[];
-  options: ClaudeHooksOptions;
-  pi: any;
-}
-
-interface HookExecution {
-  hook: HookEntry;
-  candidate: ClaudeToolInvocation;
-  output?: InterpretedHookOutput;
-}
-
-async function runMatchingForCall(input: HookRunContext): Promise<{ outputs: HookExecution[]; failures: string[] }> {
-  const selected = dedupeHooks(input.hooks).filter((hook) =>
-    hook.event === input.eventName && hookScopeActive(hook.scope, input.options));
-  const cwd = resolve(String(input.ctx?.cwd ?? process.cwd()));
-  const tasks: Array<{ hook: HookEntry; candidate: ClaudeToolInvocation }> = [];
-  for (const hook of selected) {
-    for (const candidate of matchedInvocationsForHook(input.invocations, hook, cwd)) {
-      tasks.push({ hook, candidate });
-    }
+/** Whether this session may run the project's hook commands: not in a project the user looked at
+ * and did not trust. A mode that cannot ask runs them. Deny rules start nothing and always hold. */
+function hooksMayRun(ctx: any): boolean {
+  if (ctx?.mode !== "tui" || typeof ctx.isProjectTrusted !== "function") return !process.env[HOOKS_UNTRUSTED_ENV];
+  if (ctx.isProjectTrusted()) {
+    delete process.env[HOOKS_UNTRUSTED_ENV];
+    return true;
   }
-  const { sessionId, transcriptPath } = sessionInfo(input.ctx);
-  const blocking: Array<Promise<HookExecution>> = [];
-  for (const task of tasks) {
-    const { hook, candidate } = task;
-    const payload = payloadFor(candidate, input.eventName, input.ctx, input.event);
-    const stdinText = JSON.stringify(payload);
-    const env = hookEnv(hook, process.env, {
-      cwd,
-      sessionId,
-      transcriptPath,
-      claudeToolName: candidate.claudeToolName,
-      eventName: input.eventName,
-    });
-    const pending = runHookProcess(hook, cwd, env, stdinText).then((result) => {
-      const output = interpretHookResult(hook, result, input.eventName);
-      return { hook, candidate, output } satisfies HookExecution;
-    });
-    if (hook.async) {
-      // Async hooks run beside the call and can never block or modify it.
-      void pending.catch(() => undefined);
-    } else {
-      blocking.push(pending);
-    }
+  process.env[HOOKS_UNTRUSTED_ENV] = "1";
+  reportHookFault(ctx, "This project is not trusted, so its Claude hooks do not run. Trust it with /trust and start Pi again.");
+  return false;
+}
+
+interface HookTask {
+  hook: HookEntry;
+  payload: Record<string, any>;
+}
+
+/** Hooks of the event that are active now; the same command in two settings files counts once. */
+function activeHooks(hooks: HookEntry[], eventName: string, options: ClaudeHooksOptions): HookEntry[] {
+  return dedupeHooks(hooks.filter((hook) => hookScopeActive(hook.scope, options) && (hook.event === eventName ||
+    // Claude Code runs a Stop hook of an agent's own file when that agent stops.
+    (eventName === "SubagentStop" && hook.event === "Stop" && hook.scope?.kind === "agent"))));
+}
+
+/** Start all tasks at the same time and wait for all but the async ones. */
+async function runHookTasks(
+  ctx: any, eventName: string, tasks: HookTask[], signal?: AbortSignal,
+): Promise<InterpretedHookOutput[]> {
+  const blocking: Array<Promise<InterpretedHookOutput>> = [];
+  for (const { hook, payload } of tasks) {
+    const pending = runHookProcess(hook, payload.cwd, hookEnv(hook, payload), JSON.stringify(payload),
+      resolveHookTimeoutSec(hook), hook.async ? undefined : signal)
+      .then((result) => interpretHookResult(hook, result, eventName));
+    // Async hooks run beside the session and can never block or modify anything.
+    if (hook.async) void pending.then((output) => reportOutputs(ctx, [output])).catch(() => undefined);
+    else blocking.push(pending);
   }
   const outputs = await Promise.all(blocking);
-  const failures: string[] = [];
-  for (const item of outputs) {
-    const notice = item.output?.failureNotice;
-    if (notice) failures.push(notice);
-  }
-  return { outputs, failures };
+  if (!signal?.aborted) reportOutputs(ctx, outputs);
+  return outputs;
 }
 
-function reportFailures(ctx: any, failures: string[]): void {
-  for (const line of failures) {
-    try { reportNotice({ ctx, message: line, kind: "warning" }); }
-    catch { /* reporting must never block a tool call */ }
+async function runToolHooks(
+  eventName: string, event: any, ctx: any, hooks: HookEntry[], options: ClaudeHooksOptions,
+): Promise<InterpretedHookOutput[]> {
+  if (!hooks.length || !hooksMayRun(ctx)) return [];
+  const invocations = claudeToolInvocationsForCall(String(event?.toolName ?? ""), event?.input ?? {});
+  const cwd = resolve(String(ctx?.cwd ?? process.cwd()));
+  const tasks = activeHooks(hooks, eventName, options).flatMap((hook) =>
+    matchedInvocationsForHook(invocations, hook, cwd).map((candidate) => ({
+      hook, payload: payloadFor(candidate, eventName, ctx, event),
+    })));
+  return runHookTasks(ctx, eventName, tasks, ctx?.signal);
+}
+
+/** Run the hooks of an event that is not a tool call. `matchOn` is the value their matcher is
+ * compared with; an event without one ignores matchers, as Claude Code does. */
+export async function runEventHooks(eventName: string, ctx: any, input: {
+  matchOn?: string; fields: Record<string, any>; options: ClaudeHooksOptions; signal?: AbortSignal;
+}): Promise<InterpretedHookOutput[]> {
+  const loaded = loadClaudeHooksManifest(resolve(String(ctx?.cwd ?? process.cwd())));
+  if (loaded.state === "error") reportHookFault(ctx, loaded.repair);
+  const hooks = activeHooks(loaded.hooks, eventName, input.options).filter((hook) =>
+    input.matchOn === undefined || matchClaudeHookMatcher(hook.matcher, input.matchOn));
+  if (!hooks.length || !hooksMayRun(ctx)) return [];
+  const payload = { ...commonPayload(eventName, ctx), ...input.fields };
+  return runHookTasks(ctx, eventName, hooks.map((hook) => ({ hook, payload })), input.signal);
+}
+
+/** A fault the user has to repair: shown once in a session and kept in the ledger. */
+function reportHookFault(ctx: any, message: string): void {
+  try { reportDegrade({ ctx, where: "claude_hook", message, short: message, stderrLine: message }); }
+  catch { /* reporting must never block the session */ }
+}
+
+function reportOutputs(ctx: any, outputs: InterpretedHookOutput[]): void {
+  for (const output of outputs) {
+    if (output.failClosed && output.reason) reportHookFault(ctx, output.reason);
+    for (const message of [output.failureNotice, output.systemMessage]) {
+      if (!message) continue;
+      try { reportNotice({ ctx, message, kind: "warning" }); }
+      catch { /* reporting must never block the session */ }
+    }
   }
 }
 
-function deliverPreContext(pi: any, ctx: any, eventName: string, outputs: HookExecution[]): void {
-  const contexts = outputs.flatMap((item) => item.output?.additionalContext ?? []).filter(Boolean);
+function deliverPreContext(pi: any, eventName: string, outputs: InterpretedHookOutput[]): void {
+  const contexts = outputs.flatMap((output) => output.additionalContext);
   if (!contexts.length) return;
   const sendMessage = pi?.sendMessage;
   if (typeof sendMessage !== "function") return;
@@ -1034,27 +1109,17 @@ async function handlePreToolUse(pi: any, event: any, ctx: any, options: ClaudeHo
   if (deny?.denied) {
     return { block: true, reason: deny.reason ?? `Claude deny rule blocked ${toolName}` };
   }
-  const invocations = claudeToolInvocationsForCall(toolName, input);
-  const { outputs, failures } = await runMatchingForCall({
-    eventName: "PreToolUse",
-    ctx,
-    event,
-    hooks: loaded.hooks,
-    invocations,
-    options,
-    pi,
-  });
-  reportFailures(ctx, failures);
-  const decisions = outputs.map((item) => ({ item, output: item.output! })).filter((item) => item.output);
-  const denies = decisions.filter((item) => item.output.decision === "deny");
-  if (denies.length) return { block: true, reason: denies[0].output.reason ?? "Claude hook blocked this call" };
-  const asks = decisions.filter((item) => item.output.decision === "ask");
-  if (asks.length) {
-    const askReason = asks[0].output.reason ?? "Claude hook needs approval";
+  const outputs = await runToolHooks("PreToolUse", event, ctx, loaded.hooks, options);
+  if (ctx?.signal?.aborted) return { block: true, reason: "Stopped while the Claude hooks of this call ran" };
+  const denied = outputs.find((output) => output.decision === "deny");
+  if (denied) return { block: true, reason: denied.reason ?? "Claude hook blocked this call" };
+  const ask = outputs.find((output) => output.decision === "ask");
+  if (ask) {
+    const askReason = ask.reason ?? "Claude hook needs approval";
     const approved = await askUserForHook(pi, ctx, askReason, toolName);
     if (!approved) return { block: true, reason: askReason };
   }
-  deliverPreContext(pi, ctx, "PreToolUse", outputs);
+  deliverPreContext(pi, "PreToolUse", outputs);
   return undefined;
 }
 
@@ -1094,26 +1159,9 @@ async function handlePostToolUse(pi: any, event: any, ctx: any, options: ClaudeH
   const loaded = loadClaudeHooksManifest(cwd);
   if (loaded.state !== "ok") return undefined;
   const toolName = String(event?.toolName ?? "");
-  const input = event?.input ?? {};
-  const invocations = claudeToolInvocationsForCall(toolName, input);
-  const { outputs, failures } = await runMatchingForCall({
-    eventName: "PostToolUse",
-    ctx,
-    event,
-    hooks: loaded.hooks,
-    invocations,
-    options,
-    pi,
-  });
-  const postFailures = [...failures];
-  for (const item of outputs) {
-    if (item.output?.failClosed && item.output.reason) postFailures.push(item.output.reason);
-  }
-  reportFailures(ctx, postFailures);
+  const outputs = await runToolHooks("PostToolUse", event, ctx, loaded.hooks, options);
   const additions: Array<{ type: "text"; text: string }> = [];
-  for (const item of outputs) {
-    const output = item.output;
-    if (!output) continue;
+  for (const output of outputs) {
     if (output.failClosed) continue;
     if (output.decision === "deny") {
       additions.push({ type: "text", text: `[claude-hook] ${output.reason ?? "PostToolUse hook blocked"}` });
@@ -1128,8 +1176,33 @@ async function handlePostToolUse(pi: any, event: any, ctx: any, options: ClaudeH
   return { content: [...current, ...additions] };
 }
 
-export function registerClaudeHooks(pi: ExtensionAPI, options: ClaudeHooksOptions = {}): void {
+/** The skill a prompt starts or a tool call reads, if any: from then on its own hooks are active. */
+function skillNamed(text: unknown): string | undefined {
+  const value = String(text ?? "");
+  return /^\s*\/skill:([^\s/]+)/.exec(value)?.[1] ?? /(?:^|[\\/])([^\\/]+)[\\/]SKILL\.md$/.exec(value)?.[1];
+}
+
+/** Register the tool hooks. Returns the options with the skills that are active in this session,
+ * for the events of session-hooks.ts. */
+export function registerClaudeHooks(pi: ExtensionAPI, given: ClaudeHooksOptions = {}): ClaudeHooksOptions {
   const api: any = pi;
-  api.on("tool_call", async (event: any, ctx: any) => handlePreToolUse(api, event, ctx, options));
+  const started = new Set<string>();
+  const start = (text: unknown) => {
+    const skill = skillNamed(text);
+    if (skill) started.add(skill);
+  };
+  const options: ClaudeHooksOptions = { ...given, activeSkills: () => [
+    ...(typeof given.activeSkills === "function" ? given.activeSkills() : given.activeSkills ?? []), ...started] };
+  api.on("input", async (event: any) => { start(event?.text); });
+  api.on("tool_call", async (event: any, ctx: any) => {
+    let result: any;
+    try { result = await handlePreToolUse(api, event, ctx, options); }
+    catch (error) {
+      return { block: true, reason: `The Claude hooks of this call could not run: ${oneLineOf(error instanceof Error ? error.message : error)}` };
+    }
+    if (!result && normalizePiToolName(event?.toolName) === "read") start(event.input?.path ?? event.input?.file_path);
+    return result;
+  });
   api.on("tool_result", async (event: any, ctx: any) => handlePostToolUse(api, event, ctx, options));
+  return options;
 }

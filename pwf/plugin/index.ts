@@ -24,6 +24,7 @@ import { listInstruments, unusedInstruments, usedSources } from "./instruments.t
 import { registerBashToolOverride } from "./bash-tool.ts";
 import { registerGuards } from "./guards.ts";
 import { registerClaudeHooks } from "./hooks.ts";
+import { registerClaudeSessionHooks, registerClaudeStopHooks } from "./session-hooks.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
 import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
 import { continuationReason, isJudged, judgeAndRecord, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
@@ -292,7 +293,8 @@ export default function workforce(pi: ExtensionAPI): void {
       return pick ? { issue: pick.issue, ask: pick.ask } : null;
     },
   });
-  registerClaudeHooks(pi);
+  const claudeHooks = registerClaudeHooks(pi);
+  registerClaudeSessionHooks(pi, claudeHooks);
   registerGuards(pi, {
     onActivityChange: reportActivityChange,
     onResultArrived: (session) => { clearPassedFor(session); scheduleIdleJuryDrain(session); },
@@ -302,7 +304,10 @@ export default function workforce(pi: ExtensionAPI): void {
   pi.on("session_start", async (_event, ctx) => {
     await registerBashToolOverride(pi, ctx?.cwd ?? process.cwd());
   });
-  if (process.env.PI_WORKFORCE_CHILD || process.env.PI_WORKFORCE_JUROR) return;
+  if (process.env.PI_WORKFORCE_CHILD || process.env.PI_WORKFORCE_JUROR) {
+    registerClaudeStopHooks(pi, { ...claudeHooks, stepCap: nestedStepCap });
+    return;
+  }
 
   const activeTools = new Map<string, Set<string>>();
   const sessionContexts = new Map<string, ExtensionContext>();
@@ -2999,4 +3004,7 @@ export default function workforce(pi: ExtensionAPI): void {
     }
     setJudgeStatus(ctx, undefined);
   });
+
+  // Last: Stop hooks run only when no turn_end handler above continues the turn.
+  registerClaudeStopHooks(pi, claudeHooks);
 }
