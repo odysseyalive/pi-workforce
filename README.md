@@ -126,6 +126,20 @@ You can also reach the Claude models through another login you have in Pi. Repla
 /model-mode anthropic --provider radius
 ```
 
+**Multi mode** uses three models that you pick yourself: one for coding, one for design and web pages, and one for everything else. It's worth it when you have more than one login, or when one model writes your best code and another makes better pages:
+
+```text
+/model-mode multi
+```
+
+The first time, Pi asks you for the three models and shows every model your logins offer. Type a few letters to search. Your picks are saved for all your projects, so after that the same command switches right away. To pick again:
+
+```text
+/model-mode multi choose
+```
+
+Each pick is paid through the login you chose it from.
+
 To see the mode you're in and the model each agent uses:
 
 ```text
