@@ -2904,51 +2904,141 @@ class SourcePrivacyTests(unittest.TestCase):
                     "tests/probes/fixtures/trust-marker-extension.ts"):
             self.assertIn(rel, walked, rel)
 
-    @unittest.skipUnless(shutil.which("git"), "git is not on PATH")
+    PROBE_RAW_DUMP_PATHS = (
+        "tests/probes/evidence/P12/parent.jsonl",
+        "tests/probes/evidence/P12/parent.stderr",
+        "tests/probes/evidence/P12/isolation.json",
+        "tests/probes/evidence/P12/sessions/session.jsonl",
+        "tests/probes/evidence/P13/trace.jsonl",
+        "tests/probes/evidence/P13/parent.stderr",
+        "tests/probes/evidence/P13/isolation.json",
+        "tests/probes/evidence/P13/sessions/session.jsonl",
+        "tests/probes/evidence/P99/trace.jsonl",
+    )
+
+    @staticmethod
+    def _is_git_worktree():
+        if not shutil.which("git"):
+            return False
+        completed = subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "--show-toplevel"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if completed.returncode != 0:
+            return False
+        toplevel = completed.stdout.decode("utf-8", "replace").strip()
+        return bool(toplevel) and (
+            os.path.realpath(toplevel) == os.path.realpath(str(ROOT)))
+
+    @staticmethod
+    def _gitignore_rules():
+        path = ROOT / ".gitignore"
+        if not path.is_file():
+            return []
+        rules = []
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            negated = line.startswith("!")
+            if negated:
+                line = line[1:]
+            if line:
+                rules.append((negated, line))
+        return rules
+
+    @staticmethod
+    def _gitignore_match(pattern, rel):
+        if pattern.endswith("/"):
+            pattern = pattern[:-1] + "/**"
+        anchored = pattern.startswith("/") or "/" in pattern
+        if pattern.startswith("/"):
+            pattern = pattern[1:]
+        out = []
+        index = 0
+        while index < len(pattern):
+            char = pattern[index]
+            if char == "*":
+                if index + 1 < len(pattern) and pattern[index + 1] == "*":
+                    index += 2
+                    if index < len(pattern) and pattern[index] == "/":
+                        out.append("(?:.*/)?")
+                        index += 1
+                    else:
+                        out.append(".*")
+                    continue
+                out.append("[^/]*")
+            elif char == "?":
+                out.append("[^/]")
+            else:
+                out.append(re.escape(char))
+            index += 1
+        prefix = "^" if anchored else "(?:^|.*/)"
+        return re.match(prefix + "".join(out) + "$", rel) is not None
+
+    @classmethod
+    def _gitignore_ignores(cls, rel):
+        ignored = False
+        for negated, pattern in cls._gitignore_rules():
+            if cls._gitignore_match(pattern, rel):
+                ignored = not negated
+        return ignored
+
+    def test_gitignore_patterns_cover_probe_raw_dumps_without_git_metadata(self):
+        for rel in self.PROBE_RAW_DUMP_PATHS:
+            self.assertTrue(self._gitignore_ignores(rel), rel)
+        self.assertFalse(self._gitignore_ignores(
+            "tests/probes/evidence/P12/result.json"))
+
     def test_probe_raw_dumps_are_ignored_and_not_tracked(self):
-        for ignored in ("tests/probes/evidence/P12/parent.jsonl",
-                        "tests/probes/evidence/P12/parent.stderr",
-                        "tests/probes/evidence/P12/isolation.json",
-                        "tests/probes/evidence/P12/sessions/session.jsonl",
-                        "tests/probes/evidence/P13/trace.jsonl",
-                        "tests/probes/evidence/P13/parent.stderr",
-                        "tests/probes/evidence/P13/isolation.json",
-                        "tests/probes/evidence/P13/sessions/session.jsonl",
-                        "tests/probes/evidence/P99/trace.jsonl"):
+        if self._is_git_worktree():
+            for ignored in self.PROBE_RAW_DUMP_PATHS:
+                completed = subprocess.run(
+                    ["git", "-C", str(ROOT), "check-ignore", "-q", "--no-index",
+                     ignored],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self.assertEqual(
+                    0, completed.returncode,
+                    "%s: %s" % (ignored, completed.stderr.decode("utf-8", "replace")))
             completed = subprocess.run(
-                ["git", "-C", str(ROOT), "check-ignore", "-q", "--no-index",
-                 ignored],
+                ["git", "-C", str(ROOT), "ls-files", "-z", "--",
+                 "tests/probes/evidence"],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.assertEqual(0, completed.returncode,
-                             "%s: %s" % (ignored, completed.stderr.decode("utf-8", "replace")))
-        completed = subprocess.run(
-            ["git", "-C", str(ROOT), "ls-files", "-z", "--",
-             "tests/probes/evidence"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.assertEqual(0, completed.returncode,
-                         completed.stderr.decode("utf-8", "replace"))
-        tracked = [entry for entry in completed.stdout.decode("utf-8").split("\0")
-                   if entry]
-        historical = {"P00", "P01", "P02", "P03", "P04", "P05",
-                      "P06", "P07", "P08", "P09", "P10"}
-        allowed_clean = {"tests/probes/evidence/failures.jsonl",
-                         "tests/probes/evidence/expectation-resolutions.jsonl"}
-        unexpected = []
-        for rel in tracked:
-            name = rel.rsplit("/", 1)[-1]
-            if not (name.endswith(".jsonl") or name.endswith(".stderr")
-                    or name == "isolation.json"):
-                continue
-            parts = rel.split("/")
-            if len(parts) >= 5 and parts[3] in historical:
-                continue
-            if rel in allowed_clean:
-                continue
-            unexpected.append(rel)
-        self.assertEqual([], unexpected, "\n".join(unexpected))
-        p12 = sorted(rel for rel in tracked
-                     if rel.startswith("tests/probes/evidence/P12/"))
-        self.assertEqual(["tests/probes/evidence/P12/result.json"], p12)
+                             completed.stderr.decode("utf-8", "replace"))
+            tracked = [entry for entry in completed.stdout.decode("utf-8").split("\0")
+                       if entry]
+            historical = {"P00", "P01", "P02", "P03", "P04", "P05",
+                          "P06", "P07", "P08", "P09", "P10"}
+            allowed_clean = {"tests/probes/evidence/failures.jsonl",
+                             "tests/probes/evidence/expectation-resolutions.jsonl"}
+            unexpected = []
+            for rel in tracked:
+                name = rel.rsplit("/", 1)[-1]
+                if not (name.endswith(".jsonl") or name.endswith(".stderr")
+                        or name == "isolation.json"):
+                    continue
+                parts = rel.split("/")
+                if len(parts) >= 5 and parts[3] in historical:
+                    continue
+                if rel in allowed_clean:
+                    continue
+                unexpected.append(rel)
+            self.assertEqual([], unexpected, "\n".join(unexpected))
+            p12 = sorted(rel for rel in tracked
+                         if rel.startswith("tests/probes/evidence/P12/"))
+            self.assertEqual(["tests/probes/evidence/P12/result.json"], p12)
+        else:
+            # Exported trees have no .git metadata: verify the ignore rules and
+            # the export contents instead of asking git about tracked files.
+            self.assertTrue((ROOT / ".gitignore").is_file(),
+                            "exported tree is missing .gitignore")
+            for ignored in self.PROBE_RAW_DUMP_PATHS:
+                self.assertTrue(self._gitignore_ignores(ignored),
+                                "%s is not ignored by .gitignore" % ignored)
+                self.assertFalse((ROOT / ignored).exists(),
+                                 "%s present in exported tree" % ignored)
+            self.assertFalse(self._gitignore_ignores(
+                "tests/probes/evidence/P12/result.json"))
         result_text = (ROOT / "tests" / "probes" / "evidence" / "P12" /
                        "result.json").read_text(encoding="utf-8")
         self.assertNotIn("/home/", result_text)
