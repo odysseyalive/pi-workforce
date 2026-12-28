@@ -232,7 +232,9 @@ test("the final reply of a continued turn after workforce_done is judged once wi
   assert.match(calls[0].prompt, /## ask\n[\s\S]*END_PEER_MARKER_W5F_555[\s\S]*\n## reply/,
     "the judge prompt carries the end of the peer message inside ## ask");
   assert.match(calls[0].prompt, /expired upstream token/);
-  assert.doesNotMatch(calls[0].prompt, /The cause is unknown\./, "the intermediate reply is not judged");
+  assert.match(calls[0].prompt, /## reply\nThe gateway 403 came from an expired upstream token/);
+  assert.match(calls[0].prompt, /## already told the user[\s\S]*The cause is unknown\./,
+    "the intermediate reply is earlier history, not the judged reply");
   const records = juryRecords(project, session);
   assert.equal(records.length, 1);
   assert.equal(records[0].status, "judged");

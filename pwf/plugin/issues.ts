@@ -66,6 +66,7 @@ export interface IssueRecord extends IssueSummary {
   answerReply?: string;
   answerDigest?: string;
   answeredAt?: string;
+  earlierReplies?: string[];
 }
 
 export interface IssueIndex {
@@ -169,6 +170,21 @@ function tagAskRows(data: any): any {
 }
 
 const ANSWER_REPLY_MAX = 20000;
+export const EARLIER_REPLIES_MAX = 3;
+export const EARLIER_REPLY_LIMIT = 1000;
+
+/** Clip earlier replies to the last few short excerpts (for the juror prompt). */
+export function normalizeEarlierReplies(value: unknown): string[] {
+  const list = Array.isArray(value) ? value : [];
+  return list
+    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    .slice(-EARLIER_REPLIES_MAX)
+    .map((item) => item.length > EARLIER_REPLY_LIMIT ? item.slice(0, EARLIER_REPLY_LIMIT) : item);
+}
+
+export function earlierRepliesOf(issue: any): string[] {
+  return normalizeEarlierReplies(issue?.earlierReplies);
+}
 
 /** Digest of the reply text used to tie an issue to the turn that answered it. */
 export function replyDigest(reply: string): string {
@@ -188,6 +204,34 @@ function clearAnswer(issue: any): void {
   delete issue.answerReply;
   delete issue.answerDigest;
   delete issue.answeredAt;
+}
+
+/** Append a finished turn reply to this issue's short reply history (last 3, 1000 chars each). */
+export function recordIssueReply(cwd: string, sessionId: string, issueId: string, reply: string): boolean {
+  const text = String(reply ?? "").trim();
+  if (!text) return false;
+  const session = safeId(sessionId);
+  const id = safeId(issueId);
+  const target = join(paths(cwd).issues, `${session}.${id}.json`);
+  if (!existsSync(target)) return false;
+  const clipped = text.length > EARLIER_REPLY_LIMIT ? text.slice(0, EARLIER_REPLY_LIMIT) : text;
+  return withStateLock(cwd, () => {
+    if (!existsSync(target)) return false;
+    const issue = readJsonFile<IssueRecord>(target);
+    if (!issue || !issue.id) return false;
+    const history = normalizeEarlierReplies(issue.earlierReplies);
+    history.push(clipped);
+    const next = history.slice(-EARLIER_REPLIES_MAX);
+    if (Array.isArray(issue.earlierReplies) &&
+        issue.earlierReplies.length === next.length &&
+        issue.earlierReplies.every((item, index) => item === next[index])) {
+      return false;
+    }
+    issue.earlierReplies = next;
+    assertOwnedWritable(cwd, target);
+    writeOwnedJson(cwd, target, issue, "pwf/plugin/issues.ts:recordIssueReply");
+    return true;
+  });
 }
 
 /** Record the reply that answered an ask/issue so later replies are not judged against it. */

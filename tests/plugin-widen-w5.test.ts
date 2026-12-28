@@ -458,8 +458,9 @@ test("an interim running reply with the row open is not judged; the final reply 
   await host.emit("turn_end", turnEnd("The script ended; the report says 391."));
   const calls = jurorCalls(starts);
   assert.equal(calls.length, 1, "only the final reply is judged");
-  assert.match(calls[0].prompt, /report says 391/);
-  assert.doesNotMatch(calls[0].prompt, /has not ended/);
+  assert.match(calls[0].prompt, /## reply\nThe script ended; the report says 391\./);
+  assert.match(calls[0].prompt, /## already told the user[\s\S]*report\.py has not ended/,
+    "the earlier interim reply is history, not the judged reply");
   assert.equal(juryRecords(project, session).length, 1);
   await host.shutdown();
 });
@@ -506,8 +507,10 @@ test("pending snapshots copy evidence and a later reply for the same issue repla
   await hostTwo.emit("turn_end", turnEnd("Final answer 72."));
   const calls = jurorCalls(starts);
   assert.equal(calls.length - before, 1, "only the newest reply is judged");
-  assert.match(calls.at(-1).prompt, /Final answer 72\./);
-  assert.doesNotMatch(calls.at(-1).prompt, /First held answer|Second held answer/);
+  assert.match(calls.at(-1).prompt, /## reply\nFinal answer 72\./);
+  assert.match(calls.at(-1).prompt,
+    /## already told the user[\s\S]*First held answer\.[\s\S]*Second held answer\./,
+    "earlier replies are supplied as history, not as the judged reply");
   assert.equal(juryRecords(project, sessionTwo).length, 1);
   await hostTwo.shutdown();
 });

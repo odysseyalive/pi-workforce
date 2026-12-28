@@ -24,7 +24,7 @@ import { listInstruments, unusedInstruments, usedSources } from "./instruments.t
 import { registerBashToolOverride } from "./bash-tool.ts";
 import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
-import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
+import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
 import { continuationReason, isJudged, judgeAndRecord, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
@@ -237,9 +237,26 @@ export default function workforce(pi: ExtensionAPI): void {
     onResultArrived: (session) => { clearPassedFor(session); scheduleIdleJuryDrain(session); },
     onResultDelivered: (session, agent, result, background) => {
       if (!background) return; // sync results are recorded by tool_execution_end
+      const success = result.status === "completed" || result.status === "partial";
+      const rowResult = { ...result, agent, background: true };
+      const transcriptPath = result.transcriptPath;
+      const rows = evidence.get(session) ?? [];
+      rows.push({
+        name: "subagent",
+        agent,
+        status: success ? "completed" : "error",
+        input: { agent },
+        result: rowResult,
+        output: {
+          content: result.finalText ? [{ type: "text", text: result.finalText }] : [],
+          details: rowResult,
+          ...(result.status ? { status: result.status } : {}),
+        },
+        ...(transcriptPath ? { transcriptPath, transcript_path: transcriptPath } : {}),
+      });
+      evidence.set(session, rows);
       const senses = channelsForTool("subagent", { agent });
       if (!senses.length) return;
-      const success = result.status === "completed" || result.status === "partial";
       channels.set(session, recordChannels(channels.get(session) ?? emptyChannels(), senses, !success));
     },
     currentWorkRow: (session, cwd) => {
@@ -1080,6 +1097,9 @@ export default function workforce(pi: ExtensionAPI): void {
         setJudgeStatus(ctx, judgeReadingStatus(snapshot.seats,
           snapshot.askText || snapshot.rowAsk || snapshot.issueId));
         let outcome: any;
+        const snapshotEarlierReplies = Array.isArray(snapshot.earlierReplies)
+          ? snapshot.earlierReplies
+          : earlierRepliesOf(issue).filter((text) => text !== String(snapshot.reply ?? "").trim());
         try {
           outcome = await judgeAndRecord({
             cwd: ctx.cwd, sessionId: session,
@@ -1093,6 +1113,7 @@ export default function workforce(pi: ExtensionAPI): void {
               ...(snapshot.carried ? { carried: snapshot.carried } : {}),
               ...(Array.isArray(snapshot.sources) && snapshot.sources.length
                 ? { sources: snapshot.sources } : {}) },
+            earlierReplies: snapshotEarlierReplies,
             missing: Array.isArray(snapshot.missing) ? snapshot.missing : [],
             trips: Array.isArray(snapshot.trips) ? snapshot.trips : [],
             sampled: Boolean(snapshot.sampled), model: `${ctx.model.provider}/${ctx.model.id}`,
@@ -1759,6 +1780,7 @@ export default function workforce(pi: ExtensionAPI): void {
     const session = sessionId(ctx);
     let issueId = currentIssue.get(session);
     const reply = assistantText(event.message);
+    let replyHistoryTargets: Array<{ issueId: string; reply: string }> = [];
     const incomingEntries = Array.isArray(event.entries) ? event.entries.slice() : [];
     const incomingCount = incomingEntries.length;
     const entryOrigin = carriedEntryOrigin(event.entries);
@@ -1818,7 +1840,10 @@ export default function workforce(pi: ExtensionAPI): void {
       refreshWorkforceUi(ctx, session, issueId);
       // Pi fires turn_end after every model response; only a finished reply is judged.
       if (Array.isArray((event as any).toolResults) && (event as any).toolResults.length > 0) return;
-      if (reply.trim()) dropPendingJuryForIssue(ctx, session, issueId);
+      if (reply.trim()) {
+        replyHistoryTargets = [{ issueId, reply }];
+        dropPendingJuryForIssue(ctx, session, issueId);
+      }
       const drained = await drainPendingJury(ctx, session, "turn");
       if (drained.entries.length) event.entries = [...(event.entries ?? []), ...drained.entries];
       if (drained.continue) return { entries: event.entries, continue: true };
@@ -1836,6 +1861,7 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       let answeredSide = false;
       let lastSideId: string | undefined;
+      const answeredSideIds: string[] = [];
       const pendingSide = sideIssues.get(session);
       if (pendingSide && pendingSide.size) {
         for (const sideId of [...pendingSide]) {
@@ -1843,12 +1869,18 @@ export default function workforce(pi: ExtensionAPI): void {
             if (answerSideIssue(ctx.cwd, session, sideId, reply)) {
               answeredSide = true;
               lastSideId = sideId;
+              answeredSideIds.push(sideId);
             }
           } catch (error) { degrade(ctx, "side_question", error); }
           pendingSide.delete(sideId);
         }
         if (!pendingSide.size) sideIssues.delete(session);
-        if (answeredSide) refreshWorkforceUi(ctx, session, issueId);
+        if (answeredSide) {
+          if (answeredSideIds.length) {
+            replyHistoryTargets = answeredSideIds.map((sideId) => ({ issueId: sideId, reply }));
+          }
+          refreshWorkforceUi(ctx, session, issueId);
+        }
       }
       const recordedAnswers = observeTurnAnswers(ctx.cwd, session, reply);
       if (answeredSide && lastSideId && lastSideId === issueId) {
@@ -2054,6 +2086,7 @@ export default function workforce(pi: ExtensionAPI): void {
             rowAsk: rowOptions.rowAsk, rowStatus: rowOptions.rowStatus,
             rowKinds: rowOptions.rowKinds, rowSenses: rowOptions.rowSenses,
             askText, useKinds, useSenses, reply, replyDigest: replyDigest(reply),
+            earlierReplies: earlierRepliesOf(targetIssue),
             evidence: cloneEvidenceRows(evidenceRows), evidenceDigest, seats: decision.seats,
             trips: decision.trips, sampled: decision.sampled, docket, asks: docket.asks,
             sources: Array.isArray(decision.sources) ? decision.sources : [],
@@ -2073,6 +2106,7 @@ export default function workforce(pi: ExtensionAPI): void {
               cwd: ctx.cwd, sessionId: session,
               issue: { ...targetIssue, id: targetId, kinds: useKinds, senses: useSenses },
               ask: askText, reply, evidence: evidenceRows, docket, missing: missingChannels,
+              earlierReplies: earlierRepliesOf(targetIssue),
               trips: decision.trips, sampled: decision.sampled,
               model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
               agentDir: agentDir(), sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
@@ -2539,6 +2573,11 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       if (printMode && Array.isArray(event.entries) && event.entries.length > incomingCount) {
         return { entries: finishEntries() };
+      }
+    } finally {
+      for (const target of replyHistoryTargets) {
+        try { recordIssueReply(ctx.cwd, session, target.issueId, target.reply); }
+        catch (error) { degrade(ctx, "reply_history", error); }
       }
     }
   });

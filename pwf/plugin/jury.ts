@@ -1,6 +1,6 @@
 /** Read-only nested juror with source seating contract and three-round cap. */
 import { join } from "node:path";
-import { fullAskFor, type IssueRecord } from "./issues.ts";
+import { fullAskFor, normalizeEarlierReplies, type IssueRecord } from "./issues.ts";
 import { discoverAgents } from "./agents.ts";
 import { appendOwnedJsonl, paths, safeId, utcNow, withStateLock } from "./state.ts";
 import { runChild } from "./subagent.ts";
@@ -206,6 +206,8 @@ export function composePrompt(input: any): string {
   const prompt = typeof ask.prompt === "string" ? ask.prompt : "";
   const kinds = (ask.kinds || []).map((hit: any) => (typeof hit === "string" ? hit : hit && hit.kind)).filter(Boolean);
   const reply = typeof source.reply === "string" ? source.reply : "";
+  const earlierReplies = normalizeEarlierReplies(
+    source.earlierReplies !== undefined ? source.earlierReplies : source.issue?.earlierReplies);
   const evidence: EvidenceRow[] = Array.isArray(source.evidence) ? source.evidence : [];
   const senseList: string[] = Array.isArray(docket.senses) ? docket.senses
     : (Array.isArray(ask.senses) ? ask.senses : []);
@@ -230,6 +232,13 @@ export function composePrompt(input: any): string {
     "## reply",
     reply ? clip(reply, REPLY_LIMIT) : "(no assistant text in this turn)",
     "",
+    ...(earlierReplies.length ? [
+      "## already told the user",
+      "These earlier replies on this same issue were already told to the user. They count for " +
+        "the asks question: do not fail the last reply merely for not repeating what they already told the user.",
+      ...earlierReplies.map((text, index) => "Earlier reply " + (index + 1) + ":\n" + text),
+      "",
+    ] : []),
     "## docket",
     "senses: " + (senseList.length ? senseList.join(", ") : "none"),
   ];
@@ -577,6 +586,7 @@ export interface JuryOptions {
   reply: string;
   evidence: EvidenceRow[];
   docket: { senses: string[]; asks?: any[]; carried?: any; sources?: any[] };
+  earlierReplies?: string[];
   missing?: string[];
   trips?: string[];
   sampled?: boolean;
@@ -599,9 +609,12 @@ export interface JuryOutcome {
 export async function judgeAndRecord(options: JuryOptions): Promise<JuryOutcome> {
   const askPrompt = fullAskFor(options.issue, undefined,
     String(options.ask || "").trim() || fullAskFor(options.issue, undefined, ""));
+  const earlierReplies = normalizeEarlierReplies(
+    options.earlierReplies !== undefined ? options.earlierReplies : options.issue?.earlierReplies);
   const prompt = composePrompt({
     ask: { prompt: askPrompt, kinds: options.issue.kinds, senses: options.docket.senses },
     reply: options.reply, evidence: options.evidence, docket: options.docket,
+    earlierReplies,
     missing: options.missing ?? [],
   });
   const request = {
