@@ -276,6 +276,25 @@ class SkillTests(ConvertTestBase):
         self.assertIn("argument-hint", dropped)
         self.assertIn("hooks", dropped)
 
+    def test_skill_folder_with_no_skill_md_reports_has_no_skill_md(self):
+        folder = self.claude("skills/empty")
+        write(folder / "notes.md", "Notes\n")
+        write(folder / "scripts" / "run.sh", "#!/bin/sh\necho hi\n")
+        bad = self.claude("skills/bad")
+        write(bad / "SKILL.md" / "inner.txt", "Not a skill file.\n")
+        report = self.convert(apply=False)
+        lost = {Path(x["sourceRelative"]).as_posix(): x
+                for x in report["notCarried"]}
+        for rel in (".claude/skills/empty/notes.md",
+                    ".claude/skills/empty/scripts/run.sh"):
+            self.assertIn(rel, lost)
+            self.assertIn("has no SKILL.md", lost[rel]["reason"])
+            self.assertNotIn("not a regular file", lost[rel]["reason"])
+        bad_rel = ".claude/skills/bad/SKILL.md/inner.txt"
+        self.assertIn(bad_rel, lost)
+        self.assertIn("SKILL.md not a regular file; folder not followed",
+                      lost[bad_rel]["reason"])
+
 
 class AgentTests(ConvertTestBase):
     def _fixture_agent(self):

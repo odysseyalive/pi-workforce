@@ -2216,6 +2216,13 @@ class Converter(object):
                     child)
                 continue
             skill_file = os.path.join(child, "SKILL.md")
+            if not os.path.lexists(skill_file):
+                for kind, path in walk_no_follow(child):
+                    if kind in ("file", "symlink"):
+                        self.add_not_carried({
+                            "kind": "skill",
+                            "reason": "skill folder has no SKILL.md; not converted"}, path)
+                continue
             resolved, link_info, error = resolve_claude_source(skill_file, self.project)
             if error:
                 reason = "SKILL.md %s; folder not followed" % error
