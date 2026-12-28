@@ -1,6 +1,6 @@
 /** Read-only nested juror with source seating contract and three-round cap. */
 import { join } from "node:path";
-import type { IssueRecord } from "./issues.ts";
+import { fullAskFor, type IssueRecord } from "./issues.ts";
 import { discoverAgents } from "./agents.ts";
 import { appendOwnedJsonl, paths, safeId, utcNow, withStateLock } from "./state.ts";
 import { runChild } from "./subagent.ts";
@@ -8,6 +8,8 @@ import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolve
 import { normalizeVerdictCategory, parseVerdict, type Verdict } from "./verdict.ts";
 import { appendUnused } from "./instruments.ts";
 import { toolSources } from "./classify.ts";
+import { ASK_LIMIT } from "./asks.ts";
+export { ASK_LIMIT };
 
 export const JUROR_AGENT = "juror";
 export const DEFAULT_JURY_ROUNDS = 3;
@@ -48,7 +50,6 @@ export function incidentJurors(kinds: any[]): string[] {
   return incident ? Object.keys(INCIDENT_QUESTIONS) : [];
 }
 
-export const ASK_LIMIT = 8000;
 export const REPLY_LIMIT = 20000;
 export const EVIDENCE_LIMIT = 24000;
 export const EVIDENCE_OUTPUT_LIMIT = 1500;
@@ -404,8 +405,10 @@ export interface JuryOutcome {
 }
 
 export async function judgeAndRecord(options: JuryOptions): Promise<JuryOutcome> {
+  const askPrompt = fullAskFor(options.issue, undefined,
+    String(options.ask || "").trim() || fullAskFor(options.issue, undefined, ""));
   const prompt = composePrompt({
-    ask: { prompt: options.ask, kinds: options.issue.kinds, senses: options.docket.senses },
+    ask: { prompt: askPrompt, kinds: options.issue.kinds, senses: options.docket.senses },
     reply: options.reply, evidence: options.evidence, docket: options.docket,
     missing: options.missing ?? [],
   });

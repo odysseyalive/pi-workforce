@@ -24,7 +24,7 @@ import { listInstruments, unusedInstruments, usedSources } from "./instruments.t
 import { registerBashToolOverride } from "./bash-tool.ts";
 import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
-import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedFor, checklistPrompt, createIssue, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
+import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedFor, checklistPrompt, createIssue, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
 import { continuationReason, isJudged, judgeAndRecord, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
@@ -346,7 +346,7 @@ export default function workforce(pi: ExtensionAPI): void {
     return current;
   }
 
-  function currentRowStuckContext(session: string): { issueId: string; rowAsk: string; incoming: string } {
+  function currentRowStuckContext(session: string, cwd: string): { issueId: string; rowAsk: string; incoming: string } {
     const loop = loops.get(session);
     const issueId = currentIssue.get(session) || "";
     let rowAsk = "";
@@ -356,7 +356,18 @@ export default function workforce(pi: ExtensionAPI): void {
     }
     if (!rowAsk) rowAsk = loop?.planned || currentItemHints.get(session) || "";
     rowAsk = ownRowAsk(session, issueId, rowAsk);
-    const incoming = [currentItemHints.get(session) || "", loop?.prompt || "", rowAsk].filter(Boolean).join("\n");
+    let issue: any;
+    let asks: any;
+    try {
+      if (issueId) {
+        issue = loadIssue(cwd, session, issueId);
+        asks = loadAskFile(cwd, session, issueId);
+      }
+    } catch { issue = undefined; asks = undefined; }
+    rowAsk = fullAskFor(issue, asks, rowAsk);
+    const fullIssueAsk = issue ? issueAskFull(issue, asks) : "";
+    const incoming = [fullIssueAsk, currentItemHints.get(session) || "", loop?.prompt || "", rowAsk]
+      .filter(Boolean).join("\n");
     return { issueId, rowAsk, incoming };
   }
 
@@ -973,7 +984,7 @@ export default function workforce(pi: ExtensionAPI): void {
           issue: { ...issue, id: snapshot.issueId,
             kinds: Array.isArray(snapshot.useKinds) ? snapshot.useKinds : issue.kinds,
             senses: Array.isArray(snapshot.useSenses) ? snapshot.useSenses : issue.senses },
-          ask: snapshot.askText || issue.ask || "", reply: snapshot.reply || "",
+          ask: snapshot.askText || issueAskFull(issue) || issue.ask || "", reply: snapshot.reply || "",
           evidence: Array.isArray(snapshot.evidence) ? snapshot.evidence : [],
           docket: { senses: Array.isArray(snapshot.seats) ? snapshot.seats : [],
             asks: Array.isArray(snapshot.asks) ? snapshot.asks : [] },
@@ -1264,12 +1275,12 @@ export default function workforce(pi: ExtensionAPI): void {
         pending.add(work.issue.id);
         sideIssues.set(session, pending);
         currentIssue.set(session, previous.issue.id);
-        currentItemHints.set(session, previous.issue.ask || previous.asks.prompt || "");
+        currentItemHints.set(session, issueAskFull(previous.issue, previous.asks) || previous.issue.ask || previous.asks.prompt || "");
         issueInputText.set(session, { issueId: previous.issue.id, text: event.text });
         if (!loops.has(session)) {
           const loop = initialLoopState(previous.issue.id,
             Number(process.env.PI_WORKFORCE_LOOP_CAP ?? 25));
-          loop.prompt = previous.asks.prompt || previous.issue.ask || "";
+          loop.prompt = issueAskFull(previous.issue, previous.asks) || previous.asks.prompt || previous.issue.ask || "";
           loops.set(session, loop);
         }
         toolCounts.set(session, 0);
@@ -1292,7 +1303,7 @@ export default function workforce(pi: ExtensionAPI): void {
         pending.add(work.issue.id);
         sideIssues.set(session, pending);
       }
-      currentItemHints.set(session, work.issue.ask || work.asks.prompt || "");
+      currentItemHints.set(session, issueAskFull(work.issue, work.asks) || work.issue.ask || work.asks.prompt || "");
       issueInputText.set(session, { issueId: work.issue.id, text: event.text });
       toolCounts.set(session, 0);
       channels.set(session, emptyChannels());
@@ -1455,7 +1466,7 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       if (!inChildSession()) {
         try {
-          const row = currentRowStuckContext(session);
+          const row = currentRowStuckContext(session, ctx.cwd);
           const args = (event as any).input ?? (event as any).args ?? {};
           if (row.issueId && row.rowAsk && !gateDisabled) {
             const state = askRowStateFor(session, row.issueId, row.rowAsk);
@@ -1725,15 +1736,17 @@ export default function workforce(pi: ExtensionAPI): void {
       const workedNow = workedRowFor(loop);
       const rowStarts = rowEvidenceStarts.get(session) ?? new Map<string, number>();
       rowEvidenceStarts.set(session, rowStarts);
+      const fullIssueAskNow = issueAskFull(issue, work.asks);
       const rowAskNow = ownRowAsk(session, issueId,
-        workedNow?.rowAsk || loop?.planned || work.asks?.prompt || issue.ask || "");
+        fullAskFor(issue, work.asks,
+          workedNow?.rowAsk || loop?.planned || fullIssueAskNow || work.asks?.prompt || issue.ask || ""));
       const rowIdNow = [issueId, rowAskNow].join("\n");
       if (!rowStarts.has(rowIdNow)) rowStarts.set(rowIdNow, 0);
       const rowStartNow = rowStarts.get(rowIdNow) ?? 0;
       const rowEvidenceNow = evidenceRows.slice(rowStartNow);
       const rowHearingNow = evidenceHearing(rowEvidenceNow);
-      const incomingNow = [issue.ask, work.asks?.prompt, loop?.prompt, rowAskNow]
-        .filter(Boolean).join("\n");
+      const incomingNow = [...new Set([fullIssueAskNow, issue.ask, work.asks?.promptFull,
+        work.asks?.prompt, loop?.prompt, rowAskNow].filter(Boolean))].join("\n");
       const foundInstruments = (() => {
         try {
           return listInstruments({ cwd: ctx.cwd, loadedSkills: loadedSkills.get(session) });
@@ -1746,8 +1759,9 @@ export default function workforce(pi: ExtensionAPI): void {
       const activeToolsNow = activeToolNames();
       const unusedForAsk = (preferred?: string): any => {
         const workedRow = workedRowFor(loop);
-        const askText = preferred ?? workedRow?.rowAsk ?? loop?.planned ??
-          work.asks?.prompt ?? issue.ask ?? "";
+        const askText = fullAskFor(issue, work.asks,
+          preferred ?? workedRow?.rowAsk ?? loop?.planned ??
+            (fullIssueAskNow || work.asks?.prompt || issue.ask || ""));
         return unusedInstruments(foundInstruments, usedAtStop,
           { ask: askText, cwd: ctx.cwd, activeTools: activeToolsNow });
       };
@@ -1792,7 +1806,9 @@ export default function workforce(pi: ExtensionAPI): void {
           }
           const recordItemsEarly = Array.isArray(targetIssue.items) ? targetIssue.items : [];
           const allItemsEarly = Array.isArray(targetWork.asks?.items) ? targetWork.asks.items : [];
-          const askTextEarly = rowOptions.rowAsk || targetWork.asks?.prompt || targetIssue.ask || "";
+          const askTextEarly = fullAskFor(targetIssue, targetWork.asks,
+            rowOptions.rowAsk || issueAskFull(targetIssue, targetWork.asks) ||
+              targetWork.asks?.prompt || targetIssue.ask || "");
           const uniqueRows = (items: any[]) => [...new Map(items.map((item) => [String(item.ask), item])).values()];
           const checklistRowsEarly = uniqueRows([...recordItemsEarly, ...allItemsEarly].filter((item: any) =>
             item && !item.channel && item.ask &&
@@ -1804,7 +1820,7 @@ export default function workforce(pi: ExtensionAPI): void {
           if (wantsAsks && !useSenses.includes("asks")) useSenses.push("asks");
           const decision = seat({
             ask: { injected: Boolean(targetIssue.injected), senses: useSenses, kinds: gateKinds },
-            reply, testimony: targetIssue.injected ? (targetWork.asks?.prompt || "") : "",
+            reply, testimony: targetIssue.injected ? (issueAskFull(targetIssue, targetWork.asks) || "") : "",
             injected: Boolean(targetIssue.injected), evidence: evidenceRows,
             scopeEvidence: rowEvidenceNow,
             hearing: rowHearingNow, incoming: incomingNow,
@@ -1914,7 +1930,7 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       if (sideWork) {
         const outcome = await tryJury(sideWork, lastSideId!, {},
-          unusedForAsk(sideWork.asks?.prompt || sideWork.issue.ask || ""));
+          unusedForAsk(issueAskFull(sideWork.issue, sideWork.asks) || sideWork.asks?.prompt || sideWork.issue.ask || ""));
         if (outcome.continue) return { entries: outcome.entries, continue: true };
       }
       // Count only agents alive in this process; stale on-disk spawn rows from a crashed
@@ -1947,15 +1963,15 @@ export default function workforce(pi: ExtensionAPI): void {
         const claim = claimTrips({ reply, evidence: evidenceRows, injected: Boolean(issue.injected),
           scopeEvidence: rowEvidenceNow, hearing: rowHearingNow,
           incoming: rowAskNow || incomingNow, running,
-          testimony: issue.injected ? (work.asks.prompt || issue.ask || "") : "" });
+          testimony: issue.injected ? (issueAskFull(issue, work.asks) || work.asks.prompt || issue.ask || "") : "" });
         const webToolActive = hasWebSearchTool(activeToolsNow);
         const askRowWidened = askAlreadyFired(session, issueId, rowAskNow);
         const trips = claim.trips.filter((trip: string) =>
           trip !== "stuck" || (webToolActive && !askRowWidened));
         const stuckClaim = webToolActive && !askRowWidened ? claim.stuck : null;
         const worked = workedNow;
-        const gateUnused = unusedForAsk(worked?.rowAsk || loop?.planned ||
-          work.asks?.prompt || issue.ask || "");
+        const gateUnused = unusedForAsk(fullAskFor(issue, work.asks,
+          worked?.rowAsk || loop?.planned || fullIssueAskNow || work.asks?.prompt || issue.ask || ""));
         const gateTags = rowTagChoice(worked?.row, issue.kinds, issue.senses);
         const gateKinds = gateTags.kinds.map((kind: any) =>
           typeof kind === "string" ? hitForKind(kind) : kind).filter(Boolean) as any[];
@@ -2102,7 +2118,7 @@ export default function workforce(pi: ExtensionAPI): void {
             }
           }
           const outcome = await tryJury(targetWork, targetId, rowOptions,
-            rowOptions.rowAsk ? unusedForAsk(rowOptions.rowAsk) : undefined);
+            rowOptions.rowAsk ? unusedForAsk(fullAskFor(issue, work.asks, rowOptions.rowAsk)) : undefined);
           if (outcome.continue) return { entries: outcome.entries, continue: true };
         }
       }
@@ -2189,7 +2205,7 @@ export default function workforce(pi: ExtensionAPI): void {
         mark: (row: any) => " (mark it with workforce_done { \"item\": " +
           JSON.stringify(row.ask) + ", \"status\": \"done\", \"proof\": \"<commit, file or run>\" })",
         reply, running, done: loop.count, cap: loop.cap, enabled: true, planned: loop.planned,
-        resumePrompt: loop.prompt || work.asks?.prompt || issue.ask || "",
+        resumePrompt: loop.prompt || fullAskFor(issue, work.asks, work.asks?.prompt || issue.ask || ""),
       });
       if (!closedWithNoWork && !wl.continue && !busy && !queueWork.length && freshBlocked.length) {
         // Hand a blocked row out once more before the session ends; if it still waits on the

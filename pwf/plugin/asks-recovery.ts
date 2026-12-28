@@ -1,7 +1,7 @@
 /** Last-good asks copies, validation, and safe recovery from broken checklist JSON. */
 import { existsSync, readdirSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
-import { type AskFile } from "./asks.ts";
+import { clipAskText, type AskFile } from "./asks.ts";
 import { askCut, carry as carryChecklist, parseChecklistText, tagRow, type ChecklistFile } from "./checklist.ts";
 import { atomicWriteText, paths, readBytesNoFollow, safeId, writeOwnedTextAdopting } from "./state.ts";
 
@@ -176,10 +176,12 @@ export function reconstructAskFile(cwd: string, sessionId: string, issueId: stri
   } catch {
     carried = [];
   }
+  const fullNote = clipAskText(issue.askFull || issue.ask || "");
   const file: AskFile = {
     version: 1,
     issue: id,
     prompt: askCut(issue.ask || ""),
+    ...(fullNote ? { promptFull: fullNote } : {}),
     title: askCut(issue.title || ""),
     items,
     carried,

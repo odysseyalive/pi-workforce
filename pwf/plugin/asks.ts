@@ -2,6 +2,8 @@
 import { sha256, STATE_VERSION } from "./state.ts";
 import type { Sense } from "./classify.ts";
 
+export const ASK_LIMIT = 8000;
+export const DISPLAY_ASK_LIMIT = 200;
 export const ASK_STATUSES = ["open", "working", "waiting", "done", "answered", "dropped", "standing", "blocked"] as const;
 export type AskStatus = typeof ASK_STATUSES[number];
 
@@ -31,9 +33,16 @@ export interface AskFile {
   version: 1;
   issue: string;
   prompt: string;
+  promptFull?: string;
   title: string;
   items: AskItem[];
   carried: AskItem[];
+}
+
+/** Full ask text kept for checks, gates, tags and the jury; the 200-char fields are display only. */
+export function clipAskText(value: unknown): string {
+  const text = String(value ?? "").trim();
+  return text.length > ASK_LIMIT ? text.slice(0, ASK_LIMIT) : text;
 }
 
 /** Deterministic Phase 1a splitting: numbered/bulleted rows or nonempty lines. */
@@ -64,10 +73,12 @@ export function makeTitle(prompt: string): string {
 
 /** Source openFile lifecycle: the checklist starts empty; the session writes its own rows. */
 export function createAskFile(issue: string, prompt: string, carried: AskItem[] = []): AskFile {
+  const full = clipAskText(prompt);
   return {
     version: STATE_VERSION,
     issue,
-    prompt: prompt.replace(/\s+/g, " ").trim().slice(0, 200),
+    prompt: prompt.replace(/\s+/g, " ").trim().slice(0, DISPLAY_ASK_LIMIT),
+    ...(full ? { promptFull: full } : {}),
     title: "",
     items: [],
     carried,

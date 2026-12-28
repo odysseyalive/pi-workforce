@@ -2,6 +2,7 @@
 // The per-message file is written by the session; forward marks are absorbed into the issue record.
 import { createHash } from "node:crypto";
 import { classifyPrompt, SENSES, type Sense } from "./classify.ts";
+import { clipAskText } from "./asks.ts";
 
 export const CARRY_ASK = 200;
 export const TITLE_MAX = 60;
@@ -35,6 +36,7 @@ export interface ChecklistRow {
 export interface ChecklistFile {
   issue: string;
   prompt: string;
+  promptFull?: string;
   title: string;
   items: ChecklistRow[];
   carried: ChecklistRow[];
@@ -241,8 +243,9 @@ export function pathFor(root: string, sessionId: string, issueId: string): strin
   return String(root || "").replace(/\/+$/, "") + "/" + safe + "." + id + ".json";
 }
 export function openFile(issueId: string, prompt: string, carried: ChecklistRow[] = []) {
-  return { version: 1, issue: issueId, prompt: askCut(prompt), title: "", items: [],
-    carried: carried || [] };
+  const full = clipAskText(prompt);
+  return { version: 1, issue: issueId, prompt: askCut(prompt),
+    ...(full ? { promptFull: full } : {}), title: "", items: [], carried: carried || [] };
 }
 export function parseChecklistText(text: string): { file: ChecklistFile | null; error?: string } {
   const raw = String(text ?? "");
@@ -264,6 +267,8 @@ export function readFile(text: string): ChecklistFile | null {
   const out: ChecklistFile = {
     issue: typeof data.issue === "string" ? bareID(data.issue) : "",
     prompt: askCut(data.prompt),
+    ...(typeof data.promptFull === "string" && data.promptFull.trim()
+      ? { promptFull: clipAskText(data.promptFull) } : {}),
     title: askCut(data.title),
     items: [], carried: [], titles: {},
   };

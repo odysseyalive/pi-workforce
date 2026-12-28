@@ -1,7 +1,7 @@
 /** Checksummed issue records and per-session project index. */
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { ASK_STATUSES, type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
+import { ASK_STATUSES, clipAskText, type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
 import { classifyPrompt, type Sense, type TaskKind } from "./classify.ts";
 import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, pruneFile, readFile as readChecklist, reminderLine, tagRow, untitledIssues, wantsChecklist } from "./checklist.ts";
 import { asksPathFor, readLastGood, reconstructAskFile, saveLastGood } from "./asks-recovery.ts";
@@ -49,6 +49,7 @@ export interface IssueRecord extends IssueSummary {
   version: 1;
   session: string;
   ask?: string;
+  askFull?: string;
   peer?: PeerInfo;
   child?: boolean;
   brief?: boolean;
@@ -106,6 +107,35 @@ export function openCountFor(issue: any, asks: AskFile): number {
 
 function oneLine(text: string): string {
   return String(text || "").replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
+/** The full ask text with the issue, falling back to the asks file's full prompt. */
+export function issueAskFull(issue: any, asks?: any): string {
+  const full = String(issue?.askFull ?? "").trim();
+  if (full) return full;
+  const promptFull = String(asks?.promptFull ?? "").trim();
+  if (promptFull) return promptFull;
+  return String(asks?.prompt || issue?.ask || "").trim();
+}
+
+/** Resolve a row's display ask to the issue's full text when it is the message itself. */
+export function fullAskFor(issue: any, asks: any, candidate: unknown): string {
+  const value = String(candidate ?? "").trim();
+  const full = issueAskFull(issue, asks);
+  if (!value) return full;
+  if (!full) return value;
+  const norm = (text: unknown) => String(text ?? "").replace(/\s+/g, " ").trim();
+  const nv = norm(value);
+  if (!nv) return full;
+  if (nv === norm(issue?.ask) || nv === norm(asks?.prompt) || nv === norm(full)) return full;
+  if (nv.length >= 190 && norm(full).startsWith(nv)) return full;
+  const showId = String(issue?.peer?.show ?? "").trim();
+  if (showId) {
+    const id = showId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp("\\bagent-say show\\s+" + id + "\\b").test(value) ||
+        new RegExp("\\bnot read yet\\b", "i").test(value)) return full;
+  }
+  return value;
 }
 
 function sameTags(value: unknown, want: readonly string[]): boolean {
@@ -327,6 +357,7 @@ export function writeQueueFile(cwd: string, sessionId: string, issueId?: string 
   const next = {
     version: 1, issue: targetId,
     prompt: existing?.prompt || askCut(issue?.ask || ""),
+    promptFull: existing?.promptFull || clipAskText(issue?.askFull || issue?.ask || ""),
     title: existing?.title || issue?.title || "",
     items: [...preservedFallback, ...file.items], carried: file.carried,
     titles: existing?.titles || {},
@@ -371,7 +402,8 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
     const sessionIndex = index.sessions[session] ?? { issues: [] };
     const peer = options.peer ?? peerFrom(prompt);
     const words = peer ? peerWords(prompt) : prompt;
-    const classification = classifyPrompt(words || prompt);
+    const fullAsk = clipAskText(words || prompt);
+    const classification = classifyPrompt(fullAsk || words || prompt);
     const brief = options.brief ?? !wantsChecklist(prompt);
     const now = utcNow();
     const digest = sha256(prompt);
@@ -388,12 +420,13 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
         }
         existing.repeats = (existing.repeats ?? 0) + 1;
         existing.updatedAt = now;
+        if (!String(existing.askFull || "").trim()) existing.askFull = fullAsk;
         clearAnswer(existing);
         let repeatTags = classification.kinds.length || classification.senses.length
           ? { kinds: classification.kinds.map((hit) => hit.kind), senses: classification.senses.slice() }
           : undefined;
         if (!repeatTags) {
-          const resolvedText = [existing.ask, words, prompt].find((text) =>
+          const resolvedText = [existing.askFull, words, prompt, existing.ask].find((text) =>
             typeof text === "string" && text.trim()) || "";
           const resolved = tagIssueText(resolvedText);
           if (resolved.kinds.length || resolved.senses.length) repeatTags = resolved;
@@ -407,7 +440,7 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
           tagRow(item);
         }
         const carried = carriedFor(cwd, session, existing.id);
-        const askPrompt = String(existing.ask || "").trim() || words;
+        const askPrompt = String(existing.askFull || existing.ask || "").trim() || fullAsk || words;
         const asks = createAskFile(existing.id, askPrompt, carried);
         const asksPath = join(p.asks, `${session}.${existing.id}.json`);
         writeOwnedJsonAdopting(cwd, asksPath, asks, "pwf/plugin/issues.ts:createIssue");
@@ -423,13 +456,14 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
     const previousNumbers = sessionIndex.issues.map((issue) => Number(/^i(\d+)$/.exec(issue.id)?.[1] ?? 0));
     const id = `i${Math.max(0, ...previousNumbers) + 1}`;
     const carried = options.carry === false ? [] : carriedFor(cwd, session, id);
-    const asks = createAskFile(id, words, carried);
+    const asks = createAskFile(id, fullAsk || words, carried);
     const ask = oneLine(words);
     const issue: IssueRecord = {
       version: STATE_VERSION,
       id,
       session,
       ...(ask ? { ask } : {}),
+      ...(fullAsk ? { askFull: fullAsk } : {}),
       ...(peer ? { peer } : {}),
       ...(brief ? { brief: true } : {}),
       ...(classification.injected ? { injected: true } : {}),
@@ -492,13 +526,16 @@ export function resolvePeerShow(cwd: string, sessionId: string, showId: string, 
         (/\bagent-say show ([0-9]+-[0-9]+)\b/.exec(String(issue.ask || ""))?.[1] ?? "");
       if (pointer !== id) continue;
       const from = issue.peer.from || shown.from || "peer";
-      const ask = oneLine(peerShownWords(from, shown.body));
+      const shownText = peerShownWords(from, shown.body);
+      const fullAsk = clipAskText(shownText);
+      const ask = oneLine(shownText);
       if (!ask) continue;
       const oldAsk = String(issue.ask || "");
-      const shownTags = tagIssueText(shown.body);
+      const shownTags = tagIssueText(fullAsk);
       let issueChanged = false;
       if (issue.peer.show !== id) { issue.peer.show = id; issueChanged = true; }
       if (issue.ask !== ask) { issue.ask = ask; issueChanged = true; }
+      if (String(issue.askFull || "") !== fullAsk) { issue.askFull = fullAsk; issueChanged = true; }
       if (setRowTags(issue, shownTags.kinds, shownTags.senses)) issueChanged = true;
       for (const item of issue.items ?? []) {
         if (!item || item.channel || !item.ask) continue;
@@ -518,6 +555,10 @@ export function resolvePeerShow(cwd: string, sessionId: string, showId: string, 
         const oldPrompt = String(asks.prompt || "");
         if (oldPrompt !== ask && (peerPointerAsk(oldPrompt, id, oldAsk) || !oldPrompt)) {
           asks.prompt = ask;
+          asksChanged = true;
+        }
+        if (String(asks.promptFull || "") !== fullAsk) {
+          asks.promptFull = fullAsk;
           asksChanged = true;
         }
         for (const item of asks.items ?? []) {
@@ -663,7 +704,8 @@ export function answerSideIssue(cwd: string, sessionId: string, issueId: string,
           const pruned = pruneFile({ items });
           if (pruned.items.length !== items.length) asksChanged = true;
           normalizedAsks = {
-            version: 1, issue: raw.issue || id, prompt: raw.prompt, title: raw.title,
+            version: 1, issue: raw.issue || id, prompt: raw.prompt,
+            ...(raw.promptFull ? { promptFull: raw.promptFull } : {}), title: raw.title,
             items: pruned.items, carried, titles: raw.titles || {},
           };
         }
@@ -1032,7 +1074,8 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
     const pruned = pruneFile(raw);
     if (pruned !== raw) {
       writeOwnedJsonAdopting(cwd, asksPath, {
-        version: 1, issue: pruned.issue || id, prompt: pruned.prompt, title: pruned.title,
+        version: 1, issue: pruned.issue || id, prompt: pruned.prompt,
+        ...(pruned.promptFull ? { promptFull: pruned.promptFull } : {}), title: pruned.title,
         items: pruned.items, carried: pruned.carried, titles: pruned.titles,
       }, "pwf/plugin/issues.ts:absorbSessionChecklist");
     }
