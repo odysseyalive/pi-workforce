@@ -5,12 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { evaluateClaudeDenyRules, parseClaudeDenyRule, validateManifestDenyRules } from "../pwf/plugin/deny-rules.ts";
 import { registerClaudeHooks } from "../pwf/plugin/hooks.ts";
+import { storeHookDecision } from "../pwf/plugin/hook-approval.ts";
+import { sha256 } from "../pwf/plugin/state.ts";
 import { registerGuards } from "../pwf/plugin/guards.ts";
 
 function isolated(t: any): string {
   const saved = new Map<string, string | undefined>();
   for (const key of Object.keys(process.env)) {
-    if (key.startsWith("PI_WORKFORCE_") || key.startsWith("PWF_") || key.startsWith("WORKFORCE_")) {
+    if (key.startsWith("PI_WORKFORCE_") || key.startsWith("PWF_") || key.startsWith("WORKFORCE_") || key === "PI_CODING_AGENT_DIR") {
       saved.set(key, process.env[key]);
     }
   }
@@ -18,7 +20,9 @@ function isolated(t: any): string {
     if (key.startsWith("PI_WORKFORCE_") || key.startsWith("PWF_") || key.startsWith("WORKFORCE_")) delete process.env[key];
   }
   const root = mkdtempSync(join(tmpdir(), "pwf-hooks-deny-"));
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
   t.after(() => {
+    delete process.env.PI_CODING_AGENT_DIR;
     for (const [key, value] of saved) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
@@ -241,9 +245,9 @@ test("tool_call integration enforces deny rules with precedence over guards and 
   const ctx = { cwd: project, hasUI: false, sessionManager: { getSessionId: () => "ses-deny" } };
 
   function makeRuntime(hooks: any[], rulesForRuntime: any[] = denyRules) {
-    writeFileSync(manifestPath, JSON.stringify({
-      version: 1, project: ".", hooks, denyRules: rulesForRuntime, unavailable: [],
-    }));
+    const text = JSON.stringify({ version: 1, project: ".", hooks, denyRules: rulesForRuntime, unavailable: [] });
+    writeFileSync(manifestPath, text);
+    storeHookDecision(project, sha256(text), "yes");
     const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
     const pi: any = {
       on(name: string, handler: any) {

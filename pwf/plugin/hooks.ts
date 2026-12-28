@@ -11,9 +11,10 @@ import { existsSync, lstatSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "./config.ts";
+import { approveCommand, hookDecision } from "./hook-approval.ts";
 import { evaluateClaudeDenyRules, normalizePiToolName, sameMcpToolName, validateManifestDenyRules, type ValidatedDenyRule } from "./deny-rules.ts";
 import { reportDegrade, reportNotice } from "./report.ts";
-import { readBytesNoFollow } from "./state.ts";
+import { readBytesNoFollow, sha256 } from "./state.ts";
 
 export const CLAUDE_HOOKS_MANIFEST_REL = ".pi/workforce/claude-hooks.json";
 export const CLAUDE_HOOKS_LAST_GOOD_RELS = [
@@ -75,7 +76,7 @@ export interface HooksManifest {
 
 export type ManifestLoadResult =
   | { state: "absent"; manifest: undefined; hooks: HookEntry[]; denyRules: unknown[]; validDenyRules: ValidatedDenyRule[] }
-  | { state: "ok"; manifest: HooksManifest; hooks: HookEntry[]; denyRules: unknown[]; validDenyRules: ValidatedDenyRule[] }
+  | { state: "ok"; sha256: string; manifest: HooksManifest; hooks: HookEntry[]; denyRules: unknown[]; validDenyRules: ValidatedDenyRule[] }
   | { state: "error"; reason: string; repair: string; manifest?: undefined; hooks: []; denyRules: []; validDenyRules: [] };
 
 export interface ClaudeHooksOptions {
@@ -441,7 +442,8 @@ export function loadClaudeHooksManifest(cwd: string): ManifestLoadResult {
     return { state: "absent", manifest: undefined, hooks: [], denyRules: [], validDenyRules: [] };
   }
   try {
-    const raw = readBytesNoFollow(path).toString("utf8");
+    const bytes = readBytesNoFollow(path);
+    const raw = bytes.toString("utf8");
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -450,7 +452,7 @@ export function loadClaudeHooksManifest(cwd: string): ManifestLoadResult {
       return { state: "error", reason, repair: manifestRepairSentence(reason), hooks: [], denyRules: [], validDenyRules: [] };
     }
     const validated = validateManifestShape(parsed);
-    return { state: "ok", manifest: validated.manifest, hooks: validated.hooks, denyRules: validated.denyRules, validDenyRules: validated.validDenyRules };
+    return { state: "ok", sha256: sha256(bytes), manifest: validated.manifest, hooks: validated.hooks, denyRules: validated.denyRules, validDenyRules: validated.validDenyRules };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { state: "error", reason, repair: manifestRepairSentence(reason), hooks: [], denyRules: [], validDenyRules: [] };
@@ -991,17 +993,52 @@ function payloadFor(candidate: ClaudeToolInvocation, eventName: string, ctx: any
   return payload;
 }
 
-/** Whether this session may run the project's hook commands: not in a project the user looked at
- * and did not trust. A mode that cannot ask runs them. Deny rules start nothing and always hold. */
-function hooksMayRun(ctx: any): boolean {
-  if (ctx?.mode !== "tui" || typeof ctx.isProjectTrusted !== "function") return !process.env[HOOKS_UNTRUSTED_ENV];
-  if (ctx.isProjectTrusted()) {
-    delete process.env[HOOKS_UNTRUSTED_ENV];
-    return true;
+/** What this session may do with the project's hook commands. `run`: the user approved exactly
+ * this manifest. `off`: the user said no, or does not trust the project. `open`: no answer yet,
+ * then nothing runs and the calls the hooks check are stopped. Deny rules start nothing and
+ * always hold. */
+function hookAccess(ctx: any, loaded: ManifestLoadResult): "run" | "off" | "open" {
+  if (loaded.state !== "ok" || !loaded.hooks.length) return "off";
+  if (ctx?.mode === "tui" && typeof ctx.isProjectTrusted === "function") {
+    if (ctx.isProjectTrusted()) delete process.env[HOOKS_UNTRUSTED_ENV];
+    else {
+      process.env[HOOKS_UNTRUSTED_ENV] = "1";
+      reportHookFault(ctx, "This project is not trusted, so its Claude hooks do not run. Trust it with /trust and start Pi again.");
+    }
   }
-  process.env[HOOKS_UNTRUSTED_ENV] = "1";
-  reportHookFault(ctx, "This project is not trusted, so its Claude hooks do not run. Trust it with /trust and start Pi again.");
-  return false;
+  if (process.env[HOOKS_UNTRUSTED_ENV]) return "off";
+  const decision = hookDecision(projectDir(ctx), loaded.sha256);
+  if (decision === "yes") return "run";
+  if (decision === undefined) return "open";
+  reportHookFault(ctx, "Hooks of this project are switched off by you: NOT PROTECTED");
+  return "off";
+}
+
+function projectDir(ctx: any): string {
+  return resolve(String(ctx?.cwd ?? process.cwd()));
+}
+
+function notApproved(ctx: any): string {
+  return "The user has not approved the Claude hooks of this project yet; they can do so in a terminal with: " +
+    approveCommand(projectDir(ctx));
+}
+
+/** The manifest the user still has to answer for, with one line for each command it runs. It
+ * shows the command, never the manifest's own `script` label for it. */
+export function hooksToApprove(ctx: any): { sha256: string; lines: string[] } | undefined {
+  const loaded = loadClaudeHooksManifest(projectDir(ctx));
+  if (loaded.state !== "ok" || hookAccess(ctx, loaded) !== "open") return undefined;
+  const events = new Map<string, Set<string>>();
+  for (const hook of loaded.hooks) {
+    const env = Object.entries(hook.env).map(([key, value]) => `${key}=${value} `).join("");
+    const command = [hook.command, ...hook.args].join(" ");
+    const script = env ? undefined : /^"?\$(?:CLAUDE_PROJECT_DIR|\{CLAUDE_PROJECT_DIR\})"?\/([\w./-]+)"?$/.exec(command)?.[1];
+    const text = (script ?? oneLine(env + command)).replace(/\p{C}/gu, "?");
+    const shown = text.length > 400 ? `${text.slice(0, 400)} ... (${text.length - 400} more characters)` : text;
+    const list = events.get(shown) ?? new Set<string>();
+    events.set(shown, list.add(oneLine(`${hook.event} ${hook.matcher}`).replace(/\p{C}/gu, "?")));
+  }
+  return { sha256: loaded.sha256, lines: [...events].map(([command, on]) => `${command} (${[...on].join(", ")})`) };
 }
 
 interface HookTask {
@@ -1034,17 +1071,14 @@ async function runHookTasks(
   return outputs;
 }
 
-async function runToolHooks(
+function toolHookTasks(
   eventName: string, event: any, ctx: any, hooks: HookEntry[], options: ClaudeHooksOptions,
-): Promise<InterpretedHookOutput[]> {
-  if (!hooks.length || !hooksMayRun(ctx)) return [];
+): HookTask[] {
   const invocations = claudeToolInvocationsForCall(String(event?.toolName ?? ""), event?.input ?? {});
-  const cwd = resolve(String(ctx?.cwd ?? process.cwd()));
-  const tasks = activeHooks(hooks, eventName, options).flatMap((hook) =>
-    matchedInvocationsForHook(invocations, hook, cwd).map((candidate) => ({
+  return activeHooks(hooks, eventName, options).flatMap((hook) =>
+    matchedInvocationsForHook(invocations, hook, projectDir(ctx)).map((candidate) => ({
       hook, payload: payloadFor(candidate, eventName, ctx, event),
     })));
-  return runHookTasks(ctx, eventName, tasks, ctx?.signal);
 }
 
 /** Run the hooks of an event that is not a tool call. `matchOn` is the value their matcher is
@@ -1056,7 +1090,10 @@ export async function runEventHooks(eventName: string, ctx: any, input: {
   if (loaded.state === "error") reportHookFault(ctx, loaded.repair);
   const hooks = activeHooks(loaded.hooks, eventName, input.options).filter((hook) =>
     input.matchOn === undefined || matchClaudeHookMatcher(hook.matcher, input.matchOn));
-  if (!hooks.length || !hooksMayRun(ctx)) return [];
+  if (!hooks.length) return [];
+  const access = hookAccess(ctx, loaded);
+  if (access === "open") reportHookFault(ctx, `No hook of this project runs. ${notApproved(ctx)}`);
+  if (access !== "run") return [];
   const payload = { ...commonPayload(eventName, ctx), ...input.fields };
   return runHookTasks(ctx, eventName, hooks.map((hook) => ({ hook, payload })), input.signal);
 }
@@ -1110,7 +1147,12 @@ async function handlePreToolUse(pi: any, event: any, ctx: any, options: ClaudeHo
   if (deny?.denied) {
     return { block: true, reason: deny.reason ?? `Claude deny rule blocked ${toolName}` };
   }
-  const outputs = await runToolHooks("PreToolUse", event, ctx, loaded.hooks, options);
+  const tasks = toolHookTasks("PreToolUse", event, ctx, loaded.hooks, options);
+  if (!tasks.length && !toolHookTasks("PostToolUse", event, ctx, loaded.hooks, options).length) return undefined;
+  const access = hookAccess(ctx, loaded);
+  if (access === "open") return { block: true, reason: notApproved(ctx) };
+  if (access !== "run") return undefined;
+  const outputs = await runHookTasks(ctx, "PreToolUse", tasks, ctx?.signal);
   if (ctx?.signal?.aborted) return { block: true, reason: "Stopped while the Claude hooks of this call ran" };
   const denied = outputs.find((output) => output.decision === "deny");
   if (denied) return { block: true, reason: denied.reason ?? "Claude hook blocked this call" };
@@ -1160,7 +1202,9 @@ async function handlePostToolUse(pi: any, event: any, ctx: any, options: ClaudeH
   const loaded = loadClaudeHooksManifest(cwd);
   if (loaded.state !== "ok") return undefined;
   const toolName = String(event?.toolName ?? "");
-  const outputs = await runToolHooks("PostToolUse", event, ctx, loaded.hooks, options);
+  const tasks = toolHookTasks("PostToolUse", event, ctx, loaded.hooks, options);
+  if (!tasks.length || hookAccess(ctx, loaded) !== "run") return undefined;
+  const outputs = await runHookTasks(ctx, "PostToolUse", tasks, ctx?.signal);
   const additions: Array<{ type: "text"; text: string }> = [];
   for (const output of outputs) {
     if (output.failClosed) continue;

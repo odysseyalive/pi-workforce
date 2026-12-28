@@ -29,6 +29,8 @@ import sys
 import tempfile
 import time
 
+import hook_approvals
+
 # ---------------------------------------------------------------------------
 # constants / real Pi tool names
 
@@ -5686,6 +5688,18 @@ class Converter(object):
         return self.report
 
     # -- apply / reports ---------------------------------------------------
+    def _record_hook_approval(self, digest):
+        """--accept-hooks in the user's own terminal is the user's yes to run these hooks."""
+        if hook_approvals.inside_pi():
+            approval = "not recorded: Pi asks the user before these hooks run"
+        else:
+            try:
+                hook_approvals.record(self.project, digest)
+                approval = "recorded"
+            except OSError as error:
+                approval = "not recorded: %s" % (error.strerror or error)
+        self.report["manifest"]["approval"] = approval
+
     def apply_writes(self):
         json_path = os.path.join(self.project, REPORT_JSON)
         previous_created = []
@@ -5811,6 +5825,7 @@ class Converter(object):
                         "sha256": digest,
                         "mode": "0600",
                     })
+                    self._record_hook_approval(digest)
         # Keep previous converter-created files in the undo set so a second apply
         # does not orphan files the first apply created.
         current_targets = set(item.get("target") for item in self.report["created"])
@@ -6075,6 +6090,8 @@ class Converter(object):
                 lines.append("- %s:%s %s" % (item.get("file"), item.get("line"), item.get("text")))
         if report.get("hooks"):
             lines.extend(["", "## Hooks carried into Pi"])
+            if (report.get("manifest") or {}).get("approval"):
+                lines.append("Approval to run them: %s." % report["manifest"]["approval"])
             hook_groups = OrderedDict()
             for item in report["hooks"]:
                 script_display = hook_display_script(item)
@@ -6260,8 +6277,32 @@ def convert(project, apply=False, **kwargs):
     return convert_project(project, apply=apply, **kwargs)
 
 
+def approve_hooks(project):
+    """pwf convert --approve-hooks: list the project's hooks and store the user's yes."""
+    if hook_approvals.inside_pi():
+        print("Refused: this must be the user's own yes. Run it in a terminal outside Pi.")
+        return 1
+    path = os.path.join(os.path.abspath(str(project)), CLAUDE_HOOKS_REL)
+    try:
+        if os.path.islink(path):
+            raise ValueError("it is a symlink")
+        with open(path, "rb") as handle:
+            data = handle.read()
+        lines = hook_approvals.hook_lines(json.loads(data.decode("utf-8"))["hooks"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        print("No usable %s in this project: %s" % (CLAUDE_HOOKS_REL, error))
+        return 1
+    for line in lines:
+        print("- " + line)
+    hook_approvals.record(project, sha_bytes(data))
+    print("Approved: Pi runs these %d commands in %s. A change to the list asks again; "
+          "--undo takes the approval back." % (len(lines), os.path.realpath(str(project))))
+    return 0
+
+
 def undo_project(project):
     project = os.path.abspath(str(project))
+    hook_approvals.forget(project)
     report_path = os.path.join(project, REPORT_JSON)
     md_path = os.path.join(project, REPORT_MD)
     result = {
@@ -7172,6 +7213,9 @@ def convert_cli(argv=None):
     parser.add_argument("--accept-hooks", action="store_true",
                         help="explicit consent to carry project Claude hooks and permission "
                              "deny rules into .pi/workforce/claude-hooks.json on --apply")
+    parser.add_argument("--approve-hooks", action="store_true",
+                        help="list the hook commands of a project that is already converted and "
+                             "approve them for this computer; refused inside a Pi session")
     parser.add_argument("--copy-handoff", action="append", default=[], metavar="NAME",
                         help="on --apply, copy the named open Claude handoff (repeatable; "
                              "open handoffs are not copied by default)")
@@ -7197,6 +7241,8 @@ def convert_cli(argv=None):
     parser.add_argument("--json", action="store_true",
                         help="with --check, print the result as JSON (counts and per-hook rows)")
     args = parser.parse_args(argv)
+    if args.approve_hooks:
+        return approve_hooks(args.project)
     if args.check:
         result = check_project_full(args.project)
         if args.json:

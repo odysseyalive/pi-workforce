@@ -5,6 +5,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "./config.ts";
 import { backgroundGraceMs, backgroundNotifyMs, createBackgroundLogPath, createObservationToken, describeObservedJob, describeProcessJob, detectObservedLeftovers, formatBackgroundNotice, formatRunningScriptNotice, isBackgroundCommand, isLongScriptCommand, parseMarkerTail, registerBackgroundJob, sampleBackgroundState, stripBackgroundSuffix, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand, wrapHeavyDetachedQueueCommand, wrapHeavyForegroundCommand, wrapObservedCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
+import { approvalBashReason, approvalWriteReason } from "./hook-approval.ts";
 import { inPlaceEditTargets, nodeWriteTargets, pythonWriteTargets } from "./dispatch-guard.ts";
 import { findRunningScriptCommand } from "./activity.ts";
 import { commandDigest, commandInvocations, describeScriptCommand, heavyLane, heavyRequestId, isGenericBackgroundStartDescription, isHeavyBypassCommand, isHeavyCommand, isHeavyReleaseCommand, isManualChildPiCommand, isTestCommand, normalizeScriptCommand, shellScriptTargets, sidecarPath } from "./heavy.ts";
@@ -96,7 +97,7 @@ function bashProtectedTargetReason(target: string): string | undefined {
   if (/(?:^|\/)\.pi\/workforce\/(?:claude-hooks(?:\.last-good)?\.json|last-good\/claude-hooks\.json)(?=$|\/)/.test(normalized)) {
     return "protected Claude hooks manifest";
   }
-  return undefined;
+  return approvalWriteReason("/", normalized);
 }
 
 export interface GuardShellToken {
@@ -1339,7 +1340,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
     }
     if (event.toolName === "write" || event.toolName === "edit") {
       const target = String((event.input as any)?.path ?? (event.input as any)?.file_path ?? "");
-      const reason = target ? protectedPathReason(ctx.cwd, target) : undefined;
+      const reason = target ? protectedPathReason(ctx.cwd, target) ?? approvalWriteReason(ctx.cwd, target) : undefined;
       if (reason) return { block: true, reason: `P03_GUARD_PROTECTED_WRITE: ${reason}` };
     }
     if (event.toolName === "bash" || event.toolName === "powershell") {
@@ -1354,7 +1355,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       }
       const modelModeWriteReason = modelModeBashWriteReason(ctx.cwd, command);
       if (modelModeWriteReason) return { block: true, reason: `P03_GUARD_MODEL_MODE: ${modelModeWriteReason}` };
-      const protectedReason = isProtectedBashWrite(command);
+      const protectedReason = isProtectedBashWrite(command) ?? approvalBashReason(command);
       if (protectedReason) return { block: true, reason: `P03_GUARD_PROTECTED_WRITE: ${protectedReason}` };
       const stopReason = agentStopReason(command, liveAgentTargets(options));
       if (stopReason) return { block: true, reason: stopReason };

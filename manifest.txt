@@ -46,6 +46,7 @@ pwf/audit/stamp.py	0644
 pwf/audit/survey.py	0644
 pwf/audit/verdicts.py	0644
 pwf/bin/handoff_engine.py	0644
+pwf/bin/hook_approvals.py	0644
 pwf/bin/host_engine.py	0644
 pwf/bin/claude_convert.py	0644
 pwf/bin/legacy_bridge.py	0644
@@ -106,6 +107,7 @@ pwf/plugin/guards.ts	0644
 pwf/plugin/handoff.ts	0644
 pwf/plugin/heal.ts	0644
 pwf/plugin/heavy.ts	0644
+pwf/plugin/hook-approval.ts	0644
 pwf/plugin/hooks.ts	0644
 pwf/plugin/instruments.ts	0644
 pwf/plugin/index.ts	0644

@@ -30,7 +30,9 @@ must be measured in step 1 before gating.
   they can block.
 - Consent for `pwf convert` is the explicit yes of the user; there is no trust state in a
   command line tool, so conversion never refuses because trust cannot be measured. At runtime
-  hooks load in a trusted project, or when Pi has no way to ask.
+  hooks run only when the user approved exactly this manifest: `<agent-dir>/workforce/approved-hooks.json`
+  holds project path and sha256, `--accept-hooks` in a terminal writes it, a window asks once, and
+  without an answer the calls the hooks check are stopped. Deny rules need no approval.
 - A command that looks like it holds a secret gets a warning line with the source file; it is
   never refused. Reports and ledgers still redact and never store a redacted command as
   executable data.

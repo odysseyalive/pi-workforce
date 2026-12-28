@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { storeHookDecision } from "../pwf/plugin/hook-approval.ts";
+import { sha256 } from "../pwf/plugin/state.ts";
 import { isProtectedBashWrite, protectedPathReason, registerGuards } from "../pwf/plugin/guards.ts";
 import { isProtectedClaudeHooksPath, path_exempt } from "../pwf/plugin/dispatch-guard.ts";
 import {
@@ -72,10 +74,12 @@ let hookSequence = 0;
 function writeManifest(project: string, hooks: any[], denyRules: any[] = []) {
   const path = join(project, ".pi", "workforce", "claude-hooks.json");
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify({
+  const text = JSON.stringify({
     version: 1, project: ".", convertedAt: "2026-01-01T00:00:00Z",
     sourceFiles: [".claude/settings.json"], hooks, denyRules, unavailable: [],
-  }), { mode: 0o600 });
+  });
+  writeFileSync(path, text, { mode: 0o600 });
+  storeHookDecision(project, sha256(text), "yes");
   return path;
 }
 

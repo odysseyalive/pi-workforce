@@ -48,7 +48,7 @@ Then handle the parts that need judgement one by one with the user:
 2. **Org chart proposal**: show the proposed `## Roles` table built from the converted agents, then run `--apply --accept-org-chart` only on yes. It never overwrites an existing `.pi/workforce/org-chart.md`.
 3. **Model-mode row proposal**: show the proposed per-agent rows for `.pi/workforce/model-modes.json` (used only in `anthropic` mode; `single` mode is unchanged), then run `--apply --accept-model-rows` only on yes. It merges with an existing file, preserving unrelated rows, provider, and mode; a conflicting existing row is reported and never silently overwritten.
 4. **Handoffs**: explain that open handoffs are decisions, not copied by default. Copy only handoffs the user names with `--apply --copy-handoff NAME`. Tell the user the Claude source handoff stays untouched and still counts as open in Claude.
-5. **Hooks and deny rules**: show the hooks and deny rules with their script or text, say that these commands will run on this computer without a further question, then run `--apply --accept-hooks` only on yes. That one yes covers all of them. The scripts stay where they are; only the list `.pi/workforce/claude-hooks.json` is written. Tool names in bodies that do not exist in Pi: go through them, and rewrite only where the user chooses.
+5. **Hooks and deny rules**: show the hooks and deny rules with their script or text, say that these commands will run on this computer by themselves, then run `--apply --accept-hooks` only on yes. Run from inside Pi this writes the list but does not approve it: with the next prompt Pi itself shows the commands and asks the user "Run these hooks" or "Do not run them". Tell the user that this question comes. Never try to approve for the user; Pi refuses it. The scripts stay where they are; only the list `.pi/workforce/claude-hooks.json` is written. Tool names in bodies that do not exist in Pi: go through them, and rewrite only where the user chooses.
 6. **Name clashes**: for each project-origin skill/agent clash, choose with the user. Recommended: `--apply --project-wins NAME` (repeatable; `--project-wins all` chooses every project-origin clash; it writes project `.pi/` files only and never overwrites Pi's shipped/user copies). Or `--apply --rename-clash NAME=NEW` to convert under a new name, or `--apply --keep-clash NAME` to keep Pi's.
 
 ## Verify
@@ -88,7 +88,9 @@ Not protected in Pi. Tell the user when the report shows one of these:
 - what a hook asks for beyond a block, a question or text: changed tool input or output, a session title, `CLAUDE_ENV_FILE`, instructions for a compaction summary
 - commands the user types with `!` and edits made outside Pi, as in Claude Code
 
-When a message says that `claude-hooks.json` is unusable, Pi stops every tool call until it is repaired. The user deletes that file and runs `convert --apply --accept-hooks` again; the converter leaves a changed file alone. When the user looked at the project in Pi and did not trust it, its hooks do not run; its deny rules do.
+When a message says that `claude-hooks.json` is unusable, Pi stops every tool call until it is repaired. The user deletes that file and runs `convert --apply --accept-hooks` again; the converter leaves a changed file alone. A project that came with a `claude-hooks.json`, such as a clone, or whose list changed, runs no hook until the user approved that exact list: Pi asks before the first prompt. Until there is an answer, and in modes and agents that cannot ask, the calls its hooks check are stopped; the user approves in a terminal outside Pi with `convert --approve-hooks --project .`. Deny rules hold without an approval.
+
+When the user looked at the project in Pi and did not trust it, its hooks do not run; its deny rules do.
 
 ## Finish
 

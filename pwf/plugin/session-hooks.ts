@@ -4,12 +4,16 @@
  * A juror is our own judge, not an agent of the project: no session hook runs in it.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { runEventHooks, type ClaudeHooksOptions, type InterpretedHookOutput } from "./hooks.ts";
+import { hooksToApprove, runEventHooks, type ClaudeHooksOptions, type InterpretedHookOutput } from "./hooks.ts";
+import { storeHookDecision } from "./hook-approval.ts";
 import { reportNotice } from "./report.ts";
 
 /** Claude Code ends the turn when stop hooks have continued it this often without a tool call. */
 const STOP_CONTINUATION_CAP = 8;
 const CONTEXT_TYPE = "claude-hook-context";
+const QUESTION_ROWS = 12;
+const RUN_HOOKS = "Run these hooks";
+const SKIP_HOOKS = "Do not run them";
 const STOP_TYPE = "claude-hook-stop";
 const SESSION_SOURCES: Record<string, string> = { new: "clear", resume: "resume", fork: "fork" };
 const END_REASONS: Record<string, string> = { new: "clear", resume: "resume" };
@@ -63,14 +67,34 @@ export function registerClaudeSessionHooks(pi: ExtensionAPI, options: ClaudeHook
 
   // What hooks said and the model has not seen yet, and the start hooks that still run. A prompt
   // waits for them, the window does not.
+  const asked = new Set<string>();
+  /** Ask the user once in a session for a manifest nobody has answered for. */
+  const askApproval = async (ctx: any): Promise<void> => {
+    if (ctx?.mode !== "tui" || !ctx.hasUI || typeof ctx.ui?.select !== "function") return;
+    const open = hooksToApprove(ctx);
+    if (!open || asked.has(open.sha256)) return;
+    asked.add(open.sha256);
+    const intro = "This project has hooks: commands that run on this computer by themselves while you work here.";
+    let list = open.lines.map((line) => `  ${line}`).join("\n");
+    if (open.lines.reduce((rows, line) => rows + Math.ceil(line.length / 70), 0) > QUESTION_ROWS) {
+      // Pi cuts a question that is higher than the window: the list then goes above it.
+      try { reportNotice({ ctx, message: `${intro}\n${list}`, kind: "info" }); }
+      catch { return; }
+      list = `  ${open.lines.length} commands, all listed above. Page Up shows them; read them before you answer.`;
+    }
+    const answer = await ctx.ui.select(`${intro}\n${list}\nRun them?`, [RUN_HOOKS, SKIP_HOOKS]);
+    if (answer !== RUN_HOOKS && answer !== SKIP_HOOKS) return;
+    try { storeHookDecision(ctx.cwd, open.sha256, answer === RUN_HOOKS ? "yes" : "no"); }
+    catch (error) { warn(ctx, `Your answer about the hooks could not be stored: ${error instanceof Error ? error.message : error}`); }
+  };
   let unseen: string[] = [];
   let starting: Promise<void> | undefined;
   const ended = new AbortController();
   const startHooks = (source: string, ctx: any) => {
     const previous = starting;
-    starting = runEventHooks("SessionStart", ctx, {
+    starting = askApproval(ctx).then(() => runEventHooks("SessionStart", ctx, {
       matchOn: source, options, signal: ended.signal, fields: { source, ...(ctx?.model?.id ? { model: ctx.model.id } : {}) },
-    }).then(async (outputs) => {
+    })).then(async (outputs) => {
       await previous;
       // A start cannot be stopped: the user sees what a hook has against it.
       for (const reason of reasonsOf(outputs)) warn(ctx, reason);
@@ -96,6 +120,7 @@ export function registerClaudeSessionHooks(pi: ExtensionAPI, options: ClaudeHook
   api.on("input", async (event: any, ctx: any) => {
     if (event?.source === "extension") return undefined;
     if (starting) await starting;
+    await askApproval(ctx).catch(() => undefined);
     const prompt = String(event?.text ?? "");
     const outputs = await runEventHooks("UserPromptSubmit", ctx, {
       // Claude Code starts a skill with /name, Pi with /skill:name; scripts look for the first.

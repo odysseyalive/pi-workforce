@@ -18,6 +18,8 @@ registerHooks({
 
 const { default: workforce } = await import("../pwf/plugin/index.ts");
 const { runChild } = await import("../pwf/plugin/subagent.ts");
+const { storeHookDecision } = await import("../pwf/plugin/hook-approval.ts");
+const { sha256 } = await import("../pwf/plugin/state.ts");
 
 function isolated(t: any) {
   const saved = new Map<string, string | undefined>();
@@ -54,13 +56,15 @@ function isolated(t: any) {
 function writeBlockingManifest(project: string) {
   const path = join(project, ".pi", "workforce", "claude-hooks.json");
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify({
+  const text = JSON.stringify({
     version: 1, project: ".", hooks: [{
       id: "hook-block", dedupeKey: "block", event: "PreToolUse", matcher: "Bash",
       command: "printf 'child block' >&2; exit 2", args: [], env: {},
       timeoutSec: 5, async: false, onFailure: "report", carried: true,
     }], denyRules: [], unavailable: [],
-  }));
+  });
+  writeFileSync(path, text);
+  storeHookDecision(project, sha256(text), "yes");
 }
 
 function host(project: string, mode: "json" | "rpc" | "print", session: string) {
