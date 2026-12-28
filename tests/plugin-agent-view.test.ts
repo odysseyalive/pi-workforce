@@ -594,6 +594,21 @@ async function createRuntimeHost(project: string, session: string) {
   return { pi, runtime, ctx, tools, messages, handlers };
 }
 
+test("subagent tool renderers fit the supplied terminal width", { concurrency: false }, async () => {
+  const { renderSubagentCall, renderSubagentResult } = await import("../pwf/plugin/subagent.ts");
+  const result = {
+    content: [{ type: "text", text: "Subagent coder started in background as wf-1234567890-abcdef (status: running; it may wait for a slot first). Do not poll this agent." }],
+    details: { status: "running", agent: "coder", spawnId: "wf-1234567890-abcdef" },
+  };
+  for (const width of [60, 80]) {
+    const call = renderSubagentCall({ agent: "coder", description: "x".repeat(140), prompt: "p".repeat(140) }, themeStub());
+    const rendered = [...call.render(width), ...renderSubagentResult(result, {}, themeStub()).render(width)];
+    for (const line of rendered) {
+      assert.ok(visibleWidth(line) <= width, `subagent renderer fits ${width}: ${JSON.stringify(line)}`);
+    }
+  }
+});
+
 test("runtime captures agent transcript from start to live, retains it after finish, and keeps slot release", { concurrency: false, timeout: 15000 }, async (t) => {
   const { root, agent, project } = isolated(t);
   const agentsDir = join(agent, "workforce", "agents");
@@ -878,8 +893,8 @@ test("index opens overlay from list, shares list/drafts, announces main question
     assert.ok(component instanceof AgentViewComponent);
     const hiddenWidget = [...uiHarness.widgets].reverse()
       .find((entry) => entry.name === "workforce-agents");
-    assert.equal(hiddenWidget?.value, undefined,
-      "opening the overlay hides the below-editor agent list widget");
+    assert.notEqual(hiddenWidget?.value, undefined,
+      "below-editor agent list stays mounted under the overlay so regular scrollback is not cleared");
     let lines = component.render(80);
     assertLinesFit(lines, 80, "opened overlay");
     assert.ok(lines.length <= 23);
@@ -928,8 +943,8 @@ test("index opens overlay from list, shares list/drafts, announces main question
     assert.ok(uiHarness.widgets.length >= widgetsBefore, "main UI refresh continues under overlay");
     const hiddenUnderOverlay = [...uiHarness.widgets].reverse()
       .find((entry) => entry.name === "workforce-agents");
-    assert.equal(hiddenUnderOverlay?.value, undefined,
-      "below-editor agent list stays hidden while overlay is open");
+    assert.notEqual(hiddenUnderOverlay?.value, undefined,
+      "below-editor agent list stays mounted while overlay is open");
 
     // Main question/dialog while overlay open is announced in the title line.
     await emit("ui_prompt_start", { kind: "select", title: "Pick a target" });

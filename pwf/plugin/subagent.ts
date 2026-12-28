@@ -16,6 +16,7 @@ import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
 import { orderRows } from "./peer.ts";
 import { workable } from "./queue.ts";
 import { paths, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
+import { cutToWidth, visibleWidth } from "./worklist.ts";
 
 export interface ChildRunControl {
   sendSteer: (message: string) => boolean;
@@ -1466,7 +1467,11 @@ interface RenderComponent {
 
 function plainComponent(lines: string[]): RenderComponent {
   return {
-    render: () => lines,
+    render: (width?: number) => {
+      if (!Number.isFinite(Number(width)) || Number(width) <= 0) return lines;
+      const max = Math.max(1, Math.floor(Number(width)));
+      return lines.map((line) => visibleWidth(line) <= max ? line : cutToWidth(line, max, "..."));
+    },
     invalidate() { /* stateless plain component */ },
   };
 }

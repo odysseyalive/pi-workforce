@@ -504,7 +504,7 @@ export default function workforce(pi: ExtensionAPI): void {
         const focused = editorBinding?.focus === "list";
         const overlayOpen = agentOverlays.has(session);
         const agentLines = renderAgentListLines(agents, listState, undefined, Date.now(), { focused });
-        if (!overlayOpen && agentLines.length) {
+        if (agentLines.length) {
           if (ctx.mode === "tui") {
             const snapshotAgents = agents;
             ctx.ui.setWidget(AGENT_LIST_WIDGET, () => createAgentListWidgetComponent({
@@ -516,7 +516,6 @@ export default function workforce(pi: ExtensionAPI): void {
             ctx.ui.setWidget(AGENT_LIST_WIDGET, agentLines, { placement: "belowEditor" });
           }
         } else {
-          // The overlay draws the shared list itself; hide the below-editor copy so it cannot poke out.
           ctx.ui.setWidget(AGENT_LIST_WIDGET, undefined);
         }
         if (!view || (!panelHasWork(view, session, liveForPanel) && !notice)) {
@@ -576,7 +575,6 @@ export default function workforce(pi: ExtensionAPI): void {
           listAgents: () => listAgentsFor(session),
         };
         agentOverlays.set(session, controller);
-        try { ctx.ui.setWidget(AGENT_LIST_WIDGET, undefined); } catch { /* widget hide is advisory */ }
         return component;
       }, agentOverlayOptions());
       Promise.resolve(promise).then((result: any) => {
