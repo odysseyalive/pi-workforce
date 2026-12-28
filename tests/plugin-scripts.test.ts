@@ -72,6 +72,15 @@ test("script descriptions parse first-line comments and fall back without showin
   assert.equal(deriveScriptDescription("git status"), "Run a git command");
   assert.equal(deriveScriptDescription("python3 -c 'print(1)'"), "Run a python3 command");
   assert.equal(describeScriptCommand("cd /tmp && sleep 5"), "Run a sleep command");
+  assert.equal(describeScriptCommand("cd x && python3 slow_report.py"), "Run slow_report.py");
+  assert.equal(describeScriptCommand("nohup python3 slow_report.py > log 2>&1 & echo pid"), "Run slow_report.py");
+  assert.equal(describeScriptCommand("setsid python3 slow_report.py & echo started"), "Run slow_report.py");
+  assert.equal(describeScriptCommand("while kill -0 $pid; do sleep 1; done"), "Wait for running scripts");
+  assert.equal(describeScriptCommand("until kill -0 $pid; do tail -n 1 log; sleep 1; done"), "Wait for running scripts");
+  const loopFallback = describeScriptCommand("for f in *.py; do python3 \"$f\"; done");
+  assert.doesNotMatch(loopFallback, /\b(?:for|while|if|until|cd|sleep|do|done)\b/i);
+  const ifFallback = describeScriptCommand("if test -f x; then python3 work.py; fi");
+  assert.equal(ifFallback, "Run work.py");
   assert.equal(/long\.py/.test(deriveScriptDescription("git status")), false);
   assert.equal(scriptDescriptionFromStored({ label: "test" }), "Run the tests");
   assert.equal(scriptDescriptionFromStored({ label: "long.py" }), "Run long.py");
@@ -80,10 +89,35 @@ test("script descriptions parse first-line comments and fall back without showin
   assert.equal(scriptDescriptionFromStored({ description: "  Compile shaders  " }), "Compile shaders");
 });
 
-test("script description guidance asks for a first-line verb comment", () => {
+test("script description guidance asks for the description parameter or a first-line verb comment", () => {
+  assert.match(SCRIPT_DESCRIPTION_GUIDANCE, /description/);
   assert.match(SCRIPT_DESCRIPTION_GUIDANCE, /first line/i);
   assert.match(SCRIPT_DESCRIPTION_GUIDANCE, /# <three to six plain words starting with a verb>/);
   assert.match(SCRIPT_DESCRIPTION_GUIDANCE, /No codes, ids, hashes, paths or flags/i);
+});
+
+test("explicit bash description is sanitized and takes precedence over command comments", { concurrency: false, timeout: 10000 }, async (t) => {
+  const { project } = isolated(t);
+  installScriptSidecars(project);
+  const session = "ses-explicit-description";
+  const harness = scriptGuardHarness(project, session);
+  const input: any = { command: "# Old comment\nffmpeg -version", description: "  Compile the shaders  " };
+  const blocked = await harness.handlers.get("tool_call")({
+    toolName: "bash", toolCallId: "call-desc-explicit", input,
+  }, harness.ctx);
+  assert.equal(blocked, undefined);
+  assert.match(input.command, /--description 'Compile the shaders'/);
+  assert.doesNotMatch(input.command, /--description 'Old comment'/);
+
+  writeSlowScript(project, "slow_report.py");
+  resetBgState();
+  const leftover = await runObservedCommand(harness, project, "call-desc-leftover",
+    "python3 slow_report.py & echo started", "I1   Compile the report  ");
+  assert.equal(leftover.run.status, 0);
+  const jobs = bgJobs();
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].description, "Compile the report");
+  await stopJobs(jobs.map((job: any) => job.pid));
 });
 
 test("shared session script list matches the Running count across background jobs and heavy tickets", { concurrency: false }, (t) => {
@@ -240,8 +274,8 @@ async function stopJobs(pids: number[]): Promise<void> {
   }
 }
 
-async function runObservedCommand(harness: any, project: string, callId: string, command: string) {
-  const input: any = { command };
+async function runObservedCommand(harness: any, project: string, callId: string, command: string, description?: string) {
+  const input: any = description === undefined ? { command } : { command, description };
   await harness.handlers.get("tool_call")({ toolName: "bash", toolCallId: callId, input }, harness.ctx);
   const run = spawnSync("bash", ["-c", input.command], {
     cwd: project, env: process.env, encoding: "utf8", timeout: 15000,

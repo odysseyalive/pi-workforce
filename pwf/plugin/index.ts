@@ -20,6 +20,7 @@ import { agentDir } from "./config.ts";
 import { renderModelModeStatus, setModelMode, type ModelMode, type ModelModeScope } from "./model-modes.ts";
 import { delegationReminder, file_change, inChildSession, isCountedTool, isSubagentTool, INLINE_REASON, REMINDER_EVERY, workItemIdentity, type WorkItemGuardState } from "./dispatch-guard.ts";
 import { blockingSenses, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck } from "./gate.ts";
+import { registerBashToolOverride } from "./bash-tool.ts";
 import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
 import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedFor, checklistPrompt, createIssue, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
@@ -231,6 +232,9 @@ export default function workforce(pi: ExtensionAPI): void {
     onResultArrived: (session) => clearPassedFor(session),
     getLiveAgentPids: () => subagentRuntime.liveAgentPids(),
     getLiveAgents: () => subagentRuntime.liveAgents(),
+  });
+  pi.on("session_start", async (_event, ctx) => {
+    await registerBashToolOverride(pi, ctx?.cwd ?? process.cwd());
   });
   if (process.env.PI_WORKFORCE_CHILD || process.env.PI_WORKFORCE_JUROR) return;
 

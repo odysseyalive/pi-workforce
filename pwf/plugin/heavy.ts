@@ -13,7 +13,7 @@ const FFMPEG_GPU_PATTERN = /(?:hwaccel|nvenc|vaapi)/i;
 const DEFAULT_POLL_MS = 1000;
 const MAX_POLL_MS = 2000;
 
-const SHELL_PREFIXES = new Set(["sudo", "env", "time", "nice", "command", "nohup"]);
+const SHELL_PREFIXES = new Set(["sudo", "env", "time", "nice", "command", "nohup", "setsid"]);
 const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish"]);
 const SHELL_SCRIPT_EXT = /\.(?:sh|bash|zsh|dash|ksh|fish)$/i;
 const PREFIX_VALUE_OPTIONS: Record<string, Set<string>> = {
@@ -533,23 +533,33 @@ export function shellScriptTargets(command: string): string[] {
 }
 
 export const SCRIPT_DESCRIPTION_GUIDANCE =
-  "For any bash command that may run in the background or wait for the heavy queue, put a first line comment " +
+  "For any bash command that may run in the background or wait for the heavy queue, pass the optional description " +
+  "parameter with three to six plain words starting with a verb (no codes, ids, hashes, paths or flags), " +
+  "such as \"Run the parser tests\"; otherwise put a first line comment " +
   "\"# <three to six plain words starting with a verb>\" (no codes, ids, hashes, paths or flags), " +
   "such as \"# Run the parser tests\".";
 
 const SCRIPT_FILE_EXT = /\.(?:py|pyw|js|mjs|cjs|ts|mts|cts|rb|pl|php|lua|r|jl|sh|bash|zsh|dash|ksh|fish)$/i;
 const PYTHON_PROGRAM = /^python(?:\d+(?:\.\d+)?)?$/;
 const NODE_PROGRAM = /^node(?:js)?$/;
-const NON_PROGRAM_COMMANDS = new Set(["cd", "export", "set", "unset", "source", ".", "true", ":"]);
+const SHELL_CONTROL_WORDS = new Set(["while", "until", "for", "do", "done", "if", "then", "elif", "else", "fi", "case", "esac", "select", "function", "in"]);
+const SHELL_CONTROL_HEADERS = new Set(["for", "select", "function", "case", "done", "fi", "esac"]);
+const NON_PROGRAM_COMMANDS = new Set(["cd", "export", "set", "unset", "source", ".", "true", ":", "test", "[", "[[", ...SHELL_CONTROL_WORDS]);
+const WAIT_LOOP_COMMANDS = new Set(["sleep", "kill", "tail", "wait", "test", "[", "[[", ":", "true"]);
+
+function isShellVariableArg(value: string): boolean {
+  return /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^}]*\}|\([^)]*\)|[0-9@*#?$!-])$/.test(value);
+}
 
 function scriptTargetFromInvocation(name: string, raw: string, args: string[]): string | undefined {
   if (SHELL_INTERPRETERS.has(name)) {
     if (shellCodeArgument(args) !== undefined) return undefined;
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
-      if (arg === "--") return args[i + 1];
+      if (arg === "--") return args[i + 1] && !isShellVariableArg(args[i + 1]) ? args[i + 1] : undefined;
       if (arg === "-o" || arg === "+o" || arg === "--rcfile") { i++; continue; }
       if (arg.startsWith("-") || arg.startsWith("+")) continue;
+      if (isShellVariableArg(arg)) continue;
       return arg;
     }
     return undefined;
@@ -557,11 +567,12 @@ function scriptTargetFromInvocation(name: string, raw: string, args: string[]): 
   if (PYTHON_PROGRAM.test(name)) {
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
-      if (arg === "--") return args[i + 1];
+      if (arg === "--") return args[i + 1] && !isShellVariableArg(args[i + 1]) ? args[i + 1] : undefined;
       if (arg === "-c" || /^-[A-Za-z]*c[A-Za-z]*$/.test(arg)) return undefined;
       if (arg === "-m" || arg.startsWith("-m")) return undefined;
       if (arg === "-W" || arg === "-X" || arg === "--check-hash-based-pycs") { i++; continue; }
       if (arg.startsWith("-")) continue;
+      if (isShellVariableArg(arg)) continue;
       return arg;
     }
     return undefined;
@@ -571,11 +582,12 @@ function scriptTargetFromInvocation(name: string, raw: string, args: string[]): 
       "-C", "--conditions", "--input-type", "--env-file", "--env-file-if-exists", "--title"]);
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
-      if (arg === "--") return args[i + 1];
+      if (arg === "--") return args[i + 1] && !isShellVariableArg(args[i + 1]) ? args[i + 1] : undefined;
       if (arg === "-e" || arg === "--eval" || arg === "--print" || arg === "-p" ||
           arg.startsWith("--eval=") || (arg.startsWith("-p") && arg.length > 2)) return undefined;
       if (valueOptions.has(arg)) { i++; continue; }
       if (arg.startsWith("-")) continue;
+      if (isShellVariableArg(arg)) continue;
       return arg;
     }
     return undefined;
@@ -584,14 +596,47 @@ function scriptTargetFromInvocation(name: string, raw: string, args: string[]): 
   return undefined;
 }
 
+/** Command-position invocations after shell control keywords, used only for fallback descriptions. */
+function descriptionInvocations(command: string): ShellInvocation[] {
+  const result: ShellInvocation[] = [];
+  for (const tokens of parseShellCommands(command)) {
+    let start = commandStart(tokens);
+    let name = start < tokens.length ? commandName(tokens[start]) : "";
+    while (start < tokens.length && SHELL_CONTROL_WORDS.has(name)) {
+      if (SHELL_CONTROL_HEADERS.has(name)) {
+        start = tokens.length;
+        break;
+      }
+      start += 1;
+      start += commandStart(tokens.slice(start));
+      name = start < tokens.length ? commandName(tokens[start]) : "";
+    }
+    if (start >= tokens.length) continue;
+    const raw = tokens[start];
+    result.push({ name: commandName(raw), raw, args: tokens.slice(start + 1) });
+  }
+  return result;
+}
+
 function scriptFileTarget(command: string): string | undefined {
-  const shellTargets = shellScriptTargets(command);
-  if (shellTargets.length) return shellTargets[0];
-  for (const invocation of commandInvocations(command)) {
+  for (const invocation of descriptionInvocations(command)) {
     const target = scriptTargetFromInvocation(invocation.name, invocation.raw, invocation.args);
     if (target) return target;
   }
   return undefined;
+}
+
+function isWaitOnlyLoop(command: string): boolean {
+  const segments = parseShellCommands(command);
+  const hasLoop = segments.some((tokens) => {
+    const first = tokens.length ? commandName(tokens[0]) : "";
+    return first === "while" || first === "until" || first === "for";
+  });
+  if (!hasLoop) return false;
+  const invocations = descriptionInvocations(command);
+  if (!invocations.length) return false;
+  if (!invocations.every((invocation) => WAIT_LOOP_COMMANDS.has(invocation.name))) return false;
+  return invocations.some((invocation) => invocation.name === "sleep" || invocation.name === "tail" || invocation.name === "wait");
 }
 
 function buildSegment(tokens: string[]): boolean {
@@ -631,15 +676,15 @@ export function deriveScriptDescription(command: string): string {
   const text = String(command ?? "").trim();
   if (!text) return "Run a command";
   if (isTestCommand(text)) return "Run the tests";
+  if (isWaitOnlyLoop(text)) return "Wait for running scripts";
   const script = scriptFileTarget(text);
   if (script) {
     const name = basename(script.replace(/\\/g, "/")) || script;
     return normalizeAgentDescription(`Run ${name}`) || "Run a script";
   }
   if (isBuildCommand(text)) return "Build the project";
-  const invocations = commandInvocations(text);
-  const program = invocations.find((invocation) => !NON_PROGRAM_COMMANDS.has(invocation.name))?.name
-    ?? invocations[0]?.name ?? "";
+  const invocations = descriptionInvocations(text);
+  const program = invocations.find((invocation) => !NON_PROGRAM_COMMANDS.has(invocation.name))?.name ?? "";
   const cleaned = program.replace(/[^A-Za-z0-9._+-]/g, "");
   return normalizeAgentDescription(cleaned ? `Run a ${cleaned} command` : "Run a command") || "Run a command";
 }
