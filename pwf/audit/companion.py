@@ -64,7 +64,7 @@ T2 COMES FIRST (source 793-910). The span being split is written verbatim to
 `.pi/workforce/directives/operating-principles.md` and read back before SKILL.md
 is touched; a failed extraction writes nothing. Appending to that file moves a file
 handbooks pin, so `wf-stamp.repin` follows it, moving exactly the pins that named the
-sha measured just before this run's write (example-wiki DEF-Q-003, source 866-882).
+sha measured just before this run's write (a web project DEF-Q-003, source 866-882).
 
 A DATA SKILL GAINS WHAT ITS CONTRACT LACKS (source 1066-1094). A customized ledger is
 never overwritten, but a required contract section it lacks is APPENDED from shipped

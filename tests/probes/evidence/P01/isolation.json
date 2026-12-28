@@ -6,9 +6,9 @@
         "--mode",
         "json",
         "--agent-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P01-7v0z6k68/agent",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P01-7v0z6k68/agent",
         "--session-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P01-7v0z6k68/sessions",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P01-7v0z6k68/sessions",
         "--session-id",
         "pwf-p01-parent",
         "--no-extensions",
@@ -25,9 +25,9 @@
         "--tools",
         "bash,read,probe_ui,probe_spawn,probe_question",
         "-e",
-        "/home/francis/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
+        "/home/user/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
         "-e",
-        "/home/francis/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts",
+        "/home/user/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts",
         "[agent-msg from=probe depth=1] P01_RAW_PEER exact-envelope"
       ],
       "elapsedSeconds": 0.281,
@@ -92,7 +92,7 @@
     }
   ],
   "realHomeNotUsed": true,
-  "temporaryAgentDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P01-7v0z6k68/agent",
-  "temporaryHomeWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P01-7v0z6k68/home",
-  "temporarySessionDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P01-7v0z6k68/sessions"
+  "temporaryAgentDirWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P01-7v0z6k68/agent",
+  "temporaryHomeWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P01-7v0z6k68/home",
+  "temporarySessionDirWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P01-7v0z6k68/sessions"
 }

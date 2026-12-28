@@ -825,7 +825,7 @@ PASSES = [
         verdict="REPORT",
         detect=detect_dead_scripts,
         edit=None,
-        reason="0.50 precision - 1 true of 2 unique references on example-site 2026-08-05; "
+        reason="0.50 precision - 1 true of 2 unique references on a web project 2026-08-05; "
                "the false one names a real file inside the playwright-mcp server, so rewriting "
                "on this evidence would edit a correct sentence and re-running cannot undo it",
     ),

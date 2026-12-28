@@ -6,9 +6,9 @@
         "--mode",
         "rpc",
         "--agent-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P03-t44q8bg7/agent",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P03-t44q8bg7/agent",
         "--session-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P03-t44q8bg7/sessions",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P03-t44q8bg7/sessions",
         "--session-id",
         "pwf-p03-rpc",
         "--no-extensions",
@@ -25,9 +25,9 @@
         "--tools",
         "bash,read,probe_ui,probe_spawn,probe_question",
         "-e",
-        "/home/francis/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
+        "/home/user/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
         "-e",
-        "/home/francis/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts"
+        "/home/user/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts"
       ],
       "mode": "rpc",
       "returncode": 0
@@ -90,7 +90,7 @@
     }
   ],
   "realHomeNotUsed": true,
-  "temporaryAgentDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P03-t44q8bg7/agent",
-  "temporaryHomeWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P03-t44q8bg7/home",
-  "temporarySessionDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P03-t44q8bg7/sessions"
+  "temporaryAgentDirWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P03-t44q8bg7/agent",
+  "temporaryHomeWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P03-t44q8bg7/home",
+  "temporarySessionDirWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P03-t44q8bg7/sessions"
 }

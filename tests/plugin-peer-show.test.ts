@@ -96,15 +96,15 @@ test("agent-say show replaces the peer pointer row and refreshes the work list",
   const host = await createHost(t, project, session);
   const lastWidget = () => host.widgets[host.widgets.length - 1]?.value?.join("\n") ?? "";
   const id = "20261227181600-1234";
-  const envelope = "[agent-msg from=peer-dev 18:16Z] Long message, read it by running: " +
+  const envelope = "[agent-msg from=peer-a 18:16Z] Long message, read it by running: " +
     "agent-say show " + id + ". If you answer, run the shell command: " +
-    "agent-say --from pi peer-dev \"<your reply>\"";
+    "agent-say --from pi peer-a \"<your reply>\"";
   await host.emit("input", { source: "user", text: envelope });
-  assert.match(lastWidget(), /Message from peer-dev, not read yet/);
+  assert.match(lastWidget(), /Message from peer-a, not read yet/);
 
   const command = "agent-say show " + id;
   await host.emit("tool_call", { toolCallId: "call-show", toolName: "bash", input: { command } });
-  const output = "## [peer-dev -> pi 2026-12-27T18:16:00Z] #" + id + "\n" +
+  const output = "## [peer-a -> pi 2026-12-27T18:16:00Z] #" + id + "\n" +
     "Inspect the fixture and report the result.\nSecond line.\n\n";
   await host.emit("tool_execution_end", {
     toolCallId: "call-show", toolName: "bash", isError: false,
@@ -113,10 +113,10 @@ test("agent-say show replaces the peer pointer row and refreshes the work list",
   });
   const work = loadLatestWork(project, session)!;
   assert.doesNotMatch(work.issue.ask ?? "", /not read yet/);
-  assert.match(work.issue.ask ?? "", /^From peer-dev: Inspect the fixture/);
+  assert.match(work.issue.ask ?? "", /^From peer-a: Inspect the fixture/);
   assert.doesNotMatch(lastWidget(), /not read yet/, "live work list refreshed after show");
-  assert.match(lastWidget(), /From peer-dev: Inspect the fixture/);
-  assert.match(loadAskFile(project, session, work.issue.id).prompt, /^From peer-dev: Inspect/);
+  assert.match(lastWidget(), /From peer-a: Inspect the fixture/);
+  assert.match(loadAskFile(project, session, work.issue.id).prompt, /^From peer-a: Inspect/);
 
   await host.emit("tool_call", { toolCallId: "call-failed", toolName: "bash", input: { command } });
   await host.emit("tool_execution_end", {

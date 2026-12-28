@@ -6,9 +6,9 @@
         "--mode",
         "rpc",
         "--agent-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/agent",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/agent",
         "--session-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/sessions",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/sessions",
         "--session-id",
         "pwf-p10-rpc",
         "--no-extensions",
@@ -25,9 +25,9 @@
         "--tools",
         "bash,read,probe_ui,probe_spawn,probe_question",
         "-e",
-        "/home/francis/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
+        "/home/user/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
         "-e",
-        "/home/francis/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts"
+        "/home/user/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts"
       ],
       "mode": "rpc",
       "returncode": 0
@@ -38,9 +38,9 @@
         "--mode",
         "json",
         "--agent-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/agent",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/agent",
         "--session-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/sessions",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/sessions",
         "--session-id",
         "pwf-p10-headless",
         "--no-extensions",
@@ -57,9 +57,9 @@
         "--tools",
         "bash,read,probe_ui,probe_spawn,probe_question",
         "-e",
-        "/home/francis/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
+        "/home/user/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
         "-e",
-        "/home/francis/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts",
+        "/home/user/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts",
         "P10_QUESTION"
       ],
       "elapsedSeconds": 0.278,
@@ -129,7 +129,7 @@
     }
   ],
   "realHomeNotUsed": true,
-  "temporaryAgentDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/agent",
-  "temporaryHomeWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/home",
-  "temporarySessionDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/sessions"
+  "temporaryAgentDirWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/agent",
+  "temporaryHomeWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/home",
+  "temporarySessionDirWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P10-04k1roxn/sessions"
 }

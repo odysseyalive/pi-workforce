@@ -266,7 +266,7 @@ must not wedge the session.
 anyway, alongside the correct instruction to *"parse, mutate, validate, write"* — two rules that cannot
 both hold, six lines apart. A run following the marker half produces a file `json.loads` rejects.
 
-*Measured 2026-08-03 against `~/lab/example-site` during a `--review` mock audit:
+*Measured 2026-08-03 against a local web project during a `--review` mock audit:
 `json.loads('{"a":1, <!-- WORKFORCE-PERMS START --> "b":2}')` →
 `Expecting property name enclosed in double quotes`. The defect was inherited here and had been
 propagated into two new procedures the same day before the mock audit caught it. Nothing had run the

@@ -7,7 +7,7 @@
 
 PORTED FROM `workforce/bin/wf-org-chart` (925 lines; wave 4, G5 decided 2026-12-12).
 The source's defect, kept: `org index` was a procedure a model followed by hand, chart line
-by chart line. MEASURED 2026-11-29 on example-site (audit-20261129T180554Z, speed-discovery
+by chart line. MEASURED 2026-11-29 on a web project (audit-20261129T180554Z, speed-discovery
 F4): the index took 36 minutes, 65 turns and a 708K peak context, because a Lead re-read
 185 KB of chart and re-typed 22 detail blocks whose stamps, versions and release lines were
 already on disk. A model re-typing a fact is also the one place a probe that never ran can

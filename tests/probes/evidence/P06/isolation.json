@@ -6,9 +6,9 @@
         "--mode",
         "json",
         "--agent-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P06-s66vjxgh/agent",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P06-s66vjxgh/agent",
         "--session-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P06-s66vjxgh/sessions",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P06-s66vjxgh/sessions",
         "--session-id",
         "pwf-p06-parent",
         "--no-extensions",
@@ -25,9 +25,9 @@
         "--tools",
         "bash,read,probe_ui,probe_spawn,probe_question",
         "-e",
-        "/home/francis/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
+        "/home/user/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
         "-e",
-        "/home/francis/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts",
+        "/home/user/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts",
         "P06_SPAWN"
       ],
       "elapsedSeconds": 0.58,
@@ -97,7 +97,7 @@
     }
   ],
   "realHomeNotUsed": true,
-  "temporaryAgentDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P06-s66vjxgh/agent",
-  "temporaryHomeWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P06-s66vjxgh/home",
-  "temporarySessionDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P06-s66vjxgh/sessions"
+  "temporaryAgentDirWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P06-s66vjxgh/agent",
+  "temporaryHomeWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P06-s66vjxgh/home",
+  "temporarySessionDirWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P06-s66vjxgh/sessions"
 }

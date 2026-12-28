@@ -293,8 +293,8 @@ def declared_scripts(body, root, checkrun=None, resolver=None):
     """[(project-relative path, sha256 of its bytes or None if absent)] for every script a
     declared `Check:` or `Negative:` in `## Verification` runs, sorted and deduplicated.
 
-    THE CHECK IS WHAT THE SCRIPT DOES, NOT WHAT THE BULLET SAYS (example-app
-    DEF-Q-22): a byte-density split moved long check commands into script files and left
+    THE CHECK IS WHAT THE SCRIPT DOES, NOT WHAT THE BULLET SAYS (DEF-Q-22 on a web
+    project): a byte-density split moved long check commands into script files and left
     each bullet reading `bash <script>`, so an edit inside a script changed what the check
     does and a stamp that hashed only the bullet text could not see it.
 
@@ -443,7 +443,7 @@ def staged_paths(root, name):
 
     `staging/agents/<name>.md` is where `hire.md` T1 writes and what `wf-conform` pairs
     against the registered file. `staging/<name>/HANDBOOK.md` is the layout the source
-    alone used to read (example-site PL-U3); older orgs still carry it, so both are read.
+    alone used to read (PL-U3 on a web project); older orgs still carry it, so both are read.
     """
     base = os.path.join(root, STAGING)
     return [os.path.join(base, "agents", name + ".md"),
@@ -454,7 +454,7 @@ def select_targets(root, names):
     """([(name, path, kind)], [unresolved names]). `kind` is `registered` or `staged`.
 
     No `--agent`: every `.pi/agents/*.md`. With it: only those names, the
-    per-handbook target the hire carve-out needed (example-site PL-U2), so stamping a
+    per-handbook target the hire carve-out needed (PL-U2 on a web project), so stamping a
     new hire no longer also upgrades every PRE-FOLD stamp in the tree. A named handbook
     that is not registered yet is looked for as its staged draft, which is where T1
     stamps it (PL-U3). A name carrying a path separator is refused rather than joined.
@@ -571,7 +571,7 @@ def git_head_stamp(root, path):
 def prior_stamp_evidence(root, path, ledger):
     """Why an UNSTAMPED registered handbook is known to have been stamped before, or None.
 
-    THE DISTINCTION example-site PL-U1 found missing. A never-stamped handbook and one
+    THE DISTINCTION a web project's PL-U1 found missing. A never-stamped handbook and one
     whose stamp line was deleted after its `## Procedure` changed both classify UNSTAMPED,
     and plain `--execute` stamped the second as a first stamp, which erases the only
     evidence that the contract moved. Two records can say a stamp existed: this script's
@@ -1007,7 +1007,7 @@ def audit_hold(root, name, body, rel, ledger, verdicts, outputs, run, open_edges
 def resolve_authority(root, arg):
     """(kind, project-relative path, text) or (None, the reason it was refused, None).
 
-    THE GATE example-site PL-U4 asked for. `--restamp` erases the evidence a MISMATCH is,
+    THE GATE a web project's PL-U4 asked for. `--restamp` erases the evidence a MISMATCH is,
     so it is accepted on exactly the two authorities the procedures name: an `AMD` record
     under the personnel store (`amend.md` Step 7), which then reaches only the handbooks
     it names, or an audit's run directory under `work/audit-*`

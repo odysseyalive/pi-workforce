@@ -6,9 +6,9 @@
         "--mode",
         "json",
         "--agent-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P00-e_ab38d1/agent",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P00-e_ab38d1/agent",
         "--session-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P00-e_ab38d1/sessions",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P00-e_ab38d1/sessions",
         "--session-id",
         "pwf-p00-parent",
         "--no-extensions",
@@ -25,9 +25,9 @@
         "--tools",
         "bash,read,probe_ui,probe_spawn,probe_question",
         "-e",
-        "/home/francis/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
+        "/home/user/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
         "-e",
-        "/home/francis/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts",
+        "/home/user/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts",
         "P00_ENV"
       ],
       "elapsedSeconds": 0.285,
@@ -40,9 +40,9 @@
         "--mode",
         "json",
         "--agent-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P00-e_ab38d1/agent",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P00-e_ab38d1/agent",
         "--session-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P00-e_ab38d1/sessions",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P00-e_ab38d1/sessions",
         "--session-id",
         "pwf-p00-negative-control",
         "--no-extensions",
@@ -59,9 +59,9 @@
         "--tools",
         "bash,read,probe_ui,probe_spawn,probe_question",
         "-e",
-        "/home/francis/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
+        "/home/user/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
         "-e",
-        "/home/francis/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts",
+        "/home/user/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts",
         "UNRECOGNIZED_NEGATIVE_CONTROL"
       ],
       "elapsedSeconds": 0.274,
@@ -131,7 +131,7 @@
     }
   ],
   "realHomeNotUsed": true,
-  "temporaryAgentDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P00-e_ab38d1/agent",
-  "temporaryHomeWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P00-e_ab38d1/home",
-  "temporarySessionDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P00-e_ab38d1/sessions"
+  "temporaryAgentDirWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P00-e_ab38d1/agent",
+  "temporaryHomeWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P00-e_ab38d1/home",
+  "temporarySessionDirWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P00-e_ab38d1/sessions"
 }

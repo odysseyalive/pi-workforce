@@ -179,7 +179,7 @@ class ReportPass(unittest.TestCase):
 
         pass_ = apply_module.Pass(
             token="PASS-DEAD-SCRIPT", verdict="REPORT", detect=detect,
-            reason="0.50 - 1 true of 2 unique references on example-site 2026-08-05",
+            reason="0.50 - 1 true of 2 unique references on a web project 2026-08-05",
             edit=None)
 
         for execute in (False, True):

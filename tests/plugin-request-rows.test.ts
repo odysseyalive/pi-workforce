@@ -47,14 +47,14 @@ test("the checklist starts empty with a fallback pointer; session rows replace i
 
 test("peer messages clean words, keep re metadata and fold repeats", { concurrency: false }, (t) => {
   const root = isolated(t);
-  const env = "[agent-msg from=peer-dev 18:16Z re=abcd1234/i1] Rename the helper. If you answer, run the shell command: agent-say --from pi peer-dev \"<your reply>\"";
-  assert.deepEqual(peerFrom(env), { from: "peer-dev", re: "abcd1234/i1" });
-  assert.equal(peerWords(env), "From peer-dev: Rename the helper.");
+  const env = "[agent-msg from=peer-a 18:16Z re=abcd1234/i1] Rename the helper. If you answer, run the shell command: agent-say --from pi peer-a \"<your reply>\"";
+  assert.deepEqual(peerFrom(env), { from: "peer-a", re: "abcd1234/i1" });
+  assert.equal(peerWords(env), "From peer-a: Rename the helper.");
   const one = createIssue(root, "s1", env);
   const again = createIssue(root, "s1", env);
   assert.equal(again.issue.id, one.issue.id);
   assert.equal(loadIssue(root, "s1", one.issue.id).repeats, 1);
-  assert.deepEqual(loadIssue(root, "s1", one.issue.id).peer, { from: "peer-dev", re: "abcd1234/i1" });
+  assert.deepEqual(loadIssue(root, "s1", one.issue.id).peer, { from: "peer-a", re: "abcd1234/i1" });
   const other = createIssue(root, "s1", env.replace("abcd1234/i1", "bbbbbbbb/i2"));
   assert.notEqual(other.issue.id, one.issue.id);
 });
@@ -125,26 +125,26 @@ test("shell-aware agent-say show detection ignores quoted and other invocations"
 
 test("showing a peer pointer message replaces the unread row with the shown ask", { concurrency: false }, (t) => {
   const root = isolated(t);
-  const envelope = "[agent-msg from=peer-dev 18:16Z] Long message, read it by running: " +
+  const envelope = "[agent-msg from=peer-a 18:16Z] Long message, read it by running: " +
     "agent-say show 20261227181600-1234. If you answer, run the shell command: " +
-    "agent-say --from pi peer-dev \"<your reply>\"";
-  assert.deepEqual(peerFrom(envelope), { from: "peer-dev", show: "20261227181600-1234" });
+    "agent-say --from pi peer-a \"<your reply>\"";
+  assert.deepEqual(peerFrom(envelope), { from: "peer-a", show: "20261227181600-1234" });
   assert.equal(peerWords(envelope),
-    "Message from peer-dev, not read yet (agent-say show 20261227181600-1234)");
+    "Message from peer-a, not read yet (agent-say show 20261227181600-1234)");
   const work = createIssue(root, "s1", envelope);
   assert.match(loadIssue(root, "s1", work.issue.id).ask ?? "", /not read yet/);
-  const output = "## [peer-dev -> pi 2026-12-27T18:16:00Z] #20261227181600-1234\n" +
+  const output = "## [peer-a -> pi 2026-12-27T18:16:00Z] #20261227181600-1234\n" +
     "Inspect the fixture and report the result.\nSecond line.\n\n";
   assert.equal(resolvePeerShow(root, "s1", "20261227181600-1234", output), true);
   const issue = loadIssue(root, "s1", work.issue.id);
   assert.doesNotMatch(issue.ask ?? "", /not read yet/);
-  assert.match(issue.ask ?? "", /^From peer-dev: Inspect the fixture and report the result\./);
+  assert.match(issue.ask ?? "", /^From peer-a: Inspect the fixture and report the result\./);
   const fallback = issue.items.find((row) => row.fallback);
   assert.equal(fallback?.status, "open");
-  assert.match(fallback?.ask ?? "", /^From peer-dev: Inspect the fixture/);
+  assert.match(fallback?.ask ?? "", /^From peer-a: Inspect the fixture/);
   assert.equal(issue.items.some((row) => /not read yet/.test(row.ask)), false);
   const asks = loadAskFile(root, "s1", work.issue.id);
-  assert.match(asks.prompt, /^From peer-dev: Inspect the fixture/);
+  assert.match(asks.prompt, /^From peer-a: Inspect the fixture/);
   assert.doesNotMatch(asks.prompt, /not read yet/);
   assert.equal(resolvePeerShow(root, "s1", "20261227181600-1234", output), false,
     "repeated show is idempotent");

@@ -2063,22 +2063,77 @@ class ConvertClaudeSkillTests(unittest.TestCase):
 
 
 class SourcePrivacyTests(unittest.TestCase):
+    @staticmethod
+    def _walk_repo_files():
+        skip_dirs = {".git", ".pi", "node_modules", "__pycache__"}
+        paths = []
+        for dirpath, dirnames, filenames in os.walk(str(ROOT)):
+            dirnames[:] = sorted(
+                name for name in dirnames
+                if name not in skip_dirs and not name.startswith(".tmp-"))
+            for name in sorted(filenames):
+                if name in skip_dirs or name.startswith(".tmp-"):
+                    continue
+                path = Path(dirpath) / name
+                if path.suffix in (".pyc", ".pyo") or not path.is_file():
+                    continue
+                paths.append(path)
+        return paths
+
     def test_source_and_test_files_avoid_home_and_handover_paths(self):
-        forbidden = [b"/home/" + b"francis", b"pi-workforce-" + b"handover"]
-        paths = [p for p in (ROOT / "pwf").rglob("*") if p.is_file()]
-        paths.extend(p for p in (ROOT / "tests").glob("*.py") if p.is_file())
-        paths.extend(p for p in (ROOT / "tests").glob("*.ts") if p.is_file())
+        handover_path = b"pi-workforce-" + b"handover"
+        home_pattern = re.compile(rb"/home/([A-Za-z0-9._-]+)", re.IGNORECASE)
+        allowed_home_names = {b"user", b"me", b"you", b"..."}
+        paths = self._walk_repo_files()
+        self.assertTrue(paths)
+        home_offenders = []
+        handover_offenders = []
+        for path in paths:
+            rel = path.relative_to(ROOT).as_posix()
+            data = path.read_bytes()
+            if b"\x00" in data:
+                continue
+            lowered = data.lower()
+            for match in home_pattern.finditer(lowered):
+                if match.group(1) not in allowed_home_names:
+                    home_offenders.append(
+                        "%s contains a home path outside the allowlist" % rel)
+                    break
+            if handover_path in lowered:
+                handover_offenders.append(
+                    "%s contains the handover path string" % rel)
+        self.assertEqual([], home_offenders, "\n".join(home_offenders))
+        self.assertEqual([], handover_offenders, "\n".join(handover_offenders))
+
+    def test_source_and_test_files_avoid_listed_private_names(self):
+        override = os.environ.get("PWF_PRIVATE_NAMES")
+        names_path = (Path(override).expanduser() if override
+                      else Path.home() / ".config" / "pi-workforce" / "private-names.txt")
+        if not names_path.is_file():
+            self.skipTest("private names file is absent; skipping listed-name check")
+        names = []
+        for line in names_path.read_text(encoding="utf-8").splitlines():
+            name = line.strip()
+            if not name or name.startswith("#"):
+                continue
+            names.append(name.lower().encode("utf-8"))
+        names = [name for name in names if name]
+        paths = self._walk_repo_files()
         self.assertTrue(paths)
         offenders = []
-        for path in sorted(paths):
-            rel = path.relative_to(ROOT)
-            if "__pycache__" in rel.parts or path.suffix in (".pyc", ".pyo"):
+        for path in paths:
+            rel = path.relative_to(ROOT).as_posix()
+            if rel == "LICENSE":
+                # LICENSE carries the copyright holder's legal name; exempt it
+                # from the listed-private-names scan only.
                 continue
             data = path.read_bytes()
-            for pattern in forbidden:
-                if pattern in data:
-                    offenders.append("%s contains %s" % (rel.as_posix(), pattern.decode()))
-        self.assertEqual([], offenders)
+            if b"\x00" in data:
+                continue
+            lowered = data.lower()
+            if any(name in lowered for name in names):
+                offenders.append("%s contains a listed private name" % rel)
+        self.assertEqual([], offenders, "\n".join(offenders))
 
 
 class FixtureSmokeTests(ConvertTestBase):

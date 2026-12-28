@@ -713,7 +713,7 @@ def stand_ins(body):
 
     A handbook that says "Write `S` below for your scratch directory" then writes
     `"S/kroma.json"` in an example command, a variable spelled without its `$`.
-    MEASURED 2026-10-18 on example-studio: `S/kroma.json` read as a dead reference.
+    MEASURED 2026-10-18 on a studio website: `S/kroma.json` read as a dead reference.
     """
     return set(re.findall(r"`([A-Z][A-Z0-9_]*)`", body))
 

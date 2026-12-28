@@ -4,7 +4,7 @@
       "args": [
         "pi",
         "--agent-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P08-gp4yyo_l/agent",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P08-gp4yyo_l/agent",
         "--no-extensions",
         "--offline",
         "--help"
@@ -17,9 +17,9 @@
         "--mode",
         "json",
         "--agent-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P08-gp4yyo_l/agent",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P08-gp4yyo_l/agent",
         "--session-dir",
-        "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P08-gp4yyo_l/sessions",
+        "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P08-gp4yyo_l/sessions",
         "--session-id",
         "pwf-p08-parent",
         "--no-extensions",
@@ -36,9 +36,9 @@
         "--tools",
         "bash,read,probe_ui,probe_spawn,probe_question",
         "-e",
-        "/home/francis/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
+        "/home/user/lab/pi-workforce/tests/probes/fixtures/scripted-provider.ts",
         "-e",
-        "/home/francis/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts",
+        "/home/user/lab/pi-workforce/tests/probes/fixtures/capability-extension.ts",
         "P08_STEPS"
       ],
       "elapsedSeconds": 0.303,
@@ -103,7 +103,7 @@
     }
   ],
   "realHomeNotUsed": true,
-  "temporaryAgentDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P08-gp4yyo_l/agent",
-  "temporaryHomeWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P08-gp4yyo_l/home",
-  "temporarySessionDirWas": "/home/francis/lab/pi-workforce/tests/probes/evidence/.tmp-P08-gp4yyo_l/sessions"
+  "temporaryAgentDirWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P08-gp4yyo_l/agent",
+  "temporaryHomeWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P08-gp4yyo_l/home",
+  "temporarySessionDirWas": "/home/user/lab/pi-workforce/tests/probes/evidence/.tmp-P08-gp4yyo_l/sessions"
 }

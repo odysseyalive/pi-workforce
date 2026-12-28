@@ -4,7 +4,7 @@
 
 ## Source of truth
 
-Pi Workforce is a port of `/home/francis/lab/opencode-workforce` at version `0.6.0`.
+Pi Workforce is a port of `/home/user/lab/opencode-workforce` at version `0.6.0`.
 The OpenCode implementation, its skills, and its tests are the behavioral oracle. Claude
 Workforce is upstream provenance already carried by that project; it is not a competing
 semantic source for this port.

@@ -205,8 +205,8 @@ the set is Markdown only — a retirement also keeps `hooks/` and `scripts/`, an
 catalog.
 
 *Two measured absences, both closed here. DEF-Q-12 (2026-09-14): the grep read the install alone, and a
-search for the anchor's own amendments heading on example-app exited 1 — every project rule was
-invisible to this row. Then 2026-09-25 on `web-project`, with the migration AND the house-rules refresh
+search for the anchor's own amendments heading on a web project exited 1 — every project rule was
+invisible to this row. Then 2026-09-25 on a web project, with the migration AND the house-rules refresh
 both executed: `--kind image --grep 'Consistent edge quality'` answered `no match` while the row sat in
 that project's own `watercolor.md`, a file the same migration had printed `STAYS … cited by` five readers. Three
 consecutive audits told that project's own grader its rule did not exist. A refusal now names every
@@ -483,7 +483,7 @@ file a registration names**, and exits 1 so a caller can tell a refusal from a c
 registration whose file STAYS is reported as `its file stays` and refuses nothing, because the
 retirement breaks nothing it runs. A registration naming the skill directory itself, or a path the
 command does not spell out, fails closed. *Until DEF-Q-13 (2026-09-11) the refusal was keyed on the
-kind, and code-evaluator's three enforce hooks on example-app refused the retirement while every
+kind, and code-evaluator's three enforce hooks on a web project refused the retirement while every
 one of them was in the STAYS set.* Unregistering is `hooks`' job and this script does not edit
 settings — one owner per file.
 
@@ -494,7 +494,7 @@ run history (`workforce/work/`, `staging/`, `retired/`) and settings files, plus
 that stay: a project agent kept because nothing ships it keeps the files it cites. The report prints
 each such file as `STAYS <file> — cited by <reader>:<line>`. It is kept, not refused, because the
 directive is that `update` is the only thing a user runs; once nothing cites it, the next run retires
-it. *Measured on example-app 2026-09-11 (DEF-Q-13): `palette.md`, `graphic-system.md` and five
+it. *Measured on a web project 2026-09-11 (DEF-Q-13): `palette.md`, `graphic-system.md` and five
 text-eval files were listed `retire` while three handbooks, two skills and six agents read them.* A
 modified copy of a SHIPPED file is not protected: its readers are repointed at the resolver by audit
 Step 5d item 2c.
@@ -507,7 +507,7 @@ stamps it through `wf-code-eval --stamp`, delegating to the gate's own `--stamp`
 removed file writes `.code-eval-reviewed` and no shipped stamper is reachable. The gate hooks stay the
 project's: workforce has no opt-in hook tier, so shipping them would wire a hard commit block into
 every project (DEF-Q-14).
-**Duplicated registrations are their own finding**: `example-site` carried `chain-image-eval.sh` twice
+**Duplicated registrations are their own finding**: a web project carried `chain-image-eval.sh` twice
 on `PostToolUse` before this step existed, which is the double activation the migration exists to end
 rather than to create.
 
@@ -541,7 +541,7 @@ reconciled; a second had ~49. Workforce shipped **zero**, so a fresh install on 
 predecessor was strictly thinner than the system it supersedes — which is the one outcome the standing
 directive in `SKILL.md` § Directives forbids. Vendoring the corpora is what closes it.*
 3. **`image-eval` is not seeded.** It was removed on 2026-11-10 (*There is no image evaluator*, at the
-   top of this file). A project that carries its own (example-site's watercolor catalog, which its
+   top of this file). A project that carries its own (a web project's watercolor catalog, which its
    `/image` skill chains to) keeps it untouched; nothing here appends to, migrates or reports it.
 
    3b. **For `ui-design`**, this project ships `skills/ui-design/references/` as the corpus. It covers the required
@@ -662,7 +662,7 @@ paragraph describing a mechanism with no input.
 at whatever version it happened to be, with no way to notice afterward. That is the same failure shape
 as a backup taken after the first write, and this project has already paid for that one.
 
-*Measured 2026-08-03 across two real projects. `~/web-project`'s `text-eval` carries a
+*Measured 2026-08-03 across two real projects: a web project's `text-eval` carries a
 `SCRUB-GAP-APPENDIX` machine-owned region with **24 additional mechanisms** at catalog version 2, an
 ack sidecar as sole dedup authority, and a version anchor — exactly the shape § Forcible propagation
 describes. The other project's `text-eval` has **a 23k hand-grown `ai-patterns.md`, no appendix, no ack
