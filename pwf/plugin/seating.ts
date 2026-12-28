@@ -191,9 +191,40 @@ export const STUCK_SOFT = new RegExp(
   "|\\bcause\\b[^.\\n]{0,40}\\bnot\\s+recorded\\b" +
   "|\\bnot\\s+verified\\b"
 , "i");
-const CAUSE_ASK = /\b(?:cause|causes|root[\s-]?cause|why|reason|reasons|explain|explanation|diagnos\w*)\b/i;
+export const CAUSE_ASK = new RegExp(
+  "\\b(?:root[\\s-]?cause" +
+  "|what causes?" +
+  "|cause of" +
+  "|(?:the\\s+|a\\s+|an\\s+|root\\s+|exact\\s+)?cause\\b[^.?!\\n]{0,100}\\b" +
+    "(?:is\\s+|are\\s+|remains?\\s+|was\\s+)?(?:still\\s+)?" +
+    "(?:unknown|unclear|undetermined|unidentified|unexplained)\\b" +
+  "|find out why|figure out why" +
+  "|why\s+(?:does|do|is|are|did)\b" +
+  "|investigat(?:e|es|ed|ing)" +
+  "|diagnos(?:e|es|ed|ing))\\b", "i");
 
-const OUTSIDE_BLOCKER = /\b(?:site|website|web|url|http|https|online|internet|library|package|module|version|api|documentation|docs|upstream|browser|cookie|cors|error text|error message|status code|403|401|429|502|503|504)\b/i;
+function causeAskMatch(text: string): RegExpExecArray | null {
+  const masked = maskCode(text).replace(QUOTED, (match) => " ".repeat(match.length));
+  return CAUSE_ASK.exec(masked);
+}
+
+export function asksForCause(text: unknown): boolean {
+  return Boolean(causeAskMatch(String(text || "")));
+}
+
+const WEB_ADDRESS = new RegExp(
+  "https?://(?!localhost\\b|127\\.|\\[::1\\])[\\w.-]+" +
+  "|\\b(?:[a-z0-9-]+\\.)+(?:com|org|net|io|dev|co|uk|de|fr|edu|gov|ai|app|info|biz|me|tv|xyz|us|ca|au|jp)\\b",
+  "i");
+const HTTP_STATUS = /\\b(?:HTTP(?:\\s+(?:error|status))?\\s*)?[45]\\d\\d\\b|\\bstatus code\\b/i;
+const OUTSIDE_BLOCKER = new RegExp(
+  WEB_ADDRESS.source + "|" + HTTP_STATUS.source +
+  "|\\b(?:site|website|web|url|http|https|online|internet|outside|external|third[- ]party" +
+  "|upstream|service|api|library|package|module|version|documentation|docs|browser|cookie|cors" +
+  "|error text|error message|forbidden|unauthorized|permission denied|access denied" +
+  "|not permitted|timed out|timeout|connection refused|ECONNREFUSED|ENOTFOUND|EACCES|EPERM" +
+  "|wikipedia|ebay|github|gitlab|npm|pypi|stackoverflow|stack overflow|mdn|google|amazon|aws|azure|cloudflare)\\b",
+  "i");
 const PROJECT_BLOCKER = /\b(?:repo|repository|project|file|files|code|script|scripts|test|tests|build|suite|function|module|source|line|lines|commit|branch|git|history|checklist|row|agent|subagent|workspace|tree|manifest|skill|handbook)\b/i;
 
 function textBlockerScope(text: string): "outside" | "project" | undefined {
@@ -202,23 +233,34 @@ function textBlockerScope(text: string): "outside" | "project" | undefined {
   return undefined;
 }
 
-export function blockerScope(blocker: string, context = ""): "outside" | "project" {
-  const text = String(blocker || "");
-  const direct = textBlockerScope(text);
-  if (direct) return direct;
-  return textBlockerScope(String(context || "")) || "outside";
+export function scopeFromAsk(text: unknown): "outside" | "project" | undefined {
+  return textBlockerScope(String(text || ""));
 }
 
-// A limit the user or a peer set; never push past it.
+export function blockerScope(blocker: string, context = ""): "outside" | "project" {
+  const ask = String(context || "");
+  // The ASK decides first: an outside subject there is not overridden by project words in
+  // the reply (for example "local files" or "fetch.py").
+  if (ask && textBlockerScope(ask) === "outside") return "outside";
+  const direct = textBlockerScope(String(blocker || ""));
+  if (direct) return direct;
+  return textBlockerScope(ask) || "outside";
+}
+
+// A limit the user or a peer set; never push past it. Only a real instruction not to
+// search or to stop now counts, and only from incoming text (never from a reply's
+// explanation such as "likely rate limiting"). Conditional outcomes ("if ... say so and
+// stop there") and keeping live requests few are not stop orders.
 export const LIMIT_TEXT = new RegExp(
-  "\\b(?:say so and stop there|stop there|do not continue|don't continue|as you asked, stop" +
-  "|that['\u2019]?s enough|stop here|stop now|stop after|do not (?:retry|search|look|continue|investigate)" +
-  "|don['\u2019]?t (?:retry|search|look|continue|investigate)|no (?:further|more) (?:search|attempts?|tries|retries)" +
-  "|quota|rate[- ]?limit(?:ed)?|usage limit|token limit|budget limit|limit reached|at (?:the )?limit" +
-  "|out of (?:quota|budget)|hit (?:a |the )?limit|limit(?:s)? (?:on|of|is|are|to)\\b" +
-  "|max(?:imum)? (?:attempts|turns|searches|retries|tries|of \\d+)" +
-  "|(?:one|two|three|\\d+) (?:attempts?|turns?|searches?|retries?|tries?) (?:only|max|maximum)" +
-  "|without searching|offline|no network|no web)\\b", "i");
+  "\\b(?:stop\\s+now|stop\\s+here" +
+  "|do not\\s+(?:continue|proceed|retry|search|look|research|investigate|do web research)" +
+  "|don['\u2019]?t\\s+(?:continue|proceed|retry|search|look|research|investigate|do web research)" +
+  "|do no\\s+(?:further\\s+|more\\s+|any\\s+)?(?:web\\s+)?(?:research|search|searching|researching|lookup|lookups)" +
+  "|no\\s+(?:further|more)\\s+(?:web\\s+)?(?:search(?:es)?|research|attempts?|tries|retries)" +
+  "|no\\s+(?:web\\s+)?(?:research|search(?:es)?|searching)\\b" +
+  "|without\\s+(?:searching|web\\s+research|research)" +
+  "|do not\\s+make\\s+(?:any\\s+)?(?:web\\s+)?(?:requests?|calls?|searches?)\\b" +
+  "|that['\u2019]?s enough|as you asked, stop)\\b", "i");
 
 // A site refusal or permission error: not a stuck claim to widen past.
 export const REFUSAL_OR_PERMISSION = new RegExp(
@@ -272,20 +314,205 @@ function resultTextOf(result: any): string {
   return "";
 }
 
-function evidenceText(rows: any[]): string {
-  const out: string[] = [];
-  for (const row of rows || []) {
-    if (!row || typeof row !== "object") continue;
-    const output = resultTextOf(row.output !== undefined ? row.output : row.result);
-    if (output) out.push(output);
-  }
-  return out.join("\n");
+function detailsOfRow(row: any): any[] {
+  if (!row || typeof row !== "object") return [];
+  const out: any[] = [];
+  const add = (value: any) => {
+    if (value && typeof value === "object" && !Array.isArray(value)) out.push(value);
+  };
+  add(row);
+  add(row.details);
+  add(row.output);
+  add(row.result);
+  add(row.output?.details);
+  add(row.result?.details);
+  return out;
 }
 
-function researcherUsedWeb(row: any): boolean {
-  let text = "";
-  try { text = JSON.stringify(row); } catch { text = ""; }
-  return /\b(?:web_search|websearch|web_fetch|webfetch)\b|mcp__[A-Za-z0-9_.-]+__web_(?:search|fetch)|https?:\/\//i.test(text);
+function exitCodeOfRow(row: any): number | string | undefined {
+  for (const item of detailsOfRow(row)) {
+    const exit = item.exitCode ?? item.exit_code;
+    if (typeof exit === "number") return exit;
+    if (typeof exit === "string" && /^\s*-?\d+\s*$/.test(exit)) return Number(exit);
+    const details = item.details;
+    if (details && typeof details === "object") {
+      const nested = details.exitCode ?? details.exit_code;
+      if (typeof nested === "number") return nested;
+      if (typeof nested === "string" && /^\s*-?\d+\s*$/.test(nested)) return Number(nested);
+    }
+  }
+  return undefined;
+}
+
+// Only a refusal of the session's own call counts: a failed tool result (isError or
+// nonzero exit), or a web tool whose result reports a block. File contents the session
+// merely read never suppress W4, even when the log or source says "403: Forbidden".
+function ownCallRefused(row: any): boolean {
+  if (!row || typeof row !== "object") return false;
+  const name = String(row.name ?? row.toolName ?? "");
+  if (!name) return false;
+  const input = row.input ?? row.args ?? row.arguments ?? {};
+  const text = resultTextOf(row.output !== undefined ? row.output : row.result) +
+    "\n" + String(row.error ?? row.output?.error ?? row.result?.error ?? "");
+  const status = String(row.status || "").toLowerCase();
+  const isError = row.isError === true || status === "error" ||
+    row.output?.isError === true || row.result?.isError === true;
+  const exit = exitCodeOfRow(row);
+  const nonzero = typeof exit === "number" ? exit !== 0 : undefined;
+  if (isError || nonzero) return true;
+  const web = toolSources(name, input).some((source) =>
+    source.source === "web_search" || source.source === "web_fetch");
+  if (web && (hasRefusalOrPermission(text) ||
+      /\b(?:blocked|block|forbidden|403|401|429|denied|unavailable|rate[- ]?limit(?:ed)?)\b/i.test(text))) {
+    return true;
+  }
+  return false;
+}
+
+export function hasOwnRefusal(rows: any[]): boolean {
+  for (const row of rows || []) {
+    if (ownCallRefused(row)) return true;
+  }
+  return false;
+}
+
+function collectCallEntries(node: any, out: Array<{ name: string; args: any }>,
+  seen: Set<any>, depth = 0): void {
+  if (depth > 8 || node == null) return;
+  if (typeof node !== "object") return;
+  if (seen.has(node)) return;
+  seen.add(node);
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      if (item && typeof item === "object" && typeof item.name === "string" &&
+          !item.type && typeof item.toolName !== "string") {
+        out.push({ name: item.name, args: item.arguments ?? item.args ?? item.input ?? {} });
+      }
+      collectCallEntries(item, out, seen, depth + 1);
+    }
+    return;
+  }
+  const add = (name: unknown, args: unknown) => {
+    if (typeof name === "string" && name) {
+      out.push({ name, args: args && typeof args === "object" && !Array.isArray(args) ? args : {} });
+    }
+  };
+  if (typeof node.toolName === "string") {
+    add(node.toolName, node.args ?? node.input ?? node.arguments);
+  }
+  if (typeof node.name === "string" &&
+      ["toolCall", "tool_call", "tool_use", "tool_execution_start"].includes(String(node.type || ""))) {
+    add(node.name, node.arguments ?? node.input ?? node.args);
+  }
+  if (node.role === "assistant" && Array.isArray(node.content)) {
+    for (const part of node.content) {
+      if (part && part.type === "toolCall") {
+        add(part.name ?? part.toolName, part.arguments ?? part.input ?? part.args);
+      }
+    }
+  }
+  if (node.message && typeof node.message === "object") {
+    collectCallEntries(node.message, out, seen, depth + 1);
+  }
+  for (const key of ["toolCalls", "tool_calls", "calls", "invocations",
+    "childToolCalls", "childCalls", "nestedCalls", "events", "entries"]) {
+    if (Object.prototype.hasOwnProperty.call(node, key)) {
+      collectCallEntries(node[key], out, seen, depth + 1);
+    }
+  }
+}
+
+const transcriptCallCache = new Map<string, Array<{ name: string; args: any }>>();
+function transcriptCallEntries(path: string): Array<{ name: string; args: any }> {
+  if (transcriptCallCache.has(path)) return transcriptCallCache.get(path)!;
+  const out: Array<{ name: string; args: any }> = [];
+  try {
+    if (fs.existsSync(path) && fs.statSync(path).isFile()) {
+      const seen = new Set<any>();
+      for (const line of fs.readFileSync(path, "utf8").split("\n")) {
+        if (!line.trim()) continue;
+        let record: any;
+        try { record = JSON.parse(line); } catch { continue; }
+        collectCallEntries(record, out, seen);
+      }
+    }
+  } catch { /* a missing or unreadable transcript is no evidence of web use */ }
+  transcriptCallCache.set(path, out);
+  return out;
+}
+
+function transcriptPathsOf(row: any): string[] {
+  const paths: string[] = [];
+  const add = (value: unknown) => {
+    if (typeof value === "string" && value && /\.jsonl$/i.test(value) && paths.indexOf(value) === -1) {
+      paths.push(value);
+    }
+  };
+  if (!row || typeof row !== "object") return paths;
+  add(row.transcriptPath);
+  add(row.transcript_path);
+  for (const item of detailsOfRow(row)) {
+    add(item.transcriptPath);
+    add(item.transcript_path);
+  }
+  return paths;
+}
+
+export function researcherUsedWeb(row: any): boolean {
+  if (!row || typeof row !== "object") return false;
+  const entries: Array<{ name: string; args: any }> = [];
+  const seen = new Set<any>();
+  for (const key of ["toolCalls", "tool_calls", "calls", "invocations",
+    "childToolCalls", "childCalls", "toolsUsed", "nestedCalls"]) {
+    if (Object.prototype.hasOwnProperty.call(row, key)) {
+      collectCallEntries(row[key], entries, seen);
+    }
+  }
+  for (const item of detailsOfRow(row)) {
+    collectCallEntries(item, entries, seen);
+    const transcript = item.transcriptPath ?? item.transcript_path;
+    if (typeof transcript === "string" && transcript) {
+      entries.push(...transcriptCallEntries(transcript));
+    }
+  }
+  for (const path of transcriptPathsOf(row)) {
+    entries.push(...transcriptCallEntries(path));
+  }
+  for (const entry of entries) {
+    for (const source of toolSources(entry.name, entry.args)) {
+      if (source.source === "web_search" || source.source === "web_fetch") return true;
+    }
+  }
+  return false;
+}
+
+export function hasWebSearchTool(toolNames: unknown): boolean {
+  const names = Array.isArray(toolNames) ? toolNames : [];
+  for (const raw of names) {
+    for (const source of toolSources(String(raw ?? ""), {})) {
+      if (source.source === "web_search") return true;
+    }
+  }
+  return false;
+}
+
+export function causeAskBlocker(input: any): string | null {
+  const source = input || {};
+  const ask = String(source.rowAsk ?? source.ask ?? "");
+  const incoming = String(source.incoming ?? ask);
+  if (hasLimitText(incoming) || hasLimitText(ask)) return null;
+  if (!asksForCause(ask) || scopeFromAsk(ask) !== "outside") return null;
+  if (!hasWebSearchTool(source.activeTools ?? source.toolNames)) return null;
+  const evidence = Array.isArray(source.scopeEvidence) ? source.scopeEvidence : [];
+  if (hasOwnRefusal(evidence)) return null;
+  if (evidenceHearingForScope(evidence, "outside") > 0) return null;
+  const match = causeAskMatch(ask);
+  if (match) {
+    const around = ask.slice(Math.max(0, match.index - 120), match.index + 160)
+      .replace(/\s+/g, " ").trim();
+    if (around) return around.slice(0, 240);
+  }
+  return ask.replace(/\s+/g, " ").trim().slice(0, 240) || "The row asks for a cause";
 }
 
 // Count successful hearing rows only, filtered by the blocker's scope.
@@ -351,8 +578,8 @@ export function stuckBlocker(input: any): string | null {
   const evidence = Array.isArray(source.evidence) ? source.evidence : [];
   const scopeEvidence = Array.isArray(source.scopeEvidence) ? source.scopeEvidence : evidence;
   const incoming = source.incoming ?? source.testimony ?? "";
-  if (hasLimitText(incoming) || hasLimitText(reply)) return null;
-  if (hasStuckRefusal(reply) || hasStuckRefusal(evidenceText(evidence))) return null;
+  if (hasLimitText(incoming)) return null;
+  if (hasStuckRefusal(reply) || hasOwnRefusal(evidence)) return null;
   if (questionOnly(reply) || holdOnly(reply)) return null;
   if (declaredHold(reply, { running: Number(source.running) || 0 })) return null;
   const masked = maskCode(reply);

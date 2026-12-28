@@ -6,8 +6,9 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  JURY_ONLY_TRIPS, TRIP_SENSE, claimTrips, evidenceHearing, failedAttempt, gateTrips, seat,
-  stuckBlocker,
+  JURY_ONLY_TRIPS, TRIP_SENSE, asksForCause, causeAskBlocker, claimTrips, evidenceHearing,
+  evidenceHearingForScope, failedAttempt, gateTrips, hasLimitText, hasOwnRefusal,
+  hasWebSearchTool, researcherUsedWeb, scopeFromAsk, seat, stuckBlocker,
 } from "../pwf/plugin/seating.ts";
 import {
   blockerScope, blockerSourceNames, claimWidenFire, reasonFor, widenFireKey,
@@ -60,7 +61,8 @@ function isolated(t: any, label = "w4") {
   return { root, home, agent, project, subagents };
 }
 
-async function createHost(project: string, session: string) {
+async function createHost(project: string, session: string,
+  activeTools: string[] = ["read", "bash", "web_search", "web_fetch"]) {
   const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
   const ctx: any = {
     cwd: project, hasUI: true, mode: "rpc",
@@ -77,7 +79,7 @@ async function createHost(project: string, session: string) {
     },
     registerTool() {},
     registerCommand() {},
-    getActiveTools: () => ["read", "bash", "web_search", "web_fetch"],
+    getActiveTools: () => activeTools,
     sendUserMessage: async () => {},
     sendMessage() {},
   };
@@ -169,7 +171,7 @@ test("stuck hearing is scoped: outside blockers need web evidence, project block
     incoming: projectIncoming, evidence: gitLog }), null,
   "git log satisfies a project blocker");
   assert.equal(stuckBlocker({ reply: "I cannot find the cause; stopping here.",
-    incoming: outsideIncoming + " If you cannot find the cause, say so and stop there.",
+    incoming: outsideIncoming + " Do no web research.",
     evidence: gitLog }), null, "limits still suppress the stuck trip");
 });
 
@@ -184,7 +186,7 @@ test("stuck claim negatives: quotes, code, questions, holds, hearing, limits and
   assert.equal(evidenceHearing(webEvidence), 1);
   assert.equal(stuckBlocker({ reply: "I could not find the matching record.", evidence: webEvidence }), null);
   assert.equal(stuckBlocker({ reply: "I cannot find the matching record.",
-    hearing: 0, incoming: "If you cannot find it, say so and stop there." }), null);
+    hearing: 0, incoming: "Do no web research." }), null);
   assert.equal(stuckBlocker({ reply: "I cannot find it.", hearing: 0,
     incoming: "The quota is used up; do not continue." }), null);
   assert.equal(stuckBlocker({ reply: "I cannot fetch the page: 403 Forbidden.", hearing: 0 }), null);
@@ -263,7 +265,9 @@ test("mid-run failed attempts exclude guard/permission/refusal and count command
   assert.equal(failedAttempt({ ...command, result: { content: [{ type: "text", text: "403 Forbidden" }] } }), null);
   assert.equal(failedAttempt({ ...command, result: { content: [{ type: "text", text: "blocked by workforce guard" }] } }), null);
   assert.equal(failedAttempt({ ...command, result: { content: [{ type: "text", text: "permission denied" }] } }), null);
-  assert.equal(failedAttempt({ ...command, incoming: "If it fails, say so and stop there." }), null);
+  assert.equal(failedAttempt({ ...command, incoming: "Do no web research." }), null);
+  assert.ok(failedAttempt({ ...command, incoming: "If it fails, say so and stop there." }),
+    "a conditional stop is not a limit order");
   const failed = failedAttempt({ toolName: "subagent", args: { agent: "researcher" },
     result: { details: { status: "failed" }, content: [] }, isError: true })!;
   assert.ok(failed && /agent researcher failed/.test(failed.blocker));
@@ -357,7 +361,7 @@ test("limit in the peer body is respected and no stuck continuation fires", { co
   const session = "ses-w4-limit";
   const host = await createHost(project, session);
   const peer = peerBody(project, session,
-    "Why did the halo widget crash? If you cannot find the cause, say so and stop there.");
+    "Why did the halo widget crash? Do no web research.");
   await host.emit("input", { source: "user", text: peer.envelope });
   resolvePeerShow(project, session, peer.id,
     "## [peer-z -> pi 2026-01-01T09:00:00Z] #" + peer.id + "\n" + peer.body + "\n");
@@ -443,5 +447,224 @@ test("mid-run second agent failure and limit/refusal exclusions", { concurrency:
   const noAdd = await host2.emit("tool_result", call("call-limit-2"));
   assert.equal(JSON.stringify(noAdd ?? {}).includes("Stop hook reported a problem"), false,
     "limits and site refusals never trigger the mid-run instruction");
+  await host2.shutdown();
+});
+
+
+test("limits: only incoming stop-now or no-search orders, never conditional copies or replies", () => {
+  for (const text of [
+    "If the 403 turns out to be the vendor refusing automated access, say so and stop there.",
+    "Keep live vendor requests few.",
+    "The limit on live requests is 3.",
+    "Quota and rate limit and offline are explanations.",
+    "likely rate limiting",
+  ]) {
+    assert.equal(hasLimitText(text), false, text);
+  }
+  for (const text of [
+    "Do no web research.",
+    "Stop now.",
+    "Do not search the web.",
+    "Do not continue.",
+    "No further searches.",
+  ]) {
+    assert.equal(hasLimitText(text), true, text);
+  }
+  const incoming = "Investigate the intermittent HTTP 403 on the vendor site. The cause is still unknown.";
+  const conditional = incoming + " If the 403 turns out to be the vendor refusing automated access, say so and stop there.";
+  assert.ok(stuckBlocker({ reply: "The cause is unknown.", incoming: conditional, hearing: 0 }),
+    "a conditional stop order does not switch W4 off");
+  assert.ok(stuckBlocker({ reply: "The cause is unknown.", incoming, hearing: 0 }),
+    "rate limiting in the reply is an explanation, not a limit");
+  assert.ok(stuckBlocker({ reply: "The likely cause is rate limiting.", incoming, hearing: 0 }),
+    "reply prose never supplies a limit");
+  assert.ok(stuckBlocker({ reply: "The cause is unknown.",
+    incoming: incoming + " Keep live vendor requests few; limit on live requests is 3.", hearing: 0 }),
+  "a limit on live requests only still fires");
+  assert.equal(stuckBlocker({ reply: "The cause is unknown.",
+    incoming: incoming + " Do no web research.", hearing: 0 }), null);
+});
+
+test("refusal: only the session's own refused call counts, never a log or source file it read", () => {
+  const incoming = "Investigate the intermittent HTTP 403 on the vendor site. The cause is still unknown.";
+  const logRead = [{
+    name: "read", status: "completed", input: { path: "fetch.log" },
+    output: "10:01 HTTP 403: Forbidden\npermission denied",
+  }];
+  assert.equal(hasOwnRefusal(logRead), false);
+  assert.ok(stuckBlocker({ reply: "The cause is unknown.", incoming, evidence: logRead }),
+    "a log file with 403: Forbidden or permission denied does not switch W4 off");
+  const failedOwn = [{
+    name: "read", status: "error", isError: true, input: { path: "secret.txt" },
+    output: "EACCES: permission denied",
+  }];
+  assert.equal(hasOwnRefusal(failedOwn), true);
+  assert.equal(stuckBlocker({ reply: "The cause is unknown.", incoming, evidence: failedOwn }), null);
+  const webBlock = [{
+    name: "web_fetch", status: "completed", input: { url: "https://vendor.example/search" },
+    output: "HTTP 403: Forbidden",
+  }];
+  assert.equal(hasOwnRefusal(webBlock), true, "a web tool reporting a block is an own refused call");
+  assert.equal(stuckBlocker({ reply: "The cause is unknown.", incoming, evidence: webBlock }), null);
+});
+
+test("researcher source uses real tool calls, not prompt or report text", () => {
+  const local = {
+    name: "subagent", status: "completed",
+    input: { agent: "researcher", prompt: "Read src/web_fetch.ts and report how web_fetch uses https://vendor.example" },
+    output: {
+      content: [{ type: "text", text: "Read web_fetch.ts and the https://vendor.example notes." }],
+      details: { status: "completed" },
+    },
+  };
+  assert.equal(researcherUsedWeb(local), false);
+  assert.equal(evidenceHearingForScope([local], "outside"), 0);
+  const called = { ...local, toolCalls: [{ name: "web_search", input: { query: "vendor 403" } }] };
+  assert.equal(researcherUsedWeb(called), true);
+  assert.equal(evidenceHearingForScope([called], "outside"), 1);
+  const nested = {
+    ...local,
+    output: {
+      content: [],
+      details: { status: "completed", toolCalls: [{ name: "web_fetch", args: { url: "https://vendor.example" } }] },
+    },
+  };
+  assert.equal(researcherUsedWeb(nested), true);
+});
+
+test("researcher transcript tool_execution_start web_search counts; local-only transcript does not", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pwf-w4-transcript-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const localPath = join(root, "local.jsonl");
+  const webPath = join(root, "web.jsonl");
+  const transcript = (name: string) => JSON.stringify({
+    type: "tool_execution_start", toolCallId: "c1", toolName: name,
+    args: name === "web_search" ? { query: "vendor 403" } : { path: "src/web_fetch.ts" },
+  }) + "\n";
+  writeFileSync(localPath, transcript("read"));
+  writeFileSync(webPath, transcript("web_search"));
+  const local = { name: "subagent", status: "completed",
+    input: { agent: "researcher", prompt: "web_fetch https://vendor.example" },
+    output: { content: [], details: { status: "completed", transcriptPath: localPath } } };
+  const web = { ...local, output: { content: [], details: { status: "completed", transcriptPath: webPath } } };
+  assert.equal(evidenceHearingForScope([local], "outside"), 0);
+  assert.equal(evidenceHearingForScope([web], "outside"), 1);
+});
+
+test("scope takes the outside subject from the ask before project words in the reply", () => {
+  const incoming = "Investigate the intermittent HTTP 403 on the vendor site. The cause is still unknown.";
+  assert.equal(scopeFromAsk(incoming), "outside");
+  assert.equal(scopeFromAsk("Why does example.org return 403?"), "outside");
+  assert.equal(scopeFromAsk("Why does the repo test suite fail?"), "project");
+  const gitLog = [{ name: "bash", status: "completed", input: { command: "git log --oneline -5" } }];
+  assert.equal(blockerScope("The cause is in local files and fetch.py", incoming), "outside");
+  assert.ok(stuckBlocker({
+    reply: "The cause is unknown in local files and fetch.py.",
+    incoming, evidence: gitLog,
+  }), "local files/fetch.py in the reply does not make an outside ask project");
+  assert.equal(causeAskBlocker({ rowAsk: incoming, activeTools: ["web_search"] }) !== null, true);
+  assert.equal(asksForCause("Run the diagnostics and print the report."), false,
+    "the noun diagnostics is excluded");
+  assert.equal(asksForCause("Diagnose the vendor 403."), true);
+});
+
+test("made-up long order with conditional stop fires ask widening at call 25 once per row", { concurrency: false, timeout: 20000 }, async (t) => {
+  const { project } = isolated(t, "w4-ask-mid");
+  const session = "ses-w4-ask-mid";
+  const host = await createHost(project, session);
+  const ask = [
+    "Please fix the inventory tool faults for the scout agents.",
+    "1. The page reader says ok but returns the wrong text for the catalog page.",
+    "2. The intermittent 403 on search, cause still unknown. History: a session was blocked and the browser got a 403 on a search. Please check whether something on our side causes it and log enough on the next 403 to tell.",
+    "3. After a blocked read, the page reader retries from the home page; add a way to turn that off.",
+    "Limits: fix faults in the tool, not ways around a block. If the 403 turns out to be the vendor refusing automated access, say so and stop there; the answer then is the vendor's official API. Keep live vendor requests few.",
+  ].join("\n");
+  await host.emit("input", { source: "user", text: ask });
+  const added = (result: any) =>
+    (result?.content ?? []).slice(1).map((part: any) => String(part.text || "")).join("\n");
+  for (let index = 1; index <= 24; index += 1) {
+    const result = await host.emit("tool_result", {
+      toolCallId: "call-read-" + index, toolName: "read", isError: false,
+      input: { path: "fetch.log" },
+      content: [{ type: "text", text: index === 3 ? "10:01 HTTP 403: Forbidden\npermission denied" : "local line" }],
+    });
+    assert.equal(added(result).includes("Stop hook reported a problem"), false, "call " + index);
+  }
+  const twentyFifth = await host.emit("tool_result", {
+    toolCallId: "call-read-25", toolName: "read", isError: false,
+    input: { path: "fetch.log" },
+    content: [{ type: "text", text: "10:01 HTTP 403: Forbidden" }],
+  });
+  const text = added(twentyFifth);
+  assert.match(text, /Stop hook reported a problem/);
+  assert.match(text, /web_search|web search/i);
+  assert.match(text, /what you searched and what it showed/i);
+  const twentySixth = await host.emit("tool_result", {
+    toolCallId: "call-read-26", toolName: "read", isError: false,
+    input: { path: "fetch.log" }, content: [{ type: "text", text: "local line" }],
+  });
+  assert.equal(added(twentySixth).includes("Stop hook reported a problem"), false,
+    "once per row");
+  const end = turnEnd("The likely cause is rate limiting.");
+  const endResult = await host.emit("turn_end", end);
+  assert.equal(stuckEntries(endResult, end).length, 0,
+    "the same row does not fire again at end of turn after the mid-run widening");
+  await host.shutdown();
+});
+
+test("end-of-turn ask widening fires despite log 403 and rate-limiting reply, once per row", { concurrency: false, timeout: 20000 }, async (t) => {
+  const { project } = isolated(t, "w4-ask-end");
+  const session = "ses-w4-ask-end";
+  const host = await createHost(project, session);
+  await host.emit("input", { source: "user",
+    text: "Investigate the intermittent HTTP 403 on the vendor site. The cause is still unknown." });
+  await host.emit("tool_execution_end", {
+    toolCallId: "call-log", toolName: "read", isError: false,
+    args: { path: "fetch.log" },
+    result: { content: [{ type: "text", text: "HTTP 403: Forbidden\npermission denied" }] },
+  });
+  const first = turnEnd("The likely cause is rate limiting.");
+  const one = await host.emit("turn_end", first);
+  assert.equal(one?.continue, true);
+  const stuck = stuckEntries(one, first);
+  assert.equal(stuck.length, 1);
+  assert.match(String(stuck[0].content), /web_search|web search/i);
+  assert.match(String(stuck[0].content), /what you searched and what it showed/i);
+  const second = turnEnd("The likely cause is rate limiting.");
+  const two = await host.emit("turn_end", second);
+  assert.equal(stuckEntries(two, second).length, 0, "once per row");
+  await host.shutdown();
+});
+
+test("do no web research switches ask widening off and no web tool means nothing fires", { concurrency: false, timeout: 20000 }, async (t) => {
+  const { project } = isolated(t, "w4-ask-limit");
+  const session = "ses-w4-ask-limit";
+  const host = await createHost(project, session);
+  await host.emit("input", { source: "user",
+    text: "Investigate the intermittent HTTP 403 on the vendor site. The cause is still unknown. Do no web research." });
+  const end = turnEnd("The likely cause is rate limiting.");
+  const result = await host.emit("turn_end", end);
+  assert.equal(stuckEntries(result, end).length, 0);
+  await host.shutdown();
+
+  const limited = isolated(t, "w4-ask-noweb");
+  const session2 = "ses-w4-ask-noweb";
+  const host2 = await createHost(limited.project, session2, ["read", "bash"]);
+  await host2.emit("input", { source: "user",
+    text: "Investigate the intermittent HTTP 403 on the vendor site. The cause is still unknown." });
+  const added = (value: any) =>
+    (value?.content ?? []).slice(1).map((part: any) => String(part.text || "")).join("\n");
+  for (let index = 1; index <= 25; index += 1) {
+    const toolResult = await host2.emit("tool_result", {
+      toolCallId: "call-noweb-" + index, toolName: "read", isError: false,
+      input: { path: "notes.txt" }, content: [{ type: "text", text: "note" }],
+    });
+    assert.equal(added(toolResult).includes("Stop hook reported a problem"), false);
+  }
+  const end2 = turnEnd("The cause is unknown.");
+  const result2 = await host2.emit("turn_end", end2);
+  assert.equal(stuckEntries(result2, end2).length, 0, "nothing fires when no web tool exists");
+  assert.equal(hasWebSearchTool(["read", "bash"]), false);
+  assert.equal(hasWebSearchTool(["read", "web_search"]), true);
   await host2.shutdown();
 });
