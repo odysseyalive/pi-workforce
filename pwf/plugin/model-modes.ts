@@ -82,6 +82,11 @@ export interface ModelRegistryLike {
   getProviderAuth?: (id: string) => any;
   getProviderAuthStatus?: (id: string) => any;
   getAvailable?: () => any;
+  getAllModels?: () => any;
+  getAllAvailable?: () => any;
+  getModels?: (...args: any[]) => any;
+  listModels?: (...args: any[]) => any;
+  getProviders?: () => any;
 }
 
 function isRecord(value: unknown): value is Record<string, any> {
@@ -278,21 +283,16 @@ export function loadModelModes(input: string | { cwd: string; agentDir?: string;
   return buildResolution(cwd, agentRoot, env);
 }
 
-function splitModel(provider: string, model: string): { provider: string; modelId: string; full: string } {
-  const slash = model.indexOf("/");
-  if (slash > 0 && slash < model.length - 1) {
-    const rowProvider = model.slice(0, slash);
-    const modelId = model.slice(slash + 1);
-    return { provider: rowProvider, modelId, full: `${rowProvider}/${modelId}` };
-  }
-  return { provider, modelId: model, full: `${provider}/${model}` };
-}
-
 function providerFromSession(sessionModel: string): string | undefined {
   const slash = String(sessionModel ?? "").indexOf("/");
   return slash > 0 ? sessionModel.slice(0, slash) : undefined;
 }
 
+function plainChoice(provider: string, modelId: string): { provider: string; modelId: string; full: string } {
+  return { provider, modelId, full: `${provider}/${modelId}` };
+}
+
+/** Sync resolver: row models are plain ids under resolution.provider, even when the id contains a slash. */
 export function resolveAgentModelChoice(resolution: ModelModesResolution, agentName: string,
   sessionModel: string, sessionThinking: string): ResolvedModelChoice {
   const session = String(sessionModel ?? "");
@@ -317,7 +317,7 @@ export function resolveAgentModelChoice(resolution: ModelModesResolution, agentN
       mapped: Boolean(resolution.agents[agentName]),
     };
   }
-  const chosen = splitModel(resolution.provider, row.model);
+  const chosen = plainChoice(resolution.provider, row.model);
   return {
     mode: "anthropic", agent: agentName,
     model: chosen.full,
@@ -341,7 +341,7 @@ export function collectMappedModelRows(resolution: ModelModesResolution): Mapped
   if (resolution.defaultAgent.model !== SESSION_CHOICE) sourceRows.push(["*", resolution.defaultAgent]);
   for (const [agent, row] of sourceRows) {
     if (row.model === SESSION_CHOICE) continue;
-    const chosen = splitModel(resolution.provider, row.model);
+    const chosen = plainChoice(resolution.provider, row.model);
     const key = `${chosen.provider}/${chosen.modelId}`;
     const existing = rows.get(key);
     if (existing) {
@@ -376,6 +376,7 @@ async function providerAuthState(registry: ModelRegistryLike | undefined, provid
     try {
       const auth = await registry.getProviderAuth(provider);
       if (typeof auth === "boolean") return auth;
+      if (typeof auth === "string") return auth.trim().length > 0;
       if (isRecord(auth)) {
         if (typeof auth.configured === "boolean") return auth.configured;
         const values = Object.values(auth);
@@ -396,74 +397,423 @@ function modelAuthState(registry: ModelRegistryLike | undefined, model: any): bo
   try { return Boolean(registry.hasConfiguredAuth(model)); } catch { return undefined; }
 }
 
+interface RegistryModelEntry {
+  provider: string;
+  id: string;
+  raw: any;
+}
+
+interface RegistryContext {
+  registry?: ModelRegistryLike;
+  catalog?: RegistryModelEntry[];
+  catalogSource?: string;
+  providers: string[];
+  auth: Map<string, boolean | undefined>;
+}
+
+function extractArray(value: unknown): any[] | undefined {
+  if (Array.isArray(value)) return value;
+  if (!isRecord(value)) return undefined;
+  if (Array.isArray(value.data)) return value.data;
+  if (Array.isArray(value.models)) return value.models;
+  if (Array.isArray(value.providers)) return value.providers;
+  if (isRecord(value.data)) {
+    if (Array.isArray(value.data.models)) return value.data.models;
+    if (Array.isArray(value.data.data)) return value.data.data;
+    if (Array.isArray(value.data.providers)) return value.data.providers;
+  }
+  if (value instanceof Map) return [...value.values()];
+  return undefined;
+}
+
+function normalizeRegistryModel(value: any, fallbackProvider?: string): RegistryModelEntry | undefined {
+  if (typeof value === "string") {
+    return { provider: fallbackProvider ?? "", id: value, raw: { id: value, provider: fallbackProvider } };
+  }
+  if (!isRecord(value)) return undefined;
+  const type = value.type;
+  if (typeof type === "string" && ["image", "classifier", "embedding"].includes(type)) return undefined;
+  let id = "";
+  if (typeof value.id === "string") id = value.id;
+  else if (typeof value.modelId === "string") id = value.modelId;
+  else if (typeof value.model === "string") id = value.model;
+  if (!id) return undefined;
+  let provider = fallbackProvider ?? "";
+  if (typeof value.provider === "string") provider = value.provider;
+  else if (isRecord(value.provider) && typeof value.provider.id === "string") provider = value.provider.id;
+  return { provider, id, raw: value };
+}
+
+async function callRegistryList(registry: ModelRegistryLike, method: string): Promise<any[] | undefined> {
+  const fn = (registry as any)[method];
+  if (typeof fn !== "function") return undefined;
+  try {
+    return extractArray(await fn.call(registry));
+  } catch {
+    return undefined;
+  }
+}
+
+async function loadRegistryCatalog(registry: ModelRegistryLike): Promise<{ entries: RegistryModelEntry[]; source: string } | undefined> {
+  for (const method of ["getAllModels", "getAvailable", "getAllAvailable", "getModels", "listModels"]) {
+    const raw = await callRegistryList(registry, method);
+    if (raw) {
+      const entries: RegistryModelEntry[] = [];
+      for (const value of raw) {
+        const entry = normalizeRegistryModel(value);
+        if (entry) entries.push(entry);
+      }
+      return { entries, source: method };
+    }
+  }
+  try {
+    const direct = extractArray((registry as any).models);
+    if (direct) {
+      const entries: RegistryModelEntry[] = [];
+      for (const value of direct) {
+        const entry = normalizeRegistryModel(value);
+        if (entry) entries.push(entry);
+      }
+      return { entries, source: "models" };
+    }
+  } catch { /* ignore */ }
+  return undefined;
+}
+
+async function loadRegistryProviders(registry: ModelRegistryLike): Promise<string[]> {
+  const out: string[] = [];
+  const fn = registry.getProviders;
+  if (typeof fn !== "function") return out;
+  try {
+    const raw = extractArray(await fn.call(registry));
+    for (const value of raw ?? []) {
+      if (typeof value === "string" && value) out.push(value);
+      else if (isRecord(value)) {
+        const id = value.id ?? value.provider ?? value.name;
+        if (typeof id === "string" && id) out.push(id);
+      }
+    }
+  } catch { /* ignore */ }
+  return out;
+}
+
+async function createRegistryContext(registry?: ModelRegistryLike): Promise<RegistryContext> {
+  const context: RegistryContext = { registry, providers: [], auth: new Map() };
+  if (!registry) return context;
+  const catalog = await loadRegistryCatalog(registry);
+  if (catalog) {
+    context.catalog = catalog.entries;
+    context.catalogSource = catalog.source;
+  }
+  const providers = new Set<string>();
+  for (const entry of context.catalog ?? []) if (entry.provider) providers.add(entry.provider);
+  for (const provider of await loadRegistryProviders(registry)) providers.add(provider);
+  context.providers = [...providers].sort();
+  return context;
+}
+
+async function contextProviderAuth(context: RegistryContext, provider: string): Promise<boolean | undefined> {
+  if (context.auth.has(provider)) return context.auth.get(provider);
+  let state = await providerAuthState(context.registry, provider);
+  if (state === undefined && context.catalog
+    && (context.catalogSource === "getAvailable" || context.catalogSource === "getAllAvailable")
+    && context.catalog.some((entry) => entry.provider === provider)) {
+    state = true;
+  }
+  if (state === undefined && context.catalog && context.registry && typeof context.registry.hasConfiguredAuth === "function") {
+    const entries = context.catalog.filter((entry) => entry.provider === provider);
+    let known = false;
+    let any = false;
+    for (const entry of entries) {
+      const auth = modelAuthState(context.registry, entry.raw);
+      if (auth !== undefined) {
+        known = true;
+        if (auth) any = true;
+      }
+    }
+    if (known) state = any;
+  }
+  context.auth.set(provider, state);
+  return state;
+}
+
+async function providerLoggedIn(context: RegistryContext, provider: string): Promise<boolean> {
+  if (!context.registry) return false;
+  const exists = await providerExists(context.registry, provider);
+  if (exists === false) return false;
+  const auth = await contextProviderAuth(context, provider);
+  if (auth === true) return true;
+  if (auth === false) return false;
+  const entries = (context.catalog ?? []).filter((entry) => entry.provider === provider);
+  for (const entry of entries) {
+    if (modelAuthState(context.registry, entry.raw) === true) return true;
+  }
+  return false;
+}
+
+function isAliasModelId(id: string): boolean {
+  return /:batch\b/i.test(id) || /-latest$/i.test(id);
+}
+
+function parseModelFamilyVersion(id: string): { family: string; version: string } | undefined {
+  const text = String(id ?? "");
+  const match = /(opus|sonnet|fable)(?:[^a-zA-Z0-9]*)(\d+(?:[._-]\d+)?)/i.exec(text);
+  if (!match) return undefined;
+  const family = match[1].toLowerCase();
+  const version = match[2].split(/[._-]/).filter(Boolean).map((part) => String(Number(part))).join(".");
+  if (!version) return undefined;
+  return { family, version };
+}
+
+function canonicalModelLabel(modelId: string): string {
+  const parsed = parseModelFamilyVersion(modelId);
+  if (!parsed) return modelId;
+  return `claude-${parsed.family}-${parsed.version.replace(/\./g, "-")}`;
+}
+
+function compareModelIds(a: string, b: string): number {
+  if (a.length !== b.length) return a.length - b.length;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function resolveModelOnProvider(context: RegistryContext, provider: string,
+  requestedModel: string): { modelId: string; raw: any } | undefined {
+  if (context.catalog) {
+    const candidates = context.catalog
+      .filter((entry) => entry.provider === provider && !isAliasModelId(entry.id))
+      .map((entry) => entry.id)
+      .sort(compareModelIds);
+    if (!candidates.length) return undefined;
+    const exact = candidates.find((id) => id === requestedModel);
+    if (exact) return { modelId: exact, raw: context.catalog.find((entry) => entry.provider === provider && entry.id === exact)?.raw };
+    const wanted = parseModelFamilyVersion(requestedModel);
+    if (wanted) {
+      const familyMatch = candidates.find((id) => {
+        const parsed = parseModelFamilyVersion(id);
+        return Boolean(parsed && parsed.family === wanted.family && parsed.version === wanted.version);
+      });
+      if (familyMatch) {
+        return {
+          modelId: familyMatch,
+          raw: context.catalog.find((entry) => entry.provider === provider && entry.id === familyMatch)?.raw,
+        };
+      }
+    }
+    return undefined;
+  }
+  const found = registryFind(context.registry, provider, requestedModel);
+  if (!found) return undefined;
+  const id = typeof found.id === "string" ? found.id : requestedModel;
+  if (isAliasModelId(id) || id !== requestedModel) return undefined;
+  if (found.provider !== undefined && found.provider !== provider) return undefined;
+  return { modelId: requestedModel, raw: found };
+}
+
+function resolutionRows(resolution: ModelModesResolution): Array<{ agent: string; row: { model: string; thinking: string } }> {
+  const rows = Object.entries(resolution.agents)
+    .filter(([, row]) => row.model !== SESSION_CHOICE)
+    .map(([agent, row]) => ({ agent, row }));
+  if (resolution.defaultAgent.model !== SESSION_CHOICE) {
+    rows.push({ agent: "*", row: resolution.defaultAgent });
+  }
+  return rows;
+}
+
+interface PlannedAgentModel {
+  agent: string;
+  requestedModel: string;
+  label: string;
+  thinking: string;
+  provider: string;
+  modelId: string;
+  model: string;
+  fallback: boolean;
+}
+
+interface ProviderModelPlan {
+  targetProvider: string;
+  choices: Map<string, PlannedAgentModel>;
+  agentRows: Record<string, { model: string; thinking: string }>;
+  fallbacks: Array<{ agent: string; model: string; modelId: string; label: string }>;
+  problems: ModelValidationProblem[];
+  models: string[];
+  providersInUse: string[];
+  requirements: Array<{ requestedModel: string; label: string }>;
+}
+
+async function buildProviderModelPlan(resolution: ModelModesResolution, targetProvider: string,
+  context: RegistryContext, options: { allowNoRegistry?: boolean } = {}): Promise<ProviderModelPlan> {
+  const plan: ProviderModelPlan = {
+    targetProvider, choices: new Map(), agentRows: {}, fallbacks: [], problems: [], models: [],
+    providersInUse: [targetProvider], requirements: [],
+  };
+  const rows = resolutionRows(resolution);
+  const seenRequirements = new Set<string>();
+  for (const { row } of rows) {
+    const label = canonicalModelLabel(row.model);
+    if (!seenRequirements.has(label)) {
+      seenRequirements.add(label);
+      plan.requirements.push({ requestedModel: row.model, label });
+    }
+  }
+  if (!context.registry) {
+    if (!options.allowNoRegistry) {
+      plan.problems.push({
+        kind: "login", provider: targetProvider, agents: rows.map(({ agent }) => agent),
+        message: "Pi's model registry is unavailable",
+      });
+    }
+    for (const { agent, row } of rows) {
+      const chosen = plainChoice(targetProvider, row.model);
+      plan.choices.set(agent, {
+        agent, requestedModel: row.model, label: canonicalModelLabel(row.model), thinking: row.thinking,
+        provider: chosen.provider, modelId: chosen.modelId, model: chosen.full, fallback: false,
+      });
+      plan.models.push(chosen.full);
+      if (agent !== "*") plan.agentRows[agent] = { model: chosen.modelId, thinking: row.thinking };
+    }
+    return plan;
+  }
+
+  const registry = context.registry;
+  const allAgents = rows.map(({ agent }) => agent);
+  const exists = await providerExists(registry, targetProvider);
+  if (exists === false) {
+    plan.problems.push({
+      kind: "provider", provider: targetProvider, agents: allAgents,
+      message: `Provider ${targetProvider} is not available in Pi`,
+    });
+  }
+  let auth = await contextProviderAuth(context, targetProvider);
+  if (auth === undefined && exists !== false) {
+    const noAuthMethods = typeof registry.hasConfiguredAuth !== "function"
+      && typeof registry.getProviderAuth !== "function" && typeof registry.getProviderAuthStatus !== "function";
+    if (noAuthMethods) auth = false;
+  }
+  if (auth === false) {
+    plan.problems.push({
+      kind: "login", provider: targetProvider, agents: allAgents,
+      message: `No login for ${targetProvider} in Pi`,
+    });
+  }
+  const targetBlocked = plan.problems.some((problem) => problem.provider === targetProvider
+    && (problem.kind === "login" || problem.kind === "provider"));
+
+  for (const { agent, row } of rows) {
+    const label = canonicalModelLabel(row.model);
+    let targetMatch = resolveModelOnProvider(context, targetProvider, row.model);
+    if (targetBlocked && !targetMatch) {
+      // A missing login/provider already refuses the switch; do not invent a model error from a filtered list.
+      const chosen = plainChoice(targetProvider, row.model);
+      plan.choices.set(agent, {
+        agent, requestedModel: row.model, label, thinking: row.thinking,
+        provider: chosen.provider, modelId: chosen.modelId, model: chosen.full, fallback: false,
+      });
+      plan.models.push(chosen.full);
+      if (agent !== "*") plan.agentRows[agent] = { model: chosen.modelId, thinking: row.thinking };
+      continue;
+    }
+    if (targetMatch) {
+      const chosen = plainChoice(targetProvider, targetMatch.modelId);
+      plan.choices.set(agent, {
+        agent, requestedModel: row.model, label, thinking: row.thinking,
+        provider: chosen.provider, modelId: chosen.modelId, model: chosen.full, fallback: false,
+      });
+      plan.models.push(chosen.full);
+      if (agent !== "*") plan.agentRows[agent] = { model: chosen.modelId, thinking: row.thinking };
+      continue;
+    }
+    let fallbackMatch: { modelId: string; raw: any } | undefined;
+    if (targetProvider !== "anthropic" && !targetBlocked && await providerLoggedIn(context, "anthropic")) {
+      fallbackMatch = resolveModelOnProvider(context, "anthropic", row.model);
+    }
+    if (fallbackMatch) {
+      const chosen = plainChoice("anthropic", fallbackMatch.modelId);
+      plan.choices.set(agent, {
+        agent, requestedModel: row.model, label, thinking: row.thinking,
+        provider: chosen.provider, modelId: chosen.modelId, model: chosen.full, fallback: true,
+      });
+      plan.fallbacks.push({ agent, model: chosen.full, modelId: chosen.modelId, label });
+      if (!plan.providersInUse.includes("anthropic")) plan.providersInUse.push("anthropic");
+      plan.models.push(chosen.full);
+      if (agent !== "*") plan.agentRows[agent] = { model: chosen.modelId, thinking: row.thinking };
+      continue;
+    }
+    const full = `${targetProvider}/${row.model}`;
+    const fallbackNote = targetProvider === "anthropic"
+      ? ""
+      : await providerLoggedIn(context, "anthropic")
+        ? " and the anthropic login does not offer it"
+        : " and no anthropic login is configured to provide it";
+    plan.problems.push({
+      kind: "model", provider: targetProvider, model: full, agents: [agent],
+      message: `Model ${full} (used by ${agent}) is not available on ${targetProvider}${fallbackNote}`,
+    });
+    const chosen = plainChoice(targetProvider, row.model);
+    plan.choices.set(agent, {
+      agent, requestedModel: row.model, label, thinking: row.thinking,
+      provider: chosen.provider, modelId: chosen.modelId, model: chosen.full, fallback: false,
+    });
+  }
+  return plan;
+}
+
+function formatFallbackLines(plan: ProviderModelPlan): string[] {
+  return plan.fallbacks.map((fallback) =>
+    `Fallback: ${fallback.agent} uses the anthropic login for ${fallback.model} (${plan.targetProvider} lacks it).`);
+}
+
+export function billingLinesForProviders(providers: string[]): string[] {
+  const unique: string[] = [];
+  for (const provider of providers) {
+    if (provider && !unique.includes(provider)) unique.push(provider);
+  }
+  return unique.map((provider) => provider === "anthropic" ? BILLING_LINE : `Billed by ${provider}.`);
+}
+
+async function describeOtherProviders(context: RegistryContext, targetProvider: string,
+  requirements: Array<{ requestedModel: string; label: string }>): Promise<string[]> {
+  if (!context.registry || !requirements.length) return [];
+  const candidates = new Set<string>(context.providers);
+  for (const entry of context.catalog ?? []) if (entry.provider) candidates.add(entry.provider);
+  const lines: string[] = [];
+  for (const provider of [...candidates].sort()) {
+    if (!provider || provider === targetProvider) continue;
+    if (!(await providerLoggedIn(context, provider))) continue;
+    const lacks: string[] = [];
+    for (const requirement of requirements) {
+      if (!resolveModelOnProvider(context, provider, requirement.requestedModel)) lacks.push(requirement.label);
+    }
+    lines.push(`- ${provider}: ${lacks.length ? `lacks ${lacks.join(", ")}` : "offers all"}`);
+  }
+  return lines.length ? ["Other logged-in providers:", ...lines] : [];
+}
+
 export async function validateMappedModels(registry: ModelRegistryLike | undefined, resolution: ModelModesResolution):
   Promise<{ ok: boolean; problems: ModelValidationProblem[]; models: string[] }> {
-  const rows = collectMappedModelRows(resolution);
-  const problems: ModelValidationProblem[] = [];
   if (!registry) {
-    problems.push({
-      kind: "login", provider: resolution.provider, agents: rows.flatMap((row) => row.agents),
-      message: "Pi's model registry is unavailable",
-    });
-    return { ok: false, problems, models: rows.map((row) => `${row.provider}/${row.modelId}`) };
+    const rows = resolutionRows(resolution);
+    return {
+      ok: false,
+      problems: [{
+        kind: "login", provider: resolution.provider, agents: rows.map(({ agent }) => agent),
+        message: "Pi's model registry is unavailable",
+      }],
+      models: rows.map(({ row }) => `${resolution.provider}/${row.model}`),
+    };
   }
-  const byProvider = new Map<string, MappedModelRow[]>();
-  for (const row of rows) {
-    const list = byProvider.get(row.provider) ?? [];
-    list.push(row);
-    byProvider.set(row.provider, list);
-  }
-  for (const [provider, providerRows] of byProvider) {
-    const exists = await providerExists(registry, provider);
-    if (exists === false) {
-      problems.push({
-        kind: "provider", provider, agents: providerRows.flatMap((row) => row.agents),
-        message: `Provider ${provider} is not available in Pi`,
-      });
-    }
-    let providerAuth = await providerAuthState(registry, provider);
-    let anyFound = false;
-    let authKnown = false;
-    let authAnyFalse = false;
-    for (const row of providerRows) {
-      const found = registryFind(registry, provider, row.modelId);
-      const matches = found && (found.id === undefined || found.id === row.modelId)
-        && (found.provider === undefined || found.provider === provider);
-      if (!matches) {
-        problems.push({
-          kind: "model", provider, model: `${provider}/${row.modelId}`, agents: [...row.agents],
-          message: `Model ${provider}/${row.modelId} (used by ${row.agents.join(", ")}) does not exist on ${provider} in Pi`,
-        });
-        continue;
-      }
-      anyFound = true;
-      const auth = modelAuthState(registry, found);
-      if (auth !== undefined) {
-        authKnown = true;
-        if (!auth) authAnyFalse = true;
-      }
-    }
-    if (providerAuth === undefined && authKnown) providerAuth = authAnyFalse ? false : true;
-    if (providerAuth === undefined && anyFound && typeof registry.hasConfiguredAuth !== "function"
-      && typeof registry.getProviderAuth !== "function" && typeof registry.getProviderAuthStatus !== "function") {
-      providerAuth = false;
-    }
-    if (providerAuth === false) {
-      problems.push({
-        kind: "login", provider, agents: providerRows.flatMap((row) => row.agents),
-        message: `No login for ${provider} in Pi`,
-      });
-    }
-  }
-  return { ok: problems.length === 0, problems, models: rows.map((row) => `${row.provider}/${row.modelId}`) };
+  const context = await createRegistryContext(registry);
+  const plan = await buildProviderModelPlan(resolution, resolution.provider, context);
+  return { ok: plan.problems.length === 0, problems: plan.problems, models: plan.models };
 }
 
 export async function validateAgentModelChoice(registry: ModelRegistryLike | undefined,
   choice: ResolvedModelChoice): Promise<ModelValidationProblem[]> {
   if (choice.mode !== "anthropic" || choice.usesSessionModel || !choice.provider || !choice.providerModelId) return [];
+  const modelId = choice.providerModelId;
   const minimal: ModelModesResolution = {
     mode: "anthropic", modeSource: "user", provider: choice.provider, providerSource: "data",
-    agents: { [choice.agent]: { model: choice.model, thinking: choice.thinking } },
+    agents: { [choice.agent]: { model: modelId, thinking: choice.thinking } },
     defaultAgent: { model: SESSION_CHOICE, thinking: SESSION_CHOICE },
     dataPath: "", userPath: "", projectPath: "", userOverride: {}, projectOverride: {},
   };
@@ -471,15 +821,52 @@ export async function validateAgentModelChoice(registry: ModelRegistryLike | und
   return result.problems;
 }
 
+/** Registry-aware async resolver used by status, switch, and runtime so fallback is known before starting. */
+export async function resolveAgentModelChoiceWithRegistry(resolution: ModelModesResolution,
+  agentName: string, sessionModel: string, sessionThinking: string,
+  registry: ModelRegistryLike | undefined): Promise<ResolvedModelChoice> {
+  const sync = resolveAgentModelChoice(resolution, agentName, sessionModel, sessionThinking);
+  if (sync.mode !== "anthropic" || sync.usesSessionModel || !registry) return sync;
+  const context = await createRegistryContext(registry);
+  const plan = await buildProviderModelPlan(resolution, resolution.provider, context, { allowNoRegistry: true });
+  const planned = plan.choices.get(agentName);
+  if (!planned) return sync;
+  return {
+    mode: "anthropic", agent: agentName,
+    model: planned.model,
+    thinking: sync.thinking,
+    provider: planned.provider,
+    providerModelId: planned.modelId,
+    usesSessionModel: false,
+    usesSessionThinking: sync.usesSessionThinking,
+    usesSession: false,
+    mapped: true,
+  };
+}
+
+export const resolveAgentModelChoiceAsync = resolveAgentModelChoiceWithRegistry;
+
+function scopeSuffix(scope?: ModelModeScope | ModelModeSource | "default"): string {
+  if (scope === "project") return " --project";
+  if (scope === "user" || scope === "all") return " --all";
+  return "";
+}
+
 export function scopedModeCommand(mode: ModelMode, scope?: ModelModeScope | ModelModeSource | "default"): string {
-  if (scope === "project") return `/model-mode ${mode} --project`;
-  if (scope === "user" || scope === "all") return `/model-mode ${mode} --all`;
-  return `/model-mode ${mode}`;
+  return `/model-mode ${mode}${scopeSuffix(scope)}`;
+}
+
+function scopedProviderCommand(provider: string, scope?: ModelModeScope | ModelModeSource | "default",
+  mode?: ModelMode): string {
+  if (mode === "anthropic") return `/model-mode anthropic --provider ${provider}${scopeSuffix(scope)}`;
+  return `/model-mode provider ${provider}${scopeSuffix(scope)}`;
 }
 
 export function formatValidationErrors(problems: ModelValidationProblem[], targetMode: ModelMode = "anthropic",
-  scope?: ModelModeScope | "default"): string {
-  const target = scopedModeCommand(targetMode, scope);
+  scope?: ModelModeScope | "default", targetProvider?: string, providerCommand = false): string {
+  const target = targetProvider
+    ? scopedProviderCommand(targetProvider, scope, providerCommand ? "anthropic" : undefined)
+    : scopedModeCommand(targetMode, scope);
   const lines: string[] = [];
   const seen = new Set<string>();
   for (const problem of problems) {
@@ -528,7 +915,8 @@ export interface SetModelModeOptions {
   cwd: string;
   agentDir?: string;
   scope?: ModelModeScope;
-  mode: ModelMode;
+  mode?: ModelMode;
+  provider?: string;
   registry?: ModelRegistryLike;
   env?: NodeJS.ProcessEnv;
 }
@@ -537,6 +925,7 @@ export interface SetModelModeResult {
   ok: boolean;
   changed: boolean;
   mode: ModelMode;
+  provider?: string;
   scope: ModelModeScope;
   path: string;
   effectiveMode: ModelMode;
@@ -545,6 +934,30 @@ export interface SetModelModeResult {
   errors: string[];
   billingLine?: string;
   message: string;
+}
+
+function deepEqualJson(a: any, b: any): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((value, index) => deepEqualJson(value, b[index]));
+  }
+  if (isRecord(a) && isRecord(b)) {
+    const keysA = Object.keys(a).filter((key) => a[key] !== undefined);
+    const keysB = Object.keys(b).filter((key) => b[key] !== undefined);
+    if (keysA.length !== keysB.length) return false;
+    return keysA.every((key) => Object.prototype.hasOwnProperty.call(b, key) && deepEqualJson(a[key], b[key]));
+  }
+  return false;
+}
+
+function assembleResolution(base: AgentModelBase, user: ModelModesOverride, project: ModelModesOverride,
+  paths: { user: string; project: string }, dataPath: string): ModelModesResolution {
+  return {
+    ...mergeOverrides(base, user, project),
+    dataPath, userPath: paths.user, projectPath: paths.project,
+    userOverride: user, projectOverride: project,
+  };
 }
 
 export async function setModelMode(options: SetModelModeOptions): Promise<SetModelModeResult> {
@@ -558,61 +971,119 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   const projectRead = readOverrideRaw(paths.project);
   const targetPath = scope === "project" ? paths.project : paths.user;
   const raw = scope === "project" ? projectRead.raw : userRead.raw;
-  const existingMode = (scope === "project" ? projectRead.override.mode : userRead.override.mode);
-  const prospectiveRaw: Record<string, any> = { ...raw, mode: options.mode };
+  const requestedMode = options.mode;
+  let requestedProvider: string | undefined;
+  if (options.provider !== undefined) {
+    try { requestedProvider = parseProvider(options.provider, "provider"); }
+    catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      const current = buildResolution(cwd, agentRoot, env, userRead.override, projectRead.override);
+      return {
+        ok: false, changed: false, mode: requestedMode ?? current.mode, scope, path: targetPath,
+        effectiveMode: current.mode, effectiveModeSource: current.modeSource,
+        effectiveScope: current.modeSource === "project" ? "project" : "all",
+        errors: [reason], message: `${reason}\nNothing changed; the mode is still ${current.mode}.`,
+      };
+    }
+  }
+  if (requestedMode === undefined && requestedProvider === undefined) {
+    const current = buildResolution(cwd, agentRoot, env, userRead.override, projectRead.override);
+    const reason = "nothing to change: choose single, anthropic, or a provider";
+    return {
+      ok: false, changed: false, mode: current.mode, scope, path: targetPath,
+      effectiveMode: current.mode, effectiveModeSource: current.modeSource,
+      effectiveScope: current.modeSource === "project" ? "project" : "all",
+      errors: [reason], message: `${reason}\nNothing changed; the mode is still ${current.mode}.`,
+    };
+  }
+  const prospectiveRaw: Record<string, any> = { ...raw };
+  if (requestedMode !== undefined) prospectiveRaw.mode = requestedMode;
+  if (requestedProvider !== undefined) prospectiveRaw.provider = requestedProvider;
   const prospectiveOverride = parseOverrideObject(prospectiveRaw, targetPath);
-  const validationResolution: ModelModesResolution = {
-    ...mergeOverrides(base,
-      scope === "all" ? prospectiveOverride : userRead.override,
-      scope === "all" ? {} : prospectiveOverride),
-    dataPath, userPath: paths.user, projectPath: paths.project,
-    userOverride: scope === "all" ? prospectiveOverride : userRead.override,
-    projectOverride: scope === "all" ? {} : prospectiveOverride,
-  };
+  const provisionalUser = scope === "all" ? prospectiveOverride : userRead.override;
+  const provisionalProject = scope === "project" ? prospectiveOverride : projectRead.override;
+  const provisional = assembleResolution(base, provisionalUser, provisionalProject, paths, dataPath);
+  const targetProvider = requestedProvider ?? provisional.provider;
+  const rewriteRows = requestedMode === "anthropic" || requestedProvider !== undefined;
+  if (rewriteRows) prospectiveRaw.provider = targetProvider;
+
+  let plan: ProviderModelPlan | undefined;
+  let registryContext: RegistryContext | undefined;
   const errors: string[] = [];
-  // Going back to single never needs a login or model lookup; only switching to anthropic validates.
-  if (options.mode === "anthropic") {
-    const validation = await validateMappedModels(options.registry, validationResolution);
-    if (!validation.ok) {
-      errors.push(formatValidationErrors(validation.problems, "anthropic", scope));
+  if (rewriteRows) {
+    registryContext = await createRegistryContext(options.registry);
+    plan = await buildProviderModelPlan(provisional, targetProvider, registryContext);
+    if (plan.problems.length) {
+      const providerPlace = requestedProvider !== undefined ? requestedProvider : undefined;
+      const providerModeFlag = requestedMode === "anthropic";
+      errors.push(formatValidationErrors(plan.problems, requestedMode ?? provisional.mode, scope,
+        providerPlace, providerModeFlag));
     }
   }
   if (errors.length) {
     const current = buildResolution(cwd, agentRoot, env, userRead.override, projectRead.override);
     return {
-      ok: false, changed: false, mode: options.mode, scope, path: targetPath,
+      ok: false, changed: false, mode: requestedMode ?? current.mode, scope, path: targetPath,
       effectiveMode: current.mode, effectiveModeSource: current.modeSource,
       effectiveScope: current.modeSource === "project" ? "project" : "all",
       errors, message: `${errors.join("\n")}\nNothing changed; the mode is still ${current.mode}.`,
     };
   }
-  let changed = false;
-  if (existingMode !== options.mode || !existsSync(targetPath)) {
+  if (plan && rewriteRows) {
+    const existingAgentsRaw = isRecord(prospectiveRaw.agents) ? { ...prospectiveRaw.agents } : {};
+    const desiredAgents: Record<string, any> = { ...existingAgentsRaw };
+    for (const [agent, resolvedRow] of Object.entries(plan.agentRows)) {
+      if (agent === "*") continue;
+      const existingRow = isRecord(desiredAgents[agent]) ? desiredAgents[agent] : {};
+      desiredAgents[agent] = { ...existingRow, model: resolvedRow.model, thinking: resolvedRow.thinking };
+    }
+    if (Object.keys(desiredAgents).length) prospectiveRaw.agents = desiredAgents;
+  }
+  parseOverrideObject(prospectiveRaw, targetPath);
+  const changed = !existsSync(targetPath) || !deepEqualJson(raw, prospectiveRaw);
+  if (changed) {
     writeOverrideRaw(targetPath, prospectiveRaw);
-    changed = true;
   }
   const final = buildResolution(cwd, agentRoot, env);
   const effectiveScope: "project" | "all" = final.modeSource === "project" ? "project" : "all";
   const where = scope === "project"
     ? `for this project (${targetPath})`
     : `for all projects (${targetPath})`;
-  let message = options.mode === "anthropic"
-    ? `Model mode set to anthropic ${where}. Agents started after this use the Anthropic model map; the main session keeps its /model.`
-    : `Model mode set to single ${where}. Every agent uses the session model and thinking level.`;
-  if (final.modeSource === "project") {
-    message += `\nChoice in effect: ${final.mode} for this project (project choice wins; ${paths.project}).`;
-    if (scope === "all" && final.mode !== options.mode) {
-      message += ` This project keeps ${final.mode} until you run /model-mode ${options.mode} --project.`;
-    }
-  } else if (final.modeSource === "user") {
-    message += `\nChoice in effect: ${final.mode} for all projects (${paths.user}).`;
+  const lines: string[] = [`Agents use Anthropic models through your ${final.provider} login`];
+  if (requestedMode === "anthropic") {
+    lines.push(`Model mode set to anthropic ${where}. Agents started after this use the Anthropic model map; the main session keeps its /model.`);
+  } else if (requestedMode === "single") {
+    lines.push(`Model mode set to single ${where}. Every agent uses the session model and thinking level.`);
   } else {
-    message += `\nChoice in effect: ${final.mode} for all projects (default; no mode override file yet).`;
+    lines.push(`Provider set to ${requestedProvider ?? final.provider} ${where}. The mode is unchanged (${final.mode}).`);
   }
-  const billingLine = options.mode === "anthropic" && final.provider === "anthropic" ? BILLING_LINE : undefined;
-  if (billingLine) message += `\n${billingLine}`;
+  if (final.modeSource === "project") {
+    let effect = `Choice in effect: ${final.mode} for this project (project choice wins; ${paths.project}).`;
+    if (requestedMode && scope === "all" && final.mode !== requestedMode) {
+      effect += ` This project keeps ${final.mode} until you run /model-mode ${requestedMode} --project.`;
+    }
+    lines.push(effect);
+  } else if (final.modeSource === "user") {
+    lines.push(`Choice in effect: ${final.mode} for all projects (${paths.user}).`);
+  } else {
+    lines.push(`Choice in effect: ${final.mode} for all projects (default; no mode override file yet).`);
+  }
+  lines.push(`Anthropic-mode provider: ${final.provider}${final.providerSource === "data" ? " (map default)" : ` (${final.providerSource} override)`}`);
+  if (plan) {
+    if (registryContext) {
+      const otherLines = await describeOtherProviders(registryContext, targetProvider, plan.requirements);
+      if (otherLines.length) lines.push(...otherLines);
+    }
+    lines.push(...formatFallbackLines(plan));
+  }
+  const billingLines = final.mode === "anthropic" || requestedProvider !== undefined
+    ? billingLinesForProviders(plan?.providersInUse ?? [final.provider])
+    : [];
+  const billingLine = billingLines.length ? billingLines.join("\n") : undefined;
+  if (billingLines.length) lines.push(...billingLines);
+  const message = lines.join("\n");
   return {
-    ok: true, changed, mode: options.mode, scope, path: targetPath,
+    ok: true, changed, mode: requestedMode ?? final.mode, provider: final.provider, scope, path: targetPath,
     effectiveMode: final.mode, effectiveModeSource: final.modeSource, effectiveScope,
     errors: [], ...(billingLine ? { billingLine } : {}), message,
   };
@@ -633,14 +1104,15 @@ export function updateModelModesOverride(path: string, patch: ModelModesOverride
   return parsed;
 }
 
-export function renderModelModeStatus(options: {
+export async function renderModelModeStatus(options: {
   cwd: string;
   agentDir?: string;
   sessionModel: string;
   sessionThinking: string;
   agentNames?: string[];
+  registry?: ModelRegistryLike;
   env?: NodeJS.ProcessEnv;
-}): string {
+}): Promise<string> {
   const agentRoot = options.agentDir ?? agentDir();
   const resolution = loadModelModes({ cwd: options.cwd, agentDir: agentRoot, env: options.env });
   const scopeLabel = resolution.modeSource === "project" ? "this project" : "all projects";
@@ -649,30 +1121,50 @@ export function renderModelModeStatus(options: {
     : resolution.modeSource === "user"
       ? `user file ${resolution.userPath}`
       : `default single; user file ${resolution.userPath}; project file ${resolution.projectPath}`;
+  const anthropicResolution: ModelModesResolution = resolution.mode === "anthropic"
+    ? resolution
+    : { ...resolution, mode: "anthropic" as ModelMode };
+  const context = await createRegistryContext(options.registry);
+  const plan = await buildProviderModelPlan(anthropicResolution, resolution.provider, context, { allowNoRegistry: true });
   const lines = [
+    `Agents use Anthropic models through your ${resolution.provider} login`,
     `Mode: ${resolution.mode}`,
     `Choice: ${scopeLabel} — ${scopeDetail}`,
     `Anthropic-mode provider: ${resolution.provider}${resolution.providerSource === "data" ? " (map default)" : ` (${resolution.providerSource} override)`}`,
+    ...(await describeOtherProviders(context, resolution.provider, plan.requirements)),
+    ...formatFallbackLines(plan),
+  ];
+  if (resolution.mode === "anthropic") {
+    lines.push(...billingLinesForProviders(plan.providersInUse));
+  }
+  lines.push(
     "Running and resumed agents keep the model they started with; changes apply to agents started after the switch.",
     "Agents:",
-  ];
+  );
   const names: string[] = [];
   const addName = (name: string) => { if (name && !names.includes(name)) names.push(name); };
   for (const name of Object.keys(resolution.agents)) addName(name);
   for (const name of options.agentNames ?? []) addName(name);
-  const anthropicPreview = resolution.mode === "single"
-    ? { ...resolution, mode: "anthropic" as ModelMode }
-    : resolution;
   for (const name of names) {
     const choice = resolveAgentModelChoice(resolution, name, options.sessionModel, options.sessionThinking);
-    const modelNote = choice.usesSessionModel ? " (session model)" : "";
-    const thinkingNote = choice.usesSessionThinking ? " (session)" : "";
-    let line = `- ${name}: ${choice.model}${modelNote}, thinking ${choice.thinking}${thinkingNote}`;
+    const planned = plan.choices.get(name);
+    const effective = resolution.mode === "anthropic" && planned
+      ? { ...choice, model: planned.model, provider: planned.provider, providerModelId: planned.modelId }
+      : choice;
+    const fallbackNote = resolution.mode === "anthropic" && planned?.fallback ? " (fallback via anthropic login)" : "";
+    const modelNote = effective.usesSessionModel ? " (session model)" : "";
+    const thinkingNote = effective.usesSessionThinking ? " (session)" : "";
+    let line = `- ${name}: ${effective.model}${modelNote}, thinking ${effective.thinking}${thinkingNote}${fallbackNote}`;
     if (resolution.mode === "single") {
-      const preview = resolveAgentModelChoice(anthropicPreview, name, options.sessionModel, options.sessionThinking);
-      const previewModelNote = preview.usesSessionModel ? " (session model)" : "";
-      const previewThinkingNote = preview.usesSessionThinking ? " (session)" : "";
-      line += `; anthropic mode: ${preview.model}${previewModelNote}, thinking ${preview.thinking}${previewThinkingNote}`;
+      const preview = resolveAgentModelChoice(anthropicResolution, name, options.sessionModel, options.sessionThinking);
+      const previewPlanned = plan.choices.get(name);
+      const previewChoice = previewPlanned
+        ? { ...preview, model: previewPlanned.model, provider: previewPlanned.provider, providerModelId: previewPlanned.modelId }
+        : preview;
+      const previewModelNote = previewChoice.usesSessionModel ? " (session model)" : "";
+      const previewThinkingNote = previewChoice.usesSessionThinking ? " (session)" : "";
+      const previewFallback = previewPlanned?.fallback ? " (fallback via anthropic login)" : "";
+      line += `; anthropic mode: ${previewChoice.model}${previewModelNote}, thinking ${previewChoice.thinking}${previewThinkingNote}${previewFallback}`;
     }
     lines.push(line);
   }

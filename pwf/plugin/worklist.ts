@@ -132,7 +132,10 @@ function shownRows(work: WorkView): any[] {
 }
 
 function queueHeader(work: WorkView): string {
-  return `WORK LIST  ${work.issue.id}  ${work.issue.title || (work.asks.title || "untitled")}  working`;
+  const title = work.issue.title || work.asks.title || "";
+  return title
+    ? `WORK LIST  ${work.issue.id}  ${title}  working`
+    : `WORK LIST  ${work.issue.id}  working`;
 }
 
 /** Model-facing queue list: full ask names, with short beside each where it differs. */

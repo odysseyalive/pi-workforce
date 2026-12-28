@@ -11,7 +11,8 @@ import { parseAgent } from "../pwf/plugin/agents.ts";
 import { createIssue, loadIssue } from "../pwf/plugin/issues.ts";
 import {
   BILLING_LINE, formatAgentRunFailure, formatAgentStartFailure,
-  loadModelModes, modelModesPaths, renderModelModeStatus, resolveAgentModelChoice, setModelMode,
+  loadModelModes, modelModesPaths, renderModelModeStatus, resolveAgentModelChoice,
+  resolveAgentModelChoiceWithRegistry, setModelMode,
   updateModelModesOverride, validateAgentModelChoice, validateMappedModels,
 } from "../pwf/plugin/model-modes.ts";
 import { registerGuards } from "../pwf/plugin/guards.ts";
@@ -131,26 +132,60 @@ function installFakePi(root: string): void {
 function makeRegistry(options: {
   models?: Record<string, string[]>;
   configured?: boolean;
-  providerConfigured?: boolean;
+  providerConfigured?: boolean | Record<string, boolean>;
   missing?: string[];
+  list?: boolean;
+  listMethod?: "getAvailable" | "getAllModels" | "getModels";
+  listShape?: "array" | "data" | "models";
+  listAsync?: boolean;
+  opaqueModels?: Record<string, any[]>;
+  providers?: string[];
 } = {}) {
   const models = options.models ?? {
     anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
     radius: ["claude-opus-5-6", "claude-sonnet-5-6"],
   };
   const missing = new Set(options.missing ?? []);
-  return {
+  const entries: Array<{ provider: string; id: string }> = [];
+  const opaque = options.opaqueModels ?? {};
+  for (const [provider, ids] of Object.entries(models)) {
+    for (const id of ids) entries.push({ provider, id });
+  }
+  for (const [provider, values] of Object.entries(opaque)) {
+    for (const value of values) entries.push({ provider, id: String(value.id ?? value.modelId ?? ""), raw: value } as any);
+  }
+  const listPayload = () => {
+    const list = entries
+      .filter((entry) => !missing.has(`${entry.provider}/${entry.id}`))
+      .map((entry: any) => entry.raw ?? { provider: entry.provider, id: entry.id });
+    if (options.listShape === "data") return { data: list };
+    if (options.listShape === "models") return { models: list };
+    return list;
+  };
+  const registry: any = {
     find(provider: string, modelId: string) {
       if (missing.has(`${provider}/${modelId}`)) return undefined;
       if (!(models[provider] ?? []).includes(modelId)) return undefined;
       return { provider, id: modelId };
     },
     hasConfiguredAuth() { return options.configured !== false; },
-    getProvider(provider: string) { return models[provider] ? { id: provider } : undefined; },
+    getProvider(provider: string) {
+      if (options.providers) return options.providers.includes(provider) ? { id: provider } : undefined;
+      return models[provider] || opaque[provider] ? { id: provider } : undefined;
+    },
     getProviderAuthStatus(provider: string) {
+      if (typeof options.providerConfigured === "object") {
+        return { configured: options.providerConfigured[provider] ?? false };
+      }
       return { configured: options.providerConfigured ?? options.configured !== false };
     },
   };
+  if (options.list) {
+    const method = options.listMethod ?? "getAvailable";
+    registry[method] = () => options.listAsync ? Promise.resolve(listPayload()) : listPayload();
+  }
+  if (options.providers) registry.getProviders = () => options.providers;
+  return registry;
 }
 
 async function createSubagentHost(project: string, session: string,
@@ -437,7 +472,7 @@ test("switching to single never validates login or models, even with a project a
   assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).mode, "anthropic", "refusal leaves project mode untouched");
 });
 
-test("billing line is omitted when the effective provider is not anthropic", { concurrency: false }, async (t) => {
+test("a non-anthropic provider gets its own billing line instead of the Anthropic one", { concurrency: false }, async (t) => {
   const { agent, project } = isolated(t);
   const paths = modelModesPaths(project, agent);
   mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
@@ -449,8 +484,10 @@ test("billing line is omitted when the effective provider is not anthropic", { c
     cwd: project, agentDir: agent, mode: "anthropic", scope: "project", registry: makeRegistry(),
   });
   assert.equal(switched.ok, true, switched.message);
-  assert.equal(switched.billingLine, undefined);
+  assert.equal(switched.billingLine, "Billed by radius.");
+  assert.match(switched.message, /Billed by radius\./);
   assert.doesNotMatch(switched.message, /Billing:/);
+  assert.match(switched.message, /^Agents use Anthropic models through your radius login/m);
   assert.match(switched.message, /Model mode set to anthropic for this project/);
 });
 
@@ -488,13 +525,14 @@ test("switch and login validation make no model call or network request", { conc
   }
 });
 
-test("status shows each agent model and thinking and whether the choice is project or all", { concurrency: false }, (t) => {
+test("status shows each agent model and thinking and whether the choice is project or all", { concurrency: false }, async (t) => {
   const { agent, project } = isolated(t);
-  const single = renderModelModeStatus({
+  const single = await renderModelModeStatus({
     cwd: project, agentDir: agent,
     sessionModel: "stub/session-model", sessionThinking: "low",
     agentNames: ["custom-agent"],
   });
+  assert.equal(single.split("\n")[0], "Agents use Anthropic models through your anthropic login");
   assert.match(single, /^Mode: single$/m);
   assert.match(single, /^Choice: all projects/m);
   assert.match(single, /- coder: stub\/session-model \(session model\), thinking low \(session\)/);
@@ -512,12 +550,14 @@ test("status shows each agent model and thinking and whether the choice is proje
     mode: "anthropic", provider: "radius",
     agents: { advisor: { model: "claude-opus-5-6", thinking: "high" } },
   }, null, 2) + "\n");
-  const anthropic = renderModelModeStatus({
+  const anthropic = await renderModelModeStatus({
     cwd: project, agentDir: agent,
     sessionModel: "stub/session-model", sessionThinking: "low",
     agentNames: ["custom-agent"],
   });
+  assert.equal(anthropic.split("\n")[0], "Agents use Anthropic models through your radius login");
   assert.match(anthropic, /^Mode: anthropic$/m);
+  assert.match(anthropic, /Billed by radius\./);
   assert.match(anthropic, /^Choice: this project/m);
   assert.match(anthropic, /project choice wins/);
   assert.match(anthropic, /Anthropic-mode provider: radius \(project override\)/);
@@ -856,11 +896,387 @@ test("model_mode tool runs status and switch actions with scope and matches the 
   assert.ok(commands.get("model-mode"), "command still registered alongside the tool");
 });
 
+test("provider lists resolve family/version ids, reject batch and latest aliases, and store plain ids", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  const models = {
+    anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+    radius: ["claude-opus-5-6", "claude-sonnet-5-6"],
+    openrouter: [
+      "opus-5.6-latest", "claude-opus-5.6:batch", "anthropic/claude-opus-5.6",
+      "sonnet-5.6-latest", "anthropic/claude-sonnet-5.6",
+    ],
+  };
+  const registry = makeRegistry({
+    models, list: true, listMethod: "getAllModels", listShape: "models", listAsync: true,
+    providerConfigured: { anthropic: true, radius: true, openrouter: true },
+  });
+  const switched = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", provider: "openrouter", scope: "project", registry,
+  });
+  assert.equal(switched.ok, true, switched.message);
+  assert.equal(switched.message.split("\n")[0], "Agents use Anthropic models through your openrouter login");
+  assert.match(switched.message, /Model mode set to anthropic for this project/);
+  assert.match(switched.message, /Fallback: advisor uses the anthropic login for anthropic\/claude-fable-5-2/);
+  assert.match(switched.message, /Billed by openrouter\./);
+  assert.match(switched.message, /Billing: with a Claude subscription login/);
+  assert.equal(switched.billingLine, `Billed by openrouter.\n${BILLING_LINE}`);
+  const saved = JSON.parse(readFileSync(paths.project, "utf8"));
+  assert.equal(saved.mode, "anthropic");
+  assert.equal(saved.provider, "openrouter");
+  assert.deepEqual(saved.agents.coder, { model: "anthropic/claude-opus-5.6", thinking: "high" });
+  assert.deepEqual(saved.agents.worker, { model: "anthropic/claude-sonnet-5.6", thinking: "medium" });
+  assert.deepEqual(saved.agents.advisor, { model: "claude-fable-5-2", thinking: "high" });
+  assert.equal(saved.agents.juror, undefined, "session rows are not added");
+
+  const resolution = loadModelModes({ cwd: project, agentDir: agent });
+  const sync = resolveAgentModelChoice(resolution, "coder", "stub/session-model", "low");
+  assert.equal(sync.provider, "openrouter", "a slash in a plain id is not read as the provider");
+  assert.equal(sync.providerModelId, "anthropic/claude-opus-5.6");
+  assert.equal(sync.model, "openrouter/anthropic/claude-opus-5.6");
+  const asyncCoder = await resolveAgentModelChoiceWithRegistry(resolution, "coder", "stub/session-model", "low", registry);
+  assert.equal(asyncCoder.provider, "openrouter");
+  assert.equal(asyncCoder.model, "openrouter/anthropic/claude-opus-5.6");
+  const asyncAdvisor = await resolveAgentModelChoiceWithRegistry(resolution, "advisor", "stub/session-model", "low", registry);
+  assert.equal(asyncAdvisor.provider, "anthropic");
+  assert.equal(asyncAdvisor.model, "anthropic/claude-fable-5-2");
+  assert.equal(asyncAdvisor.thinking, "high");
+
+  const status = await renderModelModeStatus({
+    cwd: project, agentDir: agent, sessionModel: "stub/session-model", sessionThinking: "low", registry,
+  });
+  assert.equal(status.split("\n")[0], "Agents use Anthropic models through your openrouter login");
+  assert.match(status, /- coder: openrouter\/anthropic\/claude-opus-5\.6, thinking high/);
+  assert.match(status, /- worker: openrouter\/anthropic\/claude-sonnet-5\.6, thinking medium/);
+  assert.match(status, /- advisor: anthropic\/claude-fable-5-2, thinking high \(fallback via anthropic login\)/);
+  assert.match(status, /Other logged-in providers:/);
+  assert.match(status, /- anthropic: offers all/);
+  assert.match(status, /- radius: lacks claude-fable-5-2/);
+  assert.match(status, /Fallback: advisor uses the anthropic login for anthropic\/claude-fable-5-2/);
+  assert.match(status, /Billed by openrouter\./);
+  assert.match(status, /Billing: with a Claude subscription login/);
+});
+
+test("registry list shapes are accepted and an alias-only provider refuses instead of choosing an alias", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  for (const shape of ["array", "data", "models"] as const) {
+    const registry = makeRegistry({
+      models: {
+        anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+        openrouter: ["anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6"],
+      },
+      list: true, listMethod: "getAvailable", listShape: shape, listAsync: shape !== "array",
+      providerConfigured: { anthropic: true, openrouter: true },
+    });
+    const resolution = loadModelModes({ cwd: project, agentDir: agent });
+    const preview = { ...resolution, mode: "anthropic" as const, provider: "openrouter" };
+    const choice = await resolveAgentModelChoiceWithRegistry(preview, "coder", "stub/session-model", "low", registry);
+    assert.equal(choice.provider, "openrouter");
+    assert.equal(choice.model, "openrouter/anthropic/claude-opus-5.6", `shape ${shape}`);
+  }
+
+  mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
+  writeFileSync(paths.project, JSON.stringify({
+    mode: "anthropic", provider: "radius",
+    agents: { custom: { model: "claude-opus-5-6", thinking: "high" } },
+  }, null, 2) + "\n");
+  const before = readFileSync(paths.project, "utf8");
+  const aliasOnly = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6"],
+      openrouter: ["opus-5.6-latest", "claude-opus-5.6:batch"],
+    },
+    list: true,
+    providerConfigured: { anthropic: false, openrouter: true },
+  });
+  const refused = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", provider: "openrouter", scope: "project", registry: aliasOnly,
+  });
+  assert.equal(refused.ok, false, refused.message);
+  assert.match(refused.message, /openrouter\/claude-opus-5-6/);
+  assert.match(refused.message, /coder/);
+  assert.match(refused.message, /Nothing changed/);
+  assert.equal(readFileSync(paths.project, "utf8"), before, "refused provider switch changes nothing");
+});
+
+test("radius falls back the advisor to the anthropic login, refuses when no provider has it, and requires the chosen providers login", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
+  const registry = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+      radius: ["claude-opus-5-6", "claude-sonnet-5-6"],
+      openrouter: ["anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6"],
+    },
+    list: true,
+    providerConfigured: { anthropic: true, radius: true, openrouter: true },
+  });
+  const switched = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", provider: "radius", scope: "project", registry,
+  });
+  assert.equal(switched.ok, true, switched.message);
+  assert.equal(switched.message.split("\n")[0], "Agents use Anthropic models through your radius login");
+  assert.match(switched.message, /Fallback: advisor uses the anthropic login for anthropic\/claude-fable-5-2/);
+  assert.match(switched.message, /- anthropic: offers all/);
+  assert.match(switched.message, /- openrouter: lacks claude-fable-5-2/);
+  assert.match(switched.message, /Billed by radius\./);
+  assert.match(switched.message, /Billing: with a Claude subscription login/);
+  assert.match(switched.message, /Billing: with a Claude subscription login[\s\S]*/);
+  assert.equal(switched.billingLine?.split("\n").length, 2);
+  const saved = JSON.parse(readFileSync(paths.project, "utf8"));
+  assert.equal(saved.provider, "radius");
+  assert.deepEqual(saved.agents.advisor, { model: "claude-fable-5-2", thinking: "high" });
+  assert.deepEqual(saved.agents.coder, { model: "claude-opus-5-6", thinking: "high" });
+
+  const status = await renderModelModeStatus({
+    cwd: project, agentDir: agent, sessionModel: "stub/session-model", sessionThinking: "low", registry,
+  });
+  assert.equal(status.split("\n")[0], "Agents use Anthropic models through your radius login");
+  assert.match(status, /- advisor: anthropic\/claude-fable-5-2, thinking high \(fallback via anthropic login\)/);
+  assert.match(status, /Fallback: advisor uses the anthropic login for anthropic\/claude-fable-5-2/);
+  assert.match(status, /Billed by radius\./);
+  assert.match(status, /Billing: with a Claude subscription login/);
+
+  // No provider has Fable: refuse naming the agent and model and leave the file unchanged.
+  const before = readFileSync(paths.project, "utf8");
+  const noFable = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6", "claude-sonnet-5-6"],
+      radius: ["claude-opus-5-6", "claude-sonnet-5-6"],
+    },
+    list: true,
+    providerConfigured: { anthropic: true, radius: true },
+  });
+  const refused = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", provider: "radius", scope: "project", registry: noFable,
+  });
+  assert.equal(refused.ok, false, refused.message);
+  assert.match(refused.message, /advisor/);
+  assert.match(refused.message, /radius\/claude-fable-5-2/);
+  assert.match(refused.message, /Nothing changed/);
+  assert.equal(readFileSync(paths.project, "utf8"), before);
+
+  // A missing login on the chosen provider refuses even when the anthropic login has every model.
+  writeFileSync(paths.project, JSON.stringify({ mode: "single" }, null, 2) + "\n");
+  const providerLoggedOut = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+      radius: ["claude-opus-5-6", "claude-sonnet-5-6"],
+    },
+    list: true,
+    providerConfigured: { anthropic: true, radius: false },
+  });
+  const noLogin = await setModelMode({
+    cwd: project, agentDir: agent, provider: "radius", scope: "project", registry: providerLoggedOut,
+  });
+  assert.equal(noLogin.ok, false, noLogin.message);
+  assert.match(noLogin.message, /No login for radius/);
+  assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).mode, "single");
+  assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).provider, undefined);
+});
+
+test("provider-only preserves mode, thinking, and custom rows while resolving ids for the new provider", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
+  writeFileSync(paths.project, JSON.stringify({
+    mode: "anthropic", provider: "anthropic",
+    agents: {
+      coder: { thinking: "low" },
+      custom: { model: "claude-opus-5-6", thinking: "xhigh" },
+    },
+  }, null, 2) + "\n");
+  const registry = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+      openrouter: ["anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6"],
+    },
+    list: true,
+    providerConfigured: { anthropic: true, openrouter: true },
+  });
+  const switched = await setModelMode({
+    cwd: project, agentDir: agent, provider: "openrouter", scope: "project", registry,
+  });
+  assert.equal(switched.ok, true, switched.message);
+  assert.equal(switched.message.split("\n")[0], "Agents use Anthropic models through your openrouter login");
+  assert.match(switched.message, /Provider set to openrouter for this project/);
+  assert.match(switched.message, /The mode is unchanged \(anthropic\)/);
+  assert.equal(switched.effectiveMode, "anthropic");
+  const saved = JSON.parse(readFileSync(paths.project, "utf8"));
+  assert.equal(saved.mode, "anthropic");
+  assert.equal(saved.provider, "openrouter");
+  assert.equal(saved.agents.coder.model, "anthropic/claude-opus-5.6");
+  assert.equal(saved.agents.coder.thinking, "low");
+  assert.deepEqual(saved.agents.custom, { model: "anthropic/claude-opus-5.6", thinking: "xhigh" });
+  assert.deepEqual(saved.agents.advisor, { model: "claude-fable-5-2", thinking: "high" });
+
+  // Single mode is preserved too; a failed provider-only check writes nothing.
+  writeFileSync(paths.project, JSON.stringify({ mode: "single", provider: "anthropic" }, null, 2) + "\n");
+  const radiusRegistry = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+      radius: ["claude-opus-5-6", "claude-sonnet-5-6"],
+    },
+    list: true,
+    providerConfigured: { anthropic: true, radius: true },
+  });
+  const single = await setModelMode({
+    cwd: project, agentDir: agent, provider: "radius", scope: "project", registry: radiusRegistry,
+  });
+  assert.equal(single.ok, true, single.message);
+  assert.equal(single.effectiveMode, "single");
+  assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).mode, "single");
+  assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).provider, "radius");
+  assert.match(single.message, /Billed by radius\./);
+});
+
+test("subagent and juror runtime use the registry-aware resolver so radius fallback starts on anthropic", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "worker");
+  installAgent(agent, "advisor");
+  installAgent(agent, "juror");
+  installFakePi(root);
+  const argvFile = join(root, "argv.jsonl");
+  process.env.PWF_TEST_ARGV = argvFile;
+  const paths = modelModesPaths(project, agent);
+  writeFileSync(paths.user, JSON.stringify({
+    mode: "anthropic", provider: "radius",
+  }, null, 2) + "\n");
+  const registry = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+      radius: ["claude-opus-5-6", "claude-sonnet-5-6"],
+    },
+    list: true,
+    providerConfigured: { anthropic: true, radius: true },
+  });
+  createIssue(project, "runtime-fallback", "Runtime fallback");
+  const host = await createSubagentHost(project, "runtime-fallback", { hasUI: false, registry });
+  const worker = await host.tools.get("subagent").execute("call-worker",
+    { agent: "worker", prompt: "work", description: "worker row" }, undefined, undefined, host.ctx);
+  assert.equal(worker.details.status, "completed", JSON.stringify(worker));
+  const advisor = await host.tools.get("subagent").execute("call-advisor",
+    { agent: "advisor", prompt: "advise", description: "advisor row" }, undefined, undefined, host.ctx);
+  assert.equal(advisor.details.status, "completed", JSON.stringify(advisor));
+  const args = readArgLines(argvFile);
+  assert.equal(argValue(args[0], "--model"), "radius/claude-sonnet-5-6");
+  assert.equal(argValue(args[1], "--model"), "anthropic/claude-fable-5-2");
+  assert.equal(argValue(args[1], "--thinking"), "high");
+
+  const { runJuror } = await import("../pwf/plugin/jury.ts");
+  const before = readArgLines(argvFile).length;
+  await runJuror({
+    cwd: project, agentDir: agent, model: "stub/session-model", thinking: "low",
+    prompt: "Judge", modelRegistry: registry,
+  });
+  const jurorArgs = readArgLines(argvFile)[before];
+  assert.equal(argValue(jurorArgs, "--model"), "stub/session-model");
+  writeFileSync(paths.project, JSON.stringify({
+    mode: "anthropic", provider: "radius",
+    agents: { juror: { model: "claude-fable-5-2", thinking: "high" } },
+  }, null, 2) + "\n");
+  const beforeFallback = readArgLines(argvFile).length;
+  await runJuror({
+    cwd: project, agentDir: agent, model: "stub/session-model", thinking: "low",
+    prompt: "Judge again", modelRegistry: registry,
+  });
+  const fallbackJurorArgs = readArgLines(argvFile)[beforeFallback];
+  assert.equal(argValue(fallbackJurorArgs, "--model"), "anthropic/claude-fable-5-2");
+  assert.equal(argValue(fallbackJurorArgs, "--thinking"), "high");
+});
+
+test("/model-mode and model_mode accept provider syntax for provider-only and anthropic switches", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { agent, project } = isolated(t);
+  for (const [name] of EXPECTED_ROWS) installAgent(agent, name);
+  const tools = new Map<string, any>();
+  const commands = new Map<string, any>();
+  const sent: string[] = [];
+  const pi: any = {
+    on() {},
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand(name: string, command: any) { commands.set(name, command); },
+    sendMessage() {},
+    sendUserMessage: async (message: string) => { sent.push(message); },
+  };
+  const { default: workforce } = await import("../pwf/plugin/index.ts");
+  workforce(pi);
+  const notifications: string[] = [];
+  const registry = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+      radius: ["claude-opus-5-6", "claude-sonnet-5-6"],
+      openrouter: ["anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6"],
+    },
+    list: true,
+    providerConfigured: { anthropic: true, radius: true, openrouter: true },
+  });
+  const ctx: any = {
+    cwd: project, hasUI: true, mode: "rpc",
+    model: { provider: "stub", id: "session-model" }, thinkingLevel: "low",
+    modelRegistry: registry,
+    sessionManager: { getSessionId: () => "provider-command-session" },
+    ui: { notify(message: string) { notifications.push(message); }, setWidget() {}, setStatus() {},
+      select: async () => undefined, input: async () => undefined },
+    abort: async () => {},
+  };
+  const command = commands.get("model-mode");
+  const tool = tools.get("model_mode");
+  const paths = modelModesPaths(project, agent);
+
+  await command.handler("provider radius --project", ctx);
+  assert.equal(notifications.at(-1).split("\n")[0], "Agents use Anthropic models through your radius login");
+  assert.match(notifications.at(-1), /Provider set to radius for this project/);
+  assert.equal(loadModelModes({ cwd: project, agentDir: agent }).mode, "single", "provider-only keeps the mode");
+  assert.equal(loadModelModes({ cwd: project, agentDir: agent }).provider, "radius");
+  assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).mode, undefined);
+
+  await command.handler("anthropic --provider openrouter --project", ctx);
+  assert.equal(notifications.at(-1).split("\n")[0], "Agents use Anthropic models through your openrouter login");
+  assert.match(notifications.at(-1), /Model mode set to anthropic for this project/);
+  assert.match(notifications.at(-1), /Fallback: advisor uses the anthropic login/);
+  let saved = JSON.parse(readFileSync(paths.project, "utf8"));
+  assert.equal(saved.mode, "anthropic");
+  assert.equal(saved.provider, "openrouter");
+  assert.equal(saved.agents.coder.model, "anthropic/claude-opus-5.6");
+
+  await command.handler("status", ctx);
+  assert.equal(notifications.at(-1).split("\n")[0], "Agents use Anthropic models through your openrouter login");
+  assert.match(notifications.at(-1), /- radius: lacks claude-fable-5-2/);
+
+  const providerTool = await tool.execute("call-provider",
+    { action: "provider", provider: "radius", scope: "project" }, undefined, undefined, ctx);
+  assert.equal(providerTool.isError, false, JSON.stringify(providerTool));
+  assert.equal(providerTool.content[0].text.split("\n")[0], "Agents use Anthropic models through your radius login");
+  saved = JSON.parse(readFileSync(paths.project, "utf8"));
+  assert.equal(saved.mode, "anthropic");
+  assert.equal(saved.provider, "radius");
+  assert.equal(saved.agents.coder.model, "claude-opus-5-6");
+
+  const anthropicTool = await tool.execute("call-anthropic-provider",
+    { action: "anthropic", provider: "openrouter", scope: "project" }, undefined, undefined, ctx);
+  assert.equal(anthropicTool.isError, false, JSON.stringify(anthropicTool));
+  assert.match(anthropicTool.content[0].text, /Model mode set to anthropic for this project/);
+  saved = JSON.parse(readFileSync(paths.project, "utf8"));
+  assert.equal(saved.provider, "openrouter");
+  assert.equal(saved.agents.coder.model, "anthropic/claude-opus-5.6");
+  assert.equal(sent.length, 0, "provider switches start no model turn");
+});
+
 test("model-mode skill directs the model to the model_mode tool and forbids manual mode edits", { concurrency: false }, () => {
   const skill = readFileSync(join(process.cwd(), "pwf", "skills", "model-mode", "SKILL.md"), "utf8");
   assert.match(skill, /model_mode/);
   assert.match(skill, /"action": "status"/);
   assert.match(skill, /"scope": "project"/);
+  assert.match(skill, /"action": "provider"/);
+  assert.match(skill, /"provider": "radius"/);
+  assert.match(skill, /--provider/);
+  assert.match(skill, /Agents use Anthropic models through your <provider> login/);
+  assert.match(skill, /Fallback/);
+  assert.match(skill, /Billed by <provider>\./);
+  assert.match(skill, /\/model/);
+  assert.match(skill, /Ctrl\+S/);
   assert.match(skill, /Never edit `model-modes\.json` by hand to change its `mode` field/);
   assert.match(skill, /refused and pointed back to the `model_mode` tool/);
   assert.match(skill, /Billing: with a Claude subscription login/);

@@ -95,6 +95,10 @@ function stream(model: Model<any>, context: TranscriptContext, options?: SimpleS
         out.push({ type: "done", reason: "toolUse", message: output });
         out.end();
       };
+      const subagentCalls = messages.reduce((count: number, message: any) => {
+        if (!message || message.role !== "assistant" || !Array.isArray(message.content)) return count;
+        return count + message.content.filter((part: any) => part?.type === "toolCall" && part?.name === "subagent").length;
+      }, 0);
       if (last?.role === "user" && lastText.includes("MM_TOOL_STATUS")) {
         emitTool("model_mode", { action: "status" });
         return;
@@ -103,13 +107,19 @@ function stream(model: Model<any>, context: TranscriptContext, options?: SimpleS
         emitTool("model_mode", { action: "single", scope: "project" });
         return;
       }
-      if (last?.role === "user" && lastText.includes("MM_CODER")) {
-        emitTool("subagent", { agent: "coder", prompt: "MM_CHILD coder", description: "live coder child" });
-        return;
-      }
-      if (last?.role === "user" && lastText.includes("MM_WORKER")) {
+      if (last?.role === "user" && lastText.includes("MM_JOB")) {
         emitTool("subagent", { agent: "worker", prompt: "MM_CHILD worker", description: "live worker child" });
         return;
+      }
+      if (allText.includes("MM_JOB") && last?.role !== "user") {
+        if (subagentCalls === 1) {
+          emitTool("subagent", { agent: "advisor", prompt: "MM_CHILD advisor", description: "live advisor child" });
+          return;
+        }
+        if (subagentCalls >= 2) {
+          emitText("ACK");
+          return;
+        }
       }
       if (last?.role === "user" && lastText.includes("MM_CHILD")) {
         emitText(`MM_CHILD_OK model=${model.provider}/${model.id} thinking=${options?.reasoning ?? "off"}`);
@@ -148,6 +158,14 @@ function definition(id: string) {
 }
 
 export default function (pi: ExtensionAPI) {
+  pi.registerProvider("anthropic", {
+    name: "PWF model-mode anthropic fixture",
+    baseUrl: "http://127.0.0.1:9",
+    apiKey: "not-a-credential",
+    api: "pwf-model-mode",
+    models: [definition("claude-opus-5-6"), definition("claude-sonnet-5-6"), definition("claude-fable-5-2")],
+    streamSimple: stream,
+  });
   pi.registerProvider("radius", {
     name: "PWF model-mode radius fixture",
     baseUrl: "http://127.0.0.1:9",

@@ -1718,13 +1718,14 @@ export default function workforce(pi: ExtensionAPI): void {
   }
 
   const MODEL_MODE_USAGE =
-    'Usage: /model-mode [single|anthropic|status] [--project|--all], or ' +
-    'model_mode { action: "status"|"single"|"anthropic", scope?: "all"|"project" }';
+    'Usage: /model-mode [single|anthropic [--provider <name>]|provider <name>|status] [--project|--all], or ' +
+    'model_mode { action: "status"|"single"|"anthropic"|"provider", provider?: "<name>", scope?: "all"|"project" }';
 
   async function executeModelMode(actionInput: unknown, scopeInput: unknown,
-    ctx: ExtensionContext): Promise<ModelModeOutcome> {
+    providerInput: unknown, ctx: ExtensionContext): Promise<ModelModeOutcome> {
     const action = String(actionInput ?? "status").trim().toLowerCase() || "status";
     const rawScope = scopeInput === undefined || scopeInput === null ? "" : String(scopeInput).trim().toLowerCase();
+    const rawProvider = providerInput === undefined || providerInput === null ? "" : String(providerInput).trim();
     if (rawScope && !["all", "project", "--all", "--project", "user", "--user"].includes(rawScope)) {
       return {
         ok: false, kind: "warning", text: `Unknown scope ${rawScope}. ${MODEL_MODE_USAGE}`,
@@ -1734,12 +1735,29 @@ export default function workforce(pi: ExtensionAPI): void {
     if (action === "status") {
       const agents = discoverAgents(ctx.cwd).map((agent) => agent.name);
       const sessionModel = `${ctx.model.provider}/${ctx.model.id}`;
-      const text = renderModelModeStatus({
+      const text = await renderModelModeStatus({
         cwd: ctx.cwd, agentDir: agentDir(),
         sessionModel, sessionThinking: String(ctx.thinkingLevel ?? "off"),
-        agentNames: agents,
+        agentNames: agents, registry: ctx.modelRegistry,
       });
       return { ok: true, kind: "info", text, details: { status: "ok", action } };
+    }
+    const scope: ModelModeScope = rawScope === "project" || rawScope === "--project" ? "project" : "all";
+    if (action === "provider") {
+      if (!rawProvider) {
+        return {
+          ok: false, kind: "warning", text: `Provider name is required. ${MODEL_MODE_USAGE}`,
+          details: { status: "error", action },
+        };
+      }
+      const result = await setModelMode({
+        cwd: ctx.cwd, agentDir: agentDir(), scope, provider: rawProvider,
+        registry: ctx.modelRegistry,
+      });
+      return {
+        ok: result.ok, text: result.message, kind: result.ok ? "info" : "warning",
+        details: { status: result.ok ? "ok" : "error", action, provider: rawProvider, ...result },
+      };
     }
     if (action !== "single" && action !== "anthropic") {
       return {
@@ -1747,9 +1765,15 @@ export default function workforce(pi: ExtensionAPI): void {
         details: { status: "error", action },
       };
     }
-    const scope: ModelModeScope = rawScope === "project" || rawScope === "--project" ? "project" : "all";
+    if (action === "single" && rawProvider) {
+      return {
+        ok: false, kind: "warning", text: `--provider is only for anthropic or provider mode. ${MODEL_MODE_USAGE}`,
+        details: { status: "error", action, provider: rawProvider },
+      };
+    }
     const result = await setModelMode({
       cwd: ctx.cwd, agentDir: agentDir(), scope, mode: action as ModelMode,
+      ...(rawProvider ? { provider: rawProvider } : {}),
       registry: ctx.modelRegistry,
     });
     return {
@@ -1762,16 +1786,20 @@ export default function workforce(pi: ExtensionAPI): void {
     name: "model_mode",
     label: "Model Mode",
     description: "Show or switch the Workforce agent model mode: single inherits the session model, " +
-      "anthropic uses the shared Anthropic agent map. Runs the same code as /model-mode without a model turn.",
-    promptSnippet: "Use model_mode to check or switch agent model modes; never edit model-modes.json mode by hand",
+      "anthropic uses the shared Anthropic agent map. provider chooses the login used for Anthropic models, " +
+      "and action provider changes only the provider. Runs the same code as /model-mode without a model turn.",
+    promptSnippet: "Use model_mode to check or switch agent model modes or the Anthropic-mode provider; never edit the mode field by hand",
     promptGuidelines: [
-      'Use model_mode { action: "status"|"single"|"anthropic", scope?: "all"|"project" } for every ' +
-      "model-mode status or switch request; do not edit the mode field in model-modes.json by hand.",
+      'Use model_mode { action: "status"|"single"|"anthropic"|"provider", provider?: "<provider>", scope?: "all"|"project" } for every ' +
+      'model-mode status, switch, or provider request, including "Use radius for the Anthropic models" ' +
+      '(action "provider" or action "anthropic" with provider "radius") and "which login do my agents use?" (action "status"); ' +
+      "do not edit the mode field in the model modes file by hand.",
     ],
     parameters: Type.Object({
       action: Type.Union([
-        Type.Literal("status"), Type.Literal("single"), Type.Literal("anthropic"),
-      ], { description: "status, single, or anthropic" }),
+        Type.Literal("status"), Type.Literal("single"), Type.Literal("anthropic"), Type.Literal("provider"),
+      ], { description: "status, single, anthropic, or provider" }),
+      provider: Type.Optional(Type.String({ description: "provider login for Anthropic models, e.g. radius or anthropic" })),
       scope: Type.Optional(Type.Union([
         Type.Literal("all"), Type.Literal("project"),
       ], { description: "all projects (default) or this project" })),
@@ -1779,7 +1807,7 @@ export default function workforce(pi: ExtensionAPI): void {
     executionMode: "sequential",
     async execute(_id, params, _signal, _onUpdate, ctx) {
       try {
-        const outcome = await executeModelMode(params.action, params.scope, ctx);
+        const outcome = await executeModelMode(params.action, params.scope, params.provider, ctx);
         return {
           content: [{ type: "text", text: outcome.text }],
           details: outcome.details,
@@ -1797,31 +1825,59 @@ export default function workforce(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("model-mode", {
-    description: "Switch agents between the one inherited model (single) and the Anthropic model map, or show status",
+    description: "Switch agents between the one inherited model (single) and the Anthropic model map, choose the Anthropic-mode provider, or show status",
     handler: async (args, ctx) => {
       try {
         const tokens = String(args ?? "").trim().split(/\s+/).filter(Boolean);
         const first = (tokens[0] ?? "status").toLowerCase();
         if (first === "status") {
-          const outcome = await executeModelMode("status", undefined, ctx);
+          const outcome = await executeModelMode("status", undefined, undefined, ctx);
           notify(ctx, outcome.text, outcome.kind);
           return;
         }
-        if (first !== "single" && first !== "anthropic") {
+        if (first !== "single" && first !== "anthropic" && first !== "provider") {
           notify(ctx, MODEL_MODE_USAGE, "warning");
           return;
         }
         let scope: ModelModeScope = "all";
-        for (const token of tokens.slice(1)) {
+        let provider: string | undefined;
+        const rest = tokens.slice(1);
+        for (let i = 0; i < rest.length; i++) {
+          const token = rest[i];
           const lower = token.toLowerCase();
           if (lower === "--project" || lower === "project") scope = "project";
           else if (lower === "--all" || lower === "all" || lower === "--user" || lower === "user") scope = "all";
-          else {
+          else if (lower === "--provider" || lower === "provider") {
+            const value = rest[i + 1];
+            if (!value || value.startsWith("-")) {
+              notify(ctx, `Provider name is required. ${MODEL_MODE_USAGE}`, "warning");
+              return;
+            }
+            provider = value;
+            i += 1;
+          } else if (lower.startsWith("--provider=")) {
+            const value = token.slice("--provider=".length).trim();
+            if (!value) {
+              notify(ctx, `Provider name is required. ${MODEL_MODE_USAGE}`, "warning");
+              return;
+            }
+            provider = value;
+          } else if (first === "provider" && provider === undefined && !lower.startsWith("-")) {
+            provider = token;
+          } else {
             notify(ctx, `Unknown option ${token}. ${MODEL_MODE_USAGE}`, "warning");
             return;
           }
         }
-        const outcome = await executeModelMode(first, scope, ctx);
+        if (first === "provider" && !provider) {
+          notify(ctx, `Provider name is required. ${MODEL_MODE_USAGE}`, "warning");
+          return;
+        }
+        if (first === "single" && provider) {
+          notify(ctx, `--provider is only for anthropic or provider mode. ${MODEL_MODE_USAGE}`, "warning");
+          return;
+        }
+        const outcome = await executeModelMode(first, scope, provider, ctx);
         notify(ctx, outcome.text, outcome.kind);
       } catch (error) { degrade(ctx, "model_mode_command", error); }
     },

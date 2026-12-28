@@ -167,7 +167,7 @@ We spent two years asking which model was best. [The answer turned out to be a r
 
 You already knew this. You switch models by feel. That instinct is right. But managing it by hand means remembering which model is good at what, swapping at the right moment, and hoping you don't forget.
 
-By default Pi Workforce keeps one model: every employee runs on the one your Pi session is using. It does not change the main session's `/model`. If you opt in with `/model-mode anthropic`, default agents use the shared Anthropic model map (for example coder on Claude Opus 5.6 high, worker on Sonnet 5.6 medium) while the main session stays on your picked model. Switch back with `/model-mode single`. What Workforce takes off your hands either way is who owns the job, where it stops, and what counts as finished.
+By default Pi Workforce keeps one model: every employee runs on the one your Pi session is using. It does not change the main session's `/model`. If you opt in with `/model-mode anthropic`, default agents use the shared Anthropic model map (for example coder on Claude Opus 5.6 high, worker on Sonnet 5.6 medium) through the chosen provider login — `/model-mode anthropic --provider radius` or `/model-mode provider radius` — resolving each provider's own model ids and falling back to the `anthropic` login for a model the chosen provider lacks. The switch and status start with `Agents use Anthropic models through your <provider> login`, name any fallback agent and model, and show per-provider billing lines. Switch back with `/model-mode single`. The main session's default is set in Pi with `/model`, choose the model, and `Ctrl+S`. What Workforce takes off your hands either way is who owns the job, where it stops, and what counts as finished.
 
 ### Instructions fade, structure doesn't
 
@@ -334,25 +334,31 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   `<agent-dir>/workforce/model-modes.json` (all projects) and
   `.pi/workforce/model-modes.json` (this project, wins), with `mode`, `provider`, and per-agent
   `model`/`thinking`; installs and updates never overwrite them. Handbooks naming
-  model/thinking remain refused. `/model-mode [single|anthropic|status] [--project|--all]` and
-  the `model_mode` tool (`action`: `status`|`single`|`anthropic`, optional `scope`:
-  `all`|`project`) default to all projects, run without a model turn, and call the same code;
-  skill `model-mode` tells the model to call the tool and never edit `model-modes.json` by hand.
+  model/thinking remain refused. `/model-mode [single|anthropic [--provider <name>]|provider <name>|status] [--project|--all]`
+  and the `model_mode` tool (`action`: `status`|`single`|`anthropic`|`provider`, optional
+  `provider`, optional `scope`: `all`|`project`) default to all projects, run without a model
+  turn, and call the same code; skill `model-mode` tells the model to call the tool and never
+  edit `model-modes.json` by hand. Provider model rows resolve per provider from Pi's model
+  registry list by model family/version (never `:batch` or `*-latest` aliases) and store the
+  plain id; if the chosen provider lacks a model and the anthropic login is configured and has
+  it, that agent falls back to the anthropic login, named in switch and status. If no provider
+  has it or the chosen provider has no configured login, the switch is refused, nothing changes,
+  and the error names the agent and model. Status and successful switches start with exactly
+  `Agents use Anthropic models through your <provider> login`, list other logged-in providers
+  and what each lacks (`offers all` or `lacks <model>`), and show per-provider billing lines:
+  the exact Anthropic line for `anthropic` ("Billing: with a Claude subscription login, Pi's use
+  is billed per token as extra usage, not from your plan limits
+  (https://claude.ai/settings/usage). An API key is billed per token as well.") or
+  `Billed by <provider>.` for any other provider in use, including an anthropic fallback.
   `status` in `single` mode also previews per agent what `anthropic` mode would use. Switching
-  to `anthropic` validates credential presence and that every mapped model is in Pi's model list
-  through the Pi model registry (no model call), changes nothing on failure, and tells you to run
-  `/login <provider>` then the same scoped command again (`/model-mode anthropic --project` for a
-  project choice, `/model-mode anthropic --all` otherwise); switching to `single` never validates
-  and always succeeds. The
-  switch prints one billing line only when the provider is `anthropic`: "Billing: with a Claude
-  subscription login, Pi's use is billed per token as extra usage, not from your plan limits
-  (https://claude.ai/settings/usage). An API key is billed per token as well." Running and
-  resumed agents keep the model/thinking they started with; if login is gone or a model is
-  refused at agent start, the agent fails naming the model with two ways out (`/login
-  <provider>` or `/model-mode single --project` when the project choice holds, otherwise
-  `/model-mode single --all` or `/model-mode single`), never a silent fallback. Direct edits or
-  bash writes changing a `model-modes.json` `mode` field are refused with a pointer to the
-  `model_mode` tool; provider/agent-row edits with no mode change remain allowed.
+  to `single` never validates and always succeeds. To set the main session's default provider
+  and model, use `/model`, choose the model, and press `Ctrl+S`. Running and resumed agents
+  keep the model/thinking they started with; if login is gone or a model is refused at agent
+  start, the agent fails naming the model with two ways out (`/login <provider>` or
+  `/model-mode single --project` when the project choice holds, otherwise `/model-mode single
+  --all` or `/model-mode single`), never a silent runtime fallback. Direct edits or bash writes
+  changing a `model-modes.json` `mode` field are refused with a pointer to the `model_mode`
+  tool; provider/agent-row edits with no mode change remain allowed.
 - When agents exist, the main session's first file change of each work-list item is blocked
   once if no subagent was dispatched for it (covering edit/write and bash file writes, with
   `.pi/workforce/`, scratch, and outside-project paths exempt); the exact retry and later

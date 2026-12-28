@@ -4,7 +4,7 @@ import type { IssueRecord } from "./issues.ts";
 import { discoverAgents } from "./agents.ts";
 import { appendOwnedJsonl, paths, safeId, utcNow, withStateLock } from "./state.ts";
 import { runChild } from "./subagent.ts";
-import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoice, validateAgentModelChoice } from "./model-modes.ts";
+import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice } from "./model-modes.ts";
 import { parseVerdict, type Verdict } from "./verdict.ts";
 
 export const JUROR_AGENT = "juror";
@@ -225,12 +225,12 @@ export async function runJuror(request: {
 }): Promise<RunJurorResult> {
   const agent = request.agent ?? discoverAgents(request.cwd).find((item) => item.name === JUROR_AGENT);
   if (!agent) return { verdict: null, diagnostic: "juror handbook unavailable", exit: null, status: "UNAVAILABLE" };
-  let choice: ReturnType<typeof resolveAgentModelChoice>;
+  let choice: Awaited<ReturnType<typeof resolveAgentModelChoiceWithRegistry>>;
   let modeSource: ReturnType<typeof loadModelModes>["modeSource"];
   try {
     const resolution = loadModelModes({ cwd: request.cwd, agentDir: request.agentDir });
     modeSource = resolution.modeSource;
-    choice = resolveAgentModelChoice(resolution, agent.name, request.model, request.thinking);
+    choice = await resolveAgentModelChoiceWithRegistry(resolution, agent.name, request.model, request.thinking, request.modelRegistry);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { verdict: null, diagnostic: `model mode configuration failed: ${reason}`, exit: null, status: "failed" };

@@ -178,6 +178,20 @@ test("user-facing surfaces show the short row text and the panel keeps one line 
   assert.match(queuePanel.join("\n"), /Update deploy scripts/);
 });
 
+test("an untitled work list omits the word untitled from the panel and visible list header", () => {
+  const work = {
+    issue: { id: "i1", sha256: "abc", chars: 0, title: "", state: "open", askCount: 0, openCount: 0, updatedAt: "" } as any,
+    asks: { version: 1, issue: "i1", prompt: "", title: "", carried: [], items: [] },
+    queueRows: [],
+  };
+  const panel = renderWidget(work).join("\n");
+  const visible = renderVisibleList(work);
+  assert.match(panel, /^WORK LIST  i1  working$/m);
+  assert.match(visible, /^WORK LIST  i1  working$/m);
+  assert.doesNotMatch(panel, /untitled/i);
+  assert.doesNotMatch(visible, /untitled/i);
+});
+
 test("fallback without short derives a short row from old rows, prompts and peer messages", { concurrency: false }, (t) => {
   const { project } = isolated(t);
   assert.equal(shortRowText(undefined, "I1: Fix the widget. Then do more."), "Fix the widget.");

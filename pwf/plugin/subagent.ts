@@ -11,7 +11,7 @@ import { agentSlotsSidecar, waitForAgentSlot } from "./agent-slots.ts";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
 import { agentDir } from "./config.ts";
 import { heavyQueuedSessions } from "./heavy.ts";
-import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoice, validateAgentModelChoice, type ModelMode, type ModelModeSource, type ResolvedModelChoice } from "./model-modes.ts";
+import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice, type ModelMode, type ModelModeSource, type ResolvedModelChoice } from "./model-modes.ts";
 import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, resumeSpawn, spawnHasWaitingRow, startSpawn } from "./issues.ts";
 import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
 import { ISSUE_ORDER_LINE_RE, orderRows } from "./peer.ts";
@@ -2236,7 +2236,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         return { content: [{ type: "text", text: `SUBAGENT_UNAVAILABLE: model mode configuration failed: ${reason}` }],
           details: { status: "failed", agent: agent.name, error: reason }, isError: true };
       }
-      const modelChoice = resolveAgentModelChoice(modelModeResolution, agent.name, sessionModel, sessionThinking);
+      const modelChoice = await resolveAgentModelChoiceWithRegistry(modelModeResolution, agent.name, sessionModel, sessionThinking, ctx.modelRegistry);
       if (modelChoice.mode === "anthropic" && !modelChoice.usesSessionModel) {
         const problems = await validateAgentModelChoice(ctx.modelRegistry, modelChoice);
         if (problems.length) {

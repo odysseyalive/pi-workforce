@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live model-mode proof: provider radius fixture, real coder/worker children, child sessions."""
+"""Live model-mode proof: radius provider, advisor fallback to anthropic fixture, one small job."""
 from __future__ import print_function
 
 import json
@@ -109,10 +109,9 @@ def main():
         extension = project / ".pi" / "extensions" / "workforce" / "index.ts"
         override = project / ".pi" / "workforce" / "model-modes.json"
         override.parent.mkdir(parents=True, exist_ok=True)
-        # radius fixture has Opus and Sonnet (no Fable); override the advisor row and provider for this test only.
+        # radius fixture has Opus and Sonnet (no Fable); no advisor override, so Fable falls back to the anthropic fixture.
         override.write_text(json.dumps({
             "provider": "radius",
-            "agents": {"advisor": {"model": "claude-opus-5-6", "thinking": "high"}},
         }, indent=2) + "\n", encoding="utf-8")
 
         args = [
@@ -131,11 +130,14 @@ def main():
                 and "Mode: single" in record.get("message", ""),
             )
             initial_text = initial_status.get("message", "")
-            checks.append(("single status previews anthropic mode per agent",
-                           "Mode: single" in initial_text
+            checks.append(("single status names the radius login and previews anthropic mode per agent",
+                           initial_text.splitlines()[0] == "Agents use Anthropic models through your radius login"
+                           and "Mode: single" in initial_text
                            and "- coder: pwf-scripted/scripted-a (session model), thinking low (session)" in initial_text
                            and "anthropic mode: radius/claude-opus-5-6, thinking high" in initial_text
-                           and "anthropic mode: radius/claude-sonnet-5-6, thinking medium" in initial_text))
+                           and "anthropic mode: radius/claude-sonnet-5-6, thinking medium" in initial_text
+                           and "anthropic mode: anthropic/claude-fable-5-2, thinking high (fallback via anthropic login)" in initial_text
+                           and "- anthropic: offers all" in initial_text))
 
             command = rpc.command_until(
                 "/model-mode anthropic --project",
@@ -144,16 +146,21 @@ def main():
                 and "Model mode set to anthropic" in record.get("message", ""),
             )
             message = command.get("message", "")
-            checks.append(("command switches to anthropic with provider radius and no billing line",
-                           "Model mode set to anthropic for this project" in message
-                           and "Billing:" not in message
+            checks.append(("command switches to anthropic with radius first line, advisor fallback and billing lines",
+                           message.splitlines()[0] == "Agents use Anthropic models through your radius login"
+                           and "Model mode set to anthropic for this project" in message
+                           and "Fallback: advisor uses the anthropic login for anthropic/claude-fable-5-2" in message
+                           and "Billed by radius." in message
+                           and "Billing: with a Claude subscription login" in message
                            and "Anthropic subscription auth is active." not in message
                            and "Disable this warning" not in message
                            and "/login" not in message))
             saved = json.loads(override.read_text(encoding="utf-8"))
-            checks.append(("command preserves provider and agent override rows",
+            checks.append(("switch stores resolved plain ids and preserves provider",
                            saved.get("mode") == "anthropic" and saved.get("provider") == "radius"
-                           and saved.get("agents", {}).get("advisor", {}).get("model") == "claude-opus-5-6"))
+                           and saved.get("agents", {}).get("coder", {}).get("model") == "claude-opus-5-6"
+                           and saved.get("agents", {}).get("worker", {}).get("model") == "claude-sonnet-5-6"
+                           and saved.get("agents", {}).get("advisor", {}).get("model") == "claude-fable-5-2"))
 
             status = rpc.command_until(
                 "/model-mode status",
@@ -162,22 +169,23 @@ def main():
                 and "Mode: anthropic" in record.get("message", ""),
             )
             status_text = status.get("message", "")
-            checks.append(("status shows project scope and radius Opus/Sonnet rows",
-                           "Choice: this project" in status_text
+            checks.append(("status shows project scope, radius worker and advisor fallback",
+                           status_text.splitlines()[0] == "Agents use Anthropic models through your radius login"
+                           and "Choice: this project" in status_text
                            and "coder: radius/claude-opus-5-6, thinking high" in status_text
-                           and "worker: radius/claude-sonnet-5-6, thinking medium" in status_text))
+                           and "worker: radius/claude-sonnet-5-6, thinking medium" in status_text
+                           and "advisor: anthropic/claude-fable-5-2, thinking high (fallback via anthropic login)" in status_text
+                           and "Fallback: advisor uses the anthropic login for anthropic/claude-fable-5-2" in status_text
+                           and "Billed by radius." in status_text
+                           and "Billing: with a Claude subscription login" in status_text))
 
             state = project / ".pi" / "workforce"
-            response = rpc.call({"type": "prompt", "message": "MM_CODER"})
-            checks.append(("coder prompt accepted", bool(response.get("success"))))
-            coder_row = wait_for(lambda: issue_spawn(state, "model-modes-live", "coder"),
-                                 20, "coder child returned", rpc)
-            wait_idle(rpc)
-
-            response = rpc.call({"type": "prompt", "message": "MM_WORKER"})
-            checks.append(("worker prompt accepted", bool(response.get("success"))))
+            response = rpc.call({"type": "prompt", "message": "MM_JOB"})
+            checks.append(("one tiny job prompt accepted", bool(response.get("success"))))
             worker_row = wait_for(lambda: issue_spawn(state, "model-modes-live", "worker"),
                                   20, "worker child returned", rpc)
+            advisor_row = wait_for(lambda: issue_spawn(state, "model-modes-live", "advisor"),
+                                   20, "advisor child returned", rpc)
             wait_idle(rpc)
 
             response = rpc.call({"type": "prompt", "message": "MM_TOOL_SINGLE"})
@@ -186,26 +194,26 @@ def main():
                      20, "model_mode tool switches project back to single", rpc)
             wait_idle(rpc)
             tool_saved = json.loads(override.read_text(encoding="utf-8"))
-            checks.append(("model_mode tool switches project to single and preserves overrides",
+            checks.append(("model_mode tool switches project to single and preserves provider and rows",
                            tool_saved.get("mode") == "single"
                            and tool_saved.get("provider") == "radius"
-                           and tool_saved.get("agents", {}).get("advisor", {}).get("model") == "claude-opus-5-6"))
+                           and tool_saved.get("agents", {}).get("advisor", {}).get("model") == "claude-fable-5-2"))
         finally:
             rpc_code = rpc.close()
         checks.append(("parent RPC exits cleanly", rpc_code == 0))
 
-        coder_files = session_files(sessions, coder_row.get("childSession", ""))
         worker_files = session_files(sessions, worker_row.get("childSession", ""))
-        coder_msgs = [msg for path in coder_files for msg in assistant_messages(path)]
+        advisor_files = session_files(sessions, advisor_row.get("childSession", ""))
         worker_msgs = [msg for path in worker_files for msg in assistant_messages(path)]
-        checks.append(("coder child session file shows radius Opus 5.6 high",
-                       bool(coder_files) and any(
-                           msg.get("provider") == "radius" and msg.get("model") == "claude-opus-5-6"
-                           and msg.get("thinkingLevel") == "high" for msg in coder_msgs)))
+        advisor_msgs = [msg for path in advisor_files for msg in assistant_messages(path)]
         checks.append(("worker child session file shows radius Sonnet 5.6 medium",
                        bool(worker_files) and any(
                            msg.get("provider") == "radius" and msg.get("model") == "claude-sonnet-5-6"
                            and msg.get("thinkingLevel") == "medium" for msg in worker_msgs)))
+        checks.append(("advisor child session file shows anthropic Fable 5.2 high fallback",
+                       bool(advisor_files) and any(
+                           msg.get("provider") == "anthropic" and msg.get("model") == "claude-fable-5-2"
+                           and msg.get("thinkingLevel") == "high" for msg in advisor_msgs)))
         parent_files = session_files(sessions, "model-modes-live")
         parent_changes = []
         parent_messages = []
@@ -225,8 +233,8 @@ def main():
             print("%s %s" % ("PASS" if ok else "FAIL", name))
         print("Model modes live: %s" % ("FAIL" if failed else "PASS"))
         if failed:
-            print("coder files: %r worker files: %r parent files: %r" % (coder_files, worker_files, parent_files))
-            for label, msgs in (("coder", coder_msgs), ("worker", worker_msgs),
+            print("worker files: %r advisor files: %r parent files: %r" % (worker_files, advisor_files, parent_files))
+            for label, msgs in (("worker", worker_msgs), ("advisor", advisor_msgs),
                                 ("parent", parent_messages), ("parent_changes", parent_changes)):
                 print("%s: %s" % (label, json.dumps(msgs, default=str)[:2000]))
         return 1 if failed else 0
