@@ -16,9 +16,11 @@ function stripTerminalSequences(text: string): string {
 }
 
 /** One line of text from a file, a message or a model as the terminal may get it: without escape
- * sequences and control characters. A line break or tab becomes a space, other text stays. */
+ * sequences, control characters and marks that turn the direction of the text. A line break or tab
+ * becomes a space, other text stays. */
 export function screenText(value: unknown): string {
-  return stripTerminalSequences(String(value ?? "")).replace(/\r\n|[\t\n\v\f\r]/g, " ").replace(/[\x00-\x1f\x7f-\x9f]/g, "");
+  return stripTerminalSequences(String(value ?? "")).replace(/\r\n|[\t\n\v\f\r\u2028\u2029]/g, " ")
+    .replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
 }
 
 /** The same for text of several lines, which stay lines. */

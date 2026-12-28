@@ -21,13 +21,14 @@ export function currentBlueprintSteps(markdown: string): BlueprintStep[] {
   let section = "Blueprint";
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
-    const heading = /^#{1,6}\s+(.+?)\s*$/.exec(line);
+    // A line can hold U+2028, which "." does not match without the s flag.
+    const heading = /^#{1,6}\s+(.+?)\s*$/s.exec(line);
     if (heading) {
       section = heading[1];
       continue;
     }
     const current = sections.get(section) ?? { open: [] };
-    const row = /^\s*[-*]\s+\[([ xX])\]\s+(.+?)\s*$/.exec(line);
+    const row = /^\s*[-*]\s+\[([ xX])\]\s+(.+?)\s*$/s.exec(line);
     if (row) {
       const key = stepKey(section, row[2]);
       const nth = (equal.get(key) ?? 0) + 1;

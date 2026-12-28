@@ -89,6 +89,28 @@ test("notices keep their lines and lose the rest, with and without a screen", (t
   clean([written[0].replace(/\n$/, "")]);
 });
 
+// Marks that turn the direction of the text round them, so that it reads as something else.
+const TURN = ["\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069", "\u200e", "\u200f", "\u061c"];
+
+test("direction marks are gone from every row, and a line or paragraph separator is a space", () => {
+  for (const mark of TURN) assert.equal(screenText(`pay ${mark}001 to Eve`), "pay 001 to Eve", mark.codePointAt(0)!.toString(16));
+  assert.equal(screenText("one\u2028two\u2029three"), "one two three");
+  const turned = `Repair ${TURN.join("")}the pump`;
+  const issue: any = { id: "i1", title: turned, items: [] };
+  const view: any = { issue, asks: { items: [{ ask: turned, status: "blocked", reason: turned }] },
+    carried: [{ issue: "i2", ask: turned + " again", status: "open" }] };
+  for (const lines of [renderWidget(view), renderCommand(view), renderVisibleList(view).split("\n")]) {
+    assert.match(lines.join("\n"), /Repair the pump/);
+    assert.doesNotMatch(lines.join("\n"), new RegExp(`[${TURN.join("")}]`));
+  }
+});
+
+test("a blueprint step or heading with a line separator in it is loaded", () => {
+  const steps = currentBlueprintSteps("## Now\u2028here\n- [ ] Order\u2028the wood\n- [ ] Set\u2029the posts\n- [x] Paint\u2028it\nHUMAN GATE\n- [ ] Later\n");
+  assert.deepEqual(steps.map((step) => step.section), ["Now\u2028here", "Now\u2028here"]);
+  assert.deepEqual(blueprintAskItems(steps, "plan/x.md").map((row) => row.ask), ["Order the wood", "Set the posts"]);
+});
+
 test("the steps of a blueprint are loaded clean", () => {
   const steps = currentBlueprintSteps(`## Now ${BAD}\n- [ ] ${BAD}\n`);
   for (const row of blueprintAskItems(steps, "plan/x.md")) clean([row.ask, String(row.from)]);
