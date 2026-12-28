@@ -308,6 +308,48 @@ export function renderAgentListLines(agents?: Array<LiveAgentSnapshot | any> | n
   ];
 }
 
+export interface AgentListWidgetComponent {
+  render(width: number): string[];
+  invalidate(): void;
+  dispose(): void;
+}
+
+export interface AgentListWidgetSource {
+  getAgents: () => Array<LiveAgentSnapshot | any> | null | undefined;
+  state?: Partial<AgentListState>;
+  getOptions?: () => AgentListRenderOptionInput;
+  now?: () => number;
+}
+
+/**
+ * Widget component for Pi's setWidget. Unlike a string-array widget, this gets the
+ * real available width in render(width), so rows right-align at every size and resize.
+ */
+export function createAgentListWidgetComponent(source: AgentListWidgetSource): AgentListWidgetComponent {
+  return {
+    render(width: number): string[] {
+      const maxWidth = Math.max(1, Math.floor(Number(width) || 1));
+      const agents = source.getAgents?.();
+      const state = source.state ?? undefined;
+      const options = source.getOptions?.();
+      const now = source.now?.() ?? Date.now();
+      const lines = renderAgentListLines(agents, state, maxWidth, now, options);
+      return lines.map((line) => visibleWidth(line) <= maxWidth ? line : cutToWidth(line, maxWidth, "..."));
+    },
+    invalidate() { /* derived from live source on each render */ },
+    dispose() { /* no resources */ },
+  };
+}
+
+/** One short, single-line user notice after stopping an agent. */
+export function formatStoppedAgentLine(input: { name?: unknown; task?: unknown }, maxWidth = 100): string {
+  const name = oneLine(input?.name) || "agent";
+  const task = oneLine(input?.task);
+  const line = task ? `Stopped ${name}: ${task}` : `Stopped ${name}`;
+  const max = Math.max(10, Math.floor(Number(maxWidth) || 100));
+  return visibleWidth(line) <= max ? line : cutToWidth(line, max, "...");
+}
+
 let piMatchesKey: ((data: string, key: string) => boolean) | undefined;
 try {
   const tui: any = await import("@earendil-works/pi-tui");

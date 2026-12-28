@@ -10,6 +10,7 @@ import {
   handleAgentListKey, readEditorBottomSnapshot,
 } from "../pwf/plugin/agents-ui.ts";
 import { loadIssue } from "../pwf/plugin/issues.ts";
+import { visibleWidth } from "../pwf/plugin/worklist.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 const PI_STUB = `
@@ -131,10 +132,15 @@ function makeUi(initialFactory?: any) {
     select: async () => undefined,
     input: async () => undefined,
   };
-  const text = (name: string) => {
+  const text = (name: string, width = 80) => {
     let value: any;
     for (let index = widgets.length - 1; index >= 0; index--) {
       if (widgets[index].name === name) { value = widgets[index].value; break; }
+    }
+    if (typeof value === "function") {
+      const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
+      const component = value({ terminal: { rows: 24, columns: width }, requestRender() {} }, theme);
+      return component?.render?.(width)?.join("\n") ?? "";
     }
     return Array.isArray(value) ? value.join("\n") : String(value ?? "");
   };
@@ -603,6 +609,15 @@ test("index wires session_start editor install, list keys to shared state and ru
       const text = uiHarness.text(AGENT_LIST_WIDGET);
       return text.includes("worker") && text.includes("coder");
     }, 5000, "two live agents in the list widget");
+    const lastAgentWidget = [...uiHarness.widgets].reverse().find((entry) => entry.name === AGENT_LIST_WIDGET)!;
+    assert.equal(typeof lastAgentWidget.value, "function",
+      "TUI below-editor list is a component factory, not a padded string array");
+    const widgetComponent = lastAgentWidget.value(
+      { terminal: { rows: 24, columns: 80 }, requestRender() {} },
+      { fg: (_c: string, text: string) => text, bold: (text: string) => text });
+    for (const line of widgetComponent.render(80)) {
+      assert.ok(visibleWidth(line) <= 80, `widget component render(80) fits: ${JSON.stringify(line)}`);
+    }
 
     // While the editor has focus, the hint points down and no row carries ">".
     let widgetText = uiHarness.text(AGENT_LIST_WIDGET);
@@ -652,6 +667,8 @@ test("index wires session_start editor install, list keys to shared state and ru
     rows = loadIssue(project, session, "i1").spawns;
     assert.equal(rows.find((row) => row.id === firstId)?.state, "handoff", "stopped agent marked handoff");
     assert.equal(rows.find((row) => row.id === secondId)?.state, "running", "other agent keeps running");
+    await waitFor(() => uiHarness.notifications.some((message) => message === "Stopped worker: hold one"),
+      2000, "single stop notice names the agent and its task");
 
     // ctrl+x ctrl+k stops all remaining agents in this session.
     await waitFor(() => uiHarness.text(AGENT_LIST_WIDGET).includes("coder"), 3000, "remaining agent visible");
@@ -668,6 +685,8 @@ test("index wires session_start editor install, list keys to shared state and ru
     }, 6000, "ctrl+x ctrl+k stopped all remaining agents");
     rows = loadIssue(project, session, "i1").spawns;
     assert.equal(rows.find((row) => row.id === secondId)?.state, "handoff");
+    await waitFor(() => uiHarness.notifications.some((message) => message === "Stopped coder: hold two"),
+      2000, "stop-all notice names each stopped agent and its task");
 
     // List focus resets to editor when the list hides; typing keeps the preserved draft.
     await waitFor(() => uiHarness.text(AGENT_LIST_WIDGET) === "", 3000, "agent list hidden when empty");

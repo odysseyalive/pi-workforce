@@ -584,10 +584,14 @@ function makeUiHarness() {
       });
     },
   };
-  const text = (name: string) => {
+  const text = (name: string, width = 80) => {
     let value: any;
     for (let index = widgets.length - 1; index >= 0; index--) {
       if (widgets[index].name === name) { value = widgets[index].value; break; }
+    }
+    if (typeof value === "function") {
+      const component = value({ terminal: { rows: 24, columns: width }, requestRender() {} }, themeStub());
+      return component?.render?.(width)?.join("\n") ?? "";
     }
     return Array.isArray(value) ? value.join("\n") : String(value ?? "");
   };

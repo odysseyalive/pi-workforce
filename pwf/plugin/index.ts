@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { activityCounts } from "./activity.ts";
-import { AGENT_LIST_WIDGET, MAIN_AGENT_ID, createAgentListState, renderAgentListLines, syncAgentListState, type AgentListState } from "./agents-ui.ts";
+import { AGENT_LIST_WIDGET, MAIN_AGENT_ID, createAgentListState, createAgentListWidgetComponent, formatStoppedAgentLine, renderAgentListLines, syncAgentListState, type AgentListState } from "./agents-ui.ts";
 import { installAgentListEditor, type AgentListEditorBinding } from "./agent-editor.ts";
 import { AgentViewComponent, agentOverlayOptions, withRetainedAgentSnapshots, type MainPromptNotice } from "./agent-view.ts";
 import { discoverAgents } from "./agents.ts";
@@ -41,6 +41,10 @@ import { groundingLine } from "./stoplines.ts";
 function assistantText(message: any): string {
   if (!Array.isArray(message?.content)) return "";
   return message.content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("\n");
+}
+
+function oneLine(value: unknown): string {
+  return String(value ?? "").replace(/\s+/g, " ").trim();
 }
 
 interface AsksRepairInfo {
@@ -244,22 +248,51 @@ export default function workforce(pi: ExtensionAPI): void {
     else process.stderr.write(message + "\n");
   }
 
+  function stoppedAgentLineFor(session: string, id: string): string {
+    const snapshot = listAgentsFor(session).find((agent: any) => oneLine(agent?.spawnId) === id);
+    const transcript = subagentRuntime.agentTranscript(id);
+    const name = oneLine(snapshot?.agent) || oneLine(transcript?.agent) || "agent";
+    const task = oneLine(snapshot?.description) || oneLine(snapshot?.task)
+      || oneLine(transcript?.task) || oneLine(transcript?.description);
+    return formatStoppedAgentLine({ name, task });
+  }
+
   function stopAgentFromList(ctx: ExtensionContext, session: string, id: string): void {
+    const line = stoppedAgentLineFor(session, id);
+    let pending: Promise<boolean>;
     try {
-      const result = subagentRuntime.stopAgent(ctx, id, session);
-      if (result && typeof (result as Promise<boolean>).then === "function") {
-        (result as Promise<boolean>).catch((error) => degrade(ctx, "agent_list_stop", error));
-      }
-    } catch (error) { degrade(ctx, "agent_list_stop", error); }
+      pending = Promise.resolve(subagentRuntime.stopAgent(ctx, id, session));
+    } catch (error) {
+      degrade(ctx, "agent_list_stop", error);
+      return;
+    }
+    pending.then((stopped) => {
+      if (stopped) notify(ctx, line, "info");
+    }, (error) => degrade(ctx, "agent_list_stop", error));
   }
 
   function stopAllAgentsFromList(ctx: ExtensionContext, session: string): void {
+    const lines = new Map<string, string>();
+    for (const agent of listAgentsFor(session)) {
+      const id = oneLine(agent?.spawnId);
+      if (!id) continue;
+      lines.set(id, formatStoppedAgentLine({
+        name: agent?.agent,
+        task: oneLine(agent?.description) || oneLine(agent?.task),
+      }));
+    }
+    let pending: Promise<string[]>;
     try {
-      const result = subagentRuntime.stopAllAgents(ctx, session);
-      if (result && typeof (result as Promise<string[]>).then === "function") {
-        (result as Promise<string[]>).catch((error) => degrade(ctx, "agent_list_stop_all", error));
+      pending = Promise.resolve(subagentRuntime.stopAllAgents(ctx, session));
+    } catch (error) {
+      degrade(ctx, "agent_list_stop_all", error);
+      return;
+    }
+    pending.then((stoppedIds) => {
+      for (const id of stoppedIds) {
+        notify(ctx, lines.get(id) ?? stoppedAgentLineFor(session, id), "info");
       }
-    } catch (error) { degrade(ctx, "agent_list_stop_all", error); }
+    }, (error) => degrade(ctx, "agent_list_stop_all", error));
   }
 
   function markAskRepair(session: string, info: AsksRepairInfo): void {
@@ -457,7 +490,16 @@ export default function workforce(pi: ExtensionAPI): void {
         const focused = editorBinding?.focus === "list";
         const agentLines = renderAgentListLines(agents, listState, undefined, Date.now(), { focused });
         if (agentLines.length) {
-          ctx.ui.setWidget(AGENT_LIST_WIDGET, agentLines, { placement: "belowEditor" });
+          if (ctx.mode === "tui") {
+            const snapshotAgents = agents;
+            ctx.ui.setWidget(AGENT_LIST_WIDGET, () => createAgentListWidgetComponent({
+              getAgents: () => snapshotAgents,
+              state: listState,
+              getOptions: () => ({ focused }),
+            }), { placement: "belowEditor" });
+          } else {
+            ctx.ui.setWidget(AGENT_LIST_WIDGET, agentLines, { placement: "belowEditor" });
+          }
         } else {
           ctx.ui.setWidget(AGENT_LIST_WIDGET, undefined);
         }

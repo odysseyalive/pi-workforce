@@ -117,13 +117,18 @@ async function createHost(project: string, session: string) {
   };
 }
 
-function widgetText(host: { widgets: Array<{ name: string; value: any }> }, name = "workforce"): string {
+function widgetText(host: { widgets: Array<{ name: string; value: any }> }, name = "workforce", width = 80): string {
   let value: any;
   for (let index = host.widgets.length - 1; index >= 0; index--) {
     if (host.widgets[index].name === name) {
       value = host.widgets[index].value;
       break;
     }
+  }
+  if (typeof value === "function") {
+    const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
+    const component = value({ terminal: { rows: 24, columns: width }, requestRender() {} }, theme);
+    return component?.render?.(width)?.join("\n") ?? "";
   }
   return Array.isArray(value) ? value.join("\n") : String(value ?? "");
 }
@@ -334,6 +339,7 @@ test("heavy acquire/release and background register/end refresh immediately and 
 
 test("index widget shows a live agent row and timer updates elapsed while running", { concurrency: false, timeout: 15000 }, async (t) => {
   const { root, agent, project } = isolated(t);
+  process.env.PI_WORKFORCE_FINISHED_TTL_MS = "0";
   const agents = join(agent, "workforce", "agents");
   mkdirSync(agents, { recursive: true });
   writeFileSync(join(agents, "worker.md"),

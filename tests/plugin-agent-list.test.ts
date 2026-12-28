@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   AGENT_LIST_HINT_EDITOR, AGENT_LIST_HINT_LIST, AGENT_LIST_WIDGET, MAIN_AGENT_ID,
-  buildAgentListRows, createAgentListState, formatAgentElapsed, formatAgentTokens,
-  formatTokenCount, renderAgentListLines, renderAgentListRow, syncAgentListState,
+  buildAgentListRows, createAgentListState, createAgentListWidgetComponent, formatAgentElapsed,
+  formatAgentTokens, formatStoppedAgentLine, formatTokenCount, renderAgentListLines,
+  renderAgentListRow, syncAgentListState,
 } from "../pwf/plugin/agents-ui.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
@@ -231,6 +232,46 @@ test("elapsed and token metrics right-align to the edge across rows and widths",
   const standalone = renderAgentListRow(buildAgentListRows(agents, createAgentListState(), now)[1], 80, { focused: false });
   assert.ok(visibleLineWidth(standalone) <= 80);
   assert.ok(standalone.endsWith("13m 35s · ↓ 175.3k tokens"));
+});
+
+test("widget component uses render(width) at 80 and 110, right-aligns rows, and survives resize", { concurrency: false }, () => {
+  const now = 1_700_000_000_000;
+  const agents = [
+    { spawnId: "a1", agent: "coder", task: "Implement feature X", description: "Implement feature X",
+      state: "running" as const, startedAt: now - 815_000, latestTool: "read src/app.ts", tokens: 175_300 },
+    { spawnId: "a2", agent: "tester", task: "Run the test suite", state: "queued" as const,
+      startedAt: now - 45_000, tokens: 0 },
+    { spawnId: "a3", agent: "writer", task: "wide 工具调用", description: "wide 工具调用", state: "running" as const,
+      startedAt: now - 4_000, tokens: 193_200 },
+  ];
+  const state = createAgentListState({ selectedId: "a1", openId: "a1" });
+  const widget = createAgentListWidgetComponent({
+    getAgents: () => agents, state, getOptions: () => ({ focused: true }), now: () => now,
+  });
+  for (const width of [80, 110, 80]) {
+    const lines = widget.render(width);
+    assert.ok(lines.length >= 4);
+    for (const line of lines) {
+      assert.ok(visibleLineWidth(line) <= width, `render(${width}) line fits: ${JSON.stringify(line)}`);
+    }
+    assert.equal(lines.some((line) => line.trim() === "tokens"), false,
+      "tokens never wraps onto its own line");
+    const rows = lines.filter((line) => line.includes("tokens"));
+    assert.equal(rows.length, 3);
+    for (const row of rows) {
+      assert.ok(visibleLineWidth(row) <= width);
+      assert.ok(row.endsWith("tokens"), "token metric ends at the right edge");
+      assert.equal(visibleLineWidth(row), width, "row fills exactly the render width");
+    }
+    const tokenColumns = rows.map((line) => visibleLineWidth(line.slice(0, line.lastIndexOf("tokens"))));
+    assert.equal(new Set(tokenColumns).size, 1, `tokens right-align at width ${width}`);
+    assert.equal(tokenColumns[0], width - "tokens".length);
+  }
+  assert.equal(formatStoppedAgentLine({ name: "tester", task: "Run 75-step loop" }),
+    "Stopped tester: Run 75-step loop");
+  assert.equal(formatStoppedAgentLine({ name: "tester", task: "line one\nline two" }),
+    "Stopped tester: line one line two", "stop notice stays on one line");
+  assert.ok(formatStoppedAgentLine({ name: "tester", task: "x".repeat(200) }, 40).length <= 42);
 });
 
 test("selection marker and hint follow list focus; hint is hidden with no agents and clipped by width", { concurrency: false }, () => {
