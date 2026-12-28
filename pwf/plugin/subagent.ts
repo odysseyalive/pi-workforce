@@ -1857,7 +1857,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     ctx?: any,
   ): Promise<{ release: () => void | Promise<void>; limit: number }> => {
     const depth = Number(process.env.PI_WORKFORCE_DEPTH ?? "0");
-    const sidecar = agentSlotsSidecar(request.cwd);
+    const sidecar = agentSlotsSidecar();
     if (depth > 0) {
       // A nested child must not wait on a machine slot its own ancestor holds.
       const release = await nestedSlots.acquire(taskSignal);

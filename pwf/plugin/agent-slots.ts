@@ -1,8 +1,6 @@
 /** Host-side client for the machine-wide wf-agents slot sidecar. */
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { agentDir } from "./config.ts";
+import { ownProgram } from "./config.ts";
 
 const DEFAULT_POLL_MS = 1000;
 const MAX_POLL_MS = 2000;
@@ -30,12 +28,8 @@ export interface AgentSlotAcquireResult {
   position?: number;
 }
 
-export function agentSlotsSidecar(cwd: string): string | undefined {
-  const candidates = [
-    join(cwd, ".pi", "workforce", "bin", "wf-agents"),
-    join(agentDir(), "workforce", "bin", "wf-agents"),
-  ];
-  return candidates.find((path) => existsSync(path));
+export function agentSlotsSidecar(): string | undefined {
+  return ownProgram("wf-agents");
 }
 
 function runSidecar<T>(cwd: string, sidecar: string, args: string[]): Promise<T> {

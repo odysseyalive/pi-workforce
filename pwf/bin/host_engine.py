@@ -539,9 +539,7 @@ def cmd_preflight(args):
 
 def cmd_map(args, argv):
     project = Path(args.project).resolve()
-    helper = project / ".pi" / "workforce" / "bin" / "wf-map"
-    if not helper.exists():
-        helper = PACKAGE / "bin" / "wf-map"
+    helper = PACKAGE / "bin" / "wf-map"  # never the project's own copy: a clone can bring one
     if not helper.exists():
         sys.stderr.write("pwf map: wf-map is not installed\n")
         return 2

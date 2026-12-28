@@ -6,6 +6,7 @@ import { registerHooks } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { createIssue, loadIssue } from "../pwf/plugin/issues.ts";
+import { ownInstall } from "./own-install.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 registerHooks({
@@ -101,7 +102,7 @@ test("subagent tool queues a spawn past the concurrency cap", { concurrency: fal
     registerCommand() {},
     sendUserMessage: async () => {},
   };
-  const { registerSubagentTool } = await import("../pwf/plugin/subagent.ts");
+  const { registerSubagentTool } = await ownInstall(root)("subagent.ts");
   registerSubagentTool(pi as any);
   const ctx = {
     cwd: project,

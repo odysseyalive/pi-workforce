@@ -1,4 +1,4 @@
-// A normal Pi launch does not set PI_CODING_AGENT_DIR; helpers must fall back to ~/.pi/agent.
+// A normal Pi launch does not set PI_CODING_AGENT_DIR; the user's files are then in ~/.pi/agent.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -7,9 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { agentDir } from "../pwf/plugin/config.ts";
 import { discoverAgents } from "../pwf/plugin/agents.ts";
-import { backgroundSidecar } from "../pwf/plugin/background.ts";
 import { createIssue } from "../pwf/plugin/issues.ts";
-import { sidecarPath } from "../pwf/plugin/heavy.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 registerHooks({
@@ -32,6 +30,7 @@ function isolatedUnset(t: any): { root: string; home: string; project: string } 
     PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
     PATH: process.env.PATH,
     ARGS: process.env.PWF_TEST_ARGS_FILE,
+    SUBAGENTS_DIR: process.env.WORKFORCE_SUBAGENTS_DIR,
   };
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pwf-agentdir-test-"));
   const home = path.join(root, "home");
@@ -40,11 +39,13 @@ function isolatedUnset(t: any): { root: string; home: string; project: string } 
   fs.mkdirSync(project, { recursive: true });
   process.env.HOME = home;
   delete process.env.PI_CODING_AGENT_DIR;
+  process.env.WORKFORCE_SUBAGENTS_DIR = path.join(root, "subagents");
   t.after(() => {
     restoreEnv("HOME", saved.HOME);
     restoreEnv("PI_CODING_AGENT_DIR", saved.PI_CODING_AGENT_DIR);
     restoreEnv("PATH", saved.PATH);
     restoreEnv("PWF_TEST_ARGS_FILE", saved.ARGS);
+    restoreEnv("WORKFORCE_SUBAGENTS_DIR", saved.SUBAGENTS_DIR);
     fs.rmSync(root, { recursive: true, force: true });
   });
   return { root, home, project };
@@ -60,12 +61,6 @@ test("agentDir falls back to ~/.pi/agent when PI_CODING_AGENT_DIR is unset", { c
   fs.writeFileSync(path.join(agentsDir, "fallback.md"),
     "---\nname: fallback\ndescription: fallback test\ntools: [read]\n---\nBody\n");
   assert.equal(discoverAgents(project).some((agent) => agent.name === "fallback"), true);
-
-  const bin = path.join(expected, "workforce", "bin");
-  fs.mkdirSync(bin, { recursive: true });
-  for (const name of ["wf-heavy", "wf-bg-watch"]) fs.writeFileSync(path.join(bin, name), "#!/bin/sh\n");
-  assert.equal(sidecarPath(project), path.join(bin, "wf-heavy"));
-  assert.equal(backgroundSidecar(project), path.join(bin, "wf-bg-watch"));
 });
 
 test("agentDir honors PI_CODING_AGENT_DIR when it is set", { concurrency: false }, (t) => {

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { activityCounts } from "../pwf/plugin/activity.ts";
 import { createIssue, finishSpawn, startSpawn } from "../pwf/plugin/issues.ts";
 import { renderActivityLine, renderSystemSection, renderWidget } from "../pwf/plugin/worklist.ts";
+import { ownInstall } from "./own-install.ts";
 
 const DEAD_PID = 999999999;
 
@@ -74,8 +75,8 @@ test("missing, unreadable, and malformed activity state returns zero counts with
   assert.equal(activityCounts(project).runningSubagents, 0);
 });
 
-test("running spawn rows are counted across every session and issue", { concurrency: false }, (t) => {
-  const { project } = isolated(t);
+test("running spawn rows are counted across every session and issue", { concurrency: false }, async (t) => {
+  const { root, project } = isolated(t);
   const first = createIssue(project, "session-one", "Delegate one");
   startSpawn(project, "session-one", first.issue.id, { id: "spawn-1", agent: "worker",
     description: "still running", state: "running", childSession: "spawn-1" });
@@ -88,7 +89,8 @@ test("running spawn rows are counted across every session and issue", { concurre
   const other = createIssue(project, "session-two", "Delegate elsewhere");
   startSpawn(project, "session-two", other.issue.id, { id: "spawn-4", agent: "worker",
     description: "third running", state: "running", childSession: "spawn-4" });
-  assert.equal(activityCounts(project).runningSubagents, 3);
+  const withoutSidecar = await ownInstall(root)("activity.ts");
+  assert.equal(withoutSidecar.activityCounts(project).runningSubagents, 3);
 });
 
 test("heavy active tickets and background running jobs count live processes only", { concurrency: false }, (t) => {
@@ -168,9 +170,6 @@ test("running subagents come from machine-wide wf-agents slots when the sidecar 
   const dir = join(root, "subagents");
   process.env.WORKFORCE_SUBAGENTS_DIR = dir;
   const started = processStartTime(process.pid);
-  const bin = join(project, ".pi", "workforce", "bin");
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "wf-agents"), "#!/bin/sh\n");
   const work = createIssue(project, "session-one", "Machine slots");
   startSpawn(project, "session-one", work.issue.id, { id: "spawn-project", agent: "worker",
     description: "project row", state: "running", childSession: "spawn-project" });

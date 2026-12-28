@@ -1,10 +1,10 @@
 /** Automatic detached-process capture and wf-bg-watch integration. */
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentDir } from "./config.ts";
+import { ownProgram } from "./config.ts";
 import { commandDigest, commandInvocations, deriveScriptDescription, describeScriptCommand, extractScriptDescription, isGenericBackgroundStartDescription, normalizeScriptCommand, retryArgsWithoutUnknownOptions } from "./heavy.ts";
 import { reportDegrade } from "./report.ts";
 import { normalizeAgentDescription } from "./short-text.ts";
@@ -499,17 +499,13 @@ export function wrapHeavyBackgroundCommand(options: HeavyBackgroundOptions): str
     `printf '\\nPWF_BG_PID=%s ${marker}\\nPWF_BG_LOG=%s ${marker}\\n' "$child" ${quotedLog}`;
 }
 
-export function backgroundSidecar(cwd: string): string | undefined {
-  const candidates = [
-    join(cwd, ".pi", "workforce", "bin", "wf-bg-watch"),
-    join(agentDir(), "workforce", "bin", "wf-bg-watch"),
-  ];
-  return candidates.find((path) => existsSync(path));
+export function backgroundSidecar(): string | undefined {
+  return ownProgram("wf-bg-watch");
 }
 
 export function registerBackgroundJob(cwd: string, session: string, pid: number, command: string,
   logPath?: string, description?: string, matchCommand?: string): string {
-  const sidecar = backgroundSidecar(cwd);
+  const sidecar = backgroundSidecar();
   if (!sidecar) return "Workforce background watcher unavailable; continuing.";
   const normalized = normalizeScriptCommand(matchCommand ?? command);
   const digest = commandDigest(normalized);
@@ -590,7 +586,7 @@ export function formatBackgroundNotice(notice: BackgroundNotice): string {
 }
 
 export function sampleBackgroundState(cwd: string): BackgroundSample {
-  const sidecar = backgroundSidecar(cwd);
+  const sidecar = backgroundSidecar();
   if (!sidecar) return { notices: [], running: 0 };
   try {
     const output = execFileSync("python3", [sidecar, "sample"],

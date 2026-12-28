@@ -1649,7 +1649,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       const scriptCandidate = !testCommand && !heavy && isLongScriptCommand(command);
       const autoBackground = autoBackgroundAllowed && event.toolName === "bash" && !explicitBackground && (testCommand || heavy || scriptCandidate);
       const heavyOptions = (source: string, label: string, logPath: string) => {
-        const sidecar = sidecarPath(ctx.cwd);
+        const sidecar = sidecarPath();
         if (!sidecar) {
           const notice = "Workforce heavy sidecar unavailable; continuing without heavy queue.";
           heavyNotices.set(event.toolCallId, notice);

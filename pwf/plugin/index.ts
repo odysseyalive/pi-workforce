@@ -16,7 +16,7 @@ import { blueprintAskItems, currentBlueprintSteps } from "./blueprint.ts";
 import { agentSpawnIdFor, asksLine, countAsks, isUserHeld, itemDone, opensIssue, sideQuestion } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
-import { agentDir } from "./config.ts";
+import { agentDir, ownProgram } from "./config.ts";
 import { renderModelModeStatus, setModelMode, type ModelMode, type ModelModeScope } from "./model-modes.ts";
 import { delegationReminder, file_change, inChildSession, isCountedTool, isSubagentTool, INLINE_REASON, REMINDER_EVERY, workItemIdentity, type WorkItemGuardState } from "./dispatch-guard.ts";
 import { blockerScope, blockingSenses, claimWidenFire, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck, reasonFor, widenFireKey } from "./gate.ts";
@@ -2796,10 +2796,7 @@ export default function workforce(pi: ExtensionAPI): void {
       if (trimmed === "update" || trimmed.startsWith("update ")) {
         try {
           const tokens = trimmed.split(/\s+/).slice(1);
-          const helper = [
-            join(ctx.cwd, ".pi", "workforce", "bin", "workforce_update.py"),
-            join(agentDir(), "workforce", "bin", "workforce_update.py"),
-          ].find((path) => existsSync(path));
+          const helper = ownProgram("workforce_update.py");
           if (!helper) throw new Error("update helper unavailable; re-run the one-line installer");
           const output = execFileSync("python3", [helper, ...tokens], {
             cwd: ctx.cwd, env: process.env, encoding: "utf8", timeout: 180000,
@@ -2815,10 +2812,7 @@ export default function workforce(pi: ExtensionAPI): void {
         "companion", "ratchet", "stamp", "legacy", "ledger", "issues"]);
       if (orgCommands.has(first)) {
         try {
-          const helper = [
-            join(ctx.cwd, ".pi", "workforce", "bin", "org_engine.py"),
-            join(agentDir(), "workforce", "bin", "org_engine.py"),
-          ].find((path) => existsSync(path));
+          const helper = ownProgram("org_engine.py");
           if (!helper) throw new Error("org engine unavailable; re-run the installer");
           const argv = [helper, ...tokens];
           if (!tokens.includes("--project")) argv.push("--project", ctx.cwd);
@@ -2833,11 +2827,7 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       if (first === "release" || first === "handoff") {
         try {
-          const script = `${first}_engine.py`;
-          const helper = [
-            join(ctx.cwd, ".pi", "workforce", "bin", script),
-            join(agentDir(), "workforce", "bin", script),
-          ].find((path) => existsSync(path));
+          const helper = ownProgram(`${first}_engine.py`);
           if (!helper) throw new Error(`${first} helper unavailable; re-run the installer`);
           const output = execFileSync("python3", [helper, ...tokens.slice(1)], { cwd: ctx.cwd,
             env: process.env, encoding: "utf8", timeout: 180000, stdio: ["ignore", "pipe", "pipe"] });
@@ -2938,10 +2928,7 @@ export default function workforce(pi: ExtensionAPI): void {
             `type "continue from the handoff in ${named}" to pick it up.`, "warning");
           return;
         }
-        const helper = [
-          join(ctx.cwd, ".pi", "workforce", "bin", "handoff_engine.py"),
-          join(agentDir(), "workforce", "bin", "handoff_engine.py"),
-        ].find((path) => existsSync(path));
+        const helper = ownProgram("handoff_engine.py");
         if (!helper) throw new Error("handoff helper unavailable; re-run the installer");
         await withRequest(ctx, `Continue from the handoff in ${named}`, async (issueId) => {
           const asksPath = join(paths(ctx.cwd).asks, `${session}.${issueId}.json`);

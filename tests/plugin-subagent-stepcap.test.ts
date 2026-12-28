@@ -226,6 +226,7 @@ test("subagent tool output includes partial text and the step-cap reason, and re
     CHILD: process.env.PI_WORKFORCE_CHILD,
     STEPS: process.env.PI_WORKFORCE_STEPS,
     DEPTH: process.env.PI_WORKFORCE_DEPTH,
+    SUBAGENTS_DIR: process.env.WORKFORCE_SUBAGENTS_DIR,
   };
   const root = mkdtempSync(join(tmpdir(), "pwf-subagent-cap-"));
   const project = join(root, "project");
@@ -238,10 +239,12 @@ test("subagent tool output includes partial text and the step-cap reason, and re
     restoreEnv("PI_WORKFORCE_CHILD", saved.CHILD);
     restoreEnv("PI_WORKFORCE_STEPS", saved.STEPS);
     restoreEnv("PI_WORKFORCE_DEPTH", saved.DEPTH);
+    restoreEnv("WORKFORCE_SUBAGENTS_DIR", saved.SUBAGENTS_DIR);
     rmSync(root, { recursive: true, force: true });
   });
   process.env.HOME = join(root, "home");
   process.env.PI_CODING_AGENT_DIR = agent;
+  process.env.WORKFORCE_SUBAGENTS_DIR = join(root, "subagents");
   delete process.env.PI_WORKFORCE_CHILD;
   delete process.env.PI_WORKFORCE_STEPS;
   delete process.env.PI_WORKFORCE_DEPTH;

@@ -1,8 +1,6 @@
 /** Deterministic task and tool-channel classification, ported from opencode-workforce. */
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { agentDir } from "./config.ts";
+import { ownPath } from "./config.ts";
 import { commandInvocations, type ShellInvocation } from "./heavy.ts";
 import { currentReportContext, reportDegrade } from "./report.ts";
 
@@ -64,10 +62,7 @@ export function loadTable(): CompiledTable {
   if (defaultTable) return defaultTable;
   const candidates: string[] = [];
   if (process.env.PI_WORKFORCE_TASK_KINDS) candidates.push(process.env.PI_WORKFORCE_TASK_KINDS);
-  candidates.push(fileURLToPath(new URL("../data/task-kinds.json", import.meta.url)));
-  candidates.push(fileURLToPath(new URL("../../workforce/data/task-kinds.json", import.meta.url)));
-  if (process.cwd()) candidates.push(join(process.cwd(), ".pi", "workforce", "data", "task-kinds.json"));
-  candidates.push(join(agentDir(), "workforce", "data", "task-kinds.json"));
+  candidates.push(ownPath("data", "task-kinds.json"));
   for (const path of candidates) {
     try {
       if (existsSync(path)) {

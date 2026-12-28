@@ -10,6 +10,7 @@ import { heavyRunCommand, registerBackgroundJob, wrapHeavyBackgroundCommand, wra
 import { registerGuards } from "../pwf/plugin/guards.ts";
 import { deriveScriptDescription, describeScriptCommand, extractScriptDescription, heavyAdvisory, isGenericBackgroundStartDescription, scriptDescriptionFromStored, SCRIPT_DESCRIPTION_GUIDANCE } from "../pwf/plugin/heavy.ts";
 import { renderActivityLine } from "../pwf/plugin/worklist.ts";
+import { ownInstall } from "./own-install.ts";
 
 const DEAD_PID = 999999999;
 const LONG_DESC = "Run the long analysis script over all project fixture files carefully now";
@@ -603,11 +604,9 @@ test("guards pass the extracted description into wf-heavy run and wf-bg-watch re
 
 test("S2b helper option failure: old wf-heavy and wf-bg-watch rejecting --description still run commands and register jobs", { concurrency: false, timeout: 15000 }, async (t) => {
   const { project } = isolated(t);
-  const bin = join(project, ".pi", "workforce", "bin");
-  mkdirSync(bin, { recursive: true });
   const oldHeavyLog = join(project, "old-heavy-args.log");
   const oldBgLog = join(project, "old-bg-args.log");
-  writeFileSync(join(bin, "wf-heavy"), `#!/usr/bin/env python3
+  const load = ownInstall(project, { "wf-heavy": `#!/usr/bin/env python3
 import argparse, json, os, subprocess, sys
 log = os.environ.get("OLD_HEAVY_LOG")
 if log:
@@ -640,8 +639,7 @@ elif args.command == "run":
     with open(args.log, "ab") as handle:
         status = subprocess.call(["/bin/sh", "-c", args.run_command], stdout=handle, stderr=handle)
     sys.exit(status)
-`);
-  writeFileSync(join(bin, "wf-bg-watch"), `#!/usr/bin/env python3
+`, "wf-bg-watch": `#!/usr/bin/env python3
 import argparse, json, os, sys
 log = os.environ.get("OLD_BG_LOG")
 if log:
@@ -667,9 +665,10 @@ if args.digest: job["digest"] = args.digest
 if args.log: job["log"] = args.log
 if args.exit_file: job["exitFile"] = args.exit_file
 print(json.dumps({"job": job}))
-`);
-  chmodSync(join(bin, "wf-heavy"), 0o755);
-  chmodSync(join(bin, "wf-bg-watch"), 0o755);
+` });
+  const { heavyAdvisory } = await load("heavy.ts");
+  const { registerGuards } = await load("guards.ts");
+  const { registerBackgroundJob } = await load("background.ts");
   process.env.OLD_HEAVY_LOG = oldHeavyLog;
   process.env.OLD_BG_LOG = oldBgLog;
   process.env.PI_WORKFORCE_BG = "off";
@@ -742,17 +741,14 @@ print(json.dumps({"job": job}))
 
 test("S2b helper option failure: unrelated helper errors are reported without retrying", { concurrency: false, timeout: 10000 }, async (t) => {
   const { project } = isolated(t);
-  const bin = join(project, ".pi", "workforce", "bin");
-  mkdirSync(bin, { recursive: true });
   const calls = join(project, "bg-calls.log");
-  writeFileSync(join(bin, "wf-bg-watch"), `#!/usr/bin/env python3
+  const { registerBackgroundJob } = await ownInstall(project, { "wf-bg-watch": `#!/usr/bin/env python3
 import sys
 with open(${JSON.stringify(calls)}, "a") as handle:
     handle.write("call\\n")
 sys.stderr.write("wf-bg-watch: fatal: permission denied\\n")
 sys.exit(2)
-`);
-  chmodSync(join(bin, "wf-bg-watch"), 0o755);
+` })("background.ts");
   const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
   try {
     const message = registerBackgroundJob(project, "ses-old-error", child.pid!, "pytest -q", undefined, "Run the tests");

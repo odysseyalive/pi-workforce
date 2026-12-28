@@ -12,6 +12,7 @@ import { isFetchCommand, isJurorRole, isProtectedBashWrite, isTestCommand, juror
 import { commandDigest, heavyAdvisory, heavyLane, isHeavyCommand, isHeavyReleaseCommand, releaseAdvisory, waitForHeavySlot } from "../pwf/plugin/heavy.ts";
 import { readMemory } from "../pwf/plugin/memory.ts";
 import { parsePeerEnvelope, peerFrom, peerWords } from "../pwf/plugin/peer.ts";
+import { ownInstall } from "./own-install.ts";
 
 function isolated(t: any): string {
   const previous = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
@@ -80,7 +81,7 @@ async function waitFor(check: () => boolean, timeoutMs = 3000): Promise<void> {
 }
 
 function guardHarness(root: string, session: string, hasUI = false,
-  options: { sendMessage?: boolean; guard?: any } = {}) {
+  options: { sendMessage?: boolean; guard?: any; register?: typeof registerGuards } = {}) {
   const handlers = new Map<string, any>();
   const messages: Array<{ message: any; options: any }> = [];
   const pi: any = { on(event: string, handler: any) { handlers.set(event, handler); } };
@@ -90,7 +91,7 @@ function guardHarness(root: string, session: string, hasUI = false,
       return Promise.resolve();
     };
   }
-  registerGuards(pi as any, options.guard ?? {});
+  (options.register ?? registerGuards)(pi as any, options.guard ?? {});
   const notifications: string[] = [];
   const ctx = {
     cwd: root,
@@ -1185,7 +1186,8 @@ test("children and no-UI modes never auto-background scripts or tests", { concur
     const root = isolated(t);
     if (setup.depth) process.env.PI_WORKFORCE_DEPTH = setup.depth;
     if (setup.child) process.env.PI_WORKFORCE_CHILD = setup.child;
-    const { handlers, ctx } = guardHarness(root, `session-no-bg-${setup.name}`, setup.hasUI);
+    const { registerGuards: register } = await ownInstall(root)("guards.ts");
+    const { handlers, ctx } = guardHarness(root, `session-no-bg-${setup.name}`, setup.hasUI, { register });
     for (const [index, command] of ["sh slow.sh", "node --test", "sleep 2"].entries()) {
       const input = { command };
       const result = await handlers.get("tool_call")!({
@@ -1500,7 +1502,8 @@ test("foreground heavy wrapper starts a positive timeout after the slot and rais
 
 test("foreground heavy command degrades loudly without blocking when the sidecar is missing", { concurrency: false, timeout: 5000 }, async (t) => {
   const root = isolated(t);
-  const { handlers, ctx } = guardHarness(root, "session-missing");
+  const { registerGuards: register } = await ownInstall(root)("guards.ts");
+  const { handlers, ctx } = guardHarness(root, "session-missing", false, { register });
   const stderrChunks: string[] = [];
   const originalWrite = process.stderr.write.bind(process.stderr);
   process.stderr.write = ((chunk: any, ...args: any[]) => {
@@ -1955,7 +1958,8 @@ test("S2e marker lines in the middle of wrapped output are not treated as a tail
 
 test("heavy advisory keeps real command output visible as one short line and raw detail model-only", { concurrency: false }, async (t) => {
   const root = isolated(t);
-  const { handlers, ctx, messages } = guardHarness(root, "session-heavy-display");
+  const { registerGuards: register } = await ownInstall(root)("guards.ts");
+  const { handlers, ctx, messages } = guardHarness(root, "session-heavy-display", false, { register });
   const input = { command: "npm test" };
   const toolCallResult = await handlers.get("tool_call")!({
     toolName: "bash", toolCallId: "call-heavy-display", input,

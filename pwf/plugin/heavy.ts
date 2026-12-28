@@ -1,10 +1,10 @@
 /** Machine-wide heavy-job queue. Heavy commands wait for a slot; nothing is killed, paused, or throttled. */
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { agentDir } from "./config.ts";
+import { ownProgram } from "./config.ts";
 import { reportDegrade } from "./report.ts";
 import { normalizeAgentDescription } from "./short-text.ts";
 
@@ -858,12 +858,8 @@ export function heavyQueuedSessions(env: NodeJS.ProcessEnv = process.env): Set<s
   return sessions;
 }
 
-export function sidecarPath(cwd: string): string | undefined {
-  const candidates = [
-    join(cwd, ".pi", "workforce", "bin", "wf-heavy"),
-    join(agentDir(), "workforce", "bin", "wf-heavy"),
-  ];
-  return candidates.find((path) => existsSync(path));
+export function sidecarPath(): string | undefined {
+  return ownProgram("wf-heavy");
 }
 
 export interface HeavyTicket {
@@ -917,7 +913,7 @@ function noticeText(parsed: any, fallback: string): string {
 
 /** Synchronous single attempt, kept for compatibility and status/test helpers. */
 export function heavyAdvisory(cwd: string, session: string, command: string, pid: number, requestId?: string, description?: string): HeavyAdvisory {
-  const sidecar = sidecarPath(cwd);
+  const sidecar = sidecarPath();
   if (!sidecar) return { notice: "Workforce heavy sidecar unavailable; continuing without heavy queue.", degraded: true };
   let args = [sidecar, "acquire", "--session", session, "--digest", commandDigest(normalizeScriptCommand(command)),
     "--label", "shell-heavy", "--lane", heavyLane(command), "--pid", String(pid),
@@ -1084,7 +1080,7 @@ export async function waitForHeavySlot(
   const request = typeof sidecarOrRequest === "string" ? maybeRequest! : sidecarOrRequest;
   const sidecar = typeof sidecarOrRequest === "string"
     ? sidecarOrRequest
-    : request.sidecar ?? sidecarPath(cwd);
+    : request.sidecar ?? sidecarPath();
   if (!sidecar) {
     return {
       acquired: false, degraded: true, queued: false,
@@ -1176,7 +1172,7 @@ export async function waitForHeavySlot(
 }
 
 export function releaseAdvisory(cwd: string, ticketId: string): void {
-  const sidecar = sidecarPath(cwd);
+  const sidecar = sidecarPath();
   if (!sidecar) return;
   try {
     execFileSync("python3", [sidecar, "release", "--id", ticketId], {

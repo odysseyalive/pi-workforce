@@ -29,7 +29,7 @@ function withIsolatedHost(t: any) {
       delete process.env[key];
     }
   }
-  for (const key of ["HOME", "PI_CODING_AGENT_DIR"]) saved.set(key, process.env[key]);
+  for (const key of ["HOME", "PI_CODING_AGENT_DIR", "WORKFORCE_BG_DIR"]) saved.set(key, process.env[key]);
 
   const root = mkdtempSync(join(tmpdir(), "pwf-delegation-guidance-"));
   const home = join(root, "home");
@@ -40,6 +40,7 @@ function withIsolatedHost(t: any) {
   mkdirSync(join(project, ".pi", "agents"), { recursive: true });
   process.env.HOME = home;
   process.env.PI_CODING_AGENT_DIR = agentDir;
+  process.env.WORKFORCE_BG_DIR = join(root, "bg");
 
   for (const [name, description] of [
     ["coder", "implement or repair code"],

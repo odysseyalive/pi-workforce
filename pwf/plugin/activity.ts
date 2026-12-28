@@ -166,8 +166,8 @@ function subagentsDirectory(): string {
   return process.env.WORKFORCE_SUBAGENTS_DIR || join(tmpdir(), "workforce-subagents");
 }
 
-function machineRunningSubagents(cwd: string): number | undefined {
-  if (!agentSlotsSidecar(cwd)) return undefined;
+function machineRunningSubagents(): number | undefined {
+  if (!agentSlotsSidecar()) return undefined;
   try {
     const state = readState(join(subagentsDirectory(), "state.json"));
     if (!state || !Array.isArray(state.active)) return 0;
@@ -186,7 +186,7 @@ function machineRunningSubagents(cwd: string): number | undefined {
 }
 
 function runningSubagents(cwd: string): number {
-  const machine = machineRunningSubagents(cwd);
+  const machine = machineRunningSubagents();
   if (machine !== undefined) return machine;
   try {
     let count = 0;

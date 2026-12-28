@@ -22,9 +22,7 @@
 
 import crypto from "node:crypto";
 import fs from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { agentDir } from "./config.ts";
+import { ownPath } from "./config.ts";
 import { currentReportContext, reportDegrade } from "./report.ts";
 import { channelsForTool, toolSources } from "./classify.ts";
 import { declaredHold } from "./stop.ts";
@@ -32,18 +30,14 @@ import { declaredHold } from "./stop.ts";
 export const SEAT_ONLY_TRIPS = ["quantified", "relayed", "handback", "image"];
 export const BLIND_DOCKET = ["smell", "intuition"];
 
-// loadThresholds reads the recorded budgets. The plugin lives in two layouts (the repository
-// and the install), so the same two candidates as loadTable are tried; OWF_THRESHOLDS
-// overrides both for a probe. A caller that cannot read it passes blind 0 rather than
+// loadThresholds reads the recorded budgets, from the same place as loadTable; OWF_THRESHOLDS
+// overrides it for a probe. A caller that cannot read it passes blind 0 rather than
 // inventing a spend.
 export function loadThresholds() {
   const candidates = [];
   if (process.env.PI_WORKFORCE_THRESHOLDS) candidates.push(process.env.PI_WORKFORCE_THRESHOLDS);
   if (process.env.OWF_THRESHOLDS) candidates.push(process.env.OWF_THRESHOLDS);
-  candidates.push(fileURLToPath(new URL("../data/thresholds.json", import.meta.url)));
-  candidates.push(fileURLToPath(new URL("../../workforce/data/thresholds.json", import.meta.url)));
-  if (process.cwd()) candidates.push(process.cwd() + "/.pi/workforce/data/thresholds.json");
-  candidates.push(join(agentDir(), "workforce", "data", "thresholds.json"));
+  candidates.push(ownPath("data", "thresholds.json"));
   for (const path of candidates) {
     try {
       if (fs.existsSync(path)) return JSON.parse(fs.readFileSync(path, "utf8"));

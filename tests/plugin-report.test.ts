@@ -5,8 +5,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { registerGuards } from "../pwf/plugin/guards.ts";
 import { bindReportContext, reportDegrade, resetReportState } from "../pwf/plugin/report.ts";
+import { ownInstall } from "./own-install.ts";
 
 const PLUGIN_DIR = fileURLToPath(new URL("../pwf/plugin/", import.meta.url));
 
@@ -159,8 +159,8 @@ test("without a UI the shared reporter writes the raw line to stderr", { concurr
 });
 
 test("a UI session degrade from a missing heavy sidecar keeps stderr empty and notifies once", { concurrency: false }, async (t) => {
-  const { project } = isolate(t);
-  resetReportState();
+  const { root, project } = isolate(t);
+  const { registerGuards } = await ownInstall(root)("guards.ts");
   process.env.PI_WORKFORCE_HEAVY = "on";
   const chunks = captureStderr(t);
   const handlers = new Map<string, any>();

@@ -2,8 +2,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { agentDir } from "./config.ts";
+import { agentDir, ownPath } from "./config.ts";
 
 export type ModelMode = "single" | "anthropic";
 export type ModelModeSource = "default" | "user" | "project";
@@ -223,20 +222,9 @@ export function modelModesPaths(cwd: string, agentRoot = agentDir()): { user: st
   };
 }
 
-export function agentModelsDataPath(cwd: string, agentRoot = agentDir(), env: NodeJS.ProcessEnv = process.env): string {
+export function agentModelsDataPath(env: NodeJS.ProcessEnv = process.env): string {
   const explicit = env.PWF_AGENT_MODELS_FILE;
-  if (explicit) return resolve(explicit);
-  const moduleDir = dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    join(moduleDir, "..", "data", AGENT_MODELS_FILE),
-    join(moduleDir, "..", "..", "workforce", "data", AGENT_MODELS_FILE),
-    join(resolve(cwd), ".pi", "workforce", "data", AGENT_MODELS_FILE),
-    join(agentRoot, "workforce", "data", AGENT_MODELS_FILE),
-  ];
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return candidates[0];
+  return explicit ? resolve(explicit) : ownPath("data", AGENT_MODELS_FILE);
 }
 
 function mergeOverrides(base: AgentModelBase, user: ModelModesOverride, project: ModelModesOverride,
@@ -268,8 +256,8 @@ function mergeOverrides(base: AgentModelBase, user: ModelModesOverride, project:
   return { mode, modeSource, provider, providerSource, agents, defaultAgent: { ...base.defaultAgent }, agentRowPaths };
 }
 
-function loadBase(cwd: string, agentRoot: string, env: NodeJS.ProcessEnv): { base: AgentModelBase; dataPath: string } {
-  const dataPath = agentModelsDataPath(cwd, agentRoot, env);
+function loadBase(env: NodeJS.ProcessEnv): { base: AgentModelBase; dataPath: string } {
+  const dataPath = agentModelsDataPath(env);
   if (!existsSync(dataPath)) {
     throw new Error(`agent model map ${dataPath} is missing; reinstall Pi Workforce or set PWF_AGENT_MODELS_FILE`);
   }
@@ -280,7 +268,7 @@ function loadBase(cwd: string, agentRoot: string, env: NodeJS.ProcessEnv): { bas
 function buildResolution(cwd: string, agentRoot: string, env: NodeJS.ProcessEnv,
   userOverride?: ModelModesOverride, projectOverride?: ModelModesOverride): ModelModesResolution {
   const paths = modelModesPaths(cwd, agentRoot);
-  const { base, dataPath } = loadBase(cwd, agentRoot, env);
+  const { base, dataPath } = loadBase(env);
   const user = userOverride ?? readOverride(paths.user);
   const project = projectOverride ?? readOverride(paths.project);
   const merged = mergeOverrides(base, user, project, paths, dataPath);
@@ -1072,7 +1060,7 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   const env = options.env ?? process.env;
   const scope: ModelModeScope = options.scope === "project" ? "project" : "all";
   const paths = modelModesPaths(cwd, agentRoot);
-  const { base, dataPath } = loadBase(cwd, agentRoot, env);
+  const { base, dataPath } = loadBase(env);
   const userRead = readOverrideRaw(paths.user);
   const projectRead = readOverrideRaw(paths.project);
   const targetPath = scope === "project" ? paths.project : paths.user;
