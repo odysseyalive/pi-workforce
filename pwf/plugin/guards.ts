@@ -20,6 +20,28 @@ const PROTECTED_PATHS = new Set([
 ]);
 const PROTECTED_PREFIXES = [".pi/workforce/owners/"];
 
+const CONVERSION_PROMPT_RX = /(?:\/skill:convert-claude\b|\bconvert-claude\b|\bconvert\s+(?:this\s+|the\s+|a\s+|my\s+)?claude(?:\s+(?:code\s+)?project)?\s+(?:to|into)\s+pi\b|\bclaude\s+(?:code\s+)?project\s+(?:to|into)\s+pi\b)/i;
+const MCP_READERS = new Set(["cat", "head", "tail", "less", "more", "grep", "rg", "sed", "awk"]);
+const conversionSessions = new Set<string>();
+
+function isConversionPrompt(text: unknown): boolean {
+  return typeof text === "string" && CONVERSION_PROMPT_RX.test(text);
+}
+
+function isMcpConfigPath(value: string): boolean {
+  const normalized = value.replace(/\\/g, "/").replace(/["']/g, "");
+  return basename(normalized) === ".mcp.json";
+}
+
+function readsMcpConfig(command: string): boolean {
+  for (const invocation of commandInvocations(command)) {
+    if (!MCP_READERS.has(invocation.name)) continue;
+    if (invocation.args.some((arg) => isMcpConfigPath(arg))) return true;
+    if (invocation.args.some((arg) => /(?:^|[<>\s])\.mcp\.json(?:$|[<>\s])/.test(arg))) return true;
+  }
+  return false;
+}
+
 export function protectedPathReason(cwd: string, target: string): string | undefined {
   const absolute = resolve(cwd, target);
   const rel = relative(resolve(cwd), absolute).replace(/\\/g, "/");
@@ -891,9 +913,20 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
     backgroundWakeTimers.set(session, timer);
   };
 
+  pi.on("input", async (event, ctx) => {
+    const session = ctx?.sessionManager?.getSessionId?.();
+    if (session && event?.source !== "extension" && isConversionPrompt(event?.text)) {
+      conversionSessions.add(session);
+    }
+    return { action: "continue" };
+  });
+
   pi.on("before_agent_start", async (event, ctx) => {
-    if (process.env.PI_WORKFORCE_BG === "off") return;
     const session = ctx.sessionManager.getSessionId();
+    if ((event as any)?.messageType === "user" && isConversionPrompt((event as any)?.prompt)) {
+      conversionSessions.add(session);
+    }
+    if (process.env.PI_WORKFORCE_BG === "off") return;
     if (backgroundWakeTimers.has(session) && ctx?.hasUI) backgroundWakeContexts.set(session, ctx);
     const sample = sampleBackgroundState(ctx.cwd);
     const notices = sample.notices.filter((notice) => notice.session === session);
@@ -910,14 +943,41 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
 
   pi.on("session_shutdown", async (_event, ctx) => {
     const session = ctx?.sessionManager?.getSessionId?.();
-    if (session) stopBackgroundWakeTimer(session);
-    else stopAllBackgroundWakeTimers();
+    if (session) {
+      stopBackgroundWakeTimer(session);
+      conversionSessions.delete(session);
+    } else {
+      stopAllBackgroundWakeTimers();
+    }
   });
 
   pi.on("tool_call", async (event, ctx) => {
     const dispatchReason = dispatchBlockReason(ctx.cwd, event.toolName, event.input,
       Number(process.env.PI_WORKFORCE_DEPTH ?? "0"), process.env.PI_WORKFORCE_CHILD);
     if (dispatchReason) return { block: true, reason: `P03_DISPATCH_GUARD: ${dispatchReason}` };
+    const session = ctx?.sessionManager?.getSessionId?.();
+    if (session && conversionSessions.has(session)) {
+      if (event.toolName === "read") {
+        const target = String((event.input as any)?.path ?? (event.input as any)?.file_path ?? "");
+        if (target && isMcpConfigPath(target)) {
+          return {
+            block: true,
+            reason: "P03_CONVERT_SECRET_GUARD: do not open .mcp.json directly during a conversion; " +
+              "pwf convert reports it with secret values replaced by ${NAME} placeholders and never prints values.",
+          };
+        }
+      }
+      if (event.toolName === "bash" || event.toolName === "powershell") {
+        const command = String((event.input as any)?.command ?? "");
+        if (readsMcpConfig(command)) {
+          return {
+            block: true,
+            reason: "P03_CONVERT_SECRET_GUARD: do not cat or read .mcp.json directly during a conversion; " +
+              "pwf convert reports it with secret values replaced by ${NAME} placeholders and never prints values.",
+          };
+        }
+      }
+    }
     if (event.toolName === "write" || event.toolName === "edit") {
       const target = String((event.input as any)?.path ?? (event.input as any)?.file_path ?? "");
       const reason = target ? protectedPathReason(ctx.cwd, target) : undefined;

@@ -171,9 +171,9 @@ class AgentTests(ConvertTestBase):
     def _fixture_agent(self):
         write(self.claude("skills/report/SKILL.md"),
               "---\nname: report\ndescription: Report skill\n---\nRun.\n")
-        write(self.claude("agents/tester.md"),
+        write(self.claude("agents/shop-tester.md"),
               "---\n"
-              "name: tester\n"
+              "name: shop-tester\n"
               "description: >-\n"
               "  Runs the tests of the shop.\n"
               "  Use after every change.\n"
@@ -198,7 +198,7 @@ class AgentTests(ConvertTestBase):
               "---\nname: big\ndescription: Big\nmodel: opus\neffort: low\n"
               "maxTurns: 250\n---\nBody.\n")
         report = self.convert(apply=True)
-        tester = (self.project / ".pi" / "agents" / "tester.md").read_text()
+        tester = (self.project / ".pi" / "agents" / "shop-tester.md").read_text()
         self.assertIn("Runs the tests of the shop. Use after every change.", tester)
         self.assertIn("tools: [read, bash, grep, mcp__shop__query]", tester)
         self.assertIn("steps: 100", tester)
@@ -226,7 +226,7 @@ class AgentTests(ConvertTestBase):
                 self.assertNotIn("model", fields)
                 self.assertNotIn("effort", fields)
         tester_entry = [x for x in report["converted"]
-                        if x.get("sourceRelative") == ".claude/agents/tester.md"][0]
+                        if x.get("sourceRelative") == ".claude/agents/shop-tester.md"][0]
         reasons = {c["field"]: c["reason"] for c in tester_entry["fieldChanges"]}
         self.assertIn("background", reasons)
         self.assertIn("disallowedTools", reasons)
@@ -235,7 +235,7 @@ class AgentTests(ConvertTestBase):
         self.assertTrue(any(name == "AskUserQuestion" and line == 16 for _f, name, line in unknown),
                         unknown)
         self.assertTrue(any(name == "Task" for _f, name, _l in unknown))
-        self.assertTrue(any(name == "Bash" for _f, name, _l in unknown))
+        self.assertFalse(any(name == "Bash" for _f, name, _l in unknown))
 
 
 class CommandTests(ConvertTestBase):
@@ -649,8 +649,8 @@ class WorkforceTests(ConvertTestBase):
         write(self.claude("workforce/org-chart.md"),
               "# Org Chart\n\n## Roster\n\n| Role | Description |\n|---|---|\n| tester | Tests |\n")
         write(self.claude("workforce/roster.md"), "# Roster\n")
-        write(self.claude("agents/tester.md"),
-              "---\nname: tester\ndescription: Runs tests\n---\nBody\n")
+        write(self.claude("agents/shop-tester.md"),
+              "---\nname: shop-tester\ndescription: Runs tests\n---\nBody\n")
         write(self.project / ".pi" / "workforce" / "org-chart.md",
               "# Existing Pi Chart\n")
         before_handoff = tree_hashes(handoff)
@@ -679,7 +679,7 @@ class WorkforceTests(ConvertTestBase):
         self.assertIn("## Roster", org["reason"])
         self.assertIn("## Roles", org["reason"])
         self.assertIn("## Roles", org["proposedRolesTable"])
-        self.assertIn("tester", org["proposedRolesTable"])
+        self.assertIn("shop-tester", org["proposedRolesTable"])
         self.assertIn("Runs tests", org["proposedRolesTable"])
         self.assertEqual("# Existing Pi Chart\n",
                          (self.project / ".pi" / "workforce" / "org-chart.md").read_text())
@@ -738,10 +738,10 @@ class WorkforceTests(ConvertTestBase):
 
 class OrgChartTests(ConvertTestBase):
     def _agents(self):
-        write(self.claude("agents/tester.md"),
-              "---\nname: tester\ndescription: Runs tests\n---\nBody\n")
-        write(self.claude("agents/reviewer.md"),
-              "---\nname: reviewer\ndescription: Reviews changes\n---\nBody\n")
+        write(self.claude("agents/shop-tester.md"),
+              "---\nname: shop-tester\ndescription: Runs tests\n---\nBody\n")
+        write(self.claude("agents/shop-reviewer.md"),
+              "---\nname: shop-reviewer\ndescription: Reviews changes\n---\nBody\n")
 
     def test_org_chart_dry_run_proposal_opt_in_write_and_never_overwrite(self):
         self._agents()
@@ -753,21 +753,21 @@ class OrgChartTests(ConvertTestBase):
         dry = json.loads(out)
         proposal = dry["proposedOrgChart"]
         self.assertIn("## Roles", proposal)
-        self.assertIn("tester", proposal)
+        self.assertIn("shop-tester", proposal)
         self.assertIn("Runs tests", proposal)
-        self.assertIn("reviewer", proposal)
+        self.assertIn("shop-reviewer", proposal)
         self.assertIn("Reviews changes", proposal)
         org = [x for x in dry["needsDecision"]
                if x.get("sourceRelative") == ".claude/workforce/org-chart.md"][0]
         self.assertIn("## Roster", org["reason"])
         self.assertIn("## Roles", org["proposedRolesTable"])
-        self.assertIn("tester", org["proposedRolesTable"])
+        self.assertIn("shop-tester", org["proposedRolesTable"])
         self.assertIn("Runs tests", org["proposedRolesTable"])
         # Readable dry run also shows the proposal.
         code, text_out, err = self.run_cli("--text")
         self.assertEqual(0, code, err)
         self.assertIn("## Roles", text_out)
-        self.assertIn("tester", text_out)
+        self.assertIn("shop-tester", text_out)
         # Apply without opt-in writes no org chart.
         code, out, err = self.run_cli("--apply")
         self.assertEqual(0, code, err)
@@ -780,9 +780,9 @@ class OrgChartTests(ConvertTestBase):
         self.assertTrue(chart.is_file())
         chart_text = chart.read_text()
         self.assertIn("## Roles", chart_text)
-        self.assertIn("tester", chart_text)
+        self.assertIn("shop-tester", chart_text)
         self.assertIn("Runs tests", chart_text)
-        self.assertIn("reviewer", chart_text)
+        self.assertIn("shop-reviewer", chart_text)
         report = json.loads(out)
         self.assertTrue(any(c.get("kind") == "org-chart"
                             for c in report["created"]))
@@ -858,8 +858,11 @@ class ReportUndoTests(ConvertTestBase):
         self.assertEqual(1, len(second["converted"]))
         self.assertEqual(".claude/skills/new/SKILL.md",
                          second["converted"][0]["sourceRelative"])
-        self.assertTrue(second["conflicts"])
-        self.assertTrue(any(x.get("conflict") for x in second["needsDecision"]))
+        self.assertEqual([], second["conflicts"])
+        unchanged = [x for x in second["needsDecision"]
+                     if x.get("sourceRelative") == ".claude/skills/foo/SKILL.md"]
+        self.assertTrue(unchanged)
+        self.assertIn("already converted, unchanged", unchanged[0]["reason"])
         self.assertEqual(existing,
                          (self.project / ".pi" / "skills" / "foo" / "SKILL.md").read_text())
         edited = self.project / ".pi" / "skills" / "new" / "SKILL.md"
@@ -869,6 +872,389 @@ class ReportUndoTests(ConvertTestBase):
         self.assertTrue(edited.exists())
         self.assertFalse((self.project / ".pi" / "skills" / "foo" / "SKILL.md").exists())
         self.assertTrue((self.project / ".pi" / "workforce" / "convert-report.json").exists())
+
+
+class SymlinkSourceTests(ConvertTestBase):
+    def test_in_project_linked_agent_copied_and_outside_link_named(self):
+        skill = self.claude("skills/studio")
+        write(skill / "SKILL.md",
+              "---\nname: studio\ndescription: Studio skill\n---\nBody.\n")
+        write(skill / "agents" / "painter" / "AGENT.md",
+              "---\nname: painter\ndescription: Paints posters\n---\nPaint carefully.\n")
+        agents = self.claude("agents")
+        agents.mkdir(parents=True, exist_ok=True)
+        os.symlink("../skills/studio/agents/painter/AGENT.md",
+                   str(agents / "painter.md"))
+        write(self.project / "outside" / "outsider.md",
+              "---\nname: outsider\ndescription: Outside\n---\nOutside secret.\n")
+        os.symlink("../../outside/outsider.md", str(agents / "outsider.md"))
+        source_before = tree_hashes(self.project, include_pi=False)
+        links_before = (os.readlink(str(agents / "painter.md")),
+                        os.readlink(str(agents / "outsider.md")))
+        report = self.convert(apply=True)
+        self.assertEqual(source_before, tree_hashes(self.project, include_pi=False))
+        self.assertEqual(links_before, (os.readlink(str(agents / "painter.md")),
+                                        os.readlink(str(agents / "outsider.md"))))
+        painter = self.project / ".pi" / "agents" / "painter.md"
+        self.assertTrue(painter.is_file())
+        self.assertFalse(painter.is_symlink())
+        self.assertIn("description: Paints posters", painter.read_text())
+        self.assertIn("Paint carefully.", painter.read_text())
+        studio_copy = self.project / ".pi" / "skills" / "studio" / "agents" / "painter" / "AGENT.md"
+        self.assertTrue(studio_copy.is_file())
+        self.assertFalse(studio_copy.is_symlink())
+        self.assertIn("Paint carefully.", studio_copy.read_text())
+        converted = [x for x in report["converted"]
+                     if x.get("sourceRelative") == ".claude/agents/painter.md"][0]
+        self.assertTrue(converted.get("followedSymlink"))
+        self.assertEqual(converted.get("linkTarget"),
+                         "../skills/studio/agents/painter/AGENT.md")
+        skipped = [x for x in report["notCarried"]
+                   if x.get("sourceRelative") == ".claude/agents/outsider.md"][0]
+        self.assertIn("symlink", skipped["reason"])
+        self.assertIn("../../outside/outsider.md", skipped["reason"])
+        self.assertFalse((self.project / ".pi" / "agents" / "outsider.md").exists())
+        self.assertIn("Outside secret.", (self.project / "outside" / "outsider.md").read_text())
+
+
+class ShippedNameClashTests(ConvertTestBase):
+    def test_claude_workforce_marked_clashes_skipped_and_unmarked_needs_decision(self):
+        wf_skill = self.claude("skills/workforce")
+        write(wf_skill / "SKILL.md",
+              "---\nname: workforce\ndescription: Claude Workforce\n---\n"
+              "<!-- origin: workforce | modifiable: true -->\nClaude workflow.\n")
+        write(wf_skill / "hooks" / "pre.sh", "#!/bin/sh\nexit 0\n", 0o755)
+        write(self.claude("skills/code-evaluator/SKILL.md"),
+              "---\nname: code-evaluator\ndescription: Shipped evaluator\n---\n"
+              "<!-- origin: workforce | modifiable: true -->\nShipped.\n")
+        write(self.claude("skills/code-evaluator/agents/code-design-advisor/AGENT.md"),
+              "---\nname: code-design-advisor\ndescription: Advisor\n---\nAdvise.\n")
+        agents = self.claude("agents")
+        agents.mkdir(parents=True, exist_ok=True)
+        os.symlink("../skills/code-evaluator/agents/code-design-advisor/AGENT.md",
+                   str(agents / "code-design-advisor.md"))
+        write(agents / "deadcode-gardener.md",
+              "---\nname: deadcode-gardener\ndescription: Project hand-written\n---\nGardener.\n")
+        write(self.claude("skills/text-eval/SKILL.md"),
+              "---\nname: text-eval\ndescription: Hand-written project evaluator\n---\nText.\n")
+        write(self.claude("skills/report/SKILL.md"),
+              "---\nname: report\ndescription: Ordinary project skill\n---\nReport.\n")
+        report = self.convert(apply=True)
+        self.assertTrue((self.project / ".pi" / "skills" / "report" / "SKILL.md").is_file())
+        for rel in (".pi/skills/workforce", ".pi/skills/code-evaluator",
+                    ".pi/skills/text-eval"):
+            self.assertFalse((self.project / rel).exists(), rel)
+        self.assertFalse((self.project / ".pi" / "hooks").exists())
+        self.assertFalse((self.project / ".pi" / "agents" / "code-design-advisor.md").exists())
+        self.assertFalse((self.project / ".pi" / "agents" / "deadcode-gardener.md").exists())
+        not_carried = {x.get("sourceRelative"): x for x in report["notCarried"]}
+        for rel in (".claude/skills/workforce/SKILL.md",
+                    ".claude/skills/workforce/hooks/pre.sh",
+                    ".claude/skills/code-evaluator/SKILL.md",
+                    ".claude/agents/code-design-advisor.md"):
+            self.assertIn(rel, not_carried)
+            self.assertIn("Pi Workforce has its own", not_carried[rel]["reason"])
+        needs = {x.get("sourceRelative"): x for x in report["needsDecision"]}
+        for rel in (".claude/skills/text-eval/SKILL.md",
+                    ".claude/agents/deadcode-gardener.md"):
+            self.assertIn(rel, needs)
+            self.assertIn("name clash", needs[rel]["reason"])
+            self.assertIn("new name", needs[rel]["reason"])
+
+
+class ReadableReportTests(ConvertTestBase):
+    def test_summary_first_and_unknown_tools_grouped_places_capped(self):
+        lines = ["---", "name: chatty", "description: Chatty", "---"]
+        lines += ["Use AskUserQuestion and TodoWrite on line %d." % i for i in range(1, 8)]
+        lines.append("Use the Bash tool safely.")
+        write(self.claude("agents/chatty.md"), "\n".join(lines) + "\n")
+        report = self.convert(apply=False)
+        code, out, err = self.run_cli("--text")
+        self.assertEqual(0, code, err)
+        self.assertLess(out.index("## Summary"), out.index("## Converted"))
+        summary = out.split("## Converted", 1)[0]
+        self.assertIn("Counts:", summary)
+        self.assertIn("needs a decision", summary)
+        self.assertIn("Body tool names not in Pi", summary)
+        self.assertLessEqual(len(summary.splitlines()), 45)
+        section = out.split("## Tool names that do not exist in Pi", 1)[1].split("\n## ", 1)[0]
+        ask_lines = [line for line in section.splitlines()
+                     if line.startswith("- AskUserQuestion x ")]
+        self.assertEqual(1, len(ask_lines))
+        self.assertIn("x 7", ask_lines[0])
+        places = re.findall(r"chatty\.md:\d+", ask_lines[0])
+        self.assertEqual(3, len(places))
+        self.assertIn("full list", ask_lines[0])
+        self.assertGreaterEqual(len(report["unknownToolNames"]), 14)
+        self.assertNotIn("Bash", {x["name"] for x in report["unknownToolNames"]})
+
+
+class ConvertCheckTests(ConvertTestBase):
+    def _good_project(self):
+        skill = self.claude("skills/foo")
+        write(skill / "SKILL.md",
+              "---\nname: foo\ndescription: Foo skill\n---\nRead references/a.md.\n")
+        write(skill / "references" / "a.md", "Reference.\n")
+        write(skill / "scripts" / "run.sh", "#!/bin/sh\nexit 0\n", 0o755)
+        write(self.claude("agents/a.md"),
+              "---\nname: a\ndescription: A agent\ntools: [read]\n---\nBody.\n")
+
+    def test_check_clean_then_missing_description_and_path_faults(self):
+        self._good_project()
+        code, out, err = self.run_cli("--apply")
+        self.assertEqual(0, code, err)
+        code, out, err = self.run_cli("--check")
+        self.assertEqual(0, code, out + err)
+        self.assertEqual("", out.strip())
+        skill_md = self.project / ".pi" / "skills" / "foo" / "SKILL.md"
+        original = skill_md.read_text()
+        skill_md.write_text(original.replace("description: Foo skill\n", ""))
+        code, out, err = self.run_cli("--check")
+        self.assertNotEqual(0, code)
+        fault_lines = [line for line in out.splitlines() if line.strip()]
+        self.assertTrue(any(".pi/skills/foo/SKILL.md" in line and "missing description" in line
+                            for line in fault_lines), out)
+        skill_md.write_text(original.replace("Read references/a.md.",
+                                             "Read references/missing.md."))
+        agent_md = self.project / ".pi" / "agents" / "a.md"
+        agent_md.write_text(agent_md.read_text() +
+                            "\nSee .pi/skills/foo/nope.txt.\n")
+        code, out, err = self.run_cli("--check")
+        self.assertNotEqual(0, code)
+        fault_lines = [line for line in out.splitlines() if line.strip()]
+        self.assertTrue(any("missing path references/missing.md" in line
+                            for line in fault_lines), out)
+        self.assertTrue(any("missing path .pi/skills/foo/nope.txt" in line
+                            for line in fault_lines), out)
+        self.assertTrue(all(line.startswith(".pi/") for line in fault_lines), out)
+
+
+class SecondRunOwnershipTests(ConvertTestBase):
+    def _project(self):
+        write(self.claude("skills/foo/SKILL.md"),
+              "---\nname: foo\ndescription: Foo skill\n---\nBody.\n")
+
+    def test_unchanged_then_edited_then_unowned_conflict(self):
+        self._project()
+        self.convert(apply=True)
+        unchanged = self.convert(apply=False)
+        self.assertEqual([], unchanged["conflicts"])
+        entry = [x for x in unchanged["needsDecision"]
+                 if x.get("sourceRelative") == ".claude/skills/foo/SKILL.md"][0]
+        self.assertEqual("already converted, unchanged", entry["reason"])
+        self.assertEqual("unchanged", entry["status"])
+        self.assertTrue(unchanged["unchanged"])
+        target = self.project / ".pi" / "skills" / "foo" / "SKILL.md"
+        target.write_text(target.read_text() + "local edit\n")
+        changed = self.convert(apply=True)
+        self.assertEqual([], changed["conflicts"])
+        entry = [x for x in changed["needsDecision"]
+                 if x.get("sourceRelative") == ".claude/skills/foo/SKILL.md"][0]
+        self.assertEqual("changed since, left alone", entry["reason"])
+        self.assertEqual("changed-since", entry["status"])
+        self.assertIn("local edit", target.read_text())
+        write(self.claude("skills/bar/SKILL.md"),
+              "---\nname: bar\ndescription: Bar skill\n---\nBody.\n")
+        unowned = self.project / ".pi" / "skills" / "bar" / "SKILL.md"
+        write(unowned, "hand-written target\n")
+        conflicted = self.convert(apply=True)
+        self.assertTrue(conflicted["conflicts"])
+        self.assertIn("conflict", conflicted["conflicts"][0]["reason"])
+        entry = [x for x in conflicted["needsDecision"]
+                 if x.get("sourceRelative") == ".claude/skills/bar/SKILL.md"][0]
+        self.assertTrue(entry.get("conflict"))
+        self.assertIn("conflict", entry["reason"])
+        self.assertEqual("hand-written target\n", unowned.read_text())
+
+
+class ToolPhraseTests(ConvertTestBase):
+    def test_known_tool_phrases_mapped_and_not_reported(self):
+        write(self.claude("agents/a.md"),
+              "---\nname: a\ndescription: A\n---\n"
+              "Use the Bash tool, the Read tool, the `Edit` tool, the Write tool and the Grep tool.\n"
+              "Ask with AskUserQuestion and use Task for a child.\n")
+        report = self.convert(apply=True)
+        names = {x["name"] for x in report["unknownToolNames"]}
+        for known in ("Bash", "Read", "Edit", "Write", "Grep"):
+            self.assertNotIn(known, names)
+        self.assertIn("AskUserQuestion", names)
+        self.assertIn("Task", names)
+
+
+class LeftoverClaudePathTests(ConvertTestBase):
+    def test_placeholder_ignored_and_real_existing_source_path_needs_decision(self):
+        write(self.claude("notes/existing.md"), "Existing source note.\n")
+        write(self.claude("skills/foo/SKILL.md"),
+              "---\nname: foo\ndescription: Foo\n---\n"
+              "Template: `.claude/skills/<name>/`.\n"
+              "Real note: `.claude/notes/existing.md`.\n")
+        report = self.convert(apply=True)
+        decisions = [x for x in report["needsDecision"]
+                     if x.get("kind") == "body-claude-path"]
+        paths = [x["path"] for x in decisions]
+        self.assertIn(".claude/notes/existing.md", paths)
+        self.assertNotIn(".claude/skills/<name>/", paths)
+        self.assertTrue(any("exists in the source" in x["reason"] for x in decisions))
+        self.assertEqual(len(decisions), len(report["leftoverClaudePaths"]))
+
+
+class ClaudeWorkforceInstallTests(ConvertTestBase):
+    def _build(self):
+        # A made-up project laid out like a claude-workforce install.
+        write(self.project / "outside" / "outsider.md",
+              "---\nname: outsider\ndescription: Outside link target\n---\nOutside.\n")
+        write(self.claude("workforce/org-chart.md"),
+              "# Org Chart\n\n## Roster\n\n| Role | Description |\n|---|---|\n| painter | Paints |\n")
+        wf = self.claude("skills/workforce")
+        write(wf / "SKILL.md",
+              "---\nname: workforce\ndescription: Staff a project\n---\n"
+              "<!-- origin: workforce | modifiable: true -->\nClaude workforce.\n")
+        write(wf / ".installed-external",
+              "${TREE}/.claude/agents/code-design-advisor.md\n")
+        write(wf / "hooks" / "pre.sh", "#!/bin/sh\nexit 0\n", 0o755)
+        write(self.claude("skills/code-evaluator/SKILL.md"),
+              "---\nname: code-evaluator\ndescription: Shipped evaluator\n---\n"
+              "<!-- origin: workforce | modifiable: true -->\nShipped evaluator.\n")
+        write(self.claude("skills/code-evaluator/agents/code-design-advisor/AGENT.md"),
+              "---\nname: code-design-advisor\ndescription: Shipped advisor\n---\nAdvise.\n")
+        write(self.claude("skills/text-eval/SKILL.md"),
+              "---\nname: text-eval\ndescription: Hand-written text evaluator\n---\nText.\n")
+        agents = self.claude("agents")
+        agents.mkdir(parents=True, exist_ok=True)
+        os.symlink("../skills/code-evaluator/agents/code-design-advisor/AGENT.md",
+                   str(agents / "code-design-advisor.md"))
+        write(agents / "deadcode-gardener.md",
+              "---\nname: deadcode-gardener\ndescription: Hand-written gardener\n---\nGarden.\n")
+        os.symlink("../../outside/outsider.md", str(agents / "outsider.md"))
+        studio = self.claude("skills/studio")
+        write(studio / "SKILL.md",
+              "---\nname: studio\ndescription: Studio workflow\n---\n"
+              "Read references/guide.md. Placeholder `.claude/skills/<name>/`.\n"
+              "Real old note `.claude/studio-note.md`.\n")
+        write(studio / "references" / "guide.md", "Guide.\n")
+        write(self.claude("studio-note.md"), "Old note in source.\n")
+        write(studio / "agents" / "painter" / "AGENT.md",
+              "---\nname: painter\ndescription: Paints posters\n---\n"
+              "Run with the Bash tool.\n"
+              "Use AskUserQuestion on line 1.\n"
+              "Use AskUserQuestion on line 2.\n"
+              "Use AskUserQuestion on line 3.\n"
+              "Use AskUserQuestion on line 4.\n"
+              "Real note `.claude/studio-note.md`.\n")
+        os.symlink("../skills/studio/agents/painter/AGENT.md",
+                   str(agents / "painter.md"))
+        write(self.claude("hooks") / "pre.sh", "#!/bin/sh\nexit 0\n", 0o755)
+        write(self.claude("settings.json"), json.dumps({
+            "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+                {"type": "command", "command": ".claude/hooks/pre.sh"}]}]},
+            "permissions": {"deny": ["Bash(git push:*)"]}}))
+        write(self.project / ".mcp.json", json.dumps({
+            "mcpServers": {"shop": {"command": "node",
+                                    "env": {"TOKEN": "fixture-secret-value"}}}}))
+
+    def test_claude_workforce_like_project_exercises_c1_to_c8(self):
+        self._build()
+        source_before = tree_hashes(self.project, include_pi=False)
+        code, dry_out, dry_err = self.run_cli("--text")
+        self.assertEqual(0, code, dry_err)
+        self.assertNotIn("fixture-secret-value", dry_out + dry_err)
+        self.assertIn("## Summary", dry_out)
+        self.assertLess(dry_out.index("## Summary"), dry_out.index("## Converted"))
+        self.assertIn("grouped; full list in convert-report.json", dry_out)
+        # C2: workforce and shipped-named claude-workforce skills/agents stay out.
+        code, apply_out, apply_err = self.run_cli("--apply")
+        self.assertEqual(0, code, apply_err)
+        self.assertNotIn("fixture-secret-value", apply_out + apply_err)
+        for path in (self.project / ".pi").rglob("*"):
+            if path.is_file():
+                self.assertNotIn("fixture-secret-value", path.read_text(errors="ignore"))
+        report = json.loads(apply_out)
+        self.assertTrue((self.project / ".pi" / "skills" / "studio" / "SKILL.md").is_file())
+        for rel in (".pi/skills/workforce", ".pi/skills/code-evaluator",
+                    ".pi/skills/text-eval"):
+            self.assertFalse((self.project / rel).exists(), rel)
+        self.assertFalse((self.project / ".pi" / "hooks").exists())
+        # C1: linked in-project agent copied content; outside link named and skipped.
+        painter = self.project / ".pi" / "agents" / "painter.md"
+        self.assertTrue(painter.is_file())
+        self.assertFalse(painter.is_symlink())
+        self.assertIn("Paints posters", painter.read_text())
+        self.assertIn("Run with the Bash tool.", painter.read_text())
+        self.assertFalse((self.project / ".pi" / "agents" / "outsider.md").exists())
+        skipped = [x for x in report["notCarried"]
+                   if x.get("sourceRelative") == ".claude/agents/outsider.md"][0]
+        self.assertIn("../../outside/outsider.md", skipped["reason"])
+        # C2: shipped name cases.
+        not_carried = {x.get("sourceRelative"): x for x in report["notCarried"]}
+        for rel in (".claude/skills/workforce/SKILL.md",
+                    ".claude/skills/workforce/hooks/pre.sh",
+                    ".claude/skills/code-evaluator/SKILL.md",
+                    ".claude/agents/code-design-advisor.md"):
+            self.assertIn(rel, not_carried)
+            self.assertIn("Pi Workforce has its own", not_carried[rel]["reason"])
+        needs = {x.get("sourceRelative"): x for x in report["needsDecision"]}
+        self.assertIn("name clash", needs[".claude/skills/text-eval/SKILL.md"]["reason"])
+        self.assertIn("name clash", needs[".claude/agents/deadcode-gardener.md"]["reason"])
+        # C4: summary and grouped tool names (documented below).
+        self.assertIn("Tool names that do not exist in Pi", dry_out)
+        # C7: "the Bash tool" is not reported; AskUserQuestion is.
+        unknown_names = {x["name"] for x in report["unknownToolNames"]}
+        self.assertNotIn("Bash", unknown_names)
+        self.assertIn("AskUserQuestion", unknown_names)
+        # C8: real source .claude path reported as a decision, placeholder ignored.
+        leftover = [x["path"] for x in report["needsDecision"]
+                    if x.get("kind") == "body-claude-path"]
+        self.assertIn(".claude/studio-note.md", leftover)
+        self.assertNotIn(".claude/skills/<name>/", leftover)
+        # Hooks/settings/secrets listed, not converted.
+        self.assertTrue(any(h["command"] == ".claude/hooks/pre.sh"
+                            for h in report["hooks"]))
+        self.assertEqual("${TOKEN}", json.loads(
+            (self.project / ".pi" / "mcp.json").read_text())["mcpServers"]["shop"]["env"]["TOKEN"])
+        self.assertEqual(source_before, tree_hashes(self.project, include_pi=False))
+        # C5: check passes clean, then catches a deliberate missing path fault.
+        code, check_out, check_err = self.run_cli("--check")
+        self.assertEqual(0, code, check_out + check_err)
+        self.assertEqual("", check_out.strip())
+        painter.write_text(painter.read_text() + "\nSee .pi/skills/studio/missing.md.\n")
+        code, check_out, check_err = self.run_cli("--check")
+        self.assertNotEqual(0, code)
+        self.assertIn("missing path .pi/skills/studio/missing.md", check_out)
+        # C6: unchanged second run, edited converted file, unowned target conflict.
+        again = self.convert(apply=False)
+        self.assertEqual([], again["conflicts"])
+        unchanged = [x for x in again["needsDecision"]
+                     if x.get("sourceRelative") == ".claude/skills/studio/SKILL.md"]
+        self.assertTrue(unchanged)
+        self.assertIn("already converted, unchanged", unchanged[0]["reason"])
+        studio_target = self.project / ".pi" / "skills" / "studio" / "SKILL.md"
+        studio_target.write_text(studio_target.read_text() + "edited\n")
+        changed = self.convert(apply=False)
+        changed_entry = [x for x in changed["needsDecision"]
+                         if x.get("sourceRelative") == ".claude/skills/studio/SKILL.md"][0]
+        self.assertEqual("changed since, left alone", changed_entry["reason"])
+        write(self.claude("skills/extra/SKILL.md"),
+              "---\nname: extra\ndescription: Extra skill\n---\nExtra.\n")
+        write(self.project / ".pi" / "skills" / "extra" / "SKILL.md", "unowned\n")
+        conflicted = self.convert(apply=False)
+        self.assertTrue(conflicted["conflicts"])
+        self.assertTrue(any(x.get("sourceRelative") == ".claude/skills/extra/SKILL.md"
+                            and x.get("conflict") for x in conflicted["needsDecision"]))
+
+
+class ConvertClaudeSkillTests(unittest.TestCase):
+    def test_secret_warning_is_first_and_verify_calls_convert_check(self):
+        text = (ROOT / "pwf" / "skills" / "convert-claude" / "SKILL.md").read_text()
+        body = text.split("\n---\n", 1)[1]
+        warning = body.index("Never open `.mcp.json`, `settings*.json` or `.env` files yourself")
+        self.assertLess(warning, body.index("Use this skill"))
+        self.assertIn("reports them without values", body)
+        verify = body.split("## Verify", 1)[1].split("## Finish", 1)[0]
+        self.assertIn("convert --project", verify)
+        self.assertIn("--check", verify)
+        self.assertNotIn("test -r", verify)
+        self.assertIn("loads in Pi", verify)
+        self.assertIn("path named", verify)
 
 
 class FixtureSmokeTests(ConvertTestBase):
@@ -901,7 +1287,7 @@ class FixtureSmokeTests(ConvertTestBase):
         source_before = tree_hashes(self.project, include_pi=False)
         claude_before = sha(self.project / "CLAUDE.md")
         agents_before = sha(self.project / "AGENTS.md")
-        code, out, err = self.run_cli()
+        code, out, err = self.run_cli("--rename-clash", "tester=shop-tester")
         self.assertEqual(0, code, err)
         self.assertFalse((self.project / ".pi").exists())
         dry = json.loads(out)
@@ -909,7 +1295,8 @@ class FixtureSmokeTests(ConvertTestBase):
         self.assertNotIn("plain-secret", out + err)
         self.assertTrue(any(x.get("variable") == "TOKEN"
                             for x in dry["variablesToSet"]))
-        code, text_out, text_err = self.run_cli("--text")
+        code, text_out, text_err = self.run_cli(
+            "--text", "--rename-clash", "tester=shop-tester")
         self.assertEqual(0, code, text_err)
         self.assertNotIn("plain-secret", text_out + text_err)
         self.assertIn("TOKEN", text_out)
@@ -920,7 +1307,8 @@ class FixtureSmokeTests(ConvertTestBase):
         self.assertTrue(handoff_needs)
         self.assertTrue(all("not copied by default" in x["reason"]
                             for x in handoff_needs))
-        code, apply_out, apply_err = self.run_cli("--apply")
+        code, apply_out, apply_err = self.run_cli(
+            "--apply", "--rename-clash", "tester=shop-tester")
         self.assertEqual(0, code, apply_err)
         report = json.loads(apply_out)
         self.assertNotIn("plain-secret", apply_out + apply_err)
@@ -938,7 +1326,7 @@ class FixtureSmokeTests(ConvertTestBase):
         for rel in re.findall(r"(?<![A-Za-z0-9_./-])((?:references|scripts)/[A-Za-z0-9_./-]+)",
                               skill_text.split("\n---\n", 1)[1]):
             self.assertTrue((target / rel).is_file(), rel)
-        agent_text = (self.project / ".pi" / "agents" / "tester.md").read_text()
+        agent_text = (self.project / ".pi" / "agents" / "shop-tester.md").read_text()
         self.assertIn("Runs the tests of the shop. Use after every change.", agent_text)
         self.assertIn(
             "${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/skills/report/scripts/run.sh",
@@ -983,7 +1371,8 @@ class FixtureSmokeTests(ConvertTestBase):
         # Named handoff copy, AGENTS.md merge, and org chart proposal opt-in.
         code, accepted_out, accepted_err = self.run_cli(
             "--apply", "--accept-agents-md", "--accept-org-chart",
-            "--copy-handoff", "handoff-fixture")
+            "--copy-handoff", "handoff-fixture",
+            "--rename-clash", "tester=shop-tester")
         self.assertEqual(0, code, accepted_err)
         self.assertNotIn("plain-secret", accepted_out + accepted_err)
         self._assert_no_secret_in_pi("plain-secret")
@@ -1007,7 +1396,7 @@ class FixtureSmokeTests(ConvertTestBase):
         self.assertEqual(claude_before, sha(self.project / "CLAUDE.md"))
         chart = (self.project / ".pi" / "workforce" / "org-chart.md").read_text()
         self.assertIn("## Roles", chart)
-        self.assertIn("tester", chart)
+        self.assertIn("shop-tester", chart)
         self.assertIn("Runs the tests of the shop. Use after every change.", chart)
         code, undo_out, undo_err = self.run_cli("--undo")
         self.assertEqual(0, code, undo_err)
@@ -1024,10 +1413,11 @@ class FixtureSmokeTests(ConvertTestBase):
     @unittest.skipUnless(shutil.which("pi"), "pi binary not installed")
     def test_fixture_converted_skill_and_agent_load_in_pi(self):
         self._copy_fixture()
-        code, out, err = self.run_cli("--apply")
+        code, out, err = self.run_cli(
+            "--apply", "--rename-clash", "tester=shop-tester")
         self.assertEqual(0, code, err)
         skill = self.project / ".pi" / "skills" / "report" / "SKILL.md"
-        agent = self.project / ".pi" / "agents" / "tester.md"
+        agent = self.project / ".pi" / "agents" / "shop-tester.md"
         self.assertIn("description: Writes the weekly report. Use when asked for a report.",
                       skill.read_text())
         self.assertIn("description: Runs the tests of the shop. Use after every change.",
@@ -1138,7 +1528,7 @@ class FixtureSmokeTests(ConvertTestBase):
                           system_text)
             self.assertIn("<name>report</name>", system_text)
             self.assertIn("Available agents:", system_text)
-            self.assertIn("tester", system_text)
+            self.assertIn("shop-tester", system_text)
         finally:
             server.shutdown()
             server.server_close()

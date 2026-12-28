@@ -428,6 +428,61 @@ test("write/edit/bash tool calls block protected issue index and owners but allo
   assert.equal(asks, undefined);
 });
 
+test("conversion secret guard blocks only direct .mcp.json reads while a conversion is asked for", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  const normal = guardHarness(root, "session-convert-normal");
+  const readNormal = await normal.handlers.get("tool_call")!({
+    toolName: "read", toolCallId: "call-normal-read", input: { path: ".mcp.json" },
+  }, normal.ctx);
+  assert.equal(readNormal, undefined);
+  const catNormal = await normal.handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-normal-cat", input: { command: "cat .mcp.json" },
+  }, normal.ctx);
+  assert.equal(catNormal, undefined);
+
+  const convert = guardHarness(root, "session-convert-guard");
+  await convert.handlers.get("input")!({
+    text: "convert this Claude project to Pi", source: "interactive",
+  }, convert.ctx);
+  for (const [index, [toolName, input]] of [
+    ["read", { path: ".mcp.json" }],
+    ["read", { path: "project/.mcp.json" }],
+    ["bash", { command: "cat .mcp.json" }],
+    ["bash", { command: "cat ./.mcp.json >/dev/null" }],
+    ["bash", { command: "head -n 5 .mcp.json" }],
+  ].entries()) {
+    const result = await convert.handlers.get("tool_call")!({
+      toolName, toolCallId: `call-convert-${index}`, input,
+    }, convert.ctx);
+    assert.equal(result?.block, true, `${toolName} ${JSON.stringify(input)}`);
+    assert.match(result?.reason ?? "", /P03_CONVERT_SECRET_GUARD/);
+  }
+  for (const [index, [toolName, input]] of [
+    ["read", { path: ".claude/settings.json" }],
+    ["read", { path: "src/index.ts" }],
+    ["bash", { command: "cat README.md" }],
+    ["bash", { command: "cat .mcp.json.example" }],
+    ["bash", { command: "echo .mcp.json" }],
+    ["bash", { command: "grep TODO src/a.ts" }],
+  ].entries()) {
+    const result = await convert.handlers.get("tool_call")!({
+      toolName, toolCallId: `call-convert-allowed-${index}`, input,
+    }, convert.ctx);
+    assert.equal(result, undefined, `${toolName} ${JSON.stringify(input)}`);
+  }
+
+  const promptOnly = guardHarness(root, "session-convert-prompt");
+  await promptOnly.handlers.get("before_agent_start")!({
+    messageType: "user", prompt: "/skill:convert-claude /tmp/project",
+    systemPromptOptions: { sections: {} }, systemPrompt: "base",
+  }, promptOnly.ctx);
+  const blocked = await promptOnly.handlers.get("tool_call")!({
+    toolName: "read", toolCallId: "call-prompt-convert", input: { path: ".mcp.json" },
+  }, promptOnly.ctx);
+  assert.equal(blocked?.block, true);
+  assert.match(blocked?.reason ?? "", /P03_CONVERT_SECRET_GUARD/);
+});
+
 test("protected bash writes require a protected target and ignore read-only redirects", { concurrency: false }, async (t) => {
   for (const command of [
     "ls .pi/workforce/owners 2>/dev/null",

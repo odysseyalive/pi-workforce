@@ -195,12 +195,13 @@ def dump_frontmatter(fields, flatten_keys=()):
 
 def convert_project(project, apply=False, accept_instructions=False,
                     accept_org_chart=False, accept_agents_md=False,
-                    copy_handoffs=None, copy_handoff=None):
+                    copy_handoffs=None, copy_handoff=None, rename_clashes=None):
     import claude_convert
     return claude_convert.convert_project(
         project, apply=apply, accept_instructions=accept_instructions,
         accept_org_chart=accept_org_chart, accept_agents_md=accept_agents_md,
-        copy_handoffs=copy_handoffs, copy_handoff=copy_handoff)
+        copy_handoffs=copy_handoffs, copy_handoff=copy_handoff,
+        rename_clashes=rename_clashes)
 
 
 def convert(project, apply=False, **kwargs):

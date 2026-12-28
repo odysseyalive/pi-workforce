@@ -159,6 +159,7 @@ user's yes, then undo if needed:
 ./bin/pwf convert --project DIR --apply
 ./bin/pwf convert --project DIR --apply --accept-agents-md --accept-org-chart --copy-handoff NAME
 ./bin/pwf convert --project DIR --undo
+./bin/pwf convert --project DIR --check
 ```
 
 Inside Pi, ask "convert this Claude project to Pi" or invoke `/skill:convert-claude DIR`. The dry

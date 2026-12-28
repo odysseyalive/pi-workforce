@@ -5,6 +5,8 @@ description: Convert a Claude project to a Pi project, including its skills, age
 
 # Convert a Claude project to Pi
 
+**Never open `.mcp.json`, `settings*.json` or `.env` files yourself.** The converter reports them without values. Reading them directly can put plain secret values into the conversation and send them to the model provider; let `pwf convert` inspect them and show only its redacted report.
+
 Use this skill when the user asks to convert a Claude project to Pi, or uses plain words such as "convert this Claude project to Pi". Dry run first and never write anything until the user says yes.
 
 ## Dry run
@@ -44,13 +46,13 @@ Then handle the parts that need judgement one by one with the user:
 
 ## Verify
 
-Check that every converted skill and agent loads in Pi with its description, and that every path named in a converted body exists in the converted project:
+Run only the converter's check step, which checks that every converted skill and agent loads in Pi with its description and that every path named in a body exists:
 
-- Confirm each converted `SKILL.md` and agent file has a non-empty single-line `description:`.
-- Load the converted project in Pi with an isolated temporary `HOME` and `PI_CODING_AGENT_DIR`, for example `pi --no-extensions -e <repo>/pwf/plugin/index.ts --approve ...`, and check the skill descriptions advertised in the system prompt and the agent descriptions shown by `/org` (or `pwf org chart`).
-- Check paths named in a skill body relative to that skill folder, for example `test -r <project>/.pi/skills/<skill>/references/format.md` and `test -x <project>/.pi/skills/<skill>/scripts/run.sh`.
-- Check every `.pi/...` path named in an agent body exists under the converted project.
-- Run `pwf audit --project <project>` or `pwf conform --project <project>` where appropriate as a payload validation check.
+```bash
+bin/pwf convert --project /path/to/claude-project --check
+```
+
+It prints one line per fault and nothing when clean; nonzero exit means faults to fix. Use `pwf` instead of `bin/pwf` when installed.
 
 ## Finish
 

@@ -99,6 +99,7 @@ bin/pwf convert --project /path/to/claude-project
 bin/pwf convert --project /path/to/claude-project --apply
 bin/pwf convert --project /path/to/claude-project --apply --accept-agents-md --accept-org-chart --copy-handoff handoff-NAME
 bin/pwf convert --project /path/to/claude-project --undo
+bin/pwf convert --project /path/to/claude-project --check
 ```
 
 Use the installed `pwf` instead of `bin/pwf` outside a checkout. The dry run shows in plain words
