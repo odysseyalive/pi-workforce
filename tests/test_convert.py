@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1932,6 +1933,341 @@ class HooksManifestTests(ConvertTestBase):
         self.assertEqual(hook["async"], "false")
         self.assertEqual(hook["onFailure"], "block")
         self.assertEqual(body, "Body.\n")
+
+
+class ConvertCheckHookExecutionTests(ConvertTestBase):
+    def _manifest(self):
+        return json.loads((self.project / ".pi" / "workforce" /
+                           "claude-hooks.json").read_text())
+
+    def test_check_runs_carried_hooks_once_dedupes_and_payload_options(self):
+        out = self.root / "hook-out"
+        out.mkdir()
+        write(self.claude("hooks/once.sh"), (
+            "#!/bin/sh\n"
+            "cat > \"%s/payload.json\"\n"
+            "printf '%%s\\n' \"$PWD\" > \"%s/cwd.txt\"\n"
+            "printf '%%s\\n' \"$CLAUDE_PROJECT_DIR\" > \"%s/project_dir.txt\"\n"
+            "printf '%%s\\n' \"$CLAUDE_HOOK_EVENT\" > \"%s/event.txt\"\n"
+            "printf '%%s\\n' \"$CLAUDE_TOOL_NAME\" > \"%s/tool_name.txt\"\n"
+            "printf '%%s\\n' \"$SAFE_FLAG\" > \"%s/env.txt\"\n"
+            "printf 'run\\n' >> \"%s/runs.log\"\n"
+            "exit 0\n" % (str(out), str(out), str(out), str(out),
+                          str(out), str(out), str(out))), 0o755)
+        command = ".claude/hooks/once.sh"
+        hook_entry = {
+            "type": "command", "command": command,
+            "env": {"SAFE_FLAG": "yes"}, "timeout": 5,
+        }
+        write(self.claude("settings.json"), json.dumps({
+            "hooks": {"PreToolUse": [{
+                "matcher": "Bash|Edit", "hooks": [hook_entry]}]}}))
+        write(self.claude("settings.local.json"), json.dumps({
+            "hooks": {"PreToolUse": [{
+                "matcher": "Bash|Edit", "hooks": [hook_entry]}]}}))
+        write(self.claude("skills/demo/SKILL.md"),
+              "---\nname: demo\ndescription: Demo hook\nhooks:\n"
+              "  PreToolUse:\n"
+              "    - matcher: Bash|Edit\n"
+              "      hooks:\n"
+              "        - type: command\n"
+              "          command: .claude/hooks/once.sh\n"
+              "          env:\n"
+              "            SAFE_FLAG: yes\n"
+              "---\nBody.\n")
+        report = self.convert(apply=True, accept_hooks=True)
+        self.assertEqual(0, len([x for x in report["needsDecision"]
+                                 if x.get("kind") in ("settings-hook",
+                                                      "frontmatter-hook")]))
+        manifest = self._manifest()
+        once_entries = [h for h in manifest["hooks"]
+                        if h["command"] == command]
+        self.assertEqual(2, len(once_entries))
+        self.assertEqual(1, len({h["dedupeKey"] for h in once_entries}))
+
+        code, out_json, err = self.run_cli("--check", "--json")
+        self.assertEqual(0, code, out_json + err)
+        result = json.loads(out_json)
+        self.assertTrue(result["ok"])
+        hook_check = result["hookCheck"]
+        self.assertEqual(2, hook_check["entryCount"])
+        self.assertEqual(1, hook_check["uniqueCommandCount"])
+        self.assertEqual(1, hook_check["uniqueDedupeKeyCount"])
+        self.assertEqual(1, hook_check["runCount"])
+        self.assertEqual(2, len(hook_check["results"]))
+        self.assertEqual(1, len(hook_check["runs"]))
+        self.assertEqual(2, len(hook_check["runs"][0]["hookIds"]))
+        for row in hook_check["results"]:
+            self.assertEqual("PreToolUse", row["event"])
+            self.assertEqual("Bash|Edit", row["matcher"])
+            self.assertEqual("exit", row["status"])
+            self.assertEqual(0, row["exitCode"])
+            self.assertFalse(row["fault"])
+            self.assertTrue(row["hookId"].startswith("hook-"))
+            self.assertEqual(".claude/hooks/once.sh", row["script"])
+        self.assertEqual(["run"],
+                         (out / "runs.log").read_text().splitlines())
+        raw_payload = (out / "payload.json").read_bytes()
+        self.assertFalse(raw_payload.endswith(b"\n"))
+        payload = json.loads(raw_payload.decode("utf-8"))
+        self.assertEqual("PreToolUse", payload["hook_event_name"])
+        self.assertEqual("Bash", payload["tool_name"])
+        self.assertIn("pwf-convert-check",
+                      json.dumps(payload["tool_input"]))
+        self.assertEqual("default", payload["permission_mode"])
+        self.assertEqual("toolu_pwf_convert_check", payload["tool_use_id"])
+        self.assertEqual(cc.CLAUDE_HOOK_CHECK_SESSION_ID,
+                         payload["session_id"])
+        self.assertEqual(str(self.project), payload["cwd"])
+        self.assertEqual(str(self.project),
+                         (out / "cwd.txt").read_text().strip())
+        self.assertEqual(str(self.project),
+                         (out / "project_dir.txt").read_text().strip())
+        self.assertEqual("PreToolUse",
+                         (out / "event.txt").read_text().strip())
+        self.assertEqual("Bash",
+                         (out / "tool_name.txt").read_text().strip())
+        self.assertEqual("yes",
+                         (out / "env.txt").read_text().strip())
+        self.assertNotIn("/home/", raw_payload.decode("utf-8"))
+
+        # Plain output carries the entry/unique counts and per-hook detail.
+        code, plain, err = self.run_cli("--check")
+        self.assertEqual(0, code, plain + err)
+        self.assertIn("hooks: 2 entries, 1 unique commands, "
+                      "1 unique dedupe keys, 1 runs", plain)
+        self.assertIn("hook hook-", plain)
+        self.assertIn("PreToolUse", plain)
+        self.assertIn("matcher='Bash|Edit'", plain)
+        self.assertIn("script=.claude/hooks/once.sh", plain)
+        self.assertIn("exit 0", plain)
+        self.assertEqual(["run", "run"],
+                         (out / "runs.log").read_text().splitlines())
+
+    def test_check_executes_interpreter_scripts_that_are_only_readable(self):
+        out_file = self.root / "interp-runs.log"
+        write(self.claude("hooks/x.py"), (
+            "import sys\n"
+            "sys.stdin.read()\n"
+            "with open(%r, 'a', encoding='utf-8') as fh:\n"
+            "    fh.write('py\\n')\n" % str(out_file)), 0o644)
+        write(self.claude("hooks/x.sh"), (
+            "#!/bin/sh\n"
+            "cat >/dev/null\n"
+            "printf 'sh\\n' >> \"%s\"\n"
+            "exit 0\n" % str(out_file)), 0o644)
+        write(self.claude("settings.json"), json.dumps({
+            "hooks": {"SessionStart": [{"matcher": "", "hooks": [
+                {"type": "command", "command": "python3 .claude/hooks/x.py"},
+                {"type": "command", "command": "bash .claude/hooks/x.sh"},
+            ]}]}}))
+        self.convert(apply=True, accept_hooks=True)
+        code, out_json, err = self.run_cli("--check", "--json")
+        self.assertEqual(0, code, out_json + err)
+        result = json.loads(out_json)
+        self.assertTrue(result["ok"])
+        rows = result["hookCheck"]["results"]
+        self.assertEqual(2, len(rows))
+        self.assertTrue(all(row["status"] == "exit" and
+                            row["exitCode"] == 0 and not row["fault"]
+                            for row in rows))
+        self.assertEqual(["py", "sh"], out_file.read_text().splitlines())
+
+    def test_check_reports_faults_exit_codes_inline_shell_and_timeout(self):
+        write(self.claude("hooks/ok.sh"),
+              "#!/bin/sh\ncat >/dev/null\nexit 0\n", 0o755)
+        write(self.claude("hooks/exit2.sh"),
+              "#!/bin/sh\ncat >/dev/null\nexit 2\n", 0o755)
+        write(self.claude("hooks/exit3.sh"),
+              "#!/bin/sh\ncat >/dev/null\nexit 3\n", 0o755)
+        write(self.claude("hooks/not-exec.sh"),
+              "#!/bin/sh\nexit 0\n", 0o644)
+        (self.claude("hooks/not-regular.sh")).mkdir(parents=True, exist_ok=True)
+        write(self.claude("hooks/not-regular.sh/keep.txt"), "x\n")
+        os.symlink("ok.sh", str(self.claude("hooks/link.sh")))
+        write(self.claude("hooks/no-read.sh"),
+              "#!/bin/sh\nexit 0\n", 0o111)
+        write(self.claude("hooks/timeout.sh"),
+              "#!/bin/sh\nsleep 10\nexit 0\n", 0o755)
+        hooks = [
+            {"type": "command", "command": ".claude/hooks/ok.sh"},
+            {"type": "command", "command": ".claude/hooks/exit2.sh"},
+            {"type": "command", "command": ".claude/hooks/exit3.sh"},
+            {"type": "command", "command": ".claude/hooks/not-exec.sh"},
+            {"type": "command", "command": ".claude/hooks/not-regular.sh"},
+            {"type": "command", "command": ".claude/hooks/link.sh"},
+            {"type": "command", "command": ".claude/hooks/no-read.sh"},
+            {"type": "command", "command": ".claude/hooks/absent.sh"},
+            {"type": "command", "command": ".claude/hooks/timeout.sh",
+             "timeout": 1},
+            {"type": "command",
+             "command": "pwf-definitely-missing-interpreter-pwf",
+             "args": ["x"]},
+            {"type": "command", "command": "pwf-no-such-command-pwf"},
+            {"type": "command", "command": "echo inline-ok"},
+            {"type": "command", "command": "exit 2"},
+        ]
+        write(self.claude("settings.json"), json.dumps({
+            "hooks": {"SessionStart": [{"matcher": "", "hooks": hooks}]}}))
+        self.convert(apply=True, accept_hooks=True)
+        before = time.monotonic()
+        code, out_json, err = self.run_cli("--check", "--json")
+        elapsed = time.monotonic() - before
+        self.assertNotEqual(0, code, out_json + err)
+        self.assertLess(elapsed, 4.0)
+        result = json.loads(out_json)
+        self.assertFalse(result["ok"])
+        rows = result["hookCheck"]["results"]
+        by_command = {}
+        for row in rows:
+            key = (row["command"], tuple(row.get("args") or []))
+            by_command[key] = row
+            self.assertTrue(row["hookId"].startswith("hook-"))
+            self.assertEqual("SessionStart", row["event"])
+        expected = {
+            (".claude/hooks/ok.sh", ()): ("exit", False, 0),
+            (".claude/hooks/exit2.sh", ()): ("exit", False, 2),
+            (".claude/hooks/exit3.sh", ()): ("exit", False, 3),
+            (".claude/hooks/not-exec.sh", ()): ("notExecutable", True, None),
+            (".claude/hooks/not-regular.sh", ()): ("notRegular", True, None),
+            (".claude/hooks/link.sh", ()): ("symlink", True, None),
+            (".claude/hooks/no-read.sh", ()): ("notReadable", True, None),
+            (".claude/hooks/absent.sh", ()): ("missing", True, None),
+            (".claude/hooks/timeout.sh", ()): ("timed-out", True, None),
+            ("pwf-definitely-missing-interpreter-pwf", ("x",)):
+                ("non-starting", True, None),
+            ("pwf-no-such-command-pwf", ()): ("non-starting", True, 127),
+            ("echo inline-ok", ()): ("exit", False, 0),
+            ("exit 2", ()): ("exit", False, 2),
+        }
+        for key, (status, fault, exit_code) in expected.items():
+            self.assertIn(key, by_command, rows)
+            row = by_command[key]
+            self.assertEqual(status, row["status"], key)
+            self.assertEqual(fault, row["fault"], key)
+            self.assertEqual(exit_code, row["exitCode"], key)
+        timeout_row = by_command[(".claude/hooks/timeout.sh", ())]
+        self.assertTrue(timeout_row["timedOut"])
+        self.assertEqual(1, timeout_row["timeoutSec"])
+        self.assertIn("timed out", timeout_row["reason"])
+        self.assertEqual(13, result["hookCheck"]["entryCount"])
+        self.assertEqual(13, result["hookCheck"]["uniqueDedupeKeyCount"])
+        self.assertGreaterEqual(result["hookCheck"]["faultCount"], 8)
+        self.assertIn("exit 2 (block)",
+                      by_command[(".claude/hooks/exit2.sh", ())]["reason"])
+        self.assertIn("exit 3",
+                      by_command[(".claude/hooks/exit3.sh", ())]["reason"])
+        self.assertIn("not a start failure",
+                      by_command[(".claude/hooks/exit3.sh", ())]["reason"])
+
+        # Cap/default timeout resolution is bounded by a short check cap.
+        self.assertEqual(5.0, cc._hook_check_timeout_sec(
+            {"event": "SessionStart", "timeoutSec": None}))
+        self.assertEqual(1.5, cc._hook_check_timeout_sec(
+            {"event": "SessionEnd", "timeoutSec": None}))
+        self.assertEqual(2.0, cc._hook_check_timeout_sec(
+            {"event": "SessionStart", "timeoutSec": 2}))
+
+        # Plain output names hook id, script/command and status classes.
+        code, plain, err = self.run_cli("--check")
+        self.assertNotEqual(0, code, plain + err)
+        self.assertIn("hooks: 13 entries, 13 unique commands, "
+                      "13 unique dedupe keys, 13 runs", plain)
+        for status in ("missing", "notExecutable", "notRegular", "symlink",
+                       "notReadable", "non-starting", "timed-out",
+                       "exit 2 (block)", "exit 3"):
+            self.assertIn(status, plain)
+        self.assertIn("inline shell: echo inline-ok", plain)
+        self.assertIn(".claude/hooks/absent.sh", plain)
+        absent_row = by_command[(".claude/hooks/absent.sh", ())]
+        self.assertIn(absent_row["hookId"], plain)
+        self.assertIn("script=.claude/hooks/absent.sh", plain)
+
+    def test_check_synthetic_payloads_cover_event_fields(self):
+        out = self.root / "event-out"
+        out.mkdir()
+        write(self.claude("hooks/payload.sh"), (
+            "#!/bin/sh\n"
+            "cat > \"%s/$CLAUDE_HOOK_EVENT.json\"\n"
+            "exit 0\n" % str(out)), 0o755)
+        specs = [
+            ("PostToolUse", "Write"),
+            ("UserPromptSubmit", ""),
+            ("SessionStart", "clear"),
+            ("Stop", ""),
+            ("SubagentStop", "helper"),
+            ("SessionEnd", "logout"),
+            ("PreCompact", "manual"),
+        ]
+        event_map = {}
+        for event, matcher in specs:
+            entry = {"matcher": matcher, "hooks": [
+                {"type": "command", "command": ".claude/hooks/payload.sh"}]}
+            event_map.setdefault(event, []).append(entry)
+        write(self.claude("settings.json"), json.dumps({"hooks": event_map}))
+        self.convert(apply=True, accept_hooks=True)
+        code, out_json, err = self.run_cli("--check", "--json")
+        self.assertEqual(0, code, out_json + err)
+        post = json.loads((out / "PostToolUse.json").read_text())
+        self.assertEqual("Write", post["tool_name"])
+        self.assertEqual("convert-check.txt", post["tool_input"]["file_path"])
+        self.assertIn("content", post["tool_response"])
+        prompt = json.loads((out / "UserPromptSubmit.json").read_text())
+        self.assertIn("convert check synthetic", prompt["prompt"])
+        start = json.loads((out / "SessionStart.json").read_text())
+        self.assertEqual("clear", start["source"])
+        stop = json.loads((out / "Stop.json").read_text())
+        self.assertFalse(stop["stop_hook_active"])
+        self.assertIn("stop_reason", stop)
+        substop = json.loads((out / "SubagentStop.json").read_text())
+        self.assertEqual("helper", substop["agent_type"])
+        end = json.loads((out / "SessionEnd.json").read_text())
+        self.assertEqual("logout", end["reason"])
+        compact = json.loads((out / "PreCompact.json").read_text())
+        self.assertEqual("manual", compact["trigger"])
+        self.assertEqual("manual", compact["reason"])
+        postcompact = cc._hook_check_payload(
+            {"event": "PostCompact", "matcher": "auto"}, self.project)
+        self.assertEqual("PostCompact", postcompact["hook_event_name"])
+        self.assertEqual("auto", postcompact["trigger"])
+        self.assertEqual("auto", postcompact["reason"])
+
+    def test_check_writes_no_project_or_manifest_files(self):
+        write(self.claude("hooks/clean.sh"),
+              "#!/bin/sh\ncat >/dev/null\nexit 0\n", 0o755)
+        write(self.claude("settings.json"), json.dumps({
+            "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+                {"type": "command", "command": ".claude/hooks/clean.sh"}]}]}}))
+        self.convert(apply=True, accept_hooks=True)
+        manifest_path = self.project / ".pi" / "workforce" / "claude-hooks.json"
+        manifest_bytes = manifest_path.read_bytes()
+        manifest_mode = os.stat(str(manifest_path)).st_mode & 0o777
+        before = tree_hashes(self.project)
+        code, out, err = self.run_cli("--check")
+        self.assertEqual(0, code, out + err)
+        code, out_json, err = self.run_cli("--check", "--json")
+        self.assertEqual(0, code, out_json + err)
+        self.assertEqual(before, tree_hashes(self.project))
+        self.assertEqual(manifest_bytes, manifest_path.read_bytes())
+        self.assertEqual(manifest_mode,
+                         os.stat(str(manifest_path)).st_mode & 0o777)
+        self.assertFalse((self.project / "convert-check.txt").exists())
+
+    def test_check_corrupt_manifest_is_guarded_and_runs_nothing(self):
+        marker = self.root / "ran.txt"
+        write(self.claude("hooks/marker.sh"),
+              "#!/bin/sh\nprintf 'ran\\n' >> \"%s\"\nexit 0\n" % marker,
+              0o755)
+        write(self.claude("settings.json"), json.dumps({
+            "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+                {"type": "command", "command": ".claude/hooks/marker.sh"}]}]}}))
+        self.convert(apply=True, accept_hooks=True)
+        manifest_path = self.project / ".pi" / "workforce" / "claude-hooks.json"
+        manifest_path.write_text("{not-json", encoding="utf-8")
+        code, out, err = self.run_cli("--check")
+        self.assertNotEqual(0, code)
+        self.assertIn("manifest could not be read as JSON", out)
+        self.assertFalse(marker.exists())
 
 
 class BodyTests(ConvertTestBase):

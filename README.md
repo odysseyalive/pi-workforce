@@ -115,7 +115,12 @@ From a checkout, `./bin/pwf` is the same dispatcher; project installs use `.pi/w
 The dry run shows in plain words
 what converts, what needs a decision, and what does not carry over. Secrets in `.mcp.json` are
 redacted to `${NAME}` placeholders and never printed; set those variables in the environment.
-Hooks and deny rules are listed but not enforced in Pi. Open handoffs are decisions and are copied
+Hooks and deny rules are listed and, with `--accept-hooks`, carried into
+`.pi/workforce/claude-hooks.json`; unsupported events, tools, or async guards stay listed as
+not enforced in Pi. Running `convert --check` validates converted files and runs each carried hook
+once (deduplicated, with a harmless synthetic event payload, bounded timeout, and no converter
+writes) — invoking `--check` is your consent to execute those project hook scripts once. Open
+handoffs are decisions and are copied
 only when named with `--copy-handoff`. When both `CLAUDE.md` and `AGENTS.md` exist the merge is a
 decision: `--accept-agents-md` writes only the proposed new text into `AGENTS.md`, never
 `CLAUDE.md`. The org chart `## Roles` table is proposed from the converted agents and

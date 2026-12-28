@@ -22,6 +22,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -92,6 +93,8 @@ CLAUDE_HOOK_TIMEOUT_DEFAULTS = {
     "SessionEnd": 1.5,
 }
 CLAUDE_HOOK_DEFAULT_TIMEOUT_SEC = 600
+CLAUDE_HOOK_CHECK_TIMEOUT_CAP_SEC = 5.0
+CLAUDE_HOOK_CHECK_SESSION_ID = "pwf-convert-check-session"
 
 # Claude hook events that have a measured Pi event surface. PostCompact and
 # Notification are explicitly unavailable until a Pi event exists (P13).
@@ -6500,6 +6503,519 @@ def _check_body_paths(body, body_start, target_rel, project, skill_dir):
         body, body_start, target_rel, project, skill_dir, None)[0]
 
 
+def _check_hook_manifest(project):
+    """Return (manifest_or_None, schema_fault_lines) without following links."""
+    manifest_path = os.path.join(project, CLAUDE_HOOKS_REL)
+    manifest_rel = CLAUDE_HOOKS_REL.replace(os.sep, "/")
+    faults = []
+    manifest = None
+    if os.path.islink(manifest_path):
+        faults.append("%s: manifest is a symlink, not a regular file" % manifest_rel)
+    elif os.path.exists(manifest_path):
+        if not os.path.isfile(manifest_path):
+            faults.append("%s: manifest is not a regular file" % manifest_rel)
+        else:
+            try:
+                with open(manifest_path, "r", encoding="utf-8") as handle:
+                    manifest = json.load(handle)
+            except Exception:
+                faults.append("%s: manifest could not be read as JSON" % manifest_rel)
+                manifest = None
+            else:
+                if not isinstance(manifest, dict) or manifest.get("version") != 1:
+                    faults.append("%s: malformed manifest or unsupported version" % manifest_rel)
+                    manifest = None
+                elif not isinstance(manifest.get("hooks", []), list) or not isinstance(
+                        manifest.get("denyRules", []), list) or not isinstance(
+                        manifest.get("unavailable", []), list):
+                    faults.append("%s: malformed manifest fields" % manifest_rel)
+                    manifest = None
+                elif any(not isinstance(item, dict)
+                         for item in manifest.get("hooks", [])):
+                    faults.append("%s: manifest has a malformed hook entry" % manifest_rel)
+                    manifest = None
+    return manifest, faults
+
+
+def _hook_check_timeout_sec(entry):
+    event = str(entry.get("event") or "")
+    raw = entry.get("timeoutSec")
+    timeout = None
+    if (isinstance(raw, (int, float)) and not isinstance(raw, bool) and
+            raw > 0):
+        timeout = float(raw)
+    if timeout is None:
+        timeout = float(CLAUDE_HOOK_TIMEOUT_DEFAULTS.get(
+            event, CLAUDE_HOOK_DEFAULT_TIMEOUT_SEC))
+    return min(timeout, float(CLAUDE_HOOK_CHECK_TIMEOUT_CAP_SEC))
+
+
+_HOOK_CHECK_SIMPLE_MATCHER_RX = re.compile(r"^[A-Za-z0-9_\-\s,|*]+$")
+
+
+def _hook_check_matcher_tokens(matcher):
+    text = "" if matcher is None else str(matcher)
+    if text.strip() in ("", "*"):
+        return []
+    if _HOOK_CHECK_SIMPLE_MATCHER_RX.match(text):
+        return [part.strip() for part in re.split(r"[|,]", text) if part.strip()]
+    return []
+
+
+def _hook_check_event_value(event, matcher, allowed, default):
+    text = "" if matcher is None else str(matcher)
+    for token in _hook_check_matcher_tokens(text):
+        if token in allowed:
+            return token
+    if text.strip() and not _HOOK_CHECK_SIMPLE_MATCHER_RX.match(text):
+        try:
+            compiled = re.compile(text)
+        except re.error:
+            compiled = None
+        if compiled is not None:
+            for value in allowed:
+                if compiled.search(value):
+                    return value
+    return default
+
+
+def _hook_check_tool_name(event, matcher):
+    if event not in ("PreToolUse", "PostToolUse"):
+        return None
+    text = "" if matcher is None else str(matcher)
+    for token in _hook_check_matcher_tokens(text):
+        if token in HOOK_TOOL_MAP:
+            return token
+        if re.match(r"^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$", token):
+            return token
+    if text.strip() and not _HOOK_CHECK_SIMPLE_MATCHER_RX.match(text):
+        try:
+            compiled = re.compile(text)
+        except re.error:
+            compiled = None
+        if compiled is not None:
+            for name in ("Bash", "Edit", "MultiEdit", "Write", "Read", "Task",
+                         "Agent", "Grep", "Glob", "LS"):
+                if compiled.search(name):
+                    return name
+    return "Bash"
+
+
+def _hook_check_tool_input(tool_name):
+    if tool_name == "Bash":
+        return {"command": "echo pwf-convert-check",
+                "description": "convert check synthetic call"}
+    if tool_name == "Edit":
+        return {"file_path": "convert-check.txt",
+                "old_string": "synthetic-old",
+                "new_string": "synthetic-new",
+                "replace_all": False}
+    if tool_name == "MultiEdit":
+        return {"file_path": "convert-check.txt",
+                "edits": [{"old_string": "synthetic-old",
+                           "new_string": "synthetic-new"}]}
+    if tool_name == "Write":
+        return {"file_path": "convert-check.txt",
+                "content": "convert check synthetic content\n"}
+    if tool_name == "Read":
+        return {"file_path": "convert-check.txt"}
+    if tool_name in ("Task", "Agent"):
+        return {"description": "convert check synthetic task",
+                "prompt": "convert check synthetic prompt",
+                "subagent_type": "convert-check"}
+    if tool_name == "Grep":
+        return {"pattern": "convert check synthetic", "path": "."}
+    if tool_name == "Glob":
+        return {"pattern": "convert-check*", "path": "."}
+    if tool_name == "LS":
+        return {"path": "."}
+    if isinstance(tool_name, str) and tool_name.startswith("mcp__"):
+        return {"query": "convert check synthetic"}
+    return {"description": "convert check synthetic call"}
+
+
+def _hook_check_tool_response(tool_name):
+    if tool_name == "Bash":
+        return {"stdout": "convert check synthetic output\n",
+                "stderr": "", "interrupted": False, "isImage": False}
+    if tool_name in ("Edit", "MultiEdit"):
+        return {"filePath": "convert-check.txt",
+                "oldString": "synthetic-old",
+                "newString": "synthetic-new",
+                "structuredPatch": []}
+    if tool_name == "Write":
+        return {"filePath": "convert-check.txt",
+                "content": "convert check synthetic content\n"}
+    if tool_name == "Read":
+        return {"filePath": "convert-check.txt",
+                "content": "convert check synthetic content\n"}
+    if tool_name in ("Task", "Agent"):
+        return {"status": "completed",
+                "output": "convert check synthetic result"}
+    return {"output": "convert check synthetic result"}
+
+
+def _hook_check_payload(entry, project):
+    """Build one harmless synthetic Claude-schema hook payload."""
+    event = str(entry.get("event") or "")
+    matcher = entry.get("matcher", "")
+    cwd = os.path.abspath(str(project))
+    payload = {
+        "session_id": CLAUDE_HOOK_CHECK_SESSION_ID,
+        "transcript_path": "",
+        "cwd": cwd,
+        "permission_mode": "default",
+        "hook_event_name": event,
+    }
+    if event in ("PreToolUse", "PostToolUse"):
+        tool_name = _hook_check_tool_name(event, matcher)
+        payload["tool_name"] = tool_name
+        payload["tool_input"] = _hook_check_tool_input(tool_name)
+        payload["tool_use_id"] = "toolu_pwf_convert_check"
+        if event == "PostToolUse":
+            payload["tool_response"] = _hook_check_tool_response(tool_name)
+    elif event == "UserPromptSubmit":
+        payload["prompt"] = "convert check synthetic prompt"
+    elif event == "SessionStart":
+        payload["source"] = _hook_check_event_value(
+            event, matcher, ["startup", "resume", "clear", "compact"],
+            "startup")
+    elif event == "Stop":
+        payload["stop_hook_active"] = False
+        payload["stop_reason"] = "end_turn"
+    elif event in ("SubagentStop", "SubagentStart"):
+        agent_type = None
+        for token in _hook_check_matcher_tokens(matcher):
+            if token != "*":
+                agent_type = token
+                break
+        payload["agent_type"] = agent_type or "convert-check-agent"
+        payload["agent_id"] = "pwf-convert-check-agent"
+        payload["stop_hook_active"] = False
+    elif event == "SessionEnd":
+        payload["reason"] = _hook_check_event_value(
+            event, matcher,
+            ["clear", "logout", "prompt_input_exit",
+             "bypass_permissions_disabled", "other"], "other")
+    elif event in ("PreCompact", "PostCompact"):
+        trigger = _hook_check_event_value(
+            event, matcher, ["manual", "auto"], "manual")
+        payload["trigger"] = trigger
+        payload["reason"] = trigger
+        if event == "PreCompact":
+            payload["custom_instructions"] = ""
+    return payload
+
+
+def _hook_check_environment(entry, project, payload):
+    env = os.environ.copy()
+    raw_env = entry.get("env")
+    if isinstance(raw_env, dict):
+        for key, value in raw_env.items():
+            if isinstance(key, str) and isinstance(value, str):
+                env[key] = value
+    env["CLAUDE_PROJECT_DIR"] = os.path.abspath(str(project))
+    env["CLAUDE_SESSION_ID"] = CLAUDE_HOOK_CHECK_SESSION_ID
+    env["CLAUDE_TRANSCRIPT_PATH"] = ""
+    env["CLAUDE_HOOK_EVENT"] = str(payload.get("hook_event_name") or "")
+    if payload.get("tool_name") is not None:
+        env["CLAUDE_TOOL_NAME"] = str(payload.get("tool_name"))
+    else:
+        env.pop("CLAUDE_TOOL_NAME", None)
+    return env
+
+
+def _display_hook_validation(validation):
+    out = dict(validation)
+    path = out.get("path")
+    if _script_path_looks_secret(path):
+        out["path"] = _redacted_text(path)
+        out["reason"] = _redacted_text(str(out.get("reason", "")))
+    return out
+
+
+def _hook_check_entry_script(entry, validations):
+    script = entry.get("script")
+    if not script:
+        for validation in validations or []:
+            if validation.get("role") == "script" and validation.get("path"):
+                script = validation.get("path")
+                break
+    return _display_path(script) if script else None
+
+
+_HOOK_CHECK_FAULT_VALIDATION_STATUSES = (
+    "missing", "notExecutable", "notReadable", "notRegular", "symlink")
+_HOOK_CHECK_FAULT_STATUSES = frozenset(
+    list(_HOOK_CHECK_FAULT_VALIDATION_STATUSES) +
+    ["non-starting", "timed-out", "invalid"])
+
+
+def _hook_check_exit_reason(returncode):
+    if returncode == 0:
+        return "exit 0"
+    if returncode == 2:
+        return "exit 2 (block)"
+    return "exit %d (non-zero, not a start failure)" % returncode
+
+
+def _run_hook_check_process(command, args, env, payload, project, timeout):
+    if args:
+        argv = [command] + [str(item) for item in args]
+        shell_mode = "direct"
+    else:
+        argv = ["sh", "-c", command]
+        shell_mode = "sh -c"
+    try:
+        proc = subprocess.Popen(
+            argv, cwd=project, env=env, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            universal_newlines=False, start_new_session=True)
+    except Exception as error:
+        return {
+            "status": "non-starting", "fault": True, "executed": False,
+            "exitCode": None, "timedOut": False, "shell": shell_mode,
+            "reason": "could not start hook command (%s)" % (
+                error.__class__.__name__,),
+        }
+    payload_bytes = json.dumps(
+        payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    try:
+        proc.communicate(input=payload_bytes, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        try:
+            proc.communicate(timeout=1)
+        except Exception:
+            pass
+        return {
+            "status": "timed-out", "fault": True, "executed": True,
+            "exitCode": None, "timedOut": True, "shell": shell_mode,
+            "reason": "timed out after %gs" % timeout,
+        }
+    except Exception as error:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return {
+            "status": "non-starting", "fault": True, "executed": False,
+            "exitCode": None, "timedOut": False, "shell": shell_mode,
+            "reason": "hook command I/O failed (%s)" % (
+                error.__class__.__name__,),
+        }
+    returncode = proc.returncode
+    if returncode in (126, 127):
+        return {
+            "status": "non-starting", "fault": True, "executed": True,
+            "exitCode": returncode, "timedOut": False, "shell": shell_mode,
+            "reason": "command did not start (exit %d)" % returncode,
+        }
+    return {
+        "status": "exit", "fault": False, "executed": True,
+        "exitCode": returncode, "timedOut": False, "shell": shell_mode,
+        "reason": _hook_check_exit_reason(returncode),
+    }
+
+
+def _format_hook_check_row(row):
+    outcome = row.get("reason") or row.get("status") or "unknown"
+    if row.get("status") in ("missing", "notExecutable", "notReadable",
+                             "notRegular", "symlink", "non-starting",
+                             "timed-out", "invalid"):
+        outcome = "%s (%s)" % (row.get("status"), outcome)
+    elif row.get("exitCode") is not None:
+        outcome = row.get("reason") or ("exit %d" % row.get("exitCode"))
+    return "hook %s %s matcher=%r %s: %s" % (
+        row.get("hookId") or "<unknown>",
+        row.get("event") or "<unknown>",
+        row.get("matcher", ""),
+        _hook_check_target_prepared(row),
+        outcome)
+
+
+def _hook_check_target_prepared(row):
+    if row.get("script"):
+        return "script=%s" % row["script"]
+    command = row.get("command") or ""
+    args = row.get("args") or []
+    if args:
+        return "command=%s args=%s" % (
+            command, json.dumps(args, ensure_ascii=False))
+    return "inline shell: %s" % command
+
+
+def check_carried_hooks(project):
+    """Validate and execute each carried hook once per dedupeKey.
+
+    Invoking --check is the user's explicit consent to execute carried hook
+    scripts once with harmless synthetic payloads.  This function writes no
+    converter or project files.
+    """
+    project = os.path.abspath(str(project))
+    manifest, manifest_faults = _check_hook_manifest(project)
+    result = {
+        "consent": ("--check executes each carried hook once (capped timeout); "
+                    "running --check is explicit user consent"),
+        "entryCount": 0,
+        "uniqueCommandCount": 0,
+        "uniqueDedupeKeyCount": 0,
+        "runCount": 0,
+        "faultCount": 0,
+        "faultLines": [],
+        "results": [],
+        "runs": [],
+    }
+    if not isinstance(manifest, dict):
+        return result
+    carried = []
+    for index, item in enumerate(manifest.get("hooks", []) or []):
+        if not isinstance(item, dict):
+            continue
+        if item.get("carried") is True:
+            carried.append(item)
+    if not carried:
+        return result
+    groups = OrderedDict()
+    unique_commands = set()
+    all_keys = set()
+    for entry in carried:
+        command = entry.get("command")
+        args = entry.get("args")
+        if not isinstance(args, list):
+            args = []
+        args = [item if isinstance(item, str) else str(item) for item in args]
+        env = entry.get("env")
+        if not isinstance(env, dict):
+            env = {}
+        env = {str(key): value for key, value in env.items()
+               if isinstance(value, str)}
+        event = str(entry.get("event") or "")
+        matcher = entry.get("matcher", "")
+        key = entry.get("dedupeKey")
+        if not isinstance(key, str) or not key:
+            key = hook_dedupe_key(event, matcher, command, args, env)
+        if isinstance(command, str):
+            unique_commands.add(command)
+        else:
+            unique_commands.add(json.dumps(command, sort_keys=True,
+                                           ensure_ascii=False))
+        all_keys.add(key)
+        groups.setdefault(key, []).append(entry)
+    result["entryCount"] = len(carried)
+    result["uniqueCommandCount"] = len(unique_commands)
+    result["uniqueDedupeKeyCount"] = len(all_keys)
+    result["runCount"] = len(groups)
+
+    runs = []
+    rows = []
+    for key, entries in groups.items():
+        representative = entries[0]
+        event = str(representative.get("event") or "")
+        matcher = representative.get("matcher", "")
+        raw_command = representative.get("command")
+        command_is_valid = isinstance(raw_command, str) and raw_command != ""
+        command = raw_command if command_is_valid else ""
+        args = representative.get("args")
+        if not isinstance(args, list):
+            args = []
+        args = [item if isinstance(item, str) else str(item) for item in args]
+        timeout = _hook_check_timeout_sec(representative)
+        if command_is_valid:
+            validations = validate_hook_scripts(command, args, project)
+        else:
+            validations = []
+        display_validations = [_display_hook_validation(v)
+                               for v in validations]
+        validation_faults = [
+            v for v in validations
+            if v.get("status") in _HOOK_CHECK_FAULT_VALIDATION_STATUSES]
+        payload = _hook_check_payload(representative, project)
+        if not command_is_valid:
+            outcome = {
+                "status": "invalid", "fault": True, "executed": False,
+                "exitCode": None, "timedOut": False, "shell": None,
+                "reason": "hook command is missing or not a string",
+            }
+        elif validation_faults:
+            first = validation_faults[0]
+            reason = first.get("reason") or (
+                "validation status %s" % first.get("status"))
+            if _script_path_looks_secret(reason):
+                reason = _redacted_text(reason)
+            outcome = {
+                "status": first.get("status"), "fault": True,
+                "executed": False, "exitCode": None, "timedOut": False,
+                "shell": ("direct" if args else "sh -c"),
+                "reason": reason,
+            }
+        else:
+            env = _hook_check_environment(representative, project, payload)
+            outcome = _run_hook_check_process(
+                command, args, env, payload, project, timeout)
+        display_command = _display_command(command)
+        display_args = _display_args(args)
+        run = {
+            "dedupeKey": key,
+            "hookIds": [entry.get("id") for entry in entries],
+            "event": event,
+            "matcher": matcher,
+            "script": _hook_check_entry_script(representative, validations),
+            "command": display_command,
+            "args": display_args,
+            "mode": "argv" if args else "shell",
+            "shell": outcome.get("shell"),
+            "status": outcome["status"],
+            "fault": bool(outcome["fault"]),
+            "executed": bool(outcome["executed"]),
+            "exitCode": outcome.get("exitCode"),
+            "timedOut": bool(outcome.get("timedOut")),
+            "timeoutSec": timeout,
+            "reason": outcome.get("reason", ""),
+            "validations": display_validations,
+        }
+        runs.append(run)
+        for entry in entries:
+            entry_event = str(entry.get("event") or "")
+            entry_matcher = entry.get("matcher", "")
+            entry_script = _hook_check_entry_script(entry, validations)
+            row = dict(run)
+            row.update({
+                "hookId": entry.get("id"),
+                "event": entry_event,
+                "matcher": entry_matcher,
+                "script": entry_script,
+                "dedupeKey": key,
+            })
+            row["line"] = _format_hook_check_row(row)
+            rows.append(row)
+    result["runs"] = runs
+    result["results"] = rows
+    result["faultCount"] = len([row for row in rows if row.get("fault")])
+    result["faultLines"] = [row["line"] for row in rows if row.get("fault")]
+    return result
+
+
+def check_project_full(project):
+    """Run existing converted-file checks, then validate/run carried hooks."""
+    faults, already_missing = check_project_detailed(project)
+    hook_check = check_carried_hooks(project)
+    ok = not faults and not hook_check.get("faultCount")
+    return {
+        "ok": ok,
+        "faults": faults,
+        "hookFaults": hook_check.get("faultLines", []),
+        "alreadyMissing": already_missing,
+        "hookCheck": hook_check,
+    }
+
+
 def check_project_detailed(project):
     """Validate converted skills/agents and paths named in their bodies.
 
@@ -6569,27 +7085,11 @@ def check_project_detailed(project):
             seen_already.add(line)
             already.append(line)
 
-    # Guard against missing/corrupt carried hook manifest without executing scripts
-    # here (hook execution belongs to a later slice).
-    manifest_path = os.path.join(project, CLAUDE_HOOKS_REL)
-    manifest_rel = CLAUDE_HOOKS_REL.replace(os.sep, "/")
-    if os.path.islink(manifest_path):
-        add_fault("%s: manifest is a symlink, not a regular file" % manifest_rel)
-    elif os.path.exists(manifest_path):
-        if not os.path.isfile(manifest_path):
-            add_fault("%s: manifest is not a regular file" % manifest_rel)
-        else:
-            try:
-                with open(manifest_path, "r", encoding="utf-8") as handle:
-                    manifest = json.load(handle)
-                if not isinstance(manifest, dict) or manifest.get("version") != 1:
-                    add_fault("%s: malformed manifest or unsupported version" % manifest_rel)
-                elif not isinstance(manifest.get("hooks", []), list) or not isinstance(
-                        manifest.get("denyRules", []), list) or not isinstance(
-                        manifest.get("unavailable", []), list):
-                    add_fault("%s: malformed manifest fields" % manifest_rel)
-            except Exception:
-                add_fault("%s: manifest could not be read as JSON" % manifest_rel)
+    # Guard carried hook manifest schema here; check_project_full runs the
+    # carried hooks once after these converted-file checks pass/fail.
+    _manifest, manifest_faults = _check_hook_manifest(project)
+    for line in manifest_faults:
+        add_fault(line)
 
     for rel, kind in targets.items():
         target = os.path.join(project, rel)
@@ -6653,7 +7153,8 @@ def check_project_detailed(project):
 
 def check_project(project):
     """Return one-line fault strings; an empty list means clean."""
-    return check_project_detailed(project)[0]
+    result = check_project_full(project)
+    return list(result["faults"]) + list(result.get("hookFaults", []))
 
 
 def convert_cli(argv=None):
@@ -6694,17 +7195,32 @@ def convert_cli(argv=None):
                              "(repeatable; also the default when no choice is given)")
     parser.add_argument("--text", action="store_true", help="print the readable report")
     parser.add_argument("--check", action="store_true",
-                        help="validate converted skills/agents and paths named in bodies; "
-                             "prints faults and source-already-missing paths separately; "
-                             "exits nonzero only on faults")
+                        help="validate converted skills/agents, paths named in bodies, and "
+                             "the hook manifest; then run each carried hook once with a "
+                             "harmless synthetic payload (invoking --check is consent to run "
+                             "those scripts once; converter writes nothing); prints faults "
+                             "and source-already-missing paths separately; exits nonzero only "
+                             "on faults")
+    parser.add_argument("--json", action="store_true",
+                        help="with --check, print the result as JSON (counts and per-hook rows)")
     args = parser.parse_args(argv)
     if args.check:
-        faults, already_missing = check_project_detailed(args.project)
-        for fault in faults:
-            print(fault)
-        for line in already_missing:
-            print(line)
-        return 1 if faults else 0
+        result = check_project_full(args.project)
+        if args.json:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            for fault in result["faults"]:
+                print(fault)
+            for line in result["alreadyMissing"]:
+                print(line)
+            hook_check = result["hookCheck"]
+            if hook_check.get("entryCount", 0) > 0:
+                print("hooks: %d entries, %d unique commands, %d unique dedupe keys, %d runs" % (
+                    hook_check["entryCount"], hook_check["uniqueCommandCount"],
+                    hook_check["uniqueDedupeKeyCount"], hook_check["runCount"]))
+                for row in hook_check.get("results", []):
+                    print(row.get("line") or _format_hook_check_row(row))
+        return 0 if result["ok"] else 1
     if args.undo:
         result = undo_project(args.project)
         if args.text:

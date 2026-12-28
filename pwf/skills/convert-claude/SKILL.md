@@ -59,7 +59,7 @@ PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
 "$PWF" convert --project /path/to/claude-project --check
 ```
 
-It prints one line per fault and nothing when clean; nonzero exit means faults to fix. Paths that were already missing in the Claude source are printed separately as "already missing in the Claude project" and do not fail the check.
+It prints one line per fault and nothing when clean; nonzero exit means faults to fix. Paths that were already missing in the Claude source are printed separately as "already missing in the Claude project" and do not fail the check. The check also validates and runs each carried hook/guard once per dedupe key in the project directory with `CLAUDE_PROJECT_DIR` set and a harmless synthetic event payload on stdin; running `--check` is your explicit consent to execute those project hook scripts once, and the converter writes nothing. It reports hook id, event/matcher, script or inline command, validation faults (missing, not executable, not regular, symlink, not readable), non-starting (exit 126/127 or spawn error), timed-out hooks, and script exit codes, and exits nonzero on any such fault.
 
 ## Finish
 

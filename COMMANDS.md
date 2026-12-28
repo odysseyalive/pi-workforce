@@ -270,8 +270,17 @@ writes project `.pi/` only and never the user/shipped copy), `--rename-clash NAM
 claude-workforce-origin clashes stay "Pi Workforce has its own". Leftover `.claude` body paths
 and `.claude/workforce` records are one-line information/counts in the readable report with full
 details in JSON; `--check` prints paths already missing in the Claude source separately as
-"already missing in the Claude project" and only fails on real faults. Settings give one decision
-per hook that matters. Apply writes `.pi/workforce/convert-report.json` and `.md`; `--undo`
+"already missing in the Claude project" and only fails on real faults. `--check` also validates
+and runs each carried hook/guard once per dedupe key in the project directory (never a synthetic
+`/tmp` project) with `CLAUDE_PROJECT_DIR` set, the hook's unchanged shell/argv/env and a harmless
+synthetic event payload on stdin, using its timeout or event default capped at 5 seconds.
+Invoking `--check` is explicit consent to execute those project hook scripts once; the converter
+itself writes no files. Unsupported events, tools, or async guards stay listed as not enforced in
+Pi. It reports missing/not-executable/not-regular/symlink/not-readable
+scripts, non-starting (exit 126/127 or spawn error), timed-out hooks, and script exit codes (exit
+2 = block), names each hook id and script/command, and exits nonzero on validation, non-start, or
+timeout faults. `--check --json` prints the same result with entry/unique-command/dedupe counts.
+Settings give one decision per hook that matters. Apply writes `.pi/workforce/convert-report.json` and `.md`; `--undo`
 restores an unchanged `AGENTS.md` or `.pi/workforce/model-modes.json` and removes unchanged
 created files.
 
