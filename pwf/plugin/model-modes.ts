@@ -68,7 +68,7 @@ export interface ResolvedModelChoice {
 }
 
 export interface ModelValidationProblem {
-  kind: "provider" | "login" | "model";
+  kind: "provider" | "login" | "model" | "models";
   provider: string;
   model?: string;
   agents: string[];
@@ -645,7 +645,7 @@ async function buildProviderModelPlan(resolution: ModelModesResolution, targetPr
   context: RegistryContext, options: { allowNoRegistry?: boolean } = {}): Promise<ProviderModelPlan> {
   const plan: ProviderModelPlan = {
     targetProvider, choices: new Map(), agentRows: {}, fallbacks: [], problems: [], models: [],
-    providersInUse: [targetProvider], requirements: [],
+    providersInUse: [], requirements: [],
   };
   const rows = resolutionRows(resolution);
   const seenRequirements = new Set<string>();
@@ -670,6 +670,7 @@ async function buildProviderModelPlan(resolution: ModelModesResolution, targetPr
         provider: chosen.provider, modelId: chosen.modelId, model: chosen.full, fallback: false,
       });
       plan.models.push(chosen.full);
+      if (!plan.providersInUse.includes(targetProvider)) plan.providersInUse.push(targetProvider);
       if (agent !== "*") plan.agentRows[agent] = { model: chosen.modelId, thinking: row.thinking };
     }
     return plan;
@@ -696,8 +697,31 @@ async function buildProviderModelPlan(resolution: ModelModesResolution, targetPr
       message: `No login for ${targetProvider} in Pi`,
     });
   }
-  const targetBlocked = plan.problems.some((problem) => problem.provider === targetProvider
-    && (problem.kind === "login" || problem.kind === "provider"));
+  let targetOffersNone = false;
+  if (!plan.problems.some((problem) => problem.provider === targetProvider)
+    && plan.requirements.length
+    && !plan.requirements.some((requirement) =>
+      resolveModelOnProvider(context, targetProvider, requirement.requestedModel))) {
+    targetOffersNone = true;
+    const offering: string[] = [];
+    const candidates = new Set<string>([...context.providers, ...(context.catalog ?? []).map((entry) => entry.provider)]);
+    for (const provider of [...candidates].sort()) {
+      if (!provider || provider === targetProvider) continue;
+      if (!(await providerLoggedIn(context, provider))) continue;
+      if (plan.requirements.every((requirement) =>
+        resolveModelOnProvider(context, provider, requirement.requestedModel))) {
+        offering.push(provider);
+      }
+    }
+    plan.problems.push({
+      kind: "models", provider: targetProvider, agents: allAgents,
+      message: `Provider ${targetProvider} offers none of the models in the agent model map. ` +
+        `Logged-in providers that offer them: ${offering.length ? offering.join(", ") : "none"}`,
+    });
+  }
+  const targetBlocked = targetOffersNone
+    || plan.problems.some((problem) => problem.provider === targetProvider
+      && (problem.kind === "login" || problem.kind === "provider"));
 
   for (const { agent, row } of rows) {
     const label = canonicalModelLabel(row.model);
@@ -720,6 +744,7 @@ async function buildProviderModelPlan(resolution: ModelModesResolution, targetPr
         provider: chosen.provider, modelId: chosen.modelId, model: chosen.full, fallback: false,
       });
       plan.models.push(chosen.full);
+      if (!plan.providersInUse.includes(targetProvider)) plan.providersInUse.push(targetProvider);
       if (agent !== "*") plan.agentRows[agent] = { model: chosen.modelId, thinking: row.thinking };
       continue;
     }
@@ -784,6 +809,7 @@ async function describeOtherProviders(context: RegistryContext, targetProvider: 
     for (const requirement of requirements) {
       if (!resolveModelOnProvider(context, provider, requirement.requestedModel)) lacks.push(requirement.label);
     }
+    if (lacks.length === requirements.length) continue;
     lines.push(`- ${provider}: ${lacks.length ? `lacks ${lacks.join(", ")}` : "offers all"}`);
   }
   return lines.length ? ["Other logged-in providers:", ...lines] : [];
@@ -883,6 +909,8 @@ export function formatValidationErrors(problems: ModelValidationProblem[], targe
       line = `No login for ${problem.provider} in Pi. Run /login ${problem.provider}, then ${target} again.`;
     } else if (problem.kind === "provider") {
       line = `Provider ${problem.provider} is not available in Pi. Run /login ${problem.provider}, then ${target} again, or set "provider" in model-modes.json.`;
+    } else if (problem.kind === "models") {
+      line = `${problem.message}. Then ${target} again with a provider that offers them.`;
     } else {
       line = `${problem.message}. Run /login ${problem.provider} and check the model name or override it in model-modes.json, then ${target} again.`;
     }
@@ -1078,7 +1106,7 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
     }
     lines.push(...formatFallbackLines(plan));
   }
-  const billingLines = final.mode === "anthropic" || requestedProvider !== undefined
+  const billingLines = final.mode === "anthropic"
     ? billingLinesForProviders(plan?.providersInUse ?? [final.provider])
     : [];
   const billingLine = billingLines.length ? billingLines.join("\n") : undefined;

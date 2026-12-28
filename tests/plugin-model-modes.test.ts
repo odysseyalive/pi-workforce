@@ -1041,8 +1041,8 @@ test("registry list shapes are accepted and an alias-only provider refuses inste
     cwd: project, agentDir: agent, mode: "anthropic", provider: "openrouter", scope: "project", registry: aliasOnly,
   });
   assert.equal(refused.ok, false, refused.message);
-  assert.match(refused.message, /openrouter\/claude-opus-5-6/);
-  assert.match(refused.message, /coder/);
+  assert.match(refused.message, /openrouter offers none of the models/);
+  assert.match(refused.message, /Logged-in providers that offer them: none/);
   assert.match(refused.message, /Nothing changed/);
   assert.equal(readFileSync(paths.project, "utf8"), before, "refused provider switch changes nothing");
 });
@@ -1184,7 +1184,67 @@ test("provider-only preserves mode, thinking, and custom rows exactly while reso
   assert.equal(single.effectiveMode, "single");
   assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).mode, "single");
   assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).provider, "radius");
-  assert.match(single.message, /Billed by radius\./);
+  assert.equal(single.billingLine, undefined, "single mode bills no provider");
+  assert.doesNotMatch(single.message, /Billed by radius\.|Billing:/);
+});
+
+test("a logged-in provider offering none of the map models is refused and omitted from other providers", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
+  writeFileSync(paths.project, JSON.stringify({ mode: "single" }, null, 2) + "\n");
+  const before = readFileSync(paths.project, "utf8");
+  const registry = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+      radius: ["claude-opus-5-6", "claude-sonnet-5-6"],
+      "opencode-go": ["gpt-9"],
+    },
+    list: true,
+    providerConfigured: { anthropic: true, radius: true, "opencode-go": true },
+  });
+  const refused = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", provider: "opencode-go", scope: "project",
+    sessionModel: "stub/session-model", registry,
+  });
+  assert.equal(refused.ok, false, refused.message);
+  assert.match(refused.message, /opencode-go offers none of the models/);
+  assert.match(refused.message, /Logged-in providers that offer them: anthropic/);
+  assert.doesNotMatch(refused.message, /\/login opencode-go/);
+  assert.equal(readFileSync(paths.project, "utf8"), before, "refused switch changes nothing");
+
+  writeFileSync(paths.project, JSON.stringify({ mode: "single", provider: "radius" }, null, 2) + "\n");
+  const status = await renderModelModeStatus({
+    cwd: project, agentDir: agent, sessionModel: "stub/session-model", sessionThinking: "low", registry,
+  });
+  assert.match(status, /Other logged-in providers:/);
+  assert.match(status, /- anthropic: offers all/);
+  assert.doesNotMatch(status, /opencode-go/, "providers offering none of the map are left out");
+
+  // Billing lines follow only the providers agents really run on.
+  const allRadius = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+      radius: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+    },
+    list: true,
+    providerConfigured: { anthropic: true, radius: true },
+  });
+  const anthropicSwitch = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", provider: "radius", scope: "project",
+    sessionModel: "stub/session-model", registry: allRadius,
+  });
+  assert.equal(anthropicSwitch.ok, true, anthropicSwitch.message);
+  assert.match(anthropicSwitch.message, /Billed by radius\./);
+  assert.doesNotMatch(anthropicSwitch.message, /Billing:|Billed by anthropic/,
+    "anthropic is not billed when no agent falls back to it");
+
+  writeFileSync(paths.project, JSON.stringify({ mode: "single", provider: "radius" }, null, 2) + "\n");
+  const singleStatus = await renderModelModeStatus({
+    cwd: project, agentDir: agent, sessionModel: "stub/session-model", sessionThinking: "low", registry: allRadius,
+  });
+  assert.equal(singleStatus.split("\n")[0], "Agents use the session's model (stub/session-model)");
+  assert.doesNotMatch(singleStatus, /Billed by radius\.|Billing:/, "single status bills nothing");
 });
 
 test("a switch leaves the override to mode/provider and the agent follows later base-map changes", { concurrency: false }, async (t) => {
