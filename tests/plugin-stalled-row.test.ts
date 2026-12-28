@@ -201,7 +201,7 @@ async function writeChecklist(host: any, project: string, session: string, issue
 const ROW = "Add a unittest file for calc.py under tests/";
 
 async function armWorkTurn(host: any, project: string, session: string): Promise<string> {
-  await host.emit("input", { source: "user", text: "Implement calc and add its unittest file." });
+  await host.emit("input", { source: "interactive", text: "Implement calc and add its unittest file." });
   const issueId = loadLatestWork(project, session)!.issue.id;
   await writeChecklist(host, project, session, issueId,
     [{ ask: ROW, status: "open" }], "c-open");

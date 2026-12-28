@@ -139,7 +139,7 @@ test("every row that can be worked is closed, and none is lost", { timeout: 6000
     seed(cwd);
     const host = await createHost(cwd);
     const emitInput = async (text: string) => {
-      await host.emit("input", { source: "user", text });
+      await host.emit("input", { source: "interactive", text });
       return loadLatestWork(cwd, ME)!.issue.id;
     };
     let currentIssueId = await emitInput("Please pick up the latest handoff and work through all of it.");

@@ -394,7 +394,7 @@ test("workforce_done matches ask or short and shows the short in its result line
 
   const host = await createHost(project, "s-tool");
   try {
-    await host.emit("input", { source: "user", text: "Implement the first tracked job and follow up." });
+    await host.emit("input", { source: "interactive", text: "Implement the first tracked job and follow up." });
     const hostWork = loadLatestWork(project, "s-tool")!;
     const hostAsksPath = join(project, ".pi", "workforce", "asks", `s-tool.${hostWork.issue.id}.json`);
     const hostAsks = JSON.parse(readFileSync(hostAsksPath, "utf8"));

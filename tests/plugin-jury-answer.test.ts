@@ -173,7 +173,7 @@ test("the answering reply is judged once; later replies on the answered issue do
   const session = "ses-jury-answer";
   const host = await createHost(project, session);
 
-  await host.emit("input", { source: "user", text: "Check this question: what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "Check this question: what is 17 times 23? Just the number." });
   writeAnswered(project, session, "i1", "what is 17 times 23? Just the number.", "answered");
   const answerEvent = turnEnd("391");
   const answerResult = await host.emit("turn_end", answerEvent);
@@ -200,7 +200,7 @@ test("the answering reply is judged once; later replies on the answered issue do
   assert.equal(customEntries(resultThree, laterThree).some((entry: any) =>
     entry.customType === "workforce-jury" || entry.customType === "workforce-jury-no"), false);
 
-  await host.emit("input", { source: "user", text: "Check this other question: what is 8 times 9? Just the number." });
+  await host.emit("input", { source: "interactive", text: "Check this other question: what is 8 times 9? Just the number." });
   await host.emit("turn_end", turnEnd("72"));
   assert.equal(jurorCalls(starts).length, 2, "a genuinely new unanswered ask still seats the jury");
   assert.match(jurorCalls(starts)[1].prompt, /8 times 9/);
@@ -217,7 +217,7 @@ test("a later work item reopened on the same issue still seats the jury", { conc
   const session = "ses-jury-reopen";
   const host = await createHost(project, session);
 
-  await host.emit("input", { source: "user", text: "Check this question: what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "Check this question: what is 17 times 23? Just the number." });
   writeAnswered(project, session, "i1", "what is 17 times 23? Just the number.", "answered");
   await host.emit("turn_end", turnEnd("391"));
   assert.equal(jurorCalls(starts).length, 1);
@@ -241,9 +241,9 @@ test("a side-question reply turn judges the side ask, not the earlier issue, and
   const session = "ses-jury-side";
   const host = await createHost(project, session);
 
-  await host.emit("input", { source: "user", text: "Check this main task: build calc.py with add and subtract." });
+  await host.emit("input", { source: "interactive", text: "Check this main task: build calc.py with add and subtract." });
   writeRows(project, session, "i1", ["Main row one", "Main row two"]);
-  await host.emit("input", { source: "user", text: "While they work: test what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "While they work: test what is 17 times 23? Just the number." });
   assert.equal(loadIssue(project, session, "i2").ask, "While they work: test what is 17 times 23? Just the number.".replace(/\s+/g, " ").slice(0, 200));
 
   const sideEvent = turnEnd("391");

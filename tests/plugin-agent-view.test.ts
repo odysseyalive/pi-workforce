@@ -877,7 +877,7 @@ test("index opens overlay from list, shares list/drafts, announces main question
     assert.ok(mainEditor instanceof (globalThis as any).__pwfCustomEditorStub);
     mainEditor.setText("main draft text");
 
-    await emit("input", { source: "user", text: "Please implement agent view" });
+    await emit("input", { source: "interactive", text: "Please implement agent view" });
     const first = await tools.get("subagent").execute("call-view-1",
       { agent: "worker", prompt: "one", description: "worker task" }, undefined, undefined, ctx);
     const second = await tools.get("subagent").execute("call-view-2",

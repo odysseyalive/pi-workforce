@@ -268,7 +268,7 @@ test("peer/row tags always seat the jury with asks and are never sampled", { con
   const session = "ses-w5-peer";
   const host = await createHost(project, session);
   const id = "20260101090000-42";
-  await host.emit("input", { source: "user", text:
+  await host.emit("input", { source: "interactive", text:
     `[agent-msg from=peer-z 09:00Z] Long message, read it by running: agent-say show ${id}. If you answer, run the shell command: agent-say --from pi peer-z "<your reply>"` });
   const body = "Why did the lantern crash when the batch runs?\n1. Investigate the crash\n2. Explain the cause";
   await host.emit("tool_execution_end", { toolName: "bash", toolCallId: "c-show", isError: false,
@@ -296,7 +296,7 @@ test("busy deferral snapshots, drains once when idle, and wakes via sendMessage 
   process.env.PWF_JUROR_MODE = "no";
   const session = "ses-w5-busy";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Check this question: what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "Check this question: what is 17 times 23? Just the number." });
   writeFileSync(join(heavy, "state.json"), JSON.stringify({
     version: 1, active: [{ id: "h-w5", pid: process.pid, session, state: "active" }], queue: [], notices: [],
   }, null, 2) + "\n");
@@ -333,7 +333,7 @@ test("no-verdict retries once, records unjudged visibly, and leaves the row open
   process.env.PWF_JUROR_MODE = "noverdict";
   const session = "ses-w5-unjudged";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Check this question: what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "Check this question: what is 17 times 23? Just the number." });
   const event = turnEnd("391");
   const result = await host.emit("turn_end", event);
   assert.equal(jurorCalls(starts).length, 2, "runJuror is retried exactly once");
@@ -357,7 +357,7 @@ test("no-verdict retries once, records unjudged visibly, and leaves the row open
   process.env.PWF_JUROR_FLAG = join(root, "retry-flag");
   const sessionTwo = "ses-w5-retry-ok";
   const hostTwo = await createHost(project, sessionTwo);
-  await hostTwo.emit("input", { source: "user", text: "Check this question: what is 8 times 9? Just the number." });
+  await hostTwo.emit("input", { source: "interactive", text: "Check this question: what is 8 times 9? Just the number." });
   await hostTwo.emit("turn_end", turnEnd("72"));
   assert.equal(jurorCalls(starts).length, 4, "the retrying turn ran two jurors");
   const retried = juryRecords(project, sessionTwo).at(-1);
@@ -375,7 +375,7 @@ test("the reply ending the turn that closed the row is judged and its digest sto
   process.env.PWF_TEST_STARTS = starts;
   const session = "ses-w5-closing-reply";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Check this question: what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "Check this question: what is 17 times 23? Just the number." });
   const work = loadLatestWork(project, session)!;
   const item = work.issue.items[0].ask;
   await host.tools.get("workforce_done").execute("c-done",
@@ -401,7 +401,7 @@ test("missing-evidence jury continuation asks for evidence first and names unuse
   process.env.PWF_JUROR_MODE = "missing";
   const session = "ses-w5-missing-evidence";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Why did the lantern crash when the batch runs? Explain the cause." });
+  await host.emit("input", { source: "interactive", text: "Why did the lantern crash when the batch runs? Explain the cause." });
   await host.emit("tool_execution_end", { toolName: "bash", toolCallId: "c-log", isError: false,
     args: { command: "git log --oneline -1" }, result: { content: [{ type: "text", text: "abc123" }] } });
   const event = turnEnd("The cause was the timeout.");
@@ -423,7 +423,7 @@ test("shutdown with a pending snapshot records unjudged visibly instead of dropp
   process.env.PWF_TEST_STARTS = starts;
   const session = "ses-w5-shutdown";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Check this question: what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "Check this question: what is 17 times 23? Just the number." });
   writeFileSync(join(heavy, "state.json"), JSON.stringify({
     version: 1, active: [{ id: "h-shutdown", pid: process.pid, session, state: "active" }], queue: [], notices: [],
   }, null, 2) + "\n");
@@ -445,7 +445,7 @@ test("an interim running reply with the row open is not judged; the final reply 
   process.env.PWF_TEST_STARTS = starts;
   const session = "ses-w5-interim-running";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Run the report script and explain its result: what is 17 times 23?" });
+  await host.emit("input", { source: "interactive", text: "Run the report script and explain its result: what is 17 times 23?" });
   await host.emit("tool_execution_end", { toolName: "bash", toolCallId: "c-report-1", isError: false,
     args: { command: "python3 report.py" }, result: { content: [{ type: "text", text: "tick 10" }] } });
   writeHeavy(heavy, session, true);
@@ -473,7 +473,7 @@ test("pending snapshots copy evidence and a later reply for the same issue repla
   process.env.PWF_TEST_STARTS = starts;
   const session = "ses-w5-pending-copy";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Check this question: what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "Check this question: what is 17 times 23? Just the number." });
   await host.emit("tool_execution_end", { toolName: "read", toolCallId: "c-first", isError: false,
     args: { path: "first.txt" }, result: { content: [{ type: "text", text: "FIRST-EVIDENCE" }] } });
   writeHeavy(heavy, session, true);
@@ -495,7 +495,7 @@ test("pending snapshots copy evidence and a later reply for the same issue repla
   const sessionTwo = "ses-w5-pending-replace";
   const hostTwo = await createHost(project, sessionTwo);
   const before = jurorCalls(starts).length;
-  await hostTwo.emit("input", { source: "user", text: "Check this question: what is 8 times 9? Just the number." });
+  await hostTwo.emit("input", { source: "interactive", text: "Check this question: what is 8 times 9? Just the number." });
   writeHeavy(heavy, sessionTwo, true);
   await hostTwo.emit("turn_end", turnEnd("First held answer."));
   assert.equal(pendingEntries(project, sessionTwo)[0].reply, "First held answer.");
@@ -524,7 +524,7 @@ test("unjudged verdict on a closed row says not judged and does not reopen it", 
   process.env.PWF_JUROR_MODE = "noverdict";
   const session = "ses-w5-unjudged-closed";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Check this question: what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "Check this question: what is 17 times 23? Just the number." });
   const work = loadLatestWork(project, session)!;
   const item = work.issue.items[0].ask;
   await host.tools.get("workforce_done").execute("c-done",

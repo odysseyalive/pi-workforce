@@ -116,7 +116,7 @@ test("print mode turn_end leaves no trailing entries or custom messages at final
   process.env.PI_WORKFORCE_LOOP = "off";
   const session = "ses-print-stop";
   const host = await createHost(project, session, "print");
-  await host.emit("input", { source: "user", text: "Implement one short job and report back clearly." });
+  await host.emit("input", { source: "interactive", text: "Implement one short job and report back clearly." });
 
   const earlier = { type: "custom_message", customType: "earlier-handler", content: "earlier", display: false };
   const event = {
@@ -142,7 +142,7 @@ test("rpc and json turn_end add no stop/jury custom messages and write no print_
   for (const mode of ["rpc", "json"] as const) {
     const session = `ses-${mode}-stop`;
     const host = await createHost(project, session, mode);
-    await host.emit("input", { source: "user", text: "Implement one short job and report back clearly." });
+    await host.emit("input", { source: "interactive", text: "Implement one short job and report back clearly." });
     const event = {
       message: { role: "assistant", content: [{ type: "text", text: "It says the host name." }] },
       entries: [], toolResults: [],

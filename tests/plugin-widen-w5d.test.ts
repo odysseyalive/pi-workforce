@@ -133,7 +133,7 @@ function showOutput(body: string): string {
 }
 
 async function showPeer(host: any, body: string): Promise<void> {
-  await host.emit("input", { source: "user", text: PEER_ENVELOPE });
+  await host.emit("input", { source: "interactive", text: PEER_ENVELOPE });
   const command = `agent-say show ${PEER_ID}`;
   await host.emit("tool_call", { toolCallId: "call-show", toolName: "bash", input: { command } });
   await host.emit("tool_execution_end", {
@@ -218,7 +218,7 @@ test("resolvePeerShow reports the settled issue id and shown full text for the r
   const host = await createHost(project, session, ["read", "bash", "web_search"]);
   const tail = "END_OF_SHOWN_MESSAGE: do no web research and keep to the log.";
   const body = tailBody(tail);
-  await host.emit("input", { source: "user", text: PEER_ENVELOPE });
+  await host.emit("input", { source: "interactive", text: PEER_ENVELOPE });
   const seen: Array<{ issueId: string; fullAsk: string }> = [];
   const changed = resolvePeerShow(project, session, PEER_ID, showOutput(body), (resolved) => seen.push(resolved));
   assert.equal(changed, true);

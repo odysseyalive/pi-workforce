@@ -328,7 +328,7 @@ test("the jury judges the worked row by its own tags, not only the first prompt'
   process.env.PI_WORKFORCE_GATE = "off";
   const session = "ses-w1-jury";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Add a button to the page." });
+  await host.emit("input", { source: "interactive", text: "Add a button to the page." });
   const asksPath = join(project, ".pi", "workforce", "asks", `${session}.i1.json`);
   const asks = JSON.parse(readFileSync(asksPath, "utf8"));
   asks.items = [
@@ -361,7 +361,7 @@ test("the gate uses the worked row's own tags, not only the first prompt's", { c
   process.env.PI_WORKFORCE_GATE = "on";
   process.env.PI_WORKFORCE_JURY = "off";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Add a button to the page." });
+  await host.emit("input", { source: "interactive", text: "Add a button to the page." });
   const asksPath = join(project, ".pi", "workforce", "asks", `${session}.i1.json`);
   const asks = JSON.parse(readFileSync(asksPath, "utf8"));
   asks.items = [{ ask: "Why did the lantern crash when the batch runs?", status: "open" }];

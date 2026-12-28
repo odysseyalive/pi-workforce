@@ -428,7 +428,7 @@ test("plugin counts hearing once for a sync researcher result and once on backgr
 
   const syncSession = "ses-plugin-sync";
   const syncHost = await createPluginHost(project, syncSession, { hasUI: false });
-  await syncHost.emit("input", { source: "user", text: "Research the sync cause" });
+  await syncHost.emit("input", { source: "interactive", text: "Research the sync cause" });
   const syncResult = await syncHost.tools.get("subagent").execute("call-plugin-sync",
     { agent: "researcher", prompt: "find sync cause", description: "Research sync cause" },
     undefined, undefined, syncHost.ctx);
@@ -445,7 +445,7 @@ test("plugin counts hearing once for a sync researcher result and once on backgr
 
   const bgSession = "ses-plugin-bg";
   const bgHost = await createPluginHost(project, bgSession, { hasUI: true });
-  await bgHost.emit("input", { source: "user", text: "Research the background cause" });
+  await bgHost.emit("input", { source: "interactive", text: "Research the background cause" });
   const bgResult = await bgHost.tools.get("subagent").execute("call-plugin-bg",
     { agent: "researcher", prompt: "find background cause", description: "Research background cause" },
     undefined, undefined, bgHost.ctx);

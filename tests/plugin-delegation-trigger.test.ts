@@ -83,7 +83,7 @@ async function createHost(t: any) {
       return result;
     },
     async start(text: string): Promise<Record<string, any>> {
-      await this.emit("input", { source: "user", text });
+      await this.emit("input", { source: "interactive", text });
       const sections: Record<string, any> = {};
       await this.emit("before_agent_start", { systemPromptOptions: { sections }, systemPrompt: "base" });
       return sections;

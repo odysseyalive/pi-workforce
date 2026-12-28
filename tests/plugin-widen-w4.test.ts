@@ -538,7 +538,7 @@ test("synthetic peer cause claim: senses set, stuck fires once naming web_search
   const session = "ses-w4-peer";
   const host = await createHost(project, session);
   const peer = peerBody(project, session, "Why did the halo widget crash when the batch runs?");
-  await host.emit("input", { source: "user", text: peer.envelope });
+  await host.emit("input", { source: "interactive", text: peer.envelope });
   resolvePeerShow(project, session, peer.id,
     "## [peer-z -> pi 2026-01-01T09:00:00Z] #" + peer.id + "\n" + peer.body + "\n");
   const issue = loadIssue(project, session, "i1");
@@ -573,7 +573,7 @@ test("live-like peer pointer intermittent 403: git log only does not satisfy, we
   const session = "ses-w4-live";
   const host = await createHost(project, session);
   const peer = peerBody(project, session, "Investigate the intermittent 403 on the gateway. Explain the cause.");
-  await host.emit("input", { source: "user", text: peer.envelope });
+  await host.emit("input", { source: "interactive", text: peer.envelope });
   resolvePeerShow(project, session, peer.id,
     "## [peer-z -> pi 2026-01-01T09:00:00Z] #" + peer.id + "\n" + peer.body + "\n");
   await host.emit("tool_execution_end", {
@@ -612,7 +612,7 @@ test("limit in the peer body is respected and no stuck continuation fires", { co
   const host = await createHost(project, session);
   const peer = peerBody(project, session,
     "Why did the halo widget crash? Do no web research.");
-  await host.emit("input", { source: "user", text: peer.envelope });
+  await host.emit("input", { source: "interactive", text: peer.envelope });
   resolvePeerShow(project, session, peer.id,
     "## [peer-z -> pi 2026-01-01T09:00:00Z] #" + peer.id + "\n" + peer.body + "\n");
   const event = turnEnd("I cannot find the cause; stopping here.");
@@ -625,7 +625,7 @@ test("stuck fires once per row+blocker and again for a new blocker", { concurren
   const { project } = isolated(t, "w4-once");
   const session = "ses-w4-once";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Investigate why the halo widget fails." });
+  await host.emit("input", { source: "interactive", text: "Investigate why the halo widget fails." });
   const first = turnEnd("The cause is unknown.");
   const one = await host.emit("turn_end", first);
   assert.equal(stuckEntries(one, first).length, 1);
@@ -644,7 +644,7 @@ test("mid-run second same failing command appends the instruction once without r
   const { project } = isolated(t, "w4-midrun");
   const session = "ses-w4-midrun";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Fix the halo widget parser in the repo." });
+  await host.emit("input", { source: "interactive", text: "Fix the halo widget parser in the repo." });
   const call = (id: string) => ({
     toolCallId: id, toolName: "bash", isError: true,
     input: { command: "pytest -q tests/test_parser.py" },
@@ -670,7 +670,7 @@ test("mid-run second agent failure and limit/refusal exclusions", { concurrency:
   const { project } = isolated(t, "w4-midrun-agent");
   const session = "ses-w4-midrun-agent";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Research the halo widget parser failure." });
+  await host.emit("input", { source: "interactive", text: "Research the halo widget parser failure." });
   const agentCall = (id: string) => ({
     toolCallId: id, toolName: "subagent", isError: true,
     input: { agent: "researcher", prompt: "look into the halo widget parser" },
@@ -687,7 +687,7 @@ test("mid-run second agent failure and limit/refusal exclusions", { concurrency:
   const limited = isolated(t, "w4-midrun-limit");
   const session2 = "ses-w4-midrun-limit";
   const host2 = await createHost(limited.project, session2);
-  await host2.emit("input", { source: "user",
+  await host2.emit("input", { source: "interactive",
     text: "Fix the halo widget parser. If it cannot be tested, say so and stop there." });
   const call = (id: string) => ({
     toolCallId: id, toolName: "bash", isError: true,
@@ -886,7 +886,7 @@ test("made-up long order with conditional stop fires ask widening at call 25 onc
     "3. After a blocked read, the page reader retries from the home page; add a way to turn that off.",
     "Limits: fix faults in the tool, not ways around a block. If the 403 turns out to be the vendor refusing automated access, say so and stop there; the answer then is the vendor's official API. Keep live vendor requests few.",
   ].join("\n");
-  await host.emit("input", { source: "user", text: ask });
+  await host.emit("input", { source: "interactive", text: ask });
   const added = (result: any) =>
     (result?.content ?? []).slice(1).map((part: any) => String(part.text || "")).join("\n");
   for (let index = 1; index <= 24; index += 1) {
@@ -933,7 +933,7 @@ test("end-of-turn ask widening fires despite log 403 and rate-limiting reply, on
   const { project } = isolated(t, "w4-ask-end");
   const session = "ses-w4-ask-end";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user",
+  await host.emit("input", { source: "interactive",
     text: "Investigate the intermittent HTTP 403 on the vendor site. The cause is still unknown." });
   await host.emit("tool_execution_end", {
     toolCallId: "call-log", toolName: "read", isError: false,
@@ -960,7 +960,7 @@ test("ask widening after a failed web search names the failure and retries once"
   const { project } = isolated(t, "w4-ask-failed-search");
   const session = "ses-w4-ask-failed-search";
   const host = await createHost(project, session, ["read", "bash", "web_search"]);
-  await host.emit("input", { source: "user",
+  await host.emit("input", { source: "interactive",
     text: "Investigate the intermittent HTTP 403 on the vendor site. The cause is still unknown." });
   await host.emit("tool_execution_end", {
     toolCallId: "call-search-fail", toolName: "mcp__proof__web_search", isError: true,
@@ -987,7 +987,7 @@ test("do no web research switches ask widening off and no web tool means nothing
   const { project } = isolated(t, "w4-ask-limit");
   const session = "ses-w4-ask-limit";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user",
+  await host.emit("input", { source: "interactive",
     text: "Investigate the intermittent HTTP 403 on the vendor site. The cause is still unknown. Do no web research." });
   const end = turnEnd("The likely cause is rate limiting.");
   const result = await host.emit("turn_end", end);
@@ -997,7 +997,7 @@ test("do no web research switches ask widening off and no web tool means nothing
   const limited = isolated(t, "w4-ask-noweb");
   const session2 = "ses-w4-ask-noweb";
   const host2 = await createHost(limited.project, session2, ["read", "bash"]);
-  await host2.emit("input", { source: "user",
+  await host2.emit("input", { source: "interactive",
     text: "Investigate the intermittent HTTP 403 on the vendor site. The cause is still unknown." });
   const added = (value: any) =>
     (value?.content ?? []).slice(1).map((part: any) => String(part.text || "")).join("\n");

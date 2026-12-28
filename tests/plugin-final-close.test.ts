@@ -160,7 +160,7 @@ test("closing the final row closes the issue and emits no loop, cap, or settle c
   const { project } = isolated(t);
   const session = "ses-final-single";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Implement the one final job and report back clearly." });
+  await host.emit("input", { source: "interactive", text: "Implement the one final job and report back clearly." });
   await checklistWrite(host, project, session, "i1", [{ ask: "the one final job", status: "open" }], "c-open");
   await checklistWrite(host, project, session, "i1",
     [{ ask: "the one final job", status: "done", proof: "one edit" }], "c-done");
@@ -191,7 +191,7 @@ test("an earlier answered question and the final issue done leave no settle cont
   const session = "ses-final-earlier-question";
   const host = await createHost(project, session);
   // Earlier fallback-only question: answered and closed, leaving no tracked row.
-  await host.emit("input", { source: "user", text: "what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "what is 17 times 23? Just the number." });
   const answer = turnEnd("391");
   const answerResult = await host.emit("turn_end", answer);
   assert.notEqual(answerResult?.continue, true, "the question answer does not continue");
@@ -199,9 +199,9 @@ test("an earlier answered question and the final issue done leave no settle cont
   assertNoTrackedRows(project, session, "i1");
 
   // A side question during the final issue also closes cleanly.
-  await host.emit("input", { source: "user", text: "Implement the final tracked job and report back clearly." });
+  await host.emit("input", { source: "interactive", text: "Implement the final tracked job and report back clearly." });
   await checklistWrite(host, project, session, "i2", [{ ask: "the final tracked job", status: "open" }], "c2-open");
-  await host.emit("input", { source: "user", text: "While that runs, what is 8 times 9? Just the number." });
+  await host.emit("input", { source: "interactive", text: "While that runs, what is 8 times 9? Just the number." });
   const sideEvent = turnEnd("72");
   const sideResult = await host.emit("turn_end", sideEvent);
   assert.equal(sideResult?.continue, true, "the earlier final row is still open and continues");
@@ -229,7 +229,7 @@ test("a multi-open-row issue still continues and then closes cleanly on the fina
   const { project } = isolated(t);
   const session = "ses-final-multi";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Implement two separate jobs and report back clearly." });
+  await host.emit("input", { source: "interactive", text: "Implement two separate jobs and report back clearly." });
   writeRows(project, session, "i1", ["first job", "second job"]);
   await checklistWrite(host, project, session, "i1",
     [{ ask: "first job", status: "done", proof: "edit one" }, { ask: "second job", status: "open" }], "m-first");
@@ -260,7 +260,7 @@ test("the panel returns while an own-session script runs and hides again once id
   const { project, heavy } = isolated(t);
   const session = "ses-final-running";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Implement one short panel job and report back." });
+  await host.emit("input", { source: "interactive", text: "Implement one short panel job and report back." });
   assert.match(host.widgets.at(-1)?.value?.join("\n") ?? "", /WORK LIST\s+i1\b/,
     "an open row shows the panel");
   await checklistWrite(host, project, session, "i1",

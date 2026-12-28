@@ -350,7 +350,7 @@ test("the gate correction includes the unused instruments registry with fitting 
   process.env.PI_WORKFORCE_JURY = "off";
   const session = "ses-w3-gate";
   const host = await createPluginHost(project, session, { activeTools: ["read", "bash", "web_search", "web_fetch"] });
-  await host.emit("input", { source: "user", text: "Add a button to the page." });
+  await host.emit("input", { source: "interactive", text: "Add a button to the page." });
   const path = asksPath(project, session, "i1");
   const asks = JSON.parse(readFileSync(path, "utf8"));
   asks.items = [{ ask: "Why did the lantern crash when the batch runs?", status: "open" }];
@@ -388,7 +388,7 @@ test("instruments used by the turn are not named unused in the gate correction",
   process.env.PI_WORKFORCE_JURY = "off";
   const session = "ses-w3-used";
   const host = await createPluginHost(project, session, { activeTools: ["read", "bash", "web_fetch"] });
-  await host.emit("input", { source: "user", text: "Add a button to the page." });
+  await host.emit("input", { source: "interactive", text: "Add a button to the page." });
   await host.emit("tool_execution_end", {
     toolCallId: "call-web", toolName: "mcp__any__web_search", isError: false,
     args: { query: "lantern widget" }, result: { content: [{ type: "text", text: "found" }] },

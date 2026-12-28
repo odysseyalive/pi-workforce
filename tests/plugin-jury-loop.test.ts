@@ -180,7 +180,7 @@ test("a loop work turn judges only the handed-out row and a plan turn seats no j
   const session = "ses-jury-loop-row";
   const host = await createHost(project, session);
 
-  await host.emit("input", { source: "user", text: "Implement two separate jobs and report back clearly." });
+  await host.emit("input", { source: "interactive", text: "Implement two separate jobs and report back clearly." });
   await writeChecklist(host, project, session, "i1", [
     { ask: "Alpha fixture", status: "open" },
     { ask: "Beta fixture", status: "open" },
@@ -243,7 +243,7 @@ test("the jury cap-3 notice appears and is cleared when the ask closes or a new 
   const session = "ses-jury-cap-clear";
   const host = await createHost(project, session);
 
-  await host.emit("input", { source: "user", text: "Implement the single fixture job and report back clearly." });
+  await host.emit("input", { source: "interactive", text: "Implement the single fixture job and report back clearly." });
   await writeChecklist(host, project, session, "i1", [
     { ask: "Alpha fixture", status: "open" },
   ], "c-open");
@@ -287,7 +287,7 @@ test("the jury cap-3 notice appears and is cleared when the ask closes or a new 
   assert.doesNotMatch(host.lastWidget(), /cap 3 reached; ask remains open/,
     "closing the ask removes the cap notice from the widget");
 
-  await host.emit("input", { source: "user", text: "Implement another single fixture job and report back clearly." });
+  await host.emit("input", { source: "interactive", text: "Implement another single fixture job and report back clearly." });
   assert.doesNotMatch(host.lastWidget(), /cap 3 reached; ask remains open/,
     "a new ask does not carry the old cap notice");
   assert.equal(host.juryStatus(), undefined);

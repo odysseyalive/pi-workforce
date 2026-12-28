@@ -228,7 +228,7 @@ test("show replaces a generic row, refreshes the widget, and finished work is no
   const { project } = isolated(t, "w1b-loop");
   const session = "ses-w1b-loop";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: ENVELOPE });
+  await host.emit("input", { source: "interactive", text: ENVELOPE });
   const issueId = loadLatestWork(project, session)!.issue.id;
   const path = asksPath(project, session, issueId);
   const asks = JSON.parse(readFileSync(path, "utf8"));
@@ -290,7 +290,7 @@ test("show during the plan updates the planned row instead of planning it again"
   const { project } = isolated(t, "w1b-stale-plan");
   const session = "ses-w1b-stale-plan";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: ENVELOPE });
+  await host.emit("input", { source: "interactive", text: ENVELOPE });
   const issueId = loadLatestWork(project, session)!.issue.id;
   const path = asksPath(project, session, issueId);
   const asks = JSON.parse(readFileSync(path, "utf8"));
@@ -413,7 +413,7 @@ test("a multi-request peer message drops the whole-message row once asks rows co
   const { project } = isolated(t, "w1b-multi");
   const session = "ses-w1b-multi";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: MULTI_ENVELOPE });
+  await host.emit("input", { source: "interactive", text: MULTI_ENVELOPE });
   const issueId = loadLatestWork(project, session)!.issue.id;
   assert.match(loadIssue(project, session, issueId).ask ?? "", /not read yet/);
 
@@ -482,7 +482,7 @@ test("Q1 keeps the peer whole-message row when only workforce_done acts", { conc
   const { project } = isolated(t, "w1b-q1");
   const session = "ses-w1b-q1";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: MULTI_ENVELOPE });
+  await host.emit("input", { source: "interactive", text: MULTI_ENVELOPE });
   const issueId = loadLatestWork(project, session)!.issue.id;
   await host.emit("tool_execution_end", {
     toolName: "bash", toolCallId: "call-show-q1", isError: false,

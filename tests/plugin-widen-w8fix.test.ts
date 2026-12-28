@@ -221,7 +221,7 @@ test("background researcher web_search counts for main's outside cause check; re
   const runCase = async (session: string, prompt: string) => {
     const host = await createHost(project, session);
     try {
-      await host.emit("input", { source: "user",
+      await host.emit("input", { source: "interactive",
         text: "Investigate the intermittent HTTP 403 on the vendor site. The cause is still unknown." });
       const started = await host.tools.get("subagent").execute("call-" + session,
         { agent: "researcher", prompt, description: "background " + prompt },
@@ -277,7 +277,7 @@ test("the second reply's juror prompt carries earlier replies under already told
   void heavy;
   const host = await createHost(project, session);
   try {
-    await host.emit("input", { source: "user", text: "Implement two separate jobs and report back clearly." });
+    await host.emit("input", { source: "interactive", text: "Implement two separate jobs and report back clearly." });
     const issueId = "i2";
     const asksPath = join(project, ".pi", "workforce", "asks", `${session}.${issueId}.json`);
     const asks = JSON.parse(readFileSync(asksPath, "utf8"));

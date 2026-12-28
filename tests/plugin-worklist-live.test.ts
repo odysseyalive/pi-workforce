@@ -99,7 +99,7 @@ test("work-list widget and loop continuation refresh live", { concurrency: false
   const lastWidget = () => host.widgets[host.widgets.length - 1];
   const lastStatus = () => host.statuses[host.statuses.length - 1];
 
-  await host.emit("input", { source: "user", text: "Please implement the live work list UI" });
+  await host.emit("input", { source: "interactive", text: "Please implement the live work list UI" });
   const work = loadLatestWork(project, session);
   assert.ok(work);
   const issueId = work.issue.id;
@@ -198,7 +198,7 @@ test("promise, asks, plan, and gate continuations stay model-only; Stop lines st
   const { project } = isolated(t);
   const offHost = await createHost(t, project, "ses-hidden-off");
 
-  await offHost.emit("input", { source: "user", text: "Implement two things and report back clearly." });
+  await offHost.emit("input", { source: "interactive", text: "Implement two things and report back clearly." });
   const asksEvent = turnEnd("Done.");
   const asksResult = await offHost.emit("turn_end", asksEvent);
   assert.equal(asksResult?.continue, true);
@@ -209,7 +209,7 @@ test("promise, asks, plan, and gate continuations stay model-only; Stop lines st
   assert.equal(asks.display, false, "asks continuation is hidden from the user");
   assert.match(asks.content, /Stop hook reported a problem:\nASKS/);
 
-  await offHost.emit("input", { source: "user", text: "Implement the promise feature." });
+  await offHost.emit("input", { source: "interactive", text: "Implement the promise feature." });
   const promiseEvent = turnEnd("I'll now wire the ledger.");
   const promiseResult = await offHost.emit("turn_end", promiseEvent);
   assert.equal(promiseResult?.continue, true);
@@ -221,7 +221,7 @@ test("promise, asks, plan, and gate continuations stay model-only; Stop lines st
 
   process.env.PI_WORKFORCE_GATE = "on";
   const planHost = await createHost(t, project, "ses-hidden-plan");
-  await planHost.emit("input", { source: "user", text: "Implement the plan fixture." });
+  await planHost.emit("input", { source: "interactive", text: "Implement the plan fixture." });
   const planWork = loadLatestWork(project, "ses-hidden-plan")!;
   await writeChecklistRows(planHost, project, "ses-hidden-plan", planWork.issue.id,
     [{ ask: "Implement the plan fixture", status: "open" }], "hidden-plan-open");
@@ -242,7 +242,7 @@ test("promise, asks, plan, and gate continuations stay model-only; Stop lines st
   assert.match(planCorrection.content, /did not name the ask/);
 
   const gateHost = await createHost(t, project, "ses-hidden-gate");
-  await gateHost.emit("input", { source: "user", text: "Verify the build." });
+  await gateHost.emit("input", { source: "interactive", text: "Verify the build." });
   const gateEvent = turnEnd("It is done.");
   const gateResult = await gateHost.emit("turn_end", gateEvent);
   assert.equal(gateResult?.continue, true);

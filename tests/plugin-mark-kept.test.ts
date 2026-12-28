@@ -123,9 +123,9 @@ test("a whole message that was marked done through a copy stays done", { concurr
 test("a carried mark made with the write tool counts", { concurrency: false }, async (t) => {
   const { project } = isolated(t);
   const host = await createHost(project);
-  await host.emit("input", { source: "user", text: "Repair the pump and then paint the door of the house" });
+  await host.emit("input", { source: "interactive", text: "Repair the pump and then paint the door of the house" });
   editAsks(project, "i1", (data) => { data.items = [{ ask: PUMP, status: "open" }, { ask: DOOR, status: "open" }]; });
-  await host.emit("input", { source: "user", text: "Look at the second part of the house and report" });
+  await host.emit("input", { source: "interactive", text: "Look at the second part of the house and report" });
   const path = asksPath(project, "i2");
   const call = { toolName: "write", toolCallId: "w1", input: { path }, args: { path } };
   await host.emit("tool_call", call);
@@ -168,7 +168,7 @@ test("the next user message frees a held row, and a mark made after that stays",
   fiveIssues(project);
   markAskRow(project, S, "i5", { item: PUMP, status: "waiting: user", proof: "Ask first" });
   round(project);
-  await host.emit("input", { source: "user", text: "The colour of the door is blue, see the plan for it" });
+  await host.emit("input", { source: "interactive", text: "The colour of the door is blue, see the plan for it" });
   assert.equal(rowOf(project, "i1").status, "open");
   const current = loadLatestWork(project, S)!.issue.id;
   markAskRow(project, S, current, { item: PUMP, status: "blocked", proof: "No valve" });
@@ -272,7 +272,7 @@ type Host = Awaited<ReturnType<typeof createHost>>;
 
 /** Start one message with these rows. */
 async function startList(host: Host, project: string, asks: string[]): Promise<void> {
-  await host.emit("input", { source: "user", text: "Please work through the whole list of repairs in the house" });
+  await host.emit("input", { source: "interactive", text: "Please work through the whole list of repairs in the house" });
   editAsks(project, "i1", (data) => { data.items = asks.map((ask) => ({ ask, status: "open" })); });
   absorbAllSessionChecklists(project, S);
 }

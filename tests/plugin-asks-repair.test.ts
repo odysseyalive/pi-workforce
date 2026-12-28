@@ -150,7 +150,7 @@ for (const [label, bad] of INVALID_FORMS) {
     const { project } = isolated(t);
     const session = "ses-repair-" + label.replace(/\W+/g, "-");
     const host = await createHost(project, session);
-    await host.emit("input", { source: "user", text: "Implement two separate jobs and report back clearly." });
+    await host.emit("input", { source: "interactive", text: "Implement two separate jobs and report back clearly." });
     const goodRows = [{ ask: "task one", status: "open" }, { ask: "task two", status: "open" }];
     const good = writeValidAsks(project, session, "i1", goodRows);
     const path = asksPath(project, session);
@@ -184,7 +184,7 @@ for (const [label, bad] of INVALID_FORMS) {
     const { project } = isolated(t);
     const session = "ses-direct-" + label.replace(/\W+/g, "-");
     const host = await createHost(project, session);
-    await host.emit("input", { source: "user", text: "Implement two separate jobs and report back clearly." });
+    await host.emit("input", { source: "interactive", text: "Implement two separate jobs and report back clearly." });
     writeValidAsks(project, session, "i1", [
       { ask: "task one", status: "open" }, { ask: "task two", status: "open" },
     ]);
@@ -237,7 +237,7 @@ test("workers can tick rows with workforce_done in UI and non-UI hosts, includin
   const { project } = isolated(t);
   const session = "ses-tool";
   const host = await createHost(project, session, true);
-  await host.emit("input", { source: "user", text: "Implement the first tracked job and a follow up." });
+  await host.emit("input", { source: "interactive", text: "Implement the first tracked job and a follow up." });
   writeValidAsks(project, session, "i1", [
     { ask: "first job", status: "open" },
     { ask: "second job", status: "open" },
@@ -288,13 +288,13 @@ test("workers can tick rows with workforce_done in UI and non-UI hosts, includin
   assert.equal(closed.state, "closed", "closing the last row closes the issue at once");
 
   // Carried rows are updated on the issue they name.
-  await host.emit("input", { source: "user", text: "Implement another tracked request with enough words." });
+  await host.emit("input", { source: "interactive", text: "Implement another tracked request with enough words." });
   const second = loadLatestWork(project, session)!;
   assert.equal(second.issue.id, "i2");
   writeValidAsks(project, session, "i2", [{ ask: "carried row", status: "open" }]);
   await tool.execute("i2-open",
     { item: "carried row", status: "open" }, undefined, undefined, host.ctx);
-  await host.emit("input", { source: "user", text: "Please carry this earlier work forward and track it." });
+  await host.emit("input", { source: "interactive", text: "Please carry this earlier work forward and track it." });
   const third = loadLatestWork(project, session)!;
   assert.equal(third.issue.id, "i3");
   const carriedFile = JSON.parse(readFileSync(asksPath(project, session, third.issue.id), "utf8"));
@@ -309,7 +309,7 @@ test("workers can tick rows with workforce_done in UI and non-UI hosts, includin
 
   // Non-UI host still exposes and runs the tool.
   const printHost = await createHost(project, "ses-print", false);
-  await printHost.emit("input", { source: "user", text: "Implement one short non-ui request with enough words." });
+  await printHost.emit("input", { source: "interactive", text: "Implement one short non-ui request with enough words." });
   const printTool = printHost.tools.get("workforce_done");
   assert.ok(printTool, "workforce_done is available without a UI");
   const printIssue = loadLatestWork(project, "ses-print")!.issue.id;

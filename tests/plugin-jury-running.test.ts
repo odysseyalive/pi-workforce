@@ -222,7 +222,7 @@ test("a running script of this session suppresses jury seating; another session'
   const session = "ses-jury-running-script";
   const host = await createHost(project, session);
 
-  await host.emit("input", { source: "user", text: "Check this question: what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "Check this question: what is 17 times 23? Just the number." });
   writeAnswered(project, session, "i1", "what is 17 times 23? Just the number.", "answered");
   writeHeavy(heavy, session);
   const runningEvent = turnEnd("I am waiting for the coder.");
@@ -234,7 +234,7 @@ test("a running script of this session suppresses jury seating; another session'
   assert.equal(host.notifications.some((entry) =>
     /^Workforce jury /.test(entry.message)), false, "no routine jury warning is shown");
 
-  await host.emit("input", { source: "user", text: "Check this other question: what is 8 times 9? Just the number." });
+  await host.emit("input", { source: "interactive", text: "Check this other question: what is 8 times 9? Just the number." });
   writeAnswered(project, session, "i2", "what is 8 times 9? Just the number.", "answered");
   writeHeavy(heavy, "other-session");
   const idleEvent = turnEnd("72");
@@ -259,10 +259,10 @@ test("a side question answered while this session's script runs does not seat a 
   const session = "ses-jury-running-side";
   const host = await createHost(project, session);
 
-  await host.emit("input", { source: "user", text: "Check this main task: build calc.py with add and subtract." });
+  await host.emit("input", { source: "interactive", text: "Check this main task: build calc.py with add and subtract." });
   writeRows(project, session, "i1", ["Main row one", "Main row two"]);
   writeHeavy(heavy, session);
-  await host.emit("input", { source: "user", text: "While they work: test what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "While they work: test what is 17 times 23? Just the number." });
   const sideEvent = turnEnd("391");
   const sideResult = await host.emit("turn_end", sideEvent);
   assert.equal(jurorCalls(starts).length, 0, "the side answer skips the jury while a script runs");
@@ -287,7 +287,7 @@ test("an interim reply while a live agent of this session runs does not seat a j
   const session = "ses-jury-running-agent";
   const host = await createHost(project, session);
   try {
-    await host.emit("input", { source: "user", text: "Hold a worker for the jury agent test." });
+    await host.emit("input", { source: "interactive", text: "Hold a worker for the jury agent test." });
     const started = await host.tools.get("subagent").execute("call-hold",
       { agent: "worker", prompt: "hold", description: "live agent during jury" },
       undefined, undefined, host.ctx);
@@ -295,7 +295,7 @@ test("an interim reply while a live agent of this session runs does not seat a j
     await waitFor(() => existsSync(starts) && readFileSync(starts, "utf8").includes('"hold"'),
       4000, "live worker started");
 
-    await host.emit("input", { source: "user", text: "Check this question: what is 17 times 23? Just the number." });
+    await host.emit("input", { source: "interactive", text: "Check this question: what is 17 times 23? Just the number." });
     writeAnswered(project, session, "i2", "what is 17 times 23? Just the number.", "answered");
     const interimEvent = turnEnd("waiting for the coder");
     const interimResult = await host.emit("turn_end", interimEvent);
@@ -308,7 +308,7 @@ test("an interim reply while a live agent of this session runs does not seat a j
 
     writeFileSync(release, "go\n");
     await waitFor(() => host.messages.length === 1, 6000, "worker result delivered");
-    await host.emit("input", { source: "user", text: "Check this other question: what is 8 times 9? Just the number." });
+    await host.emit("input", { source: "interactive", text: "Check this other question: what is 8 times 9? Just the number." });
     writeAnswered(project, session, "i3", "what is 8 times 9? Just the number.", "answered");
     const idleEvent = turnEnd("72");
     const idleResult = await host.emit("turn_end", idleEvent);

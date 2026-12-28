@@ -198,7 +198,7 @@ test("a finished turn appends both dimmed Stop lines and keeps them out of model
   assert.ok(host.renderers.has(JURY_ENTRY_TYPE), "jury renderer is registered on init");
   assert.ok(host.renderers.has(WHY_ENTRY_TYPE), "why renderer is registered on init");
 
-  await host.emit("input", { source: "user", text: "Implement one short job and report back clearly." });
+  await host.emit("input", { source: "interactive", text: "Implement one short job and report back clearly." });
   await host.emit("tool_execution_end", readTool("c-read-1", "a.ts"));
   await host.emit("tool_execution_end", readTool("c-read-2", "a.ts"));
   const event = turnEnd("The file says hello.");
@@ -234,7 +234,7 @@ test("print, rpc, and json modes add no TUI entries and no Stop/verdict model li
   process.env.PI_WORKFORCE_LOOP = "off";
   for (const mode of ["print", "rpc", "json"] as const) {
     const host = await createHost(project, `ses-w7-${mode}`, { mode });
-    await host.emit("input", { source: "user", text: `Implement mode ${mode} clearly.` });
+    await host.emit("input", { source: "interactive", text: `Implement mode ${mode} clearly.` });
     const event = turnEnd("Done.");
     const result = await host.emit("turn_end", event);
     assert.notEqual(result?.continue, true);
@@ -255,7 +255,7 @@ test("a gate continuation shows one short Gate says why line while the full corr
   process.env.PI_WORKFORCE_LOOP = "off";
   const session = "ses-w7-gate";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Verify the build." });
+  await host.emit("input", { source: "interactive", text: "Verify the build." });
   const event = turnEnd("It is done.");
   const result = await host.emit("turn_end", event);
   assert.equal(result?.continue, true, "the gate sends the turn on");
@@ -286,7 +286,7 @@ test("a stuck continuation shows one short Stuck says why line while the full co
   process.env.PI_WORKFORCE_LOOP = "off";
   const session = "ses-w7-stuck";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user",
+  await host.emit("input", { source: "interactive",
     text: "Investigate the intermittent 403 on the gateway and explain the cause." });
   const event = turnEnd("The cause is unknown.");
   const result = await host.emit("turn_end", event);
@@ -321,7 +321,7 @@ test("a yes verdict is a dimmed TUI line and Judge is reading status is transien
   process.env.PWF_JUROR_MODE = "yes";
   const session = "ses-w7-jury-yes";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Test the widget now." });
+  await host.emit("input", { source: "interactive", text: "Test the widget now." });
   const event = turnEnd("The widget passes the test.");
   const result = await host.emit("turn_end", event);
   assert.notEqual(result?.continue, true);
@@ -354,7 +354,7 @@ test("a no verdict is a dimmed TUI line while the hidden correction reaches the 
   process.env.PWF_JUROR_MODE = "no";
   const session = "ses-w7-jury-no";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Test the widget now." });
+  await host.emit("input", { source: "interactive", text: "Test the widget now." });
   const event = turnEnd("The widget works.");
   const result = await host.emit("turn_end", event);
   assert.equal(result?.continue, true, "a no sends the turn on");
@@ -390,7 +390,7 @@ test("a no-verdict judge result shows a dimmed no verdict line with its diagnost
   process.env.PWF_JUROR_MODE = "noverdict";
   const session = "ses-w7-jury-noverdict";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Test the widget now." });
+  await host.emit("input", { source: "interactive", text: "Test the widget now." });
   const event = turnEnd("The widget works.");
   const result = await host.emit("turn_end", event);
   assert.notEqual(result?.continue, true, "an unjudged result does not continue the turn");
@@ -419,7 +419,7 @@ test("worked-row and carried Stop WIDEN lines carry their senses in the dimmed T
   process.env.PI_WORKFORCE_LOOP = "on";
   const workedSession = "ses-w7-worked-line";
   const workedHost = await createHost(worked.project, workedSession);
-  await workedHost.emit("input", { source: "user", text: "Run the gateway tests now." });
+  await workedHost.emit("input", { source: "interactive", text: "Run the gateway tests now." });
   await workedHost.emit("turn_end", turnEnd("Plan the gateway tests now."));
   await workedHost.emit("before_agent_start", {
     messageType: "custom",
@@ -458,7 +458,7 @@ test("worked-row and carried Stop WIDEN lines carry their senses in the dimmed T
   createIssue(carried.project, carriedSession, "Investigate intermittent 403 errors on the gateway.");
   createIssue(carried.project, carriedSession, "acknowledged");
   const carriedHost = await createHost(carried.project, carriedSession);
-  await carriedHost.emit("input", { source: "user", text: "continue" });
+  await carriedHost.emit("input", { source: "interactive", text: "continue" });
   await carriedHost.emit("turn_end", turnEnd("The third run is still on the pod."));
   const carriedStops = carriedHost.appended.filter((entry) => entry.customType === STOP_ENTRY_TYPE);
   assert.equal(String(carriedStops.at(-1).data.widen),

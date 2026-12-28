@@ -161,7 +161,7 @@ test("each child role fires one stuck widening continuation at its own end and n
   const { project } = isolated(t, "w6-roles");
   for (const role of ["coder", "tester", "researcher", "reviewer"]) {
     const host = await createChildHost(project, `ses-${role}`, role, ROLE_TOOLS[role]);
-    await host.emit("input", { source: "user", text: "Summarize the site error." });
+    await host.emit("input", { source: "interactive", text: "Summarize the site error." });
     const firstEvent = turnEnd("I cannot find the matching record.");
     const first = await host.emit("turn_end", firstEvent);
     assert.equal(first?.continue, true, role);
@@ -203,7 +203,7 @@ test("juror and non-child roles never run the child stuck check", { concurrency:
   for (const entry of cases) {
     const host = await createChildHost(project, `ses-skip-${entry.role}-${entry.juror ?? "no"}`,
       entry.role, ["read", "bash"], { juror: entry.juror });
-    await host.emit("input", { source: "user", text: "Summarize the change." });
+    await host.emit("input", { source: "interactive", text: "Summarize the change." });
     const event = turnEnd("I cannot find the matching record.");
     const result = await host.emit("turn_end", event);
     assert.notEqual(result?.continue, true, JSON.stringify(entry));
@@ -215,7 +215,7 @@ test("juror and non-child roles never run the child stuck check", { concurrency:
 test("a command a juror may not run counts neither as a success nor as a failure", { concurrency: false }, async (t) => {
   const { project } = isolated(t, "w6-juror-refused");
   const host = await createChildHost(project, "ses-juror-refused", "juror", ["read", "bash"], { juror: "1" });
-  await host.emit("input", { source: "user", text: "Judge the claim." });
+  await host.emit("input", { source: "interactive", text: "Judge the claim." });
   for (let index = 0; index < 30; index++) {
     const call = { toolName: "bash", toolCallId: `r${index}`, input: { command: "python3 x.py" }, args: { command: "python3 x.py" } };
     const result = { content: [{ type: "text", text: "Not run, command \"python3\"." }], details: { status: "refused" } };
@@ -249,7 +249,7 @@ test("limits, refusals, questions, quotes, code and waiting silence the child ch
   ];
   for (const entry of cases) {
     const host = await createChildHost(project, `ses-silent-${entry.label}`, "coder", ROLE_TOOLS.coder);
-    await host.emit("input", { source: "user", text: entry.incoming });
+    await host.emit("input", { source: "interactive", text: entry.incoming });
     const event = turnEnd(entry.reply);
     const result = await host.emit("turn_end", event);
     assert.notEqual(result?.continue, true, entry.label);
@@ -258,7 +258,7 @@ test("limits, refusals, questions, quotes, code and waiting silence the child ch
   }
 
   const evidenceHost = await createChildHost(project, "ses-silent-evidence", "coder", ROLE_TOOLS.coder);
-  await evidenceHost.emit("input", { source: "user", text: "Inspect the widget." });
+  await evidenceHost.emit("input", { source: "interactive", text: "Inspect the widget." });
   await evidenceHost.emit("tool_call", { toolCallId: "c-refused", toolName: "read", input: { path: "widget.txt" } });
   await evidenceHost.emit("tool_execution_end", {
     toolCallId: "c-refused", toolName: "read", isError: true,
@@ -279,7 +279,7 @@ test("child instruction names active tools only, uses W4/W5 wording and never na
   installAgent(agent, "researcher", "read, web_search");
 
   const restricted = await createChildHost(project, "ses-w6-restricted", "coder", ["read", "bash"]);
-  await restricted.emit("input", { source: "user", text: "Inspect the site error." });
+  await restricted.emit("input", { source: "interactive", text: "Inspect the site error." });
   const restrictedEvent = turnEnd("The site error text cannot be explained.");
   const restrictedResult = await restricted.emit("turn_end", restrictedEvent);
   assert.equal(restrictedResult?.continue, true);
@@ -293,7 +293,7 @@ test("child instruction names active tools only, uses W4/W5 wording and never na
 
   const web = await createChildHost(project, "ses-w6-web", "coder",
     ["read", "bash", "web_search", "web_fetch"]);
-  await web.emit("input", { source: "user", text: "Summarize the site error." });
+  await web.emit("input", { source: "interactive", text: "Summarize the site error." });
   const claimEvent = turnEnd("The site error text cannot be explained.");
   const claimResult = await web.emit("turn_end", claimEvent);
   assert.equal(claimResult?.continue, true);
@@ -307,7 +307,7 @@ test("child instruction names active tools only, uses W4/W5 wording and never na
 
   const ask = await createChildHost(project, "ses-w6-ask", "coder",
     ["read", "bash", "web_search", "web_fetch"]);
-  await ask.emit("input", { source: "user",
+  await ask.emit("input", { source: "interactive",
     text: "Investigate the intermittent 403 on the gateway. Explain the cause." });
   const askEvent = turnEnd("I checked the local files.");
   const askResult = await ask.emit("turn_end", askEvent);
@@ -325,7 +325,7 @@ test("child instruction names active tools only, uses W4/W5 wording and never na
   ]) {
     const silent = await createChildHost(project, `ses-w6-ask-${label.split(" ")[0]}`, "coder",
       ["read", "bash", "web_search"]);
-    await silent.emit("input", { source: "user",
+    await silent.emit("input", { source: "interactive",
       text: "Investigate the intermittent 403 on the gateway. Explain the cause." });
     const silentEvent = turnEnd(reply);
     const silentResult = await silent.emit("turn_end", silentEvent);
@@ -336,7 +336,7 @@ test("child instruction names active tools only, uses W4/W5 wording and never na
 
   const failed = await createChildHost(project, "ses-w6-failed", "coder",
     ["read", "bash", "web_search"]);
-  await failed.emit("input", { source: "user",
+  await failed.emit("input", { source: "interactive",
     text: "Investigate the intermittent 403 on the gateway. Explain the cause." });
   await failed.emit("tool_call", { toolCallId: "c-search", toolName: "web_search",
     input: { query: "gateway 403" } });
@@ -358,7 +358,7 @@ test("child instruction names active tools only, uses W4/W5 wording and never na
 
   mkdirSync(join(project, ".git"), { recursive: true });
   const scoped = await createChildHost(project, "ses-w6-project", "coder", ["read", "bash"]);
-  await scoped.emit("input", { source: "user", text: "Why does the repo test suite fail? Explain the cause." });
+  await scoped.emit("input", { source: "interactive", text: "Why does the repo test suite fail? Explain the cause." });
   const scopedEvent = turnEnd("The repo test suite history cannot be found.");
   const scopedResult = await scoped.emit("turn_end", scopedEvent);
   assert.equal(scopedResult?.continue, true);
@@ -390,7 +390,7 @@ test("shipped researcher handbook carries web_search and only that role names it
     assert.equal(parsed.tools.some((tool) => /web_search|web_fetch/.test(tool)), false,
       `${role} handbook stays without a web tool`);
     const host = await createChildHost(project, `ses-hb-${role}`, role, parsed.tools);
-    await host.emit("input", { source: "user", text: "Summarize the site error." });
+    await host.emit("input", { source: "interactive", text: "Summarize the site error." });
     const event = turnEnd("The site error text cannot be explained.");
     const result = await host.emit("turn_end", event);
     assert.equal(result?.continue, true, role);
@@ -401,7 +401,7 @@ test("shipped researcher handbook carries web_search and only that role names it
     await host.shutdown();
   }
   const host = await createChildHost(project, "ses-hb-researcher", "researcher", researcher.tools);
-  await host.emit("input", { source: "user", text: "Summarize the site error." });
+  await host.emit("input", { source: "interactive", text: "Summarize the site error." });
   const event = turnEnd("The site error text cannot be explained.");
   const result = await host.emit("turn_end", event);
   assert.equal(result?.continue, true, "researcher");
@@ -416,7 +416,7 @@ test("child continuation counts as a step and cannot bypass the child step cap",
   const { project } = isolated(t, "w6-cap");
 
   const capOne = await createChildHost(project, "ses-w6-cap1", "coder", ROLE_TOOLS.coder, { steps: 1 });
-  await capOne.emit("input", { source: "user", text: "Inspect the widget." });
+  await capOne.emit("input", { source: "interactive", text: "Inspect the widget." });
   const capOneEvent = turnEnd("I cannot find the matching record.");
   const { value: capOneResult, stderr: capOneStderr } = await withCapturedStderr(() =>
     capOne.emit("turn_end", capOneEvent));
@@ -427,7 +427,7 @@ test("child continuation counts as a step and cannot bypass the child step cap",
   await capOne.shutdown();
 
   const capTwo = await createChildHost(project, "ses-w6-cap2", "coder", ROLE_TOOLS.coder, { steps: 2 });
-  await capTwo.emit("input", { source: "user", text: "Inspect the widget." });
+  await capTwo.emit("input", { source: "interactive", text: "Inspect the widget." });
   const firstEvent = turnEnd("The cause is unknown.");
   const { value: first, stderr: firstStderr } = await withCapturedStderr(() =>
     capTwo.emit("turn_end", firstEvent));

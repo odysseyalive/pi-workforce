@@ -872,7 +872,7 @@ test("slash commands typed in an agent view are routed only to the child, never 
     const mainEditor: any = uiHarness.getFactory()(
       { terminal: { rows: 24, columns: 80 }, requestRender() {} },
       themeStub(), { matches: () => false });
-    await emit("input", { source: "user", text: "Please hold a slash isolation agent" });
+    await emit("input", { source: "interactive", text: "Please hold a slash isolation agent" });
     const started = await tools.get("subagent").execute("call-slash",
       { agent: "worker", prompt: "hold", description: "slash child" }, undefined, undefined, ctx);
     const spawnId = started.details.spawnId;

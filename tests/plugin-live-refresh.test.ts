@@ -197,7 +197,7 @@ test("subagent slot acquire/release refreshes running counts while the child is 
   process.env.PATH = fakeBin + ":" + (process.env.PATH || "");
 
   const host = await createHost(project, "ses-live-subagent");
-  await host.emit("input", { source: "user", text: "Please implement live subagent counts" });
+  await host.emit("input", { source: "interactive", text: "Please implement live subagent counts" });
 
   let completed = false;
   try {
@@ -235,7 +235,7 @@ test("periodic refresh runs only while a tool/background is active and clears on
   const { project } = isolated(t);
   process.env.PI_WORKFORCE_ACTIVITY_REFRESH_MS = "40";
   const host = await createHost(project, "ses-timer");
-  await host.emit("input", { source: "user", text: "Please implement timer refresh" });
+  await host.emit("input", { source: "interactive", text: "Please implement timer refresh" });
 
   const beforeCall = host.widgets.length;
   await host.emit("tool_call", {
@@ -271,7 +271,7 @@ test("heavy acquire/release and background register/end refresh immediately and 
     chmodSync(join(bin, name), 0o755);
   }
   const host = await createHost(project, "ses-heavy-bg");
-  await host.emit("input", { source: "user", text: "Please implement heavy and background refresh" });
+  await host.emit("input", { source: "interactive", text: "Please implement heavy and background refresh" });
 
   writeFileSync(join(project, "heavy-refresh.sh"), "#!/bin/sh\nsleep 0.6\nffmpeg -version >/dev/null 2>&1 || true\n");
   const heavyInput: any = { command: "sh heavy-refresh.sh" };
@@ -385,7 +385,7 @@ test("index widget shows a live agent row and timer updates elapsed while runnin
   process.env.PATH = fakeBin + ":" + (process.env.PATH || "");
 
   const host = await createHost(project, "ses-live-agent-row");
-  await host.emit("input", { source: "user", text: "Please implement live agent rows" });
+  await host.emit("input", { source: "interactive", text: "Please implement live agent rows" });
   const result = await host.tools.get("subagent").execute("call-live-row",
     { agent: "worker", prompt: "hold row", description: "hold row task" },
     undefined, undefined, host.ctx);

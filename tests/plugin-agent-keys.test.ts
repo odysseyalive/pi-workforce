@@ -595,7 +595,7 @@ test("index wires session_start editor install, list keys to shared state and ru
     assert.ok(editor instanceof (globalThis as any).__pwfCustomEditorStub);
     editor.setText("draft text");
 
-    await emit("input", { source: "user", text: "Please implement the agent list keys" });
+    await emit("input", { source: "interactive", text: "Please implement the agent list keys" });
     const first = await tools.get("subagent").execute("call-keys-1",
       { agent: "worker", prompt: "hold one", description: "hold one" }, undefined, undefined, ctx);
     const second = await tools.get("subagent").execute("call-keys-2",

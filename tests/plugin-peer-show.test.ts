@@ -101,7 +101,7 @@ test("agent-say show replaces the peer pointer row and refreshes the work list",
   const envelope = "[agent-msg from=peer-a 18:16Z] Long message, read it by running: " +
     "agent-say show " + id + ". If you answer, run the shell command: " +
     "agent-say --from pi peer-a \"<your reply>\"";
-  await host.emit("input", { source: "user", text: envelope });
+  await host.emit("input", { source: "interactive", text: envelope });
   assert.match(lastWidget(), /Message from peer-a, not read yet/);
 
   const command = "agent-say show " + id;
@@ -139,7 +139,7 @@ test("agent-say show adopts a model-edited asks file without a warning and keeps
   const envelope = "[agent-msg from=peer-b 18:16Z] Long message, read it by running: " +
     "agent-say show " + id + ". If you answer, run the shell command: " +
     "agent-say --from pi peer-b \"<your reply>\"";
-  await host.emit("input", { source: "user", text: envelope });
+  await host.emit("input", { source: "interactive", text: envelope });
   const work = loadLatestWork(project, session)!;
   const asksPath = join(project, ".pi", "workforce", "asks", `${session}.${work.issue.id}.json`);
   // The model edits the asks file by design: add its own rows and rewrite the file directly.

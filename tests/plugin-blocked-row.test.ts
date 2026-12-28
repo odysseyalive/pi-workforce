@@ -213,7 +213,7 @@ test("6k(a) a row blocked on our own agent waits while it runs and is worked aft
   const session = "ses-6k-agent-blocked";
   const host = await createHost(project, session);
   try {
-    await host.emit("input", { source: "user", text: "Implement calc and add its unittest file." });
+    await host.emit("input", { source: "interactive", text: "Implement calc and add its unittest file." });
     const issueId = loadLatestWork(project, session)!.issue.id;
     await writeChecklist(host, project, session, issueId, [
       { ask: "Implement calc", status: "open" },
@@ -320,7 +320,7 @@ test("6k(c) a row blocked on the user is handed out once, not worked, and named 
   const session = "ses-6k-user-blocked";
   const host = await createHost(project, session);
   try {
-    await host.emit("input", { source: "user", text: "Deploy the service to production." });
+    await host.emit("input", { source: "interactive", text: "Deploy the service to production." });
     const issueId = loadLatestWork(project, session)!.issue.id;
     await writeChecklist(host, project, session, issueId, [
       { ask: "Deploy to production", status: "blocked",

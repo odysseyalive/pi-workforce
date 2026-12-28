@@ -173,7 +173,7 @@ function tailBody(tail: string, total = 600): string {
 }
 
 async function showPeer(host: any, body: string): Promise<void> {
-  await host.emit("input", { source: "user", text: PEER_ENVELOPE });
+  await host.emit("input", { source: "interactive", text: PEER_ENVELOPE });
   const command = `agent-say show ${PEER_ID}`;
   await host.emit("tool_call", { toolCallId: "call-show", toolName: "bash", input: { command } });
   await host.emit("tool_execution_end", {

@@ -153,7 +153,7 @@ async function writeChecklist(host: any, project: string, session: string, issue
 const ROW = "Run the long analysis script and report its result";
 
 async function armWorkTurn(host: any, project: string, session: string): Promise<string> {
-  await host.emit("input", { source: "user", text: "Run the analysis script." });
+  await host.emit("input", { source: "interactive", text: "Run the analysis script." });
   const issueId = loadLatestWork(project, session)!.issue.id;
   await writeChecklist(host, project, session, issueId,
     [{ ask: ROW, status: "open" }], "c-open");

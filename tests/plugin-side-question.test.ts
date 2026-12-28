@@ -231,11 +231,11 @@ test("a side question before the first work-list write is closed and the loop re
     "Run python3 long.py and report its printed number",
   ];
   await host.emit("input", {
-    source: "user",
+    source: "interactive",
     text: "Three jobs: 1) add multiplication and division to parse in calc.py and make check.py pass; " +
       "2) add a unittest file for calc under tests/; 3) run python3 long.py and tell me the number it prints.",
   });
-  await host.emit("input", { source: "user", text: "While they work: what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "While they work: what is 17 times 23? Just the number." });
   assert.ok(existsSync(join(project, ".pi", "workforce", "issues", `${session}.i2.json`)),
     "the side question opens its own issue record");
 
@@ -262,10 +262,10 @@ test("a side question before the first dispatch keeps the written earlier issue 
   const { project } = isolated(t);
   const session = "ses-side-before-dispatch";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Implement two jobs before dispatching anything." });
+  await host.emit("input", { source: "interactive", text: "Implement two jobs before dispatching anything." });
   const rows = ["First earlier job", "Second earlier job"];
   writeRows(project, session, "i1", rows);
-  await host.emit("input", { source: "user", text: "While they work, what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "While they work, what is 17 times 23? Just the number." });
   assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i1\b/);
 
   const event = turnEnd("391");
@@ -291,7 +291,7 @@ test("a side question during running agents is closed while held rows stay open 
   const session = "ses-side-agents";
   const host = await createHost(project, session);
   try {
-    await host.emit("input", { source: "user", text: "Implement two jobs with a running agent." });
+    await host.emit("input", { source: "interactive", text: "Implement two jobs with a running agent." });
     const rows = ["First held job", "Second open job"];
     writeRows(project, session, "i1", rows);
     const planEvent = turnEnd("Ready.");
@@ -308,7 +308,7 @@ test("a side question during running agents is closed while held rows stay open 
     assert.deepEqual(loadIssue(project, session, "i1").spawns.find((row) => row.id === spawnId)?.items,
       ["First held job"]);
 
-    await host.emit("input", { source: "user", text: "While they work: what is 17 times 23? Just the number." });
+    await host.emit("input", { source: "interactive", text: "While they work: what is 17 times 23? Just the number." });
     const event = turnEnd("391");
     const result = await host.emit("turn_end", event);
     assert.equal(result?.continue, true, "an unheld earlier row keeps the loop working");
@@ -344,7 +344,7 @@ test("a side question during a background script is closed and the loop returns 
   const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
   t.after(() => { try { child.kill("SIGKILL"); } catch { /* already gone */ } });
   try {
-    await host.emit("input", { source: "user", text: "Run the long job and then finish the report." });
+    await host.emit("input", { source: "interactive", text: "Run the long job and then finish the report." });
     const rows = ["Run the long script", "Finish the report"];
     writeRows(project, session, "i1", rows);
     const log = join(root, "background.log");
@@ -353,7 +353,7 @@ test("a side question during a background script is closed and the loop returns 
       "--label", "script", "--log", log], { cwd: project, env: process.env, encoding: "utf8" });
     await waitFor(() => activityCounts(project).background === 1, 3000, "background script registered");
 
-    await host.emit("input", { source: "user", text: "While that runs: what is 17 times 23? Just the number." });
+    await host.emit("input", { source: "interactive", text: "While that runs: what is 17 times 23? Just the number." });
     const event = turnEnd("391");
     const result = await host.emit("turn_end", event);
     assert.equal(result?.continue, true, "the loop keeps working the earlier rows during a background script");
@@ -375,9 +375,9 @@ test("a side asks file row marked open is normalized and pruned when the answer 
   const session = "ses-side-open-file";
   const host = await createHost(project, session);
   const rows = ["First earlier job", "Second earlier job"];
-  await host.emit("input", { source: "user", text: "Implement two jobs before dispatching anything." });
+  await host.emit("input", { source: "interactive", text: "Implement two jobs before dispatching anything." });
   writeRows(project, session, "i1", rows);
-  await host.emit("input", { source: "user", text: "While they work, what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "While they work, what is 17 times 23? Just the number." });
   const sideAsksPath = join(project, ".pi", "workforce", "asks", `${session}.i2.json`);
   const sideAsks = JSON.parse(readFileSync(sideAsksPath, "utf8"));
   sideAsks.items = [{ ask: "what is 17 times 23?", status: "open" }];
@@ -397,7 +397,7 @@ test("a question answered while no earlier work is open closes without a tracked
   const { project } = isolated(t);
   const session = "ses-question-first";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "what is 17 times 23? Just the number." });
   const event = turnEnd("391");
   const result = await host.emit("turn_end", event);
   assert.equal(result?.continue, undefined, "a closed final question does not loop");

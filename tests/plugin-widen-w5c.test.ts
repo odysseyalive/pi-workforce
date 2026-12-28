@@ -160,7 +160,7 @@ function tailBody(tail: string, total = 600): string {
 }
 
 async function showPeer(host: any, body: string): Promise<void> {
-  await host.emit("input", { source: "user", text: PEER_ENVELOPE });
+  await host.emit("input", { source: "interactive", text: PEER_ENVELOPE });
   await host.emit("tool_execution_end", {
     toolName: "bash", toolCallId: "call-show", isError: false,
     args: { command: `agent-say show ${PEER_ID}` },
@@ -241,7 +241,7 @@ test("a long user prompt keeps its end for tags, the check and the gate", { conc
   const filler = "Please inspect the local records and the captured logs for the failing request. ".repeat(5);
   const prompt = head + filler + tailTag + limit;
   assert.ok(prompt.indexOf(tailTag) > 200, "the tag words sit past the 200-char display field");
-  await host.emit("input", { source: "user", text: prompt });
+  await host.emit("input", { source: "interactive", text: prompt });
   const issue = loadIssue(project, session, "i1");
   const asks = loadAskFile(project, session, "i1");
   assert.equal(issue.ask.length, 200, "the row display stays 200 chars");
@@ -275,7 +275,7 @@ test("a long user prompt without a limit fires the end-of-turn gate naming only 
   const filler = "Read the code and the log from the earlier runs before drawing a conclusion. ".repeat(8);
   const prompt = head + filler + tail;
   assert.ok(prompt.length > 600);
-  await host.emit("input", { source: "user", text: prompt });
+  await host.emit("input", { source: "interactive", text: prompt });
   const issue = loadIssue(project, session, "i1");
   assert.equal(issue.ask.length, 200);
   assert.equal(issue.askFull, prompt);
@@ -320,7 +320,7 @@ test("the judge prompt holds the end of both a long peer message and a long user
   const userPrompt = "Why did the lantern crash when the batch runs? " +
     "Read the code and the log from the earlier runs before drawing a conclusion. ".repeat(8) + userTail;
   assert.ok(userPrompt.length > 600);
-  await userHost.emit("input", { source: "user", text: userPrompt });
+  await userHost.emit("input", { source: "interactive", text: userPrompt });
   const userIssue = loadIssue(project, userSession, "i1");
   assert.equal(userIssue.ask.length, 200);
   assert.equal(userIssue.askFull, userPrompt);

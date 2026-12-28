@@ -96,7 +96,7 @@ async function createHost(t: any, options: { agents?: boolean; env?: Record<stri
       return result;
     },
     async input(text: string) {
-      await this.emit("input", { source: "user", text });
+      await this.emit("input", { source: "interactive", text });
       return loadLatestWork(project, session)!.issue.id;
     },
     async toolCall(toolName: string, input: any) {

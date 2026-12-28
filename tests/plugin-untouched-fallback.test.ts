@@ -218,7 +218,7 @@ async function startingSideHost(t: any, session: string) {
   const { project } = isolated(t);
   const host = await createHost(project, session);
   await host.emit("input", {
-    source: "user",
+    source: "interactive",
     text: "Three jobs: 1) add multiplication and division to parse in calc.py and make check.py pass; " +
       "2) add a unittest file for calc under tests/; 3) run python3 long.py and tell me the number it prints.",
   });
@@ -229,7 +229,7 @@ test("6j(a) a side question before any write resumes the untouched request and f
   assert.match(ASKS_RULES, /never write it with empty "items": \[\]/);
   const session = "ses-6j-before-write";
   const { project, host } = await startingSideHost(t, session);
-  await host.emit("input", { source: "user", text: "While they work: what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "While they work: what is 17 times 23? Just the number." });
   const event = turnEnd("391");
   const result = await host.emit("turn_end", event);
   assert.equal(result?.continue, true, "the loop resumes the untouched earlier request");
@@ -251,7 +251,7 @@ test("6j(b) a side question after an empty items write resumes the untouched req
   await writeChecklist(host, project, session, "i1", [], "c-empty", "Three jobs");
   assert.equal(loadIssue(project, session, "i1").items.some((item: any) => item.fallback),
     true, "an empty items write leaves the fallback row");
-  await host.emit("input", { source: "user", text: "While they work: what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "While they work: what is 17 times 23? Just the number." });
   const event = turnEnd("391");
   const result = await host.emit("turn_end", event);
   assert.equal(result?.continue, true, "the loop resumes after an empty write");
@@ -272,7 +272,7 @@ test("6j(c) a side question after writing items returns to the earlier issue and
   const { project, host } = await startingSideHost(t, session);
   await writeChecklist(host, project, session, "i1",
     JOBS.map((ask) => ({ ask, status: "open" })), "c-items", "Three jobs");
-  await host.emit("input", { source: "user", text: "While they work: what is 17 times 23? Just the number." });
+  await host.emit("input", { source: "interactive", text: "While they work: what is 17 times 23? Just the number." });
   const event = turnEnd("391");
   const result = await host.emit("turn_end", event);
   assert.equal(result?.continue, true, "the loop returns to the written earlier rows");

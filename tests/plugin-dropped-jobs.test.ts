@@ -191,7 +191,7 @@ test("Q1 tool answer says the request still has to be split until asks items are
   const session = "ses-tool-split";
   const host = await createHost(project, session);
   try {
-    await host.emit("input", { source: "user", text: PROMPT });
+    await host.emit("input", { source: "interactive", text: PROMPT });
     const tool = host.tools.get("workforce_done");
     assert.ok(tool);
     const done = await tool.execute("q1-done", { item: JOB1, status: "done", proof: "x" },

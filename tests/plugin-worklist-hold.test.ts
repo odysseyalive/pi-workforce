@@ -183,7 +183,7 @@ test("waiting: user and waitingOn user rows are held in the queue, plan order, w
   const { project } = isolated(t);
   const session = "ses-hold-status";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Two jobs with enough words to use the checklist: first and second." });
+  await host.emit("input", { source: "interactive", text: "Two jobs with enough words to use the checklist: first and second." });
   const issueId = loadLatestWork(project, session)!.issue.id;
   await writeChecklist(host, project, session, issueId, [
     { ask: JOB1, status: "open" },
@@ -234,7 +234,7 @@ test("waiting: user and waitingOn user rows are held in the queue, plan order, w
   writeFileSync(rawPath, JSON.stringify(raw, null, 2) + "\n");
   absorbSessionChecklist(project, session, explicit.issue.id);
   assert.equal(loadIssue(project, session, explicit.issue.id).items[0].status, "waiting: user");
-  await host.emit("input", { source: "user", text: "Something else entirely with enough words." });
+  await host.emit("input", { source: "interactive", text: "Something else entirely with enough words." });
   const released = loadIssue(project, session, explicit.issue.id).items[0];
   assert.equal(released.status, "open", "next user message frees the held row");
   assert.equal(released.waitingOn, undefined);
@@ -251,7 +251,7 @@ test("the exact hold prompt finishes the first job, leaves the second waiting, t
     const calc = join(project, "calc.py");
     const testFile = join(project, "tests", "test_calc.py");
     writeFileSync(calc, "def parse():\n    return 1\n");
-    await host.emit("input", { source: "user", text: HOLD_PROMPT });
+    await host.emit("input", { source: "interactive", text: HOLD_PROMPT });
     const issueId = loadLatestWork(project, session)!.issue.id;
     assert.equal(loadIssue(project, session, issueId).askFull, HOLD_PROMPT,
       "the issue record carries the full prompt for the hold check");
@@ -306,7 +306,7 @@ test("the exact hold prompt finishes the first job, leaves the second waiting, t
         running: false, wrote: true }).length > 0), []);
 
     // The user writes again: the row is freed and the loop can work it.
-    await host.emit("input", { source: "user", text: "go on" });
+    await host.emit("input", { source: "interactive", text: "go on" });
     assert.equal(loadSessionIssues(project, session).length, 1,
       "\"go on\" frees the held row instead of opening a new ask");
     const freed = loadIssue(project, session, issueId).items.find((item: any) => item.ask === JOB2)!;

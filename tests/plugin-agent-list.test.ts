@@ -468,7 +468,7 @@ test("workforce refresh renders agents below the editor with tokens and clears t
 
   let shutdown = false;
   try {
-    await emit("input", { source: "user", text: "Please implement the agent list widget" });
+    await emit("input", { source: "interactive", text: "Please implement the agent list widget" });
     const started = await tools.get("subagent").execute("call-agent-list",
       { agent: "worker", prompt: "hold token task", description: "hold token task" },
       undefined, undefined, ctx);

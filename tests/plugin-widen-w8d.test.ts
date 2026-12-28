@@ -182,7 +182,7 @@ test("finishing the same ask in a newer issue closes the older user-held row and
     const beforeLoop = shouldContinue({ issue: newerIssue, reply: "" });
     assert.equal(beforeLoop.continue, false, "the held unrelated row is not ordered either");
 
-    await host.emit("input", { source: "user", text: "Something else entirely with enough words." });
+    await host.emit("input", { source: "interactive", text: "Something else entirely with enough words." });
 
     const afterOlder = loadIssue(project, SESSION, older.issue.id);
     assert.equal(afterOlder.state, "closed", "the next user message keeps the older issue closed");

@@ -379,7 +379,7 @@ test("stale running spawn row still runs normal turn_end promise/gate/loop handl
     return result;
   };
 
-  await emit("input", { source: "user", text: "Implement the stale turn feature" });
+  await emit("input", { source: "interactive", text: "Implement the stale turn feature" });
   const work = loadLatestWork(project, session)!;
   const asksPath = join(project, ".pi", "workforce", "asks", `${session}.${work.issue.id}.json`);
   const asks = JSON.parse(readFileSync(asksPath, "utf8"));
@@ -452,7 +452,7 @@ test("turn_end with a live background agent ends quietly and refreshes the UI", 
   };
 
   try {
-    await emit("input", { source: "user", text: "Implement the quiet turn feature" });
+    await emit("input", { source: "interactive", text: "Implement the quiet turn feature" });
     const started = await tools.get("subagent").execute("call-quiet",
       { agent: "worker", prompt: "hold", description: "live quiet child" },
       undefined, undefined, ctx);
@@ -531,7 +531,7 @@ test("a held row is skipped while its agent runs, another row is worked, and the
   };
 
   try {
-    await emit("input", { source: "user", text: "Implement two rows with a held agent" });
+    await emit("input", { source: "interactive", text: "Implement two rows with a held agent" });
     const work = loadLatestWork(project, session)!;
     const issueId = work.issue.id;
     const asksPath = join(project, ".pi", "workforce", "asks", `${session}.${issueId}.json`);
@@ -686,7 +686,7 @@ test("Issue order on an earlier issue binds the exact item and does not hold unr
     const earlier = createIssue(project, session, "Earlier issue");
     assert.equal(earlier.issue.id, "i1");
     setRows(project, session, "i1", ["Earlier one", "Earlier two", "Earlier three"]);
-    await host.emit("input", { source: "user", text: "Current issue" });
+    await host.emit("input", { source: "interactive", text: "Current issue" });
     const current = loadLatestWork(project, session)!.issue.id;
     assert.equal(current, "i2");
     setRows(project, session, current, ["Current one", "Current two"]);
@@ -747,7 +747,7 @@ test("no order holds the planned row only, skips it while live, and releases it 
   const host = await createWorkforceHost(project, session);
 
   try {
-    await host.emit("input", { source: "user", text: "Plan two rows" });
+    await host.emit("input", { source: "interactive", text: "Plan two rows" });
     const issueId = loadLatestWork(project, session)!.issue.id;
     setRows(project, session, issueId, ["Planned row", "Other row"]);
     const planEvent: any = {
@@ -816,7 +816,7 @@ test("sync dispatch holds its row while running and releases it on finish", { co
   const host = await createWorkforceHost(project, session, false);
 
   try {
-    await host.emit("input", { source: "user", text: "Sync hold row" });
+    await host.emit("input", { source: "interactive", text: "Sync hold row" });
     const issueId = loadLatestWork(project, session)!.issue.id;
     setRows(project, session, issueId, ["Sync held row"]);
     const pending = host.tools.get("subagent").execute("call-sync-hold",

@@ -393,7 +393,7 @@ async function assertCarriedTurn(t: any, label: string, session: string,
 
 test("a peer note turn with an empty own docket seats carried work and never blocks", { concurrency: false, timeout: 20000 }, async (t) => {
   await assertCarriedTurn(t, "w8-peer", "ses-w8-peer", async (host) => {
-    await host.emit("input", { source: "user",
+    await host.emit("input", { source: "interactive",
       text: "[agent-msg from=peer-z 09:00Z] status ping, nothing new." });
   });
 });
@@ -423,7 +423,7 @@ test("a background notice turn with an empty own docket seats carried work", { c
 
 test("a bare continue turn with an empty own docket seats carried work", { concurrency: false, timeout: 20000 }, async (t) => {
   await assertCarriedTurn(t, "w8-continue", "ses-w8-continue", async (host) => {
-    await host.emit("input", { source: "user", text: "continue" });
+    await host.emit("input", { source: "interactive", text: "continue" });
   });
 });
 
@@ -474,7 +474,7 @@ test("child and juror sessions never seat carried work", { concurrency: false, t
 test("non-qualifying turns and turns with their own docket do not inherit carried work", { concurrency: false, timeout: 20000 }, async (t) => {
   // Ordinary user message with an empty own docket does not qualify.
   const ordinary = await setupIntegration(t, "w8-ordinary", "ses-w8-ordinary");
-  await ordinary.host.emit("input", { source: "user", text: "acknowledged" });
+  await ordinary.host.emit("input", { source: "interactive", text: "acknowledged" });
   await ordinary.host.emit("turn_end", turnEnd("The third run is still on the pod."));
   assert.equal(jurorCalls(ordinary.starts).length, 0);
   assert.equal(juryRecords(ordinary.project, "ses-w8-ordinary").length, 0);
@@ -484,7 +484,7 @@ test("non-qualifying turns and turns with their own docket do not inherit carrie
 
   // A peer note whose own body carries a docket keeps that own docket, not carried work.
   const own = await setupIntegration(t, "w8-own", "ses-w8-own");
-  await own.host.emit("input", { source: "user",
+  await own.host.emit("input", { source: "interactive",
     text: "[agent-msg from=peer-z 09:00Z] Run the gateway tests now." });
   await own.host.emit("turn_end", turnEnd("Checked the gateway."));
   const records = juryRecords(own.project, "ses-w8-own");
@@ -506,7 +506,7 @@ test("a worked-row turn's WIDEN line names the row's sense while the judge sits 
   process.env.PWF_TEST_STARTS = join(root, "starts.jsonl");
   const session = "ses-w8-worked-line";
   const host = await createHost(project, session);
-  await host.emit("input", { source: "user", text: "Run the gateway tests now." });
+  await host.emit("input", { source: "interactive", text: "Run the gateway tests now." });
   await host.emit("turn_end", turnEnd("Plan the gateway tests now."));
   await host.emit("before_agent_start", {
     messageType: "custom",
