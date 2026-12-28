@@ -155,8 +155,10 @@ alongside hooks in the same `tool_call` path (not just for Bash):
   calls when the manifest itself is invalid/unreadable) with a reason naming rule/manifest id.
   Never "skip unknown rule and continue".
 - Evaluate against Pi tool names using the same bidirectional mapping as hooks; deny wins over
-  allow/modes/trust/earlier yes and is never lifted by a hook allow. Path rules resolve relative
-  to project cwd and reject traversal/escape rather than silently failing open.
+  allow/modes/trust/earlier yes and is never lifted by a hook allow. A path rule
+  blocks only the paths it names: a project rule says nothing about files outside the project,
+  `~/` and `//absolute` rules match there. `..` and symbolic links are resolved first, so another
+  name for a denied file is caught too. Only a rule that cannot be read fails closed.
 - Tests: unit matcher matrix for each form plus unknown-rule fail-closed; integration in
   `tool_call` for Bash git clean/reset --hard/rm -rf, Edit/Write/Read paths, MultiEdit, MCP exact,
   malformed rule block, and interaction with hooks/Pi guards.

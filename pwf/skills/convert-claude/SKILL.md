@@ -83,6 +83,7 @@ Not protected in Pi. Tell the user when the report shows one of these:
 - tools Pi does not have, such as `NotebookEdit`, and deny rules for them, such as `WebFetch`; a deny rule for a whole MCP server
 - hooks that are not a command: `prompt`, `agent`, `http` and `mcp_tool`
 - a background hook (`async`) before a tool call: it runs beside the call and cannot stop it, and what it prints is not passed on
+- a path deny rule such as `Read(./.env)` against a shell command (`cat .env`) or a search with `grep` or `find`
 - the `if` field: the hook runs for every call its matcher fits
 - what a hook asks for beyond a block, a question or text: changed tool input or output, a session title, `CLAUDE_ENV_FILE`, instructions for a compaction summary
 - commands the user types with `!` and edits made outside Pi, as in Claude Code

@@ -5,7 +5,11 @@
  * reuses guards.ts/heavy.ts parsing helpers rather than implementing a second
  * shell parser.
  */
-import { isAbsolute, posix, relative, resolve } from "node:path";
+import { readlinkSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { realPath } from "./dispatch-guard.ts";
 import { commandInvocations, parseShellCommands } from "./heavy.ts";
 import { parseGuardShellCommands, resolveBashTarget, scanBashRedirections } from "./guards.ts";
 
@@ -354,34 +358,67 @@ function normalizePathPattern(pattern: string): string {
   return text;
 }
 
-function resolveProjectTarget(cwd: string, rawTarget: string): string {
-  const raw = String(rawTarget ?? "").replace(/\\/g, "/").trim();
-  if (!raw) throw new DenyRuleError("tool target path is empty");
-  if (raw.includes("\0")) throw new DenyRuleError("tool target path contains a NUL byte");
-  if (raw.startsWith("~")) throw new DenyRuleError(`tool target escapes project root: ${raw}`);
-  if (raw.split("/").some((part) => part === "..")) {
-    throw new DenyRuleError(`tool target uses path traversal: ${raw}`);
-  }
-  const root = resolve(cwd);
-  const absolute = isAbsolute(raw) ? resolve(raw) : resolve(root, raw);
-  const rel = relative(root, absolute).replace(/\\/g, "/");
-  if (!rel || rel === "." || rel === ".." || rel.startsWith("../") || isAbsolute(rel)) {
-    throw new DenyRuleError(`tool target escapes project root: ${raw}`);
-  }
-  return rel;
-}
-
 /** Tools a path rule covers besides its own: Claude Code applies an Edit rule to every tool that
  * edits files, and a Read rule also to Edit and Write. */
 const PATH_RULE_ALSO: Record<string, string[]> = { edit: ["write"], read: ["edit", "write"] };
 
-function pathRuleMatches(rel: string, parsed: ParsedDenyRule): boolean {
-  // One leading slash means the project folder, as in Claude Code.
-  const pattern = normalizePathPattern(parsed.pattern).replace(/^\/(?!\/)/, "");
-  if (!pattern) return false;
-  const normalizedPattern = posix.normalize(pattern);
-  if (parsed.match === "glob") return globToRegExp(normalizedPattern, true).test(rel);
-  return rel === normalizedPattern;
+/** One spelling per file name: Pi also opens a file whose name differs only in these. */
+function plainName(path: string): string {
+  return path.normalize("NFC").replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/\u2019/g, "'");
+}
+
+/** Where a path ends when all symbolic links are followed, for a file that does not exist too. */
+function followLinks(path: string, depth = 0): string {
+  const real = realPath(path);
+  if (depth >= 8) return real;
+  let link: string;
+  try { link = readlinkSync(real); }
+  catch { return real; }
+  return followLinks(resolve(dirname(real), link), depth + 1);
+}
+
+/** The absolute paths a tool target stands for: as written, and where it really ends. */
+function targetPlaces(cwd: string, target: string): string[] {
+  let path = target;
+  if (/^file:\/\//.test(path)) {
+    try { path = fileURLToPath(path); }
+    catch { return []; }
+  } else if (path === "~" || path.startsWith("~/")) path = join(homeDir(), path.slice(1));
+  const written = resolve(cwd, path);
+  return [...new Set([written, followLinks(written)])].map(plainName);
+}
+
+function homeDir(): string {
+  return process.env.HOME || homedir();
+}
+
+/** The folder a path rule starts from, and its pattern below that folder. */
+function pathRuleAnchor(cwd: string, rulePattern: string): { base: string; pattern: string } {
+  let pattern = normalizePathPattern(rulePattern);
+  let base = resolve(cwd);
+  if (pattern.startsWith("//")) { base = "/"; pattern = pattern.slice(2); }
+  else if (pattern.startsWith("~/")) { base = homeDir(); pattern = pattern.slice(2); }
+  else if (pattern.startsWith("/")) pattern = pattern.slice(1);
+  // A bare name, and one folder before `/**`, count at any depth, as in Claude Code.
+  else if (/^(?!\.\.?(?:\/|$))[^/]+(?:\/(?:\*\*)?)?$/.test(pattern)) pattern = `**/${pattern}`;
+  pattern = posix.normalize(pattern).replace(/\/$/, "");
+  while (pattern.startsWith("../")) { base = dirname(base); pattern = pattern.slice(3); }
+  return { base, pattern: plainName(pattern) };
+}
+
+/** A path rule names files below its own folder only; a folder it names covers what is in it. */
+function pathRuleMatches(cwd: string, target: string, parsed: ParsedDenyRule): boolean {
+  const { base, pattern } = pathRuleAnchor(cwd, parsed.pattern);
+  const regexp = globToRegExp(pattern, true);
+  for (const root of new Set([base, realPath(base)])) {
+    for (const place of targetPlaces(cwd, target)) {
+      const rel = relative(plainName(root), place);
+      if (!rel || rel === ".." || rel.startsWith("../") || isAbsolute(rel)) continue;
+      const parts = rel.split("/");
+      if (parts.some((_part, index) => regexp.test(parts.slice(0, index + 1).join("/")))) return true;
+    }
+  }
+  return false;
 }
 
 function targetPaths(input: unknown): string[] {
@@ -438,22 +475,8 @@ function evaluateRule(rule: ValidatedDenyRule, context: DenyEvaluationContext): 
     return bashCommandMatches(command, parsed) ? denied() : undefined;
   }
   if (parsed.kind === "path-glob") {
-    const ownTool = piTool === parsed.tool;
-    if (!ownTool && !PATH_RULE_ALSO[parsed.tool]?.includes(piTool)) return undefined;
-    const targets = targetPaths(input);
-    if (!targets.length) return failClosed("tool input has no path/file_path target");
-    for (const target of targets) {
-      let rel: string;
-      try {
-        rel = resolveProjectTarget(context.cwd, target);
-      } catch (error) {
-        // A plain path outside the project is none of a project rule's business here.
-        if (!ownTool && isAbsolute(target) && !target.includes("..")) continue;
-        return failClosed(error instanceof Error ? error.message : String(error));
-      }
-      if (pathRuleMatches(rel, parsed)) return denied();
-    }
-    return undefined;
+    if (piTool !== parsed.tool && !PATH_RULE_ALSO[parsed.tool]?.includes(piTool)) return undefined;
+    return targetPaths(input).some((target) => pathRuleMatches(context.cwd, target, parsed)) ? denied() : undefined;
   }
   return failClosed(`unsupported deny rule kind ${String((parsed as any).kind)}`);
 }

@@ -305,6 +305,10 @@ Timeouts when the hook sets none: 600 s, `UserPromptSubmit` 30 s, `SessionEnd` 1
   continuations in a row without a tool call the turn ends.
 - MCP names: Pi writes `mcp__my_server__x` for `mcp__my-server__x`; `-` and `_` count as equal in
   matchers and deny rules, and the script gets the spelling of the settings.
+- A path rule blocks only the paths it names, also through `..` or a symbolic link: `Read(./.env)`
+  says nothing about files outside the project, `Read(~/.ssh/**)` and `Read(//etc/**)` do. An `Edit`
+  rule covers `write`, a `Read` rule `edit` and `write`; shell commands such as `cat .env` and
+  searches with `grep` or `find` are not checked against path rules.
 - Not protected in Pi: other events (`Notification`, `PostCompact`, `SubagentStart`, ...), tools Pi
   does not have (`NotebookEdit`, `WebFetch`, ...), hooks of type `prompt`, `agent`, `http` or
   `mcp_tool`, a background (`async`) guard, a deny rule for a whole MCP server, the `if` field,

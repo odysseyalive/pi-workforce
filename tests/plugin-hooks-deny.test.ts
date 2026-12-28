@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { evaluateClaudeDenyRules, parseClaudeDenyRule, validateManifestDenyRules } from "../pwf/plugin/deny-rules.ts";
@@ -98,7 +98,7 @@ test("deny rules evaluate Bash prefix, exact and glob against parsed invocations
   assert.equal(evaluate([rule("Bash(git clean:*)")], "read", { path: "a.txt" }, cwd), undefined);
 });
 
-test("deny rules evaluate path globs, MultiEdit, traversal rejection, MCP and bare tools", (t) => {
+test("deny rules evaluate path globs, MultiEdit, MCP and bare tools", (t) => {
   const cwd = isolated(t);
   assert.equal(evaluate([rule("Edit(secrets/**)")], "edit", { path: "secrets/a.txt" }, cwd)?.denied, true);
   assert.equal(evaluate([rule("Edit(secrets/**)")], "edit", { path: "./secrets/sub/b.txt" }, cwd)?.denied, true);
@@ -119,24 +119,6 @@ test("deny rules evaluate path globs, MultiEdit, traversal rejection, MCP and ba
   ] as const) {
     assert.equal(evaluate([rule(raw)], tool, { path: "secrets/key.txt", content: "x" }, cwd)?.denied, denied, `${raw} ${tool}`);
   }
-  assert.equal(evaluate([rule("Read(secrets/**)")], "write", { path: "/tmp/other.txt", content: "x" }, cwd), undefined);
-  for (const path of ["src/../secrets/key.txt", "~/project/secrets/key.txt", join(cwd, "secrets/key.txt")]) {
-    assert.equal(evaluate([rule("Read(secrets/**)")], "write", { path, content: "x" }, cwd)?.denied, true, path);
-  }
-
-  const traversal = evaluate([rule("Edit(secrets/**)")], "edit", { path: "../outside/secret" }, cwd);
-  assert.equal(traversal?.denied, true);
-  assert.equal(traversal?.failClosed, true);
-  assert.match(traversal?.reason ?? "", /traversal|escape/);
-  const absoluteEscape = evaluate([rule("Edit(secrets/**)")], "edit", { path: "/etc/passwd" }, cwd);
-  assert.equal(absoluteEscape?.denied, true);
-  assert.equal(absoluteEscape?.failClosed, true);
-  const innerParent = evaluate([rule("Edit(secrets/**)")], "edit", { path: "src/../secrets/a" }, cwd);
-  assert.equal(innerParent?.denied, true, "traversal segments fail closed");
-  const missingPath = evaluate([rule("Write(secrets/**)")], "write", { content: "x" }, cwd);
-  assert.equal(missingPath?.denied, true);
-  assert.equal(missingPath?.failClosed, true);
-
   assert.equal(evaluate([rule("mcp__shop__query")], "mcp__shop__query", { q: "x" }, cwd)?.denied, true);
   assert.equal(evaluate([rule("mcp__shop__query")], "mcp_shop_query", { q: "x" }, cwd)?.denied, true);
   assert.equal(evaluate([rule("mcp__shop__query")], "mcp__shop__query2", { q: "x" }, cwd), undefined);
@@ -148,6 +130,48 @@ test("deny rules evaluate path globs, MultiEdit, traversal rejection, MCP and ba
   assert.equal(evaluate([rule("Bash")], "read", { path: "a" }, cwd), undefined);
   assert.equal(evaluate([rule("Edit")], "edit", { path: "a", edits: [] }, cwd)?.denied, true);
   assert.equal(evaluate([rule("Edit")], "write", { path: "a", content: "x" }, cwd), undefined);
+});
+
+test("a path deny rule blocks only the paths it names, however they are written", (t) => {
+  const root = isolated(t);
+  const cwd = join(root, "project");
+  const outside = join(root, "outside");
+  const savedHome = process.env.HOME;
+  t.after(() => { process.env.HOME = savedHome; });
+  process.env.HOME = join(root, "home");
+  for (const dir of [join(cwd, "secrets"), join(cwd, "src/secrets"), outside, join(process.env.HOME, ".ssh")]) mkdirSync(dir, { recursive: true });
+  for (const file of [join(cwd, ".env"), join(cwd, "secrets/key.txt"), join(outside, "note.txt")]) writeFileSync(file, "x");
+  symlinkSync(join(cwd, ".env"), join(cwd, "harmless.txt"));
+  symlinkSync(join(cwd, "secrets"), join(outside, "back"));
+  symlinkSync(join(cwd, "secrets/not-there-yet.txt"), join(cwd, "dangling.txt"));
+  symlinkSync(outside, join(cwd, "linked-out"));
+  symlinkSync(cwd, join(outside, "project-link"));
+  const blocks = (raw: string, tool: string, path: string, from = cwd) =>
+    evaluate([rule(raw)], tool, { path, content: "x" }, from)?.denied === true;
+  const cases: Array<[string, string, string, boolean]> = [
+    // Outside the project a project rule says nothing.
+    ["Read(./.env)", "read", "/tmp/other.txt", false], ["Read(./.env)", "read", join(outside, ".env"), false],
+    ["Read(./.env)", "read", "~/.pi/agent/skills/x/SKILL.md", false], ["Edit(src/**)", "edit", "../outside/src/a.ts", false],
+    ["Edit(**)", "write", join(outside, "note.txt"), false], ["Edit(secrets/**)", "edit", "linked-out/note.txt", false],
+    // The same file under another name.
+    ["Read(./.env)", "read", ".env", true], ["Read(./.env)", "read", "src/../.env", true],
+    ["Read(./.env)", "read", join(cwd, ".env"), true], ["Read(./.env)", "read", `file://${join(cwd, ".env")}`, true],
+    ["Read(./.env)", "read", "harmless.txt", true], ["Read(./.env)", "write", "harmless.txt", true],
+    ["Read(secrets/**)", "read", "../outside/back/key.txt", true], ["Read(secrets/**)", "read", join(outside, "back/key.txt"), true],
+    ["Edit(secrets/**)", "write", "dangling.txt", true], ["Edit(linked-out/**)", "edit", "linked-out/note.txt", true],
+    // ~/ and // rules name files anywhere, and nothing else.
+    ["Read(~/.ssh/**)", "read", "~/.ssh/id", true], ["Read(~/.ssh/**)", "read", join(process.env.HOME!, ".ssh/id"), true],
+    ["Read(~/.ssh/**)", "read", ".ssh/id", false], [`Read(/${outside}/**)`, "read", "../outside/note.txt", true],
+    [`Read(/${outside}/**)`, "read", "linked-out/note.txt", true], [`Read(/${outside}/**)`, "read", ".env", false],
+    ["Read(//**/.env)", "read", join(outside, ".env"), true], ["Read(../outside/**)", "read", "../outside/note.txt", true],
+    // A bare name or one folder counts at any depth, a leading slash only at the top.
+    ["Read(.env)", "read", "src/.env", true], ["Read(secrets/**)", "read", "src/secrets/a", true],
+    ["Read(/secrets/**)", "read", "src/secrets/a", false], ["Read(secrets)", "read", "secrets/key.txt", true],
+    ["Read(*.pem)", "read", "certs/a.pem", true], ["Read(a/*.pem)", "read", "b/a/x.pem", false],
+  ];
+  for (const [raw, tool, path, expected] of cases) assert.equal(blocks(raw, tool, path), expected, `${raw} ${tool} ${path}`);
+  assert.equal(blocks("Read(./.env)", "read", join(cwd, ".env"), join(outside, "project-link")), true, "the project opened through a link");
+  assert.equal(evaluate([rule("Write(secrets/**)")], "write", { content: "x" }, cwd), undefined, "no path, nothing named");
 });
 
 test("unknown or malformed deny rules fail closed and name the rule", (t) => {
