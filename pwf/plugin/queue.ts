@@ -1,5 +1,5 @@
 /** One queue of every open row: five shown, a true count, and the workable order. */
-import { agentSpawnIdFor, askCut, fromAgent, itemDone, statusWord, TRACKED, untouchedFallback } from "./checklist.ts";
+import { agentSpawnIdFor, askCut, fromAgent, itemDone, pendingFallbackRow, statusWord, TRACKED } from "./checklist.ts";
 import { shortRowText } from "./short-text.ts";
 
 export const HEAD = 5;
@@ -111,7 +111,7 @@ export function queueRows(ledger: QueueLedger, options: any = {}): QueueRow[] {
         if (!item || item.channel || !item.ask || itemDone(item) || !free(item)) continue;
         if (item.fallback === true && session && fromAgent(issue)) continue;
         const untouched = !session && issue.id === options.current &&
-          item.fallback === true && untouchedFallback(issue, item);
+          pendingFallbackRow(issue, item);
         let status = untouched ? "open"
           : item.fallback === true ? TRACKED : statusWord(item) || "open";
         const wait = untouched ? { active: false, released: false }

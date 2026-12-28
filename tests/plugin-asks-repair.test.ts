@@ -291,6 +291,7 @@ test("workers can tick rows with workforce_done in UI and non-UI hosts, includin
   await host.emit("input", { source: "user", text: "Implement another tracked request with enough words." });
   const second = loadLatestWork(project, session)!;
   assert.equal(second.issue.id, "i2");
+  writeValidAsks(project, session, "i2", [{ ask: "carried row", status: "open" }]);
   await tool.execute("i2-open",
     { item: "carried row", status: "open" }, undefined, undefined, host.ctx);
   await host.emit("input", { source: "user", text: "Please carry this earlier work forward and track it." });

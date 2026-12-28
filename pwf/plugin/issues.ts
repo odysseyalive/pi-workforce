@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ASK_STATUSES, type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
 import { classifyPrompt, type Sense, type TaskKind } from "./classify.ts";
-import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, parseChecklistText, pruneFile, readFile as readChecklist, reminderLine, untouchedFallbackCount, untitledIssues, wantsChecklist } from "./checklist.ts";
+import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, pruneFile, readFile as readChecklist, reminderLine, untitledIssues, wantsChecklist } from "./checklist.ts";
 import { asksPathFor, readLastGood, reconstructAskFile, saveLastGood } from "./asks-recovery.ts";
 import { fileRows, queueRows, quiet } from "./queue.ts";
 import { shortRowText } from "./short-text.ts";
@@ -85,7 +85,7 @@ function emptyIndex(): IssueIndex {
 function summaryOf(issue: IssueRecord, _asks: AskFile): IssueSummary {
   const items = issue.items ?? [];
   const written = items.filter((item) => !item.channel && item.fallback !== true);
-  const countFallback = untouchedFallbackCount(issue);
+  const countFallback = openFallbackCount(issue);
   const openWritten = openCount({ items } as AskFile);
   return {
     id: issue.id,
@@ -94,15 +94,14 @@ function summaryOf(issue: IssueRecord, _asks: AskFile): IssueSummary {
     chars: issue.chars,
     state: issue.state,
     askCount: written.length || countFallback,
-    openCount: countFallback || openWritten,
+    openCount: openWritten + countFallback,
     updatedAt: issue.updatedAt,
   };
 }
 
-/** Open rows shown for an issue: written checklist rows, or its untouched fallback row. */
+/** Open rows shown for an issue: written checklist rows plus any open fallback row. */
 export function openCountFor(issue: any, asks: AskFile): number {
-  const written = openCount(asks);
-  return written > 0 ? written : untouchedFallbackCount(issue);
+  return openCount(asks) + openFallbackCount(issue);
 }
 
 function oneLine(text: string): string {
@@ -293,11 +292,14 @@ export function writeQueueFile(cwd: string, sessionId: string, issueId?: string 
   let existing: any = null;
   try { if (existsSync(asksPath)) existing = readChecklist(readBytesNoFollow(asksPath).toString("utf8")); }
   catch { existing = null; }
+  const preservedFallback = (Array.isArray(existing?.items) ? existing.items : [])
+    .filter((item: any) => item && item.fallback === true && item.ask && !itemDone(item) &&
+      !file.items.some((row: any) => askCut(row.ask) === askCut(item.ask)));
   const next = {
     version: 1, issue: targetId,
     prompt: existing?.prompt || askCut(issue?.ask || ""),
     title: existing?.title || issue?.title || "",
-    items: file.items, carried: file.carried,
+    items: [...preservedFallback, ...file.items], carried: file.carried,
     titles: existing?.titles || {},
   };
   writeOwnedJsonAdopting(cwd, asksPath, next, "pwf/plugin/issues.ts:writeQueueFile");
@@ -794,6 +796,11 @@ export function closeWithGate(cwd: string, sessionId: string, issueId: string, e
     const id = safeId(issueId);
     const asks = loadAskFile(cwd, session, id);
     const issue = loadIssue(cwd, session, id);
+    const missingFallback = (issue.items ?? []).filter((item) => item && !item.channel &&
+      item.fallback === true && typeof item.ask === "string" && item.ask.trim() &&
+      !asks.items.some((row) => row && !row.channel &&
+        askCut(row.ask) === askCut(item.ask) && row.fallback === true));
+    if (missingFallback.length) asks.items.unshift(...missingFallback.map((item) => ({ ...item })));
     let changed = 0;
     asks.items = asks.items.map((item) => {
       if (item.status !== "done" && item.status !== "answered") return item;
@@ -803,7 +810,10 @@ export function closeWithGate(cwd: string, sessionId: string, issueId: string, e
     });
     if (!changed) return 0;
     issue.items = asks.items.map((item) => ({ ...item }));
-    issue.state = openCount(asks) === 0 && asks.items.some((item) => item.status === "done" || item.status === "answered") ? "closed" : "open";
+    const openFallback = asks.items.some((item) => item && !item.channel &&
+      item.fallback === true && item.ask && !itemDone(item));
+    issue.state = openCount(asks) === 0 && !openFallback &&
+      asks.items.some((item) => item.status === "done" || item.status === "answered") ? "closed" : "open";
     issue.updatedAt = utcNow();
     const p = paths(cwd);
     const index = readJsonFile<IssueIndex>(p.index);
@@ -1028,6 +1038,7 @@ export interface MarkAskResult {
   location: "items" | "carried" | "added";
   closed: boolean;
   openCount: number;
+  fallbackPending: boolean;
 }
 export function markAskRow(cwd: string, sessionId: string, issueId: string,
   input: { item: string; status: string; proof?: string }): MarkAskResult {
@@ -1069,13 +1080,36 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
       if (text.endsWith("...")) text = text.slice(0, -3).trim();
       return text;
     };
+    // An open fallback row holds the whole prompt. Keep it in the live checklist while
+    // workforce_done adds or ticks a row, unless the asks file already carries the model's
+    // own split rows (non-fallback rows with no fallback row).
+    let currentIssue: IssueRecord | undefined;
+    try { currentIssue = readJsonFile<IssueRecord>(join(paths(cwd).issues, `${session}.${id}.json`)); }
+    catch { currentIssue = undefined; }
+    const pendingFallback = currentIssue ? openFallbackRows(currentIssue, { includeAgents: true }) : [];
+    const hasWorkRows = data.items.some((entry: any) => entry && !entry.channel &&
+      entry.fallback !== true && String(entry.ask ?? "").trim());
+    const hasFallbackRows = data.items.some((entry: any) => entry && !entry.channel &&
+      entry.fallback === true && String(entry.ask ?? "").trim());
+    if (pendingFallback.length && (!hasWorkRows || hasFallbackRows)) {
+      for (const fallback of pendingFallback) {
+        const ask = String(fallback.ask ?? "").trim();
+        if (!ask) continue;
+        if (data.items.some((entry: any) => entry && !entry.channel &&
+          entry.fallback === true && norm(entry.ask) === norm(ask))) continue;
+        const injected: any = { ask, status: String(fallback.status || "open"), fallback: true };
+        if (typeof fallback.short === "string" && fallback.short.trim()) injected.short = fallback.short;
+        data.items.push(injected);
+      }
+    }
     const needle = normalizeNeedle(rawItem);
+    const cutNeedle = normalizeNeedle(itemText);
     const exactAsk = (entry: any) => Boolean(entry && typeof entry === "object" && !entry.channel &&
-      norm(entry.ask) === needle);
+      (norm(entry.ask) === needle || norm(entry.ask) === cutNeedle));
     const exactShort = (entry: any) => Boolean(entry && typeof entry === "object" && !entry.channel &&
       norm(entry.ask) && norm(shortRowText(entry.short, entry.ask)) === needle);
     const partialAsk = (entry: any) => Boolean(entry && typeof entry === "object" && !entry.channel &&
-      norm(entry.ask) && norm(entry.ask).includes(needle));
+      entry.fallback !== true && norm(entry.ask) && norm(entry.ask).includes(needle));
     let location: MarkAskResult["location"] = "items";
     let row: any = data.items.find(exactAsk);
     if (!row) {
@@ -1131,9 +1165,11 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
   const current = result.targetSession === session && result.targetIssue === id
     ? target : loadIssue(cwd, session, id);
   const asks = loadAskFile(cwd, session, id);
-  const open = result.targetSession === session && result.targetIssue === id
-    ? openCountFor(current, asks)
-    : openCountFor(target, loadAskFile(cwd, result.targetSession, result.targetIssue));
+  const counted = result.targetSession === session && result.targetIssue === id ? current : target;
+  const countedAsks = result.targetSession === session && result.targetIssue === id
+    ? asks : loadAskFile(cwd, result.targetSession, result.targetIssue);
+  const open = openCountFor(counted, countedAsks);
+  const fallbackPending = openFallbackCount(counted, { includeAgents: true }) > 0;
   return {
     issueId: result.targetIssue,
     targetIssue: result.targetIssue,
@@ -1147,6 +1183,7 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
     location: result.location,
     closed: Boolean(target && target.state === "closed"),
     openCount: open,
+    fallbackPending,
   };
 }
 

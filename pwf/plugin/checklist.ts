@@ -118,6 +118,23 @@ export function untouchedFallback(issue: any, item?: any): boolean {
   if (!untouchedFallbackCount(issue)) return false;
   return item ? untouchedFallbackRow(item) : true;
 }
+/** Open fallback rows that still hold an unsplit prompt. A fallback row stays open
+ * beside any rows workforce_done added until the asks file is split or the row is settled. */
+export function openFallbackRows(issue: any, options: { includeAgents?: boolean } = {}): ChecklistRow[] {
+  if (!issue) return [];
+  if (!options.includeAgents && fromAgent(issue)) return [];
+  return (Array.isArray(issue.items) ? issue.items : []).filter((item: any) =>
+    item && !item.channel && item.fallback === true &&
+    typeof item.ask === "string" && item.ask.trim() && !itemDone(item));
+}
+export function openFallbackCount(issue: any, options: { includeAgents?: boolean } = {}): number {
+  return openFallbackRows(issue, options).length;
+}
+export function pendingFallbackRow(issue: any, item: any): boolean {
+  if (!issue || fromAgent(issue) || !item || item.channel || item.fallback !== true ||
+      !item.ask || itemDone(item)) return false;
+  return true;
+}
 export function itemKey(item: ChecklistRow | null | undefined): string {
   return createHash("sha256").update(String((item && item.ask) || "").slice(0, CARRY_ASK))
     .digest("hex").slice(0, 16);

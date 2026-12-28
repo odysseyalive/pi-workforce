@@ -144,10 +144,11 @@ export function reconstructAskFile(cwd: string, sessionId: string, issueId: stri
     return { file, text: JSON.stringify(file, null, 2) + "\n", source: "skeleton" };
   }
   const items = (Array.isArray(issue.items) ? issue.items : [])
-    .filter((item: any) => item && !item.channel && item.fallback !== true &&
+    .filter((item: any) => item && !item.channel &&
       typeof item.ask === "string" && item.ask.trim())
     .map((item: any) => {
       const out: any = { ask: askCut(item.ask), status: String(item.status || "open") };
+      if (item.fallback === true) out.fallback = true;
       if (typeof item.short === "string" && item.short.trim()) out.short = askCut(item.short);
       if (typeof item.proof === "string" && item.proof.trim()) out.proof = askCut(item.proof);
       if (typeof item.reason === "string" && item.reason.trim()) out.reason = askCut(item.reason);
