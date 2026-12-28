@@ -1,13 +1,13 @@
 /** The attacks of the security review of the carried hooks and deny rules, one test each. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerGuards } from "../pwf/plugin/guards.ts";
 import { storeHookDecision } from "../pwf/plugin/hook-approval.ts";
-import { guardsOf, loadClaudeHooksManifest, registerClaudeHooks } from "../pwf/plugin/hooks.ts";
-import { regexRefusal } from "../pwf/plugin/regex-cost.ts";
+import { guardsOf, hookFault, loadClaudeHooksManifest, registerClaudeHooks } from "../pwf/plugin/hooks.ts";
+import { regexCost, regexRefusal } from "../pwf/plugin/regex-cost.ts";
 import { resetReportState } from "../pwf/plugin/report.ts";
 import { registerClaudeSessionHooks } from "../pwf/plugin/session-hooks.ts";
 import { sha256 } from "../pwf/plugin/state.ts";
@@ -135,14 +135,14 @@ test("note: a session in a subfolder has the guards of its project", async (t) =
 test("note: a hostile matcher or a huge list cannot hang the window", async (t) => {
   const project = isolated(t);
   const evil = ["(a+)+$", "(a|a)*b", "(.*)*x", "((a?)?)*b", "(?:(?:a{1000}){1000}){1000}", ".*.*.*.*.*x", "a?".repeat(40),
-    "(a|b)".repeat(60), "(\\w*)\\1\\1\\1\\1", "a.*".repeat(400)];
+    "(a|a)".repeat(60), "(\\w*)\\1\\1\\1\\1", "a.*".repeat(400)];
   for (const matcher of evil) {
     assert.ok(matcher.length > 1000 || regexRefusal(matcher), matcher.slice(0, 40));
-    write(project, [hook("exit 0", { matcher })]);
+    write(project, [hook("exit 0", { matcher }), hook("exit 2", { matcher: "Write" })]);
     const before = Date.now();
-    const result = await host(project).call("bash", { command: "echo hi" });
+    assert.equal(await host(project).call("bash", { command: "echo hi" }), undefined, "one bad hook stops nothing");
+    assert.equal((await host(project).call("write", { path: "a", content: "x" }))?.block, true, "the others work");
     assert.ok(Date.now() - before < 1500, matcher.slice(0, 40));
-    assert.match(result?.reason ?? "", /unusable.*pwf convert again/);
   }
   for (const matcher of ["mcp__.*__write.*", "^(?!mcp__).*", "^mcp__(github|gitlab)__(create|delete)_.*$", "mcp__.*__.*(delete|remove).*", "Edit|Write"]) {
     assert.equal(regexRefusal(matcher), undefined, matcher);
@@ -151,8 +151,8 @@ test("note: a hostile matcher or a huge list cannot hang the window", async (t) 
   assert.equal((await host(project).call("mcp__a__" + "b".repeat(300), {}))?.block, true, "a name too long to match runs the hook");
   writeFileSync(join(project, MANIFEST), JSON.stringify({ version: 1, hooks: [], denyRules: [], pad: "x".repeat(1024 * 1024) }));
   assert.match((await host(project).call("bash", { command: "echo hi" }))?.reason ?? "", /larger than 1 MiB/);
-  write(project, Array.from({ length: 1001 }, () => hook("exit 0")));
-  assert.match((await host(project).call("bash", { command: "echo hi" }))?.reason ?? "", /more than 1000 hooks/);
+  write(project, Array.from({ length: 1001 }, () => hook("exit 0", { matcher: "NoTool" })));
+  assert.equal(await host(project).call("bash", { command: "echo hi" }), undefined);
 });
 
 test("2: the question shows every command in full, or cannot be answered", async (t) => {
@@ -178,8 +178,9 @@ test("2: the question shows every command in full, or cannot be answered", async
     assert.equal(asked, 1);
     assert.match(shown, expected);
   }
-  for (const hooks of [[hook("y".repeat(2001))], [hook("z", { env: { A: "b".repeat(2001) } })],
-    Array.from({ length: 301 }, (_item, index) => hook(`run-${index}`))]) {
+  const tooLong = await ask([hook("y".repeat(2001)), hook("exit 0")]);
+  assert.match(tooLong.shown, /1\. exit 0 [\s\S]*NOT PROTECTED IN PI, does not run: \S+ \(PreToolUse Bash\): its command is longer/);
+  for (const hooks of [Array.from({ length: 301 }, (_item, index) => hook(`run-${index}`))]) {
     const { shown, asked } = await ask(hooks);
     assert.equal(asked, 0, "nobody can say yes to what is not shown");
     assert.match(shown, /cannot be shown in full.*none of them runs/);
@@ -265,14 +266,16 @@ test("note: hostile rules and commands are checked in time", async (t) => {
   }
 });
 
-test("guard keys are the ones pwf convert computes", (t) => {
+const LIMITS = JSON.parse(readFileSync(new URL("./fixtures/hook-limits.json", import.meta.url), "utf8"));
+
+test("limits and guard keys are the ones of pwf convert", (t) => {
   const project = isolated(t);
-  // The same list and keys stand in tests/test_convert.py.
-  writeFileSync(join(project, MANIFEST), String.raw`{"version":1,"denyRules":[{"id":"d","raw":"Read(.env)"},{"id":"e","raw":"X(y)","carried":false,"notProtectedInPi":"no"}],"hooks":[{"id":"a","event":"PreToolUse","matcher":"Bash","command":"\"$CLAUDE_PROJECT_DIR/a.sh\"","args":["b c"],"env":{"B":"2","A":"\u00e9"},"timeoutSec":1.5,"async":false,"onFailure":"block","scope":{"kind":"skill","name":"s"},"carried":true},{"id":"b","event":"Stop","command":"echo\nx","carried":true}]}`);
-  assert.deepEqual(guardsOf(loadClaudeHooksManifest(project)), { deny: ["Read(.env)"], hooks: [
-    "2e915c4e8596e2a78f63b46ec0c9a34a3b92f38f0e8121a9d94cc6b13ed5d971",
-    "d2b0cdbe96ecd179b1774c5d65db703d4583082ad7264dd162245c7bb45f15f0",
-  ] });
+  for (const list of [LIMITS.list, LIMITS.list.replace("30.0", "30")]) {
+    writeFileSync(join(project, MANIFEST), list);
+    assert.deepEqual(guardsOf(loadClaudeHooksManifest(project)), LIMITS.guards);
+  }
+  for (const [pattern, cost] of LIMITS.costs) assert.ok(Math.abs(Math.min(regexCost(pattern), 99) - cost) < 1e-5, pattern);
+  for (const { hook: entry, fault } of LIMITS.hooks) assert.equal(hookFault(entry) ?? null, fault, JSON.stringify(entry).slice(0, 200));
 });
 
 test("5: the hook list cannot be taken away in the ways the reviewer used", async (t) => {

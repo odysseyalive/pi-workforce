@@ -28,6 +28,7 @@ const MAX_HOOK_OUTPUT_BYTES = 1024 * 1024;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_MATCHER_CHARS = 1000;
 const MAX_HOOKS = 1000;
+const MAX_COMMAND_CHARS = 2000;
 /** Time all matchers of one call may take together. */
 const MATCH_BUDGET_MS = 1000;
 const HOOK_TIMEOUT_DEFAULTS: Record<string, number> = {
@@ -36,6 +37,8 @@ const HOOK_TIMEOUT_DEFAULTS: Record<string, number> = {
 };
 const DEFAULT_HOOK_TIMEOUT_SEC = 600;
 const SESSION_END_MAX_SEC = 60;
+/** A timer beyond 24 days would go off at once. */
+const MAX_TIMER_SEC = 2_000_000;
 /** How long output is still read after a hook has ended, as in Claude Code. */
 const HOOK_DRAIN_MS = 10_000;
 /** Longest text of one hook that is handed to the model, as in Claude Code. */
@@ -83,7 +86,7 @@ export interface HooksManifest {
 
 export type ManifestLoadResult =
   | { state: "absent"; manifest: undefined; hooks: HookEntry[]; denyRules: unknown[]; validDenyRules: ValidatedDenyRule[] }
-  | { state: "ok"; sha256: string; manifest: HooksManifest; hooks: HookEntry[]; denyRules: unknown[]; validDenyRules: ValidatedDenyRule[] }
+  | { state: "ok"; sha256: string; /** Hooks that cannot run here, with the reason. */ faults: string[]; manifest: HooksManifest; hooks: HookEntry[]; denyRules: unknown[]; validDenyRules: ValidatedDenyRule[] }
   | { state: "error"; reason: string; repair: string; manifest?: undefined; hooks: []; denyRules: []; validDenyRules: [] };
 
 export interface ClaudeHooksOptions {
@@ -156,7 +159,7 @@ export function resolveHookTimeoutSec(hook: { event?: string; timeoutSec?: unkno
   const configured = hook?.timeoutSec;
   if (typeof configured === "number" && Number.isFinite(configured) && configured > 0) {
     // Leaving a session never waits longer than this, whatever the hook asks for.
-    return hook.event === "SessionEnd" ? Math.min(configured, SESSION_END_MAX_SEC) : configured;
+    return Math.min(configured, hook.event === "SessionEnd" ? SESSION_END_MAX_SEC : MAX_TIMER_SEC);
   }
   return HOOK_TIMEOUT_DEFAULTS[String(hook?.event ?? "")] ?? DEFAULT_HOOK_TIMEOUT_SEC;
 }
@@ -246,90 +249,57 @@ function configuredMcpToolName(cwd: string, toolName: string): string {
   return server ? `mcp__${server}__${toolName.slice(`mcp__${server}__`.length)}` : toolName;
 }
 
-function validateMatcher(matcher: string, hookId: string): void {
-  const trimmed = matcher.trim();
-  if (trimmed === "" || trimmed === "*") return;
-  if (matcher.length > MAX_MATCHER_CHARS) throw new Error(`hook ${hookId} matcher is longer than ${MAX_MATCHER_CHARS} characters`);
-  if (matcherTokens(matcher)) return;
+function matcherFault(matcher: unknown): string | undefined {
+  if (typeof matcher !== "string") return "its matcher is not a text";
+  if (matcher.length > MAX_MATCHER_CHARS) return `its matcher is longer than ${MAX_MATCHER_CHARS} characters`;
+  if (["", "*"].includes(matcher.trim()) || matcherTokens(matcher)) return undefined;
   const refusal = regexRefusal(matcher);
-  if (refusal) throw new Error(`hook ${hookId} matcher is refused, ${refusal}`);
-  try {
-    new RegExp(matcher);
-  } catch (error) {
-    throw new Error(`hook ${hookId} matcher regex is invalid: ${error instanceof Error ? error.message : String(error)}`);
-  }
+  if (refusal) return refusal;
+  try { new RegExp(matcher); }
+  catch { return "its matcher is no regular expression of JavaScript"; }
+  return undefined;
 }
 
-function normalizeMaskedArgs(value: unknown, hookId: string): string[] {
-  if (value === undefined || value === null) return [];
-  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
-    throw new Error(`hook ${hookId} args must be a list of strings`);
+const isTextList = (value: unknown): boolean => Array.isArray(value) && value.every((item) => typeof item === "string");
+const isTextTable = (value: unknown): boolean => isPlainObject(value) && Object.values(value).every((item) => typeof item === "string");
+
+/** Why this hook cannot run in Pi, or undefined. The other hooks of the list are not touched by
+ * it. `pwf convert` says the same beforehand (hook_fault in pwf/bin/hook_limits.py). */
+export function hookFault(entry: unknown): string | undefined {
+  if (!isPlainObject(entry)) return "it is no hook entry";
+  if (typeof entry.event !== "string" || !entry.event.trim()) return "it names no event";
+  const matcher = matcherFault(entry.matcher ?? "");
+  if (matcher) return matcher;
+  if (typeof entry.command !== "string" || !entry.command.trim()) return "it has no command";
+  if ((entry.args ?? null) !== null && !isTextList(entry.args)) return "its args are no list of texts";
+  if ((entry.env ?? null) !== null && !isTextTable(entry.env)) return "its env is no table of texts";
+  const length = (entry.args ?? []).reduce((sum: number, arg: string) => sum + arg.length + 1, entry.command.length) +
+    Object.entries(entry.env ?? {}).reduce((sum, [key, value]) => sum + key.length + String(value).length + 2, 0);
+  if (length > MAX_COMMAND_CHARS) return `its command is longer than ${MAX_COMMAND_CHARS} characters: put it into a script`;
+  const timeout = entry.timeoutSec ?? null;
+  if (timeout !== null && !(typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0)) return "its timeout is no positive number";
+  if (entry.async !== undefined && typeof entry.async !== "boolean") return "its async is not true or false";
+  if (![undefined, null, "block", "report"].includes(entry.onFailure)) return "its onFailure is not block or report";
+  const scope = entry.scope ?? null;
+  if (scope !== null && (!isPlainObject(scope) || !["project", "skill", "agent"].includes(scope.kind) || (scope.kind !== "project" && !scope.name))) {
+    return "its scope cannot be read";
   }
-  return [...value];
+  return undefined;
 }
 
-function normalizeMaskedEnv(value: unknown, hookId: string): Record<string, string> {
-  if (value === undefined || value === null) return {};
-  if (!isPlainObject(value)) throw new Error(`hook ${hookId} env must be an object`);
-  const out: Record<string, string> = {};
-  for (const [key, item] of Object.entries(value)) {
-    if (typeof item !== "string") throw new Error(`hook ${hookId} env.${key} must be a string`);
-    out[key] = item;
-  }
-  return out;
+function hookIdOf(entry: any, index: number): string {
+  return typeof entry?.id === "string" && entry.id.trim() ? entry.id.trim() : `hooks[${index}]`;
 }
 
-function normalizeScope(value: unknown, hookId: string): HookEntry["scope"] {
-  if (value === undefined || value === null) return undefined;
-  if (!isPlainObject(value)) throw new Error(`hook ${hookId} scope must be an object`);
-  const kind = String(value.kind ?? "");
-  if (!["project", "skill", "agent"].includes(kind)) {
-    throw new Error(`hook ${hookId} scope kind is unsupported: ${kind || "(missing)"}`);
-  }
-  const name = value.name === undefined || value.name === null ? undefined : String(value.name);
-  if ((kind === "skill" || kind === "agent") && !name) {
-    throw new Error(`hook ${hookId} ${kind} scope needs a name`);
-  }
-  return name === undefined ? { kind } : { kind, name };
-}
-
-function normalizeHookEntry(entry: unknown, index: number): HookEntry | null {
-  if (!isPlainObject(entry)) throw new Error(`hooks[${index}] is not an object`);
-  const id = typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : `hooks[${index}]`;
-  if (entry.carried === false) {
-    if (typeof entry.notProtectedInPi === "string" && entry.notProtectedInPi.trim()) return null;
-    throw new Error(`hook ${id} is not carried and has no NOT PROTECTED reason`);
-  }
-  if (typeof entry.event !== "string" || !entry.event.trim()) throw new Error(`hook ${id} event is missing`);
-  const matcherRaw = entry.matcher === undefined || entry.matcher === null ? "" : entry.matcher;
-  if (typeof matcherRaw !== "string") throw new Error(`hook ${id} matcher must be a string`);
-  validateMatcher(matcherRaw, id);
-  if (typeof entry.command !== "string" || !entry.command.trim()) throw new Error(`hook ${id} command is missing`);
-  const args = normalizeMaskedArgs(entry.args, id);
-  const env = normalizeMaskedEnv(entry.env, id);
-  const timeout = entry.timeoutSec === undefined || entry.timeoutSec === null ? null : entry.timeoutSec;
-  if (timeout !== null && (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout <= 0)) {
-    throw new Error(`hook ${id} timeoutSec must be a positive number or null`);
-  }
-  if (entry.async !== undefined && typeof entry.async !== "boolean") {
-    throw new Error(`hook ${id} async must be a boolean`);
-  }
-  const onFailure = entry.onFailure === undefined || entry.onFailure === null ? "report" : entry.onFailure;
-  if (onFailure !== "block" && onFailure !== "report") {
-    throw new Error(`hook ${id} onFailure must be block or report`);
-  }
-  if (entry.dedupeKey !== undefined && typeof entry.dedupeKey !== "string") {
-    throw new Error(`hook ${id} dedupeKey must be a string`);
-  }
-  if (entry.sources !== undefined && (!Array.isArray(entry.sources) || entry.sources.some((item) => typeof item !== "string"))) {
-    throw new Error(`hook ${id} sources must be a list of strings`);
-  }
-  const scope = normalizeScope(entry.scope, id);
+/** A hook of the list that hookFault has nothing against. */
+function normalizeHookEntry(entry: Record<string, any>, id: string): HookEntry {
+  const scope = isPlainObject(entry.scope)
+    ? { kind: String(entry.scope.kind), ...(entry.scope.name ? { name: String(entry.scope.name) } : {}) } : undefined;
   return {
     id,
     dedupeKey: typeof entry.dedupeKey === "string" ? entry.dedupeKey : undefined,
     event: entry.event,
-    matcher: matcherRaw,
+    matcher: entry.matcher ?? "",
     matcherKind: typeof entry.matcherKind === "string" ? entry.matcherKind : undefined,
     matcherField: typeof entry.matcherField === "string" ? entry.matcherField : null,
     matcherValues: entry.matcherValues,
@@ -338,37 +308,42 @@ function normalizeHookEntry(entry: unknown, index: number): HookEntry | null {
     piEvents: Array.isArray(entry.piEvents) ? entry.piEvents.map(String) : undefined,
     command: entry.command,
     script: typeof entry.script === "string" && entry.script.trim() ? entry.script : undefined,
-    args,
-    env,
-    timeoutSec: timeout,
+    args: [...(entry.args ?? [])],
+    env: { ...entry.env },
+    timeoutSec: entry.timeoutSec ?? null,
     statusMessage: typeof entry.statusMessage === "string" ? entry.statusMessage : undefined,
     async: entry.async === true,
-    onFailure,
+    onFailure: entry.onFailure ?? "report",
     origin: isPlainObject(entry.origin) ? entry.origin : undefined,
     scope,
-    sources: Array.isArray(entry.sources) ? [...entry.sources] : undefined,
+    sources: isTextList(entry.sources) ? [...entry.sources] : undefined,
     carried: true,
     ...(typeof entry.notProtectedInPi === "string" ? { notProtectedInPi: entry.notProtectedInPi } : {}),
   };
 }
 
-function validateManifestShape(value: unknown): { manifest: HooksManifest; hooks: HookEntry[]; denyRules: unknown[]; validDenyRules: ValidatedDenyRule[] } {
+function validateManifestShape(value: unknown): {
+  manifest: HooksManifest; hooks: HookEntry[]; faults: string[]; denyRules: unknown[]; validDenyRules: ValidatedDenyRule[];
+} {
   if (!isPlainObject(value)) throw new Error("manifest root is not a JSON object");
   if (value.version !== 1) throw new Error(`manifest version is not 1 (got ${String(value.version ?? "missing")})`);
   if (value.project !== undefined && typeof value.project !== "string") throw new Error("manifest project is not a string");
   const hooksRaw = value.hooks === undefined ? [] : value.hooks;
   if (!Array.isArray(hooksRaw)) throw new Error("manifest hooks is not a list");
-  if (hooksRaw.length > MAX_HOOKS) throw new Error(`manifest has more than ${MAX_HOOKS} hooks`);
   const denyRaw = value.denyRules === undefined ? [] : value.denyRules;
   if (!Array.isArray(denyRaw)) throw new Error("manifest denyRules is not a list");
   if (value.unavailable !== undefined && !Array.isArray(value.unavailable)) {
     throw new Error("manifest unavailable is not a list");
   }
   const hooks: HookEntry[] = [];
-  for (let index = 0; index < hooksRaw.length; index++) {
-    const hook = normalizeHookEntry(hooksRaw[index], index);
-    if (hook) hooks.push(hook);
-  }
+  const faults: string[] = [];
+  hooksRaw.forEach((entry, index) => {
+    if (isPlainObject(entry) && entry.carried === false) return;
+    const id = hookIdOf(entry, index);
+    const fault = index >= MAX_HOOKS ? `it is beyond the first ${MAX_HOOKS} hooks` : hookFault(entry);
+    if (fault) faults.push(`${id} (${oneLine(isPlainObject(entry) ? `${entry.event ?? ""} ${entry.matcher ?? ""}` : "").slice(0, 80)}): ${fault}`);
+    else hooks.push(normalizeHookEntry(entry, id));
+  });
   let validDenyRules: ValidatedDenyRule[];
   try {
     validDenyRules = validateManifestDenyRules(denyRaw);
@@ -381,7 +356,7 @@ function validateManifestShape(value: unknown): { manifest: HooksManifest; hooks
     hooks: hooksRaw as any,
     denyRules: denyRaw,
   };
-  return { manifest, hooks, denyRules: denyRaw, validDenyRules };
+  return { manifest, hooks, faults, denyRules: denyRaw, validDenyRules };
 }
 
 function lastGoodPresent(cwd: string): boolean {
@@ -469,7 +444,7 @@ export function loadClaudeHooksManifest(cwd: string): ManifestLoadResult {
       return { state: "error", reason, repair: manifestRepairSentence(reason), hooks: [], denyRules: [], validDenyRules: [] };
     }
     const validated = validateManifestShape(parsed);
-    return { state: "ok", sha256: sha256(bytes), manifest: validated.manifest, hooks: validated.hooks, denyRules: validated.denyRules, validDenyRules: validated.validDenyRules };
+    return { state: "ok", sha256: sha256(bytes), manifest: validated.manifest, hooks: validated.hooks, faults: validated.faults, denyRules: validated.denyRules, validDenyRules: validated.validDenyRules };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { state: "error", reason, repair: manifestRepairSentence(reason), hooks: [], denyRules: [], validDenyRules: [] };
@@ -1087,7 +1062,7 @@ export function guardsOf(loaded: ManifestLoadResult): GuardRecord {
   const hooks = loaded.hooks.map((hook) => sha256([
     hook.event, hook.matcher, hook.command, ...hook.args, "env",
     ...Object.entries(hook.env).sort(([a], [b]) => a < b ? -1 : 1).map(([key, value]) => `${key}=${value}`),
-    JSON.stringify(hook.timeoutSec), JSON.stringify(hook.async), hook.onFailure, hook.scope?.kind ?? "", hook.scope?.name ?? "",
+    hook.timeoutSec === null ? "null" : String(Math.floor(hook.timeoutSec * 1000 + 0.5)), JSON.stringify(hook.async), hook.onFailure, hook.scope?.kind ?? "", hook.scope?.name ?? "",
   ].join("\0")));
   return { deny: [...new Set(loaded.validDenyRules.map(({ raw }) => raw))].sort(), hooks: [...new Set(hooks)].sort() };
 }
@@ -1132,7 +1107,6 @@ function notApproved(ctx: any): string {
     approveCommand(projectDir(ctx));
 }
 
-const MAX_COMMAND_CHARS = 2000;
 const MAX_LIST_ROWS = 300;
 
 /** Text as it is: line breaks, long gaps and every character that is not plain ASCII show. */
@@ -1158,9 +1132,6 @@ export function hooksToApprove(ctx: any):
     const env = Object.entries(hook.env).sort(([a], [b]) => a < b ? -1 : 1)
       .map(([key, value]) => `${quoted(key)}=${quoted(value)} `).join("");
     const whole = env + [hook.command, ...hook.args.map(quoted)].join(" ");
-    if (whole.length > MAX_COMMAND_CHARS) {
-      return { ...open, cannotShow: `a command is longer than ${MAX_COMMAND_CHARS} characters` };
-    }
     const script = /^"?\$(?:CLAUDE_PROJECT_DIR|\{CLAUDE_PROJECT_DIR\})"?\/([\w./-]+)"?$/.exec(whole)?.[1];
     const event = visible(`${hook.event} ${hook.matcher}`.trim());
     // Two commands that differ anywhere are two entries, also when they look alike.
@@ -1169,6 +1140,7 @@ export function hooksToApprove(ctx: any):
     commands.set(whole, entry);
   }
   open.lines = [...commands.values()].map(({ text, events }, index) => `${index + 1}. ${text} (${[...events].join(", ")})`);
+  open.lines.push(...loaded.faults.map((fault) => `NOT PROTECTED IN PI, does not run: ${visible(fault)}`));
   open.lines.push(...(lost?.deny ?? []).map((raw) => `GONE: deny rule ${visible(raw)}`));
   if (lost?.hooks) open.lines.push(`GONE or changed: ${lost.hooks} hook${lost.hooks === 1 ? "" : "s"} that the earlier list had`);
   return listRows(open.lines) > MAX_LIST_ROWS ? { ...open, cannotShow: `the list is longer than ${MAX_LIST_ROWS} lines` } : open;

@@ -30,6 +30,7 @@ import tempfile
 import time
 
 import hook_approvals
+import hook_limits
 
 # ---------------------------------------------------------------------------
 # constants / real Pi tool names
@@ -2456,6 +2457,10 @@ def parse_claude_deny_rule(raw):
     if re.match(r"^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$", text):
         return ({"tool": text, "kind": "mcp-exact", "pattern": text,
                  "match": "exact"}, True, None)
+    fault = hook_limits.pattern_fault(text)
+    if fault:
+        return ({"tool": None, "kind": "unknown", "pattern": raw,
+                 "match": "unreadable"}, False, fault)
     match = re.match(r"^([A-Za-z][A-Za-z0-9_]*)\s*(?:\((.*)\))?$", text)
     if not match:
         return ({"tool": None, "kind": "unknown", "pattern": raw,
@@ -4070,6 +4075,17 @@ class Converter(object):
         wildcard_match = bool(matcher_info.get("wildcardMatch"))
         if matcher_error:
             carried = False
+        limit_fault = None if matcher_error or not event_supported else hook_limits.hook_fault({
+            "event": event, "matcher": matcher, "command": command, "args": args, "env": env,
+            "timeoutSec": timeout_sec, "async": async_flag, "onFailure": on_failure, "scope": scope})
+        if not limit_fault and len(self._manifest_hooks) >= hook_limits.MAX_HOOKS:
+            limit_fault = "it is beyond the first %d hooks" % hook_limits.MAX_HOOKS
+        if limit_fault:
+            carried = False
+            self._add_manifest_unavailable({
+                "kind": "hook", "event": str(event), "matcher": str(matcher),
+                "source": source_rel, "reason": "Pi cannot run this hook: %s" % limit_fault})
+            not_protected.append("Pi cannot run this hook: %s" % limit_fault)
         if not event_supported:
             carried = False
         if matcher_kind in ("tool", "start-source", "compact-trigger",
@@ -5142,6 +5158,13 @@ class Converter(object):
                 "reason": conflict_reason,
                 "diff": diff,
             })
+        if len(self._manifest_bytes) > hook_limits.MAX_LIST_BYTES:
+            conflict_reason = "the list would be larger than 1 MiB, which Pi does not read; not written"
+            self._manifest_conflict = conflict_reason
+            manifest_info.update(status="conflict", reason=conflict_reason)
+            self.report["conflicts"].append({
+                "kind": "claude-hooks-manifest", "target": rel, "targetRelative": rel,
+                "reason": conflict_reason, "conflict": True})
         self._manifest_planned = (self.accept_hooks and not conflict_reason)
         self.report["hooks"] = [self._display_hook_entry(h) for h in hooks]
         display_scripts = []

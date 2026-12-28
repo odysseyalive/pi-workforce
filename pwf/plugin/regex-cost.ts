@@ -4,6 +4,9 @@
  * window. The cost is roughly the power of the text length that the search can take: each
  * repetition adds one, each choice a part of one. A repeated group that can itself vary has no
  * bound. The pattern is read without being compiled: compiling can be the attack.
+ *
+ * `pwf convert` computes the same cost (pwf/bin/hook_limits.py); tests/fixtures/hook-limits.json
+ * holds both to it.
  */
 const NAME_LENGTH = 128;
 const COST_LIMIT = 3.2;
@@ -12,7 +15,13 @@ export const MAX_REGEX_TEXT = NAME_LENGTH;
 
 const choices = (count: number): number => Math.log(count) / Math.log(NAME_LENGTH);
 
-export function regexCost(pattern: string): number {
+/** Plain words of which none starts another, as in (create|delete): only one of them can match at
+ * a place, so the choice costs nothing. */
+const PLAIN_WORDS = /^\((?:\?:)?([\w-]+(?:\|[\w-]+)*)\)/;
+
+export function regexCost(given: string): number {
+  // `.*` at the end takes whatever is left and never has to try again.
+  const pattern = given.replace(/(?<!\\)\.\*\??$/, "");
   let index = 0;
   const alternatives = (depth: number): number => {
     if (depth > 20) return Infinity;
@@ -36,6 +45,10 @@ export function regexCost(pattern: string): number {
       } else if (ch === "[") {
         while (index < pattern.length && pattern[index] !== "]") index += pattern[index] === "\\" ? 2 : 1;
         index++;
+      } else if (ch === "(" && plainWords(pattern.slice(index - 1))) {
+        index += PLAIN_WORDS.exec(pattern.slice(index - 1))![0].length - 1;
+        // Repeated, the words could be cut in more than one way.
+        if (/^[*+{]/.test(pattern[index] ?? "")) inner = 0.01;
       } else if (ch === "(") {
         const head = /^\?(?:[:=!]|<[=!]|<[^>]*>|[a-z-]*:)/.exec(pattern.slice(index, index + 80));
         if (head) index += head[0].length;
@@ -62,8 +75,13 @@ export function regexCost(pattern: string): number {
   return index < pattern.length ? Infinity : cost;
 }
 
+function plainWords(text: string): boolean {
+  const words = PLAIN_WORDS.exec(text)?.[1].split("|");
+  return Boolean(words?.every((word, at) => words.every((other, place) => at === place || !other.startsWith(word))));
+}
+
 /** Why this pattern is not run, or undefined when it is safe enough. */
 export function regexRefusal(pattern: string): string | undefined {
   return regexCost(pattern) > COST_LIMIT
-    ? "it can take too long to match: use fewer *, + and ? and no repeated group that repeats inside" : undefined;
+    ? "its matcher can take too long: use fewer *, + and ?, and no repeated group that repeats inside" : undefined;
 }

@@ -47,6 +47,7 @@ pwf/audit/survey.py	0644
 pwf/audit/verdicts.py	0644
 pwf/bin/handoff_engine.py	0644
 pwf/bin/hook_approvals.py	0644
+pwf/bin/hook_limits.py	0644
 pwf/bin/host_engine.py	0644
 pwf/bin/claude_convert.py	0644
 pwf/bin/legacy_bridge.py	0644

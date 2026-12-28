@@ -156,11 +156,11 @@ test("manifest loading, repair sentence and declared constants", (t) => {
   writeFileSync(path, JSON.stringify({ version: 2, hooks: [], denyRules: [] }));
   assert.match((loadClaudeHooksManifest(project) as any).reason, /version/);
   writeFileSync(path, JSON.stringify({ version: 1, hooks: [{ id: "x", event: "PreToolUse", matcher: "[", command: "exit 0" }], denyRules: [] }));
-  assert.match((loadClaudeHooksManifest(project) as any).reason, /regex/);
+  assert.match((loadClaudeHooksManifest(project) as any).faults[0], /^x \(PreToolUse \[\): .*regular expression/);
   writeFileSync(path, JSON.stringify({ version: 1, hooks: [], denyRules: [{ id: "r", raw: "Bash(git clean:*)", carried: true, parsed: { tool: "bash", kind: "unknown", pattern: "x", match: "exact" } }] }));
   assert.match((loadClaudeHooksManifest(project) as any).reason, /deny rule r/);
   writeFileSync(path, JSON.stringify({ version: 1, hooks: [hook({ timeoutSec: -1 })], denyRules: [] }));
-  assert.match((loadClaudeHooksManifest(project) as any).reason, /hook-test/);
+  assert.match((loadClaudeHooksManifest(project) as any).faults[0], /hook-test.*positive number/);
   rmSync(path);
   assert.equal(loadClaudeHooksManifest(project).state, "absent");
   writeFileSync(join(project, ".pi", "workforce", "convert-report.json"),

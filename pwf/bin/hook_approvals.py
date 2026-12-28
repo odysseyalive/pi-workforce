@@ -10,6 +10,8 @@ import os
 import re
 import time
 
+import hook_limits
+
 APPROVALS_NAME = "approved-hooks.json"
 PROJECT_SCRIPT_RX = re.compile(
     r'^"?\$(?:CLAUDE_PROJECT_DIR|\{CLAUDE_PROJECT_DIR\})"?/([\w./-]+)"?$')
@@ -47,18 +49,34 @@ def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def working_hooks(manifest):
+    """The hooks of a list that Pi runs, and a line for each it cannot run."""
+    hooks, faults = [], []
+    for index, hook in enumerate(manifest.get("hooks") or []):
+        if isinstance(hook, dict) and hook.get("carried") is False:
+            continue
+        fault = hook_limits.hook_fault(hook)
+        if index >= hook_limits.MAX_HOOKS:
+            fault = "it is beyond the first %d hooks" % hook_limits.MAX_HOOKS
+        if fault:
+            named = hook if isinstance(hook, dict) else {}
+            faults.append("%s (%s): %s" % (named.get("id") or "hooks[%d]" % index, " ".join(
+                ("%s %s" % (named.get("event") or "", named.get("matcher") or "")).split())[:80], fault))
+        else:
+            hooks.append(hook)
+    return hooks, faults
+
+
 def guards_of(manifest):
     """The guards a list has: its deny rules as written and a key for each hook. The extension
     computes the same keys (guardsOf in pwf/plugin/hooks.ts)."""
     hooks = []
-    for hook in manifest.get("hooks") or []:
-        if hook.get("carried") is False:
-            continue
+    for hook in working_hooks(manifest)[0]:
         scope = hook.get("scope") or {}
         parts = [hook.get("event"), hook.get("matcher") or "", hook.get("command")]
         parts += list(hook.get("args") or []) + ["env"]
         parts += ["%s=%s" % pair for pair in sorted((hook.get("env") or {}).items())]
-        parts += [json.dumps(hook.get("timeoutSec")), json.dumps(bool(hook.get("async"))),
+        parts += [hook_limits.milliseconds(hook.get("timeoutSec")), json.dumps(bool(hook.get("async"))),
                   hook.get("onFailure") or "report", scope.get("kind") or "", scope.get("name") or ""]
         text = "\0".join(str(part) for part in parts)
         hooks.append(hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest())
@@ -162,7 +180,6 @@ class CannotShow(ValueError):
     """The list cannot be shown in full, so nobody can approve it."""
 
 
-MAX_COMMAND_CHARS = 2000
 MAX_LIST_ROWS = 300
 
 
@@ -188,21 +205,18 @@ def _event_of(hook):
     return text if len(text) <= 120 else "%s ... (%d more characters)" % (text[:120], len(text) - 120)
 
 
-def hook_lines(hooks):
+def hook_lines(manifest):
     """What the user is asked about: every command in full with the events it runs on. It shows
     the command that will run, never the manifest's own `script` label for it. The question in Pi
     shows the same list (hooksToApprove in pwf/plugin/hooks.ts)."""
     events = {}
     order = []
+    hooks, faults = working_hooks(manifest)
     for hook in hooks:
-        if not isinstance(hook, dict) or hook.get("carried") is False:
-            continue
         env = "".join("%s=%s " % (_quoted(str(key)), _quoted(str(value)))
                       for key, value in sorted((hook.get("env") or {}).items()))
         args = [str(arg) for arg in hook.get("args") or []]
         whole = env + " ".join([str(hook.get("command", ""))] + [_quoted(arg) for arg in args])
-        if len(whole) > MAX_COMMAND_CHARS:
-            raise CannotShow("a command is longer than %d characters; put it into a script" % MAX_COMMAND_CHARS)
         script = PROJECT_SCRIPT_RX.match(whole)
         text = script.group(1) if script else _visible(whole)
         event = _event_of(hook)
@@ -214,6 +228,7 @@ def hook_lines(hooks):
             events[whole][1].append(event)
     lines = ["%d. %s (%s)" % (index + 1, events[whole][0], ", ".join(events[whole][1]))
              for index, whole in enumerate(order)]
+    lines += ["NOT PROTECTED IN PI, does not run: %s" % _visible(fault) for fault in faults]
     if sum(len(line) // 70 + 1 + line.count("\n") for line in lines) > MAX_LIST_ROWS:
         raise CannotShow("the list is longer than %d lines" % MAX_LIST_ROWS)
     return lines
@@ -247,7 +262,7 @@ def approve(project, digest, manifest):
     """Ask for the approval of exactly this list and store it. Returns None when it is given,
     else why not, in words for the user."""
     try:
-        lines = hook_lines(manifest.get("hooks") or []) + lost_guards(project, manifest)
+        lines = hook_lines(manifest) + lost_guards(project, manifest)
     except CannotShow as error:
         return "the list cannot be shown in full: %s" % error
     if not lines or (decision(project, digest) == "yes" and lines[-1][:4] != "GONE"):
