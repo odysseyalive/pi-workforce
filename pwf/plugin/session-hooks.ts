@@ -4,7 +4,7 @@
  * A juror is our own judge, not an agent of the project: no session hook runs in it.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { hooksToApprove, listRows, reportListState, runEventHooks, type ClaudeHooksOptions, type InterpretedHookOutput } from "./hooks.ts";
+import { hooksToApprove, listRows, reportListState, runEventHooks, showHidden, type ClaudeHooksOptions, type InterpretedHookOutput } from "./hooks.ts";
 import { storeHookDecision } from "./hook-approval.ts";
 import { reportNotice } from "./report.ts";
 
@@ -30,7 +30,7 @@ function isJuror(): boolean {
 }
 
 function warn(ctx: any, message: string): void {
-  try { reportNotice({ ctx, message, kind: "warning" }); }
+  try { reportNotice({ ctx, message: showHidden(message), kind: "warning" }); }
   catch { /* reporting must never block the session */ }
 }
 

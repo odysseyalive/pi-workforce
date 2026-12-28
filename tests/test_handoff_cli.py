@@ -91,6 +91,22 @@ class Handoff(unittest.TestCase):
         self.load()
         self.assertEqual("superseded", self.get(self.asks)["carried"][0]["status"])
 
+    def test_no_control_character_reaches_a_stored_row(self):
+        def change(data):
+            data["items"][0].update(title="One\x1b[2K\ttitle\x07 \u00fc \U0001f44b", ask="Do\x1b]0;x\x07 it\r now\x9b")
+        self.edit(change)
+        code, out, err = self.load()
+        self.assertEqual(0, code, err)
+        rows = self.get(self.asks)["items"]
+        row = [r for r in rows if "One" in r["short"]][0]
+        self.assertEqual("One title \u00fc \U0001f44b", row["short"])
+        self.assertIn("One title \u00fc \U0001f44b: Do it now", row["ask"])
+        self.assertNotRegex(out + "".join(r["ask"] + r["short"] for r in rows), "[\x00-\x09\x0b-\x1f\x7f-\x9f]")
+
+    def test_a_title_of_control_characters_only_is_refused(self):
+        self.edit(lambda data: data["items"][0].update(title="\x1b[2K\x07"))
+        self.assertEqual(1, self.load()[0])
+
     def test_a_long_ask_shows_its_title(self):
         self.edit(lambda d: d["items"][3].update(ask="x" * 300))
         self.load()

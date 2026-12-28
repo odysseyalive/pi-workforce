@@ -223,6 +223,12 @@ def hook_display_context(event, matcher):
     return label
 
 
+def _report_line(line):
+    """One line of a report as the terminal may get it: a command shows its line breaks and every
+    control character, so it cannot look like another line."""
+    return hook_approvals.show_hidden(line).replace("\n", "\n      \\n ")
+
+
 def hook_display_script(item):
     script = item.get("script")
     if script:
@@ -6304,6 +6310,9 @@ class Converter(object):
                           "with --accept-agents-md)",
                           "```markdown", addition.rstrip("\n"), "```"])
         lines.append("")
+        # The proposed files are shown as they would be written, line by line.
+        lines = [hook_approvals.show_hidden(line) if before == "```markdown" else _report_line(line)
+                 for before, line in zip([""] + lines, lines)]
         return "\n".join(lines) + "\n"
 
     def write_reports(self):
@@ -7370,16 +7379,16 @@ def convert_cli(argv=None):
             print(json.dumps(result, indent=2, sort_keys=True))
         else:
             for fault in result["faults"]:
-                print(fault)
+                print(_report_line(fault))
             for line in result["alreadyMissing"]:
-                print(line)
+                print(_report_line(line))
             hook_check = result["hookCheck"]
             if hook_check.get("entryCount", 0) > 0:
                 print("hooks: %d entries, %d unique commands, %d unique dedupe keys, %d runs" % (
                     hook_check["entryCount"], hook_check["uniqueCommandCount"],
                     hook_check["uniqueDedupeKeyCount"], hook_check["runCount"]))
                 for row in hook_check.get("results", []):
-                    print(row.get("line") or _format_hook_check_row(row))
+                    print(_report_line(row.get("line") or _format_hook_check_row(row)))
         return 0 if result["ok"] else 1
     if args.undo:
         result = undo_project(args.project)
@@ -7391,7 +7400,7 @@ def convert_cli(argv=None):
                 len(result["removed"]), len(result["restored"]),
                 len(result["keptEdited"]), len(result["missing"])))
             for path in result.get("keptEdited", []):
-                print("- kept edited (conflict): %s" % path)
+                print(_report_line("- kept edited (conflict): %s" % path))
         else:
             print(json.dumps(result, indent=2, sort_keys=True))
         return 0

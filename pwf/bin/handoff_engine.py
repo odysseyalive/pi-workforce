@@ -61,8 +61,18 @@ SECTIONS = (("## Stopped at handoff", "resume"), ("## Open items", "open"),
 USAGE = "usage: %s check|render <folder> | load <folder> --asks <file> [--tracked-ok]\n" % pwf_cmd("handoff")
 
 
+ANSI_RX = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
+
+
+def screen_text(value):
+    """Text of a handoff as a row may hold it: without escape sequences and control characters. A
+    line break or tab becomes a space, other text stays."""
+    text = re.sub(r"\r\n|[\t\n\v\f\r]", " ", ANSI_RX.sub("", value))
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]", "", text)
+
+
 def one_line(value):
-    return isinstance(value, str) and bool(value.strip()) and "\n" not in value
+    return isinstance(value, str) and bool(screen_text(value).strip()) and "\n" not in value
 
 
 def read(folder):
@@ -296,8 +306,8 @@ def load(folder, items, asks_path):
         if source in have:
             there += 1
             continue
-        added.append({"ask": row_text(item), "short": item["title"], "from": source,
-                      "status": "decision" if item["kind"] == "decision" else "open"})
+        added.append({"ask": screen_text(row_text(item)), "short": screen_text(item["title"]),
+                      "from": source, "status": "decision" if item["kind"] == "decision" else "open"})
         for old in [] if item in many else item.get("replaces", []):
             supersede(data, old, session)
     data["items"] = (data.get("items") or []) + added

@@ -139,8 +139,17 @@ function isPlainObject(value: unknown): value is Record<string, any> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+const asCode = (ch: string): string => `\\u{${ch.codePointAt(0)!.toString(16)}}`;
+
+/** Text for the user with every control character and direction mark written out: with them a hook
+ * could draw over its own command or turn it around. Line breaks, tabs and other text stay. */
+export function showHidden(text: string): string {
+  return text.replace(/\r\n/g, "\n")
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, asCode);
+}
+
 function oneLine(value: unknown): string {
-  return String(value ?? "").replace(/\s+/g, " ").trim();
+  return showHidden(String(value ?? "")).replace(/\s+/g, " ").trim();
 }
 
 function clip(value: string, max = 4000): string {
@@ -1117,7 +1126,7 @@ export function reportListState(ctx: any, fresh: boolean): void {
   }
   if (loaded.state === "error" || (recorded && recorded !== "given up" && loaded.state === "absent")) return;
   const notice = settingsNotice(project, loaded.manifest);
-  if (notice) reportNotice({ ctx, message: notice, kind: "warning" });
+  if (notice) reportNotice({ ctx, message: showHidden(notice), kind: "warning" });
 }
 
 function projectDir(ctx: any): string {
@@ -1134,7 +1143,7 @@ const MAX_LIST_ROWS = 300;
 /** Text as it is: line breaks, long gaps and every character that is not plain ASCII show. */
 function visible(text: string): string {
   return text.replace(/ {5,}/g, (gap) => ` [${gap.length} spaces] `)
-    .replace(/[^ -~]/gu, (ch) => ch === "\n" ? "\n      \\n " : `\\u{${ch.codePointAt(0)!.toString(16)}}`);
+    .replace(/[^ -~]/gu, (ch) => ch === "\n" ? "\n      \\n " : asCode(ch));
 }
 
 function quoted(word: string): string {
@@ -1238,7 +1247,8 @@ export async function runEventHooks(eventName: string, ctx: any, input: {
 }
 
 /** A fault the user has to repair: shown once in a session and kept in the ledger. */
-function reportHookFault(ctx: any, message: string): void {
+function reportHookFault(ctx: any, text: string): void {
+  const message = showHidden(text);
   try { reportDegrade({ ctx, where: "claude_hook", message, short: message, stderrLine: message }); }
   catch { /* reporting must never block the session */ }
 }
@@ -1248,7 +1258,7 @@ function reportOutputs(ctx: any, outputs: InterpretedHookOutput[]): void {
     if (output.failClosed && output.reason) reportHookFault(ctx, output.reason);
     for (const message of [output.failureNotice, output.systemMessage]) {
       if (!message) continue;
-      try { reportNotice({ ctx, message, kind: "warning" }); }
+      try { reportNotice({ ctx, message: showHidden(message), kind: "warning" }); }
       catch { /* reporting must never block the session */ }
     }
   }
@@ -1326,7 +1336,7 @@ async function askUserForHook(pi: any, ctx: any, question: string, toolName: str
   const ui = ctx.ui;
   if (!ui) return false;
   const title = "Claude hook approval";
-  const detail = `${question} (${toolName})`;
+  const detail = showHidden(`${question} (${toolName})`);
   try {
     if (typeof ui.confirm === "function") {
       return Boolean(await ui.confirm(title, detail));

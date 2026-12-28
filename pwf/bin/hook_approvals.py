@@ -282,6 +282,13 @@ def _visible(text):
     return "".join(out)
 
 
+def show_hidden(text):
+    """Text for the user with every control character and direction mark written out (showHidden in
+    pwf/plugin/hooks.ts). Line breaks, tabs and other text stay."""
+    return re.sub("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]",
+                  lambda found: "\\u{%x}" % ord(found.group(0)), text.replace("\r\n", "\n"))
+
+
 def _quoted(word):
     return word if re.match(r"^[\w./:=@%+,$-]+\Z", word, re.ASCII) else json.dumps(word, ensure_ascii=False)
 
