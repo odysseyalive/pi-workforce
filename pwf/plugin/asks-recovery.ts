@@ -2,7 +2,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { type AskFile } from "./asks.ts";
-import { askCut, carry as carryChecklist, parseChecklistText, type ChecklistFile } from "./checklist.ts";
+import { askCut, carry as carryChecklist, parseChecklistText, tagRow, type ChecklistFile } from "./checklist.ts";
 import { atomicWriteText, paths, readBytesNoFollow, safeId, writeOwnedTextAdopting } from "./state.ts";
 
 export interface AsksCheck {
@@ -154,17 +154,25 @@ export function reconstructAskFile(cwd: string, sessionId: string, issueId: stri
       if (typeof item.reason === "string" && item.reason.trim()) out.reason = askCut(item.reason);
       if (typeof item.waitingOn === "string" && item.waitingOn.trim()) out.waitingOn = askCut(item.waitingOn);
       if (typeof item.from === "string" && item.from.trim()) out.from = askCut(item.from);
-      return out;
+      if (Array.isArray(item.kinds)) out.kinds = item.kinds.slice();
+      if (Array.isArray(item.senses)) out.senses = item.senses.slice();
+      if (typeof item.continues === "string" && item.continues.trim()) out.continues = item.continues;
+      return tagRow(out);
     });
   let carried: any[] = [];
   try {
     const rows = carryChecklist({ sessionID: session, issues: readSessionIssues(cwd, session) } as any, { skip: id });
-    carried = rows.map((row: any) => ({
-      issue: row.issue ?? null,
-      ask: row.ask,
-      ...(typeof row.short === "string" && row.short.trim() ? { short: askCut(row.short) } : {}),
-      status: row.status ?? "open",
-    }));
+    carried = rows.map((row: any) => {
+      const out: any = {
+        issue: row.issue ?? null,
+        ask: row.ask,
+        ...(typeof row.short === "string" && row.short.trim() ? { short: askCut(row.short) } : {}),
+        status: row.status ?? "open",
+      };
+      if (Array.isArray(row.kinds)) out.kinds = row.kinds.slice();
+      if (Array.isArray(row.senses)) out.senses = row.senses.slice();
+      return tagRow(out);
+    });
   } catch {
     carried = [];
   }

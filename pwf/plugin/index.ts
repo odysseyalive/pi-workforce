@@ -1208,8 +1208,37 @@ export default function workforce(pi: ExtensionAPI): void {
       const numericCounts: Record<string, number> = Object.fromEntries(
         SENSES.map((sense) => [sense, sessionChannels[sense]?.successes ?? 0]));
       const evidenceRows = evidence.get(session) ?? [];
+      const rowTagChoice = (row: any, fallbackKinds: any, fallbackSenses: any) => {
+        const kinds = Array.isArray(row?.kinds) && row.kinds.length ? row.kinds
+          : (Array.isArray(fallbackKinds) ? fallbackKinds : []);
+        const senses = Array.isArray(row?.senses) && row.senses.length ? row.senses
+          : (Array.isArray(fallbackSenses) ? fallbackSenses : []);
+        return { kinds, senses };
+      };
+      const workedRowFor = (loopState: any) => {
+        if (!loopState || loopState.phase !== "work" || !loopState.worked) return undefined;
+        const parts = String(loopState.worked.key || "").split("\n");
+        if (parts.length < 3) return undefined;
+        const rowSession = parts[0] || session;
+        const rowIssueId = parts[1] || issueId;
+        const rowAsk = parts.slice(2).join("\n");
+        let rowIssue: any;
+        let rowAsks: any;
+        if (rowIssueId === issueId) { rowIssue = issue; rowAsks = work.asks; }
+        else {
+          try {
+            rowIssue = loadIssue(ctx.cwd, rowSession, rowIssueId);
+            rowAsks = loadAskFile(ctx.cwd, rowSession, rowIssueId);
+          } catch { rowIssue = undefined; rowAsks = undefined; }
+        }
+        const rows = [...(Array.isArray(rowIssue?.items) ? rowIssue.items : []),
+          ...(Array.isArray(rowAsks?.items) ? rowAsks.items : [])];
+        const row = rows.find((entry: any) => entry && !entry.channel && sameRowAsk(entry.ask, rowAsk));
+        return { row, rowAsk, rowIssue, rowAsks, rowSession, rowIssueId };
+      };
       const tryJury = async (targetWork: { issue: any; asks: any }, targetId: string,
-        rowOptions: { rowAsk?: string; rowStatus?: string } = {}): Promise<{ continue: boolean; entries: any[] }> => {
+        rowOptions: { rowAsk?: string; rowStatus?: string; rowKinds?: any[]; rowSenses?: any[] } = {}):
+        Promise<{ continue: boolean; entries: any[] }> => {
         if (juryDisabled) return { continue: false, entries: event.entries };
         if (ownSessionBusy(ctx, session)) return { continue: false, entries: event.entries };
         const targetIssue = targetWork.issue;
@@ -1221,9 +1250,14 @@ export default function workforce(pi: ExtensionAPI): void {
           const thresholds = loadThresholds();
           const blind = sampleRate("OWF_BLIND_SAMPLE", thresholds?.samples?.blind ?? 20);
           const audit = sampleRate("OWF_AUDIT_SAMPLE", thresholds?.samples?.audit ?? 5);
-          const gateKinds = (targetIssue.kinds || []).map((kind: string) => hitForKind(kind)).filter(Boolean) as any[];
+          const useKinds = Array.isArray(rowOptions.rowKinds) && rowOptions.rowKinds.length
+            ? rowOptions.rowKinds : (targetIssue.kinds || []);
+          const useSenses = Array.isArray(rowOptions.rowSenses) && rowOptions.rowSenses.length
+            ? rowOptions.rowSenses : (targetIssue.senses || []);
+          const gateKinds = useKinds.map((kind: any) =>
+            typeof kind === "string" ? hitForKind(kind) : kind).filter(Boolean) as any[];
           const decision = seat({
-            ask: { injected: Boolean(targetIssue.injected), senses: targetIssue.senses, kinds: gateKinds },
+            ask: { injected: Boolean(targetIssue.injected), senses: useSenses, kinds: gateKinds },
             reply, testimony: targetIssue.injected ? (targetWork.asks?.prompt || "") : "",
             injected: Boolean(targetIssue.injected), evidence: evidenceRows,
             blind, audit, changedTree: Boolean(changedTree.get(session)),
@@ -1250,7 +1284,9 @@ export default function workforce(pi: ExtensionAPI): void {
               ?? allItems.find((item: any) => item && !item.channel &&
                 sameRowAsk(item.ask, rowOptions.rowAsk));
             targetItems = match ? [match] : [{ ask: rowOptions.rowAsk,
-              status: rowOptions.rowStatus || "open" }];
+              status: rowOptions.rowStatus || "open",
+              ...(Array.isArray(rowOptions.rowKinds) && rowOptions.rowKinds.length ? { kinds: rowOptions.rowKinds } : {}),
+              ...(Array.isArray(rowOptions.rowSenses) && rowOptions.rowSenses.length ? { senses: rowOptions.rowSenses } : {}) }];
           }
           const asksList = targetItems.filter((item: any) =>
             item && !item.channel && (rowOptions.rowAsk || !item.fallback))
@@ -1258,8 +1294,8 @@ export default function workforce(pi: ExtensionAPI): void {
           const docket = { senses: decision.seats,
             asks: rowOptions.rowAsk ? asksList : (asksList.length > 1 ? asksList : []) };
           const askText = rowOptions.rowAsk || targetWork.asks?.prompt || targetIssue.ask || "";
-          const prompt = composePrompt({ ask: { prompt: askText, kinds: targetIssue.kinds,
-            senses: targetIssue.senses }, reply, evidence: evidenceRows, docket });
+          const prompt = composePrompt({ ask: { prompt: askText, kinds: useKinds,
+            senses: useSenses }, reply, evidence: evidenceRows, docket });
           const result = await runJuror({ cwd: ctx.cwd,
             agentDir: agentDir(), sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
             model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel, prompt,
@@ -1333,15 +1369,18 @@ export default function workforce(pi: ExtensionAPI): void {
         const claim = claimTrips({ reply, evidence: evidenceRows, injected: Boolean(issue.injected),
           testimony: issue.injected ? (work.asks.prompt || issue.ask || "") : "" });
         const trips = claim.trips;
-        const gateKinds = issue.kinds.map((kind) => hitForKind(kind)).filter(Boolean) as any[];
-        const askForGate = { injected: Boolean(issue.injected),
+        const worked = workedRowFor(loop);
+        const gateTags = rowTagChoice(worked?.row, issue.kinds, issue.senses);
+        const gateKinds = gateTags.kinds.map((kind: any) =>
+          typeof kind === "string" ? hitForKind(kind) : kind).filter(Boolean) as any[];
+        const askForGate = { injected: Boolean(issue.injected), senses: gateTags.senses,
           kinds: gateKinds.concat(gateTrips(trips)) };
         const line = asksLine(work.asks.prompt || issue.ask || "", reply);
         const neededSenses = blockingSenses(askForGate);
         const missingSenses = neededSenses.filter((sense) => (numericCounts[sense] ?? 0) <= 0);
         const stopLine = groundingLine(evidenceRows) + "\n" + renderWidenStop({
           turn: (event as any).turnIndex ?? (event as any).turn ?? null,
-          kinds: issue.kinds, needed: neededSenses, missing: missingSenses,
+          kinds: gateTags.kinds, needed: neededSenses, missing: missingSenses,
           sampled: false, asks: line || null,
         });
         event.entries.push({ type: "custom_message", customType: "workforce-stop",
@@ -1383,7 +1422,7 @@ export default function workforce(pi: ExtensionAPI): void {
           }
           const decision = decideGate({ ask: askForGate, counts: numericCounts, continuation: false, enabled: true });
           if (decision.block) {
-            const input = { required: issue.senses as any, counts: sessionChannels, reply,
+            const input = { required: gateTags.senses as any, counts: sessionChannels, reply,
               corrected: false, openCount: openCount(work.asks) };
             persistGate(ctx.cwd, session, issueId, "continue", input, decision.missing as any);
             skipGateTurn.add(session);
@@ -1399,7 +1438,7 @@ export default function workforce(pi: ExtensionAPI): void {
         if (!juryDisabled && !planTurn) {
           let targetWork = { issue, asks: work.asks };
           let targetId = issueId;
-          let rowOptions: { rowAsk?: string; rowStatus?: string } = {};
+          let rowOptions: { rowAsk?: string; rowStatus?: string; rowKinds?: any[]; rowSenses?: any[] } = {};
           if (loop && loop.phase === "work" && loop.worked) {
             const parts = String(loop.worked.key).split("\n");
             if (parts.length >= 3) {
@@ -1414,9 +1453,14 @@ export default function workforce(pi: ExtensionAPI): void {
                 } catch (error) { degrade(ctx, "jury_row", error); }
               }
               const items = Array.isArray(targetWork.issue?.items) ? targetWork.issue.items : [];
+              const askItems = Array.isArray(targetWork.asks?.items) ? targetWork.asks.items : [];
               const row = items.find((item: any) => item && !item.channel &&
-                sameRowAsk(item.ask, rowAsk));
-              rowOptions = { rowAsk, rowStatus: row?.status || "open" };
+                sameRowAsk(item.ask, rowAsk))
+                ?? askItems.find((item: any) => item && !item.channel &&
+                  sameRowAsk(item.ask, rowAsk));
+              rowOptions = { rowAsk, rowStatus: row?.status || "open",
+                ...(Array.isArray(row?.kinds) && row.kinds.length ? { rowKinds: row.kinds } : {}),
+                ...(Array.isArray(row?.senses) && row.senses.length ? { rowSenses: row.senses } : {}) };
             }
           }
           const outcome = await tryJury(targetWork, targetId, rowOptions);

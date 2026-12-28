@@ -1,6 +1,7 @@
 // Source-derived checklist functions from opencode-workforce/owf/plugin/asks.js.
 // The per-message file is written by the session; forward marks are absorbed into the issue record.
 import { createHash } from "node:crypto";
+import { classifyPrompt, SENSES, type Sense } from "./classify.ts";
 
 export const CARRY_ASK = 200;
 export const TITLE_MAX = 60;
@@ -27,6 +28,8 @@ export interface ChecklistRow {
   from?: string | null;
   channel?: string;
   continues?: string;
+  kinds?: string[];
+  senses?: Sense[];
   [key: string]: unknown;
 }
 export interface ChecklistFile {
@@ -53,6 +56,81 @@ export interface ChecklistLedger {
     [key: string]: unknown;
   }>;
   [key: string]: unknown;
+}
+
+
+function normalizeKinds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const raw of value) {
+    const kind = typeof raw === "string" ? raw.trim()
+      : raw && typeof raw === "object" && typeof (raw as any).kind === "string"
+        ? String((raw as any).kind).trim() : "";
+    if (kind && !out.includes(kind)) out.push(kind);
+  }
+  return out;
+}
+function normalizeSenses(value: unknown): Sense[] {
+  if (!Array.isArray(value)) return [];
+  const out: Sense[] = [];
+  for (const raw of value) {
+    const sense = typeof raw === "string" ? raw.trim() : "";
+    if ((SENSES as readonly string[]).includes(sense) && !out.includes(sense as Sense)) {
+      out.push(sense as Sense);
+    }
+  }
+  return out;
+}
+function hasTags(row: any): boolean {
+  return Boolean(row && typeof row === "object" &&
+    ((Array.isArray(row.kinds) && row.kinds.length > 0) ||
+      (Array.isArray(row.senses) && row.senses.length > 0)));
+}
+function copyTags(target: any, source: any): void {
+  if (Array.isArray(source?.kinds)) target.kinds = normalizeKinds(source.kinds);
+  if (Array.isArray(source?.senses)) target.senses = normalizeSenses(source.senses);
+}
+/** One row tag normalizer: keep present kinds/senses, otherwise classify the row's own ask. */
+export function tagRow<T extends Record<string, any>>(row: T, text?: string): T {
+  if (!row || typeof row !== "object") return row;
+  const ask = typeof row.ask === "string" && row.ask.trim() ? row.ask : String(text ?? "");
+  const kinds = Array.isArray(row.kinds) ? normalizeKinds(row.kinds) : undefined;
+  const senses = Array.isArray(row.senses) ? normalizeSenses(row.senses) : undefined;
+  if (kinds && kinds.length && senses && senses.length) {
+    row.kinds = kinds;
+    row.senses = senses;
+    return row;
+  }
+  const classification = classifyPrompt(ask);
+  row.kinds = kinds && kinds.length ? kinds : classification.kinds.map((hit) => hit.kind);
+  row.senses = senses && senses.length ? senses : classification.senses.slice();
+  return row;
+}
+function issueTagsFor(ledger: ChecklistLedger, id: string | undefined):
+  { kinds: string[]; senses: Sense[] } | undefined {
+  if (!id) return undefined;
+  const issue = (ledger?.issues || []).find((row) => row && row.id === id);
+  if (!issue) return undefined;
+  let kinds = normalizeKinds((issue as any).kinds);
+  let senses = normalizeSenses((issue as any).senses);
+  if (!kinds.length && !senses.length) {
+    for (const item of Array.isArray((issue as any).items) ? (issue as any).items : []) {
+      if (!item || item.channel) continue;
+      const tagged = tagRow({ ...item });
+      for (const kind of tagged.kinds || []) if (!kinds.includes(kind)) kinds.push(kind);
+      for (const sense of tagged.senses || []) if (!senses.includes(sense)) senses.push(sense);
+    }
+  }
+  return { kinds, senses };
+}
+function inheritRowTags(row: any, link: string | undefined, ledger: ChecklistLedger):
+  { kinds: string[]; senses: Sense[] } | undefined {
+  if (!link || hasTags(row)) return undefined;
+  const inherited = issueTagsFor(ledger, link);
+  if (!inherited || (!inherited.kinds.length && !inherited.senses.length)) return undefined;
+  row.kinds = inherited.kinds.slice();
+  row.senses = inherited.senses.slice();
+  return inherited;
 }
 
 export function askCut(text: unknown): string {
@@ -141,6 +219,7 @@ export function itemKey(item: ChecklistRow | null | undefined): string {
 }
 export function stampItem(issue: NonNullable<ChecklistLedger["issues"][number]>, item: ChecklistRow,
   at?: string | null): void {
+  tagRow(item);
   const times = issue.done_at && typeof issue.done_at === "object" ? issue.done_at : {};
   const key = itemKey(item);
   if (itemDone(item)) {
@@ -192,7 +271,7 @@ export function readFile(text: string): ChecklistFile | null {
     if (!item || typeof item !== "object") continue;
     const ask = askCut(item.ask);
     if (!ask) continue;
-    out.items.push({
+    const row: any = {
       ask,
       ...(typeof item.short === "string" && item.short.trim() ? { short: askCut(item.short) } : {}),
       status: String(item.status || "open").trim().toLowerCase() || "open",
@@ -202,13 +281,17 @@ export function readFile(text: string): ChecklistFile | null {
       proof: typeof item.proof === "string" ? askCut(item.proof) : null,
       ...(typeof item.reason === "string" && item.reason.trim() ? { reason: askCut(item.reason) } : {}),
       ...(typeof item.waitingOn === "string" && item.waitingOn.trim() ? { waitingOn: askCut(item.waitingOn) } : {}),
-    });
+      ...(typeof item.continues === "string" && item.continues.trim() ? { continues: item.continues.slice(0, CARRY_ASK) } : {}),
+      ...(Array.isArray(item.kinds) ? { kinds: item.kinds } : {}),
+      ...(Array.isArray(item.senses) ? { senses: item.senses } : {}),
+    };
+    out.items.push(tagRow(row));
   }
   for (const row of Array.isArray(data.carried) ? data.carried : []) {
     if (!row || typeof row !== "object") continue;
     const ask = askCut(row.ask);
     if (!ask) continue;
-    out.carried.push({
+    const carriedRow: any = {
       ask,
       ...(typeof row.short === "string" && row.short.trim() ? { short: askCut(row.short) } : {}),
       status: String(row.status || "open").trim().toLowerCase() || "open",
@@ -216,7 +299,10 @@ export function readFile(text: string): ChecklistFile | null {
       session: typeof row.session === "string" ? row.session : null,
       proof: typeof row.proof === "string" ? askCut(row.proof) : null,
       ...(typeof row.waitingOn === "string" && row.waitingOn.trim() ? { waitingOn: askCut(row.waitingOn) } : {}),
-    });
+      ...(Array.isArray(row.kinds) ? { kinds: row.kinds } : {}),
+      ...(Array.isArray(row.senses) ? { senses: row.senses } : {}),
+    };
+    out.carried.push(tagRow(carriedRow));
   }
   if (data.titles && typeof data.titles === "object" && !Array.isArray(data.titles)) {
     for (const key of Object.keys(data.titles)) {
@@ -240,8 +326,10 @@ export function absorbTitles(ledger: ChecklistLedger, titles: Record<string, str
 export function absorbCarried(ledger: ChecklistLedger, rows: ChecklistRow[] | undefined,
   opts: { at?: string | null } = {}): boolean {
   let changed = false;
-  for (const row of Array.isArray(rows) ? rows : []) {
-    if (row.session && row.session !== ledger.sessionID) continue;
+  for (const raw of Array.isArray(rows) ? rows : []) {
+    if (!raw || typeof raw !== "object") continue;
+    if (raw.session && raw.session !== ledger.sessionID) continue;
+    const row = tagRow(raw);
     const issue = (ledger.issues || []).find((item) => item && item.id === row.issue);
     if (!issue || issue.state === "closed") continue;
     let touched = false;
@@ -249,6 +337,10 @@ export function absorbCarried(ledger: ChecklistLedger, rows: ChecklistRow[] | un
       if (!item || item.channel) continue;
       if (item.fallback === true && statusWord(row) === TRACKED) continue;
       if (askCut(item.ask) !== askCut(row.ask)) continue;
+      const beforeTags = JSON.stringify([item.kinds, item.senses]);
+      tagRow(item);
+      if (!hasTags(item) && hasTags(row)) copyTags(item, row);
+      if (JSON.stringify([item.kinds, item.senses]) !== beforeTags) touched = true;
       if (typeof row.short === "string" && row.short.trim() && item.short !== askCut(row.short)) {
         item.short = askCut(row.short);
         touched = true;
@@ -284,6 +376,7 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
   const fallbacks = new Set((issue.items || []).filter((item) => item.fallback === true)
     .map((item) => item.ask));
   let changed = false;
+  let inheritedForIssue: { kinds: string[]; senses: Sense[] } | undefined;
   if (file.title && file.title !== issue.title) {
     issue.title = file.title.slice(0, TITLE_MAX).trim();
     changed = true;
@@ -297,6 +390,9 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
       if (fileHasWork && item.fallback === true) continue;
       const existingKey = askCut(item.ask);
       if (!existingKey) continue;
+      const before = JSON.stringify([item.kinds, item.senses]);
+      tagRow(item);
+      if (JSON.stringify([item.kinds, item.senses]) !== before) changed = true;
       const duplicate = byAsk.get(existingKey);
       if (duplicate) {
         if (itemDone(item) && !itemDone(duplicate)) {
@@ -310,9 +406,16 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
       all.push(item);
       byAsk.set(existingKey, item);
     }
-    for (const row of file.items) {
+    for (const rawRow of file.items) {
+      if (!rawRow || typeof rawRow !== "object") continue;
+      const row = tagRow(rawRow);
       const key = askCut(row.ask);
       if (!key) continue;
+      const link = (typeof row.continues === "string" && row.continues && known.has(row.continues))
+        ? row.continues
+        : (row.issue && row.issue !== issueId && known.has(row.issue) ? row.issue : undefined);
+      const inherited = inheritRowTags(row, link, ledger);
+      if (inherited) inheritedForIssue = inherited;
       // A row waiting on our own spawn is not "blocked": tie it to that spawn and make it
       // an open row the moment that spawn has finished.
       const derivedSpawn = itemDone(row) ? undefined : agentSpawnIdFor(issue, row, row.status);
@@ -335,6 +438,15 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
       if (itemDone(row)) nextWaitingOn = undefined;
       const prior = byAsk.get(key);
       if (prior) {
+        if (link && prior.continues !== link) { prior.continues = link; changed = true; }
+        const priorTagsBefore = JSON.stringify([prior.kinds, prior.senses]);
+        tagRow(prior);
+        if (!hasTags(prior) && hasTags(row)) copyTags(prior, row);
+        if (!hasTags(prior) && link) {
+          const inheritedPrior = inheritRowTags(prior, link, ledger);
+          if (inheritedPrior) inheritedForIssue = inheritedPrior;
+        }
+        if (JSON.stringify([prior.kinds, prior.senses]) !== priorTagsBefore) changed = true;
         const older = issue.state === "closed" && itemDone(prior) && !itemDone(row);
         if (prior.status !== nextStatus && !older) {
           prior.status = nextStatus;
@@ -362,12 +474,18 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
       if (nextWaitingOn) entry.waitingOn = nextWaitingOn;
       if (opts.at) entry.at = opts.at;
       if (row.fallback === true && fallbacks.has(row.ask)) entry.fallback = true;
-      if (row.issue && row.issue !== issueId && known.has(row.issue)) entry.continues = row.issue;
+      if (link) entry.continues = link;
+      if (Array.isArray(row.kinds)) entry.kinds = row.kinds.slice();
+      if (Array.isArray(row.senses)) entry.senses = row.senses.slice();
       all.push(entry);
       byAsk.set(key, entry);
       stampItem(issue, entry, opts.at);
     }
     issue.items = all;
+    if (inheritedForIssue && !hasTags(issue)) {
+      issue.kinds = inheritedForIssue.kinds.slice();
+      issue.senses = inheritedForIssue.senses.slice();
+    }
     changed = true;
     if (issue.state === "closed" && all.some((item) => !item.channel &&
       item.fallback !== true && !itemDone(item))) {
@@ -407,9 +525,12 @@ export function carry(ledger: ChecklistLedger, options: { skip?: string; max?: n
       const key = issue.id + "\0" + ask;
       if (seen.has(key)) continue;
       seen.add(key);
+      tagRow(item);
       (item.fallback === true ? tracked : rows).push({ issue: issue.id, ask,
         ...(typeof item.short === "string" && item.short.trim() ? { short: askCut(item.short) } : {}),
         status: item.fallback === true ? TRACKED : (statusWord(item) || "open"),
+        ...(Array.isArray(item.kinds) ? { kinds: item.kinds.slice() } : {}),
+        ...(Array.isArray(item.senses) ? { senses: item.senses.slice() } : {}),
         title: issue.title });
     }
   }
@@ -479,9 +600,14 @@ export function headLine(filePath: string, options: { issue?: string; rules?: bo
 export function restoreCarried(file: any, rows: ChecklistRow[]): any {
   if (!file || !Array.isArray(rows) || !rows.length) return file;
   if (Array.isArray(file.carried) && file.carried.length) return file;
-  file.carried = rows.map((row) => ({ issue: row.issue, ask: row.ask,
-    ...(typeof row.short === "string" && row.short.trim() ? { short: askCut(row.short) } : {}),
-    status: row.status || "open" }));
+  file.carried = rows.map((row) => {
+    const out: any = { issue: row.issue, ask: row.ask,
+      ...(typeof row.short === "string" && row.short.trim() ? { short: askCut(row.short) } : {}),
+      status: row.status || "open" };
+    if (Array.isArray(row.kinds)) out.kinds = row.kinds.slice();
+    if (Array.isArray(row.senses)) out.senses = row.senses.slice();
+    return tagRow(out);
+  });
   return file;
 }
 export function pruneFile(file: any): any {

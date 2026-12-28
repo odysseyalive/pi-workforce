@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ASK_STATUSES, type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
 import { classifyPrompt, type Sense, type TaskKind } from "./classify.ts";
-import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, pruneFile, readFile as readChecklist, reminderLine, untitledIssues, wantsChecklist } from "./checklist.ts";
+import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, pruneFile, readFile as readChecklist, reminderLine, tagRow, untitledIssues, wantsChecklist } from "./checklist.ts";
 import { asksPathFor, readLastGood, reconstructAskFile, saveLastGood } from "./asks-recovery.ts";
 import { fileRows, queueRows, quiet } from "./queue.ts";
 import { shortRowText } from "./short-text.ts";
@@ -106,6 +106,35 @@ export function openCountFor(issue: any, asks: AskFile): number {
 
 function oneLine(text: string): string {
   return String(text || "").replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
+function sameTags(value: unknown, want: readonly string[]): boolean {
+  if (!Array.isArray(value) || value.length !== want.length) return false;
+  for (let index = 0; index < want.length; index += 1) {
+    if (String(value[index]) !== String(want[index])) return false;
+  }
+  return true;
+}
+function setRowTags(row: any, kinds: string[], senses: Sense[]): boolean {
+  if (!row || typeof row !== "object") return false;
+  const changed = !sameTags(row.kinds, kinds) || !sameTags(row.senses, senses);
+  row.kinds = kinds.slice();
+  row.senses = senses.slice();
+  return changed;
+}
+function tagIssueText(text: string): { kinds: string[]; senses: Sense[] } {
+  const classification = classifyPrompt(text);
+  return { kinds: classification.kinds.map((hit) => hit.kind), senses: classification.senses.slice() };
+}
+function tagAskRows(data: any): any {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return data;
+  for (const row of Array.isArray(data.items) ? data.items : []) {
+    if (row && typeof row === "object" && !row.channel) tagRow(row);
+  }
+  for (const row of Array.isArray(data.carried) ? data.carried : []) {
+    if (row && typeof row === "object" && !row.channel) tagRow(row);
+  }
+  return data;
 }
 
 const ANSWER_REPLY_MAX = 20000;
@@ -328,6 +357,8 @@ export function carriedFor(cwd: string, sessionId: string, skipId?: string): Ask
     ask: row.ask,
     ...(typeof row.short === "string" && row.short.trim() ? { short: row.short } : {}),
     status: row.status ?? "open",
+    ...(Array.isArray(row.kinds) ? { kinds: row.kinds.slice() } : {}),
+    ...(Array.isArray(row.senses) ? { senses: row.senses.slice() } : {}),
   })) as AskItem[];
 }
 
@@ -340,7 +371,7 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
     const sessionIndex = index.sessions[session] ?? { issues: [] };
     const peer = options.peer ?? peerFrom(prompt);
     const words = peer ? peerWords(prompt) : prompt;
-    const classification = classifyPrompt(prompt);
+    const classification = classifyPrompt(words || prompt);
     const brief = options.brief ?? !wantsChecklist(prompt);
     const now = utcNow();
     const digest = sha256(prompt);
@@ -358,8 +389,26 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
         existing.repeats = (existing.repeats ?? 0) + 1;
         existing.updatedAt = now;
         clearAnswer(existing);
+        let repeatTags = classification.kinds.length || classification.senses.length
+          ? { kinds: classification.kinds.map((hit) => hit.kind), senses: classification.senses.slice() }
+          : undefined;
+        if (!repeatTags) {
+          const resolvedText = [existing.ask, words, prompt].find((text) =>
+            typeof text === "string" && text.trim()) || "";
+          const resolved = tagIssueText(resolvedText);
+          if (resolved.kinds.length || resolved.senses.length) repeatTags = resolved;
+        }
+        if (repeatTags) {
+          existing.kinds = repeatTags.kinds.slice();
+          existing.senses = repeatTags.senses.slice();
+        }
+        for (const item of existing.items ?? []) {
+          if (!item || item.channel) continue;
+          tagRow(item);
+        }
         const carried = carriedFor(cwd, session, existing.id);
-        const asks = createAskFile(existing.id, words, carried);
+        const askPrompt = String(existing.ask || "").trim() || words;
+        const asks = createAskFile(existing.id, askPrompt, carried);
         const asksPath = join(p.asks, `${session}.${existing.id}.json`);
         writeOwnedJsonAdopting(cwd, asksPath, asks, "pwf/plugin/issues.ts:createIssue");
         assertOwnedWritable(cwd, issuePath);
@@ -390,7 +439,9 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
       kinds: classification.kinds.map((hit) => hit.kind),
       senses: classification.senses,
       state: "open",
-      items: ask ? [{ ask, status: "open", fallback: true }] : [],
+      items: ask ? [{ ask, status: "open", fallback: true,
+        ...(classification.kinds.length ? { kinds: classification.kinds.map((hit) => hit.kind) } : {}),
+        ...(classification.senses.length ? { senses: classification.senses.slice() } : {}) }] : [],
       spawns: [],
       createdAt: now,
       updatedAt: now,
@@ -444,14 +495,21 @@ export function resolvePeerShow(cwd: string, sessionId: string, showId: string, 
       const ask = oneLine(peerShownWords(from, shown.body));
       if (!ask) continue;
       const oldAsk = String(issue.ask || "");
+      const shownTags = tagIssueText(shown.body);
       let issueChanged = false;
       if (issue.peer.show !== id) { issue.peer.show = id; issueChanged = true; }
       if (issue.ask !== ask) { issue.ask = ask; issueChanged = true; }
+      if (setRowTags(issue, shownTags.kinds, shownTags.senses)) issueChanged = true;
       for (const item of issue.items ?? []) {
-        if (!item || item.channel || !item.ask || item.ask === ask) continue;
-        if (!peerPointerAsk(item.ask, id, oldAsk)) continue;
-        item.ask = ask;
-        issueChanged = true;
+        if (!item || item.channel || !item.ask) continue;
+        if (peerPointerAsk(item.ask, id, oldAsk) || item.ask === ask) {
+          if (item.ask !== ask) { item.ask = ask; issueChanged = true; }
+          if (setRowTags(item, shownTags.kinds, shownTags.senses)) issueChanged = true;
+        } else {
+          const before = JSON.stringify([item.kinds, item.senses]);
+          tagRow(item);
+          if (JSON.stringify([item.kinds, item.senses]) !== before) issueChanged = true;
+        }
       }
       let asks: AskFile | undefined;
       try { asks = loadAskFile(cwd, session, issue.id); } catch { asks = undefined; }
@@ -463,10 +521,21 @@ export function resolvePeerShow(cwd: string, sessionId: string, showId: string, 
           asksChanged = true;
         }
         for (const item of asks.items ?? []) {
-          if (!item || item.channel || !item.ask || item.ask === ask) continue;
-          if (!peerPointerAsk(item.ask, id, oldAsk)) continue;
-          item.ask = ask;
-          asksChanged = true;
+          if (!item || item.channel || !item.ask) continue;
+          if (peerPointerAsk(item.ask, id, oldAsk) || item.ask === ask) {
+            if (item.ask !== ask) { item.ask = ask; asksChanged = true; }
+            if (setRowTags(item, shownTags.kinds, shownTags.senses)) asksChanged = true;
+          } else {
+            const before = JSON.stringify([item.kinds, item.senses]);
+            tagRow(item);
+            if (JSON.stringify([item.kinds, item.senses]) !== before) asksChanged = true;
+          }
+        }
+        for (const row of asks.carried ?? []) {
+          if (!row || typeof row !== "object") continue;
+          const before = JSON.stringify([row.kinds, row.senses]);
+          tagRow(row);
+          if (JSON.stringify([row.kinds, row.senses]) !== before) asksChanged = true;
         }
       }
       if (asks && asksChanged) {
@@ -630,11 +699,11 @@ export function loadAskFile(cwd: string, sessionId: string, issueId: string): As
     return reconstructAskFile(cwd, sessionId, issueId).file;
   }
   if (parseChecklistText(text).file) {
-    try { return JSON.parse(text) as AskFile; } catch { /* fall through */ }
+    try { return tagAskRows(JSON.parse(text)) as AskFile; } catch { /* fall through */ }
   }
   const lastGood = readLastGood(cwd, path);
   if (lastGood) {
-    try { return JSON.parse(lastGood.text) as AskFile; } catch { /* fall through */ }
+    try { return tagAskRows(JSON.parse(lastGood.text)) as AskFile; } catch { /* fall through */ }
   }
   return reconstructAskFile(cwd, sessionId, issueId).file;
 }
@@ -763,8 +832,10 @@ export function appendAskItems(cwd: string, sessionId: string, issueId: string, 
     const asks = loadAskFile(cwd, session, id);
     const issue = loadIssue(cwd, session, id);
     const sources = new Set(asks.items.map((item) => item.from).filter(Boolean));
-    const additions = items.filter((item) => !item.from || !sources.has(item.from));
+    const additions = items.filter((item) => !item.from || !sources.has(item.from))
+      .map((item) => tagRow({ ...item }));
     if (!additions.length) return 0;
+    for (const item of asks.items) if (item && typeof item === "object" && !item.channel) tagRow(item);
     asks.items.push(...additions);
     issue.items = asks.items.map((item) => ({ ...item }));
     issue.state = "open";
@@ -1070,6 +1141,12 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
     if (typeof data.title !== "string") data.title = "";
     if (!Array.isArray(data.items)) data.items = [];
     if (!Array.isArray(data.carried)) data.carried = [];
+    for (const item of data.items) {
+      if (item && typeof item === "object" && !item.channel) tagRow(item);
+    }
+    for (const row of data.carried) {
+      if (row && typeof row === "object" && !row.channel) tagRow(row);
+    }
     const norm = (value: unknown) => String(value ?? "").replace(/\s+/g, " ").trim().toLowerCase();
     const normalizeNeedle = (value: unknown) => {
       let text = norm(value);
@@ -1095,7 +1172,9 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
           entry.fallback === true && norm(entry.ask) === norm(ask))) continue;
         const injected: any = { ask, status: String(fallback.status || "open"), fallback: true };
         if (typeof fallback.short === "string" && fallback.short.trim()) injected.short = fallback.short;
-        data.items.push(injected);
+        if (Array.isArray(fallback.kinds)) injected.kinds = fallback.kinds.slice();
+        if (Array.isArray(fallback.senses)) injected.senses = fallback.senses.slice();
+        data.items.push(tagRow(injected));
       }
     }
     const needle = normalizeNeedle(rawItem);
@@ -1137,7 +1216,7 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
     let targetIssue = id;
     let targetSession = session;
     if (!row) {
-      row = { ask: itemText, status };
+      row = tagRow({ ask: itemText, status });
       data.items.push(row);
       location = "added";
     } else if (location === "carried") {

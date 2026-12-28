@@ -180,9 +180,17 @@ function explicitShort(row: QueueRow): string | undefined {
   return typeof value === "string" && value.trim() ? askCut(value) : undefined;
 }
 
+function rowTags(item: any): { kinds?: string[]; senses?: string[] } {
+  return {
+    ...(Array.isArray(item?.kinds) ? { kinds: item.kinds.slice() } : {}),
+    ...(Array.isArray(item?.senses) ? { senses: item.senses.slice() } : {}),
+  };
+}
+
 export function carriedRow(row: QueueRow): Record<string, unknown> {
   const short = explicitShort(row);
   return { issue: row.issue, ask: row.ask, ...(short ? { short } : {}), status: row.status,
+    ...rowTags(row.item),
     ...(row.session ? { session: row.session } : {}) };
 }
 
@@ -196,6 +204,7 @@ export function fileRows(rows: QueueRow[], issueID: string | null | undefined): 
       ask: row.ask, ...(explicitShort(row) ? { short: explicitShort(row) } : {}),
       status: row.status, ...(row.item.from ? { from: row.item.from } : {}),
       ...(row.status === "waiting" && row.item.waitingOn ? { waitingOn: row.item.waitingOn } : {}),
+      ...rowTags(row.item),
     })),
     carried: head.filter((row) => !own(row)).map(carriedRow),
   };

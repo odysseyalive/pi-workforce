@@ -1,5 +1,6 @@
 /** Checklist schema and evidence-only status transitions. */
 import { sha256, STATE_VERSION } from "./state.ts";
+import type { Sense } from "./classify.ts";
 
 export const ASK_STATUSES = ["open", "working", "waiting", "done", "answered", "dropped", "standing", "blocked"] as const;
 export type AskStatus = typeof ASK_STATUSES[number];
@@ -21,6 +22,8 @@ export interface AskItem {
   channel?: string;
   issue?: string | null;
   continues?: string;
+  kinds?: string[];
+  senses?: Sense[];
   [key: string]: unknown;
 }
 
