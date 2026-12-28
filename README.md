@@ -18,6 +18,7 @@ Pi Workforce turns that instinct into a company. One command installs a team, ea
 ## Contents
 
 - [Install](#install)
+- [Cheat sheet](#cheat-sheet)
 - [Quick start](#quick-start)
 - [Commands worth knowing](#commands-worth-knowing)
 - [Convert a Claude project](#convert-a-claude-project)
@@ -41,18 +42,152 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/odysseyalive/pi-workforc
 
 The first install asks one question: personal or project. Personal puts one copy in `~/.pi/agent/` and serves every project you open. Project puts it in that project's `.pi/` folder, so it travels with a clone.
 
-It never writes to `.claude/` and never edits your `CLAUDE.md`. If you already have an agent with one of our names, or you've edited one of ours, yours is kept. To see every file before anything is written, add `-- --user --dry-run` to the end of the command, or `-- --project --dry-run` for the project you're in.
+It never writes to `.claude/` and never edits your `CLAUDE.md`. If you already have an agent with one of our names, or you've edited one of ours, yours is kept.
 
-You get 13 agents (a lead, coder, writer, designer, tester, researcher, reviewer and a few more) and 30 skills. To update later, run `/workforce update` inside Pi, then `/reload`.
+To see every file before anything is written, do a dry run. For a personal install:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/odysseyalive/pi-workforce/main/install)" -- --user --dry-run
+```
+
+For the project folder you're in:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/odysseyalive/pi-workforce/main/install)" -- --project . --dry-run
+```
+
+You get 13 agents (a lead, coder, writer, designer, tester, researcher, reviewer and a few more) and 30 skills.
+
+To update later, type this inside Pi:
+
+```text
+/workforce update
+```
+
+Then load the new version:
+
+```text
+/reload
+```
+
+## Cheat sheet
+
+Four things to know. Type these inside Pi.
+
+### 1. Pick a provider and a model
+
+A provider is the company whose AI you use. Log in once, and Pi remembers it:
+
+```text
+/login
+```
+
+Choose how you want to log in, with an account or an API key, and then the provider. Next, pick a model:
+
+```text
+/model
+```
+
+You see the models from the providers you're logged in to. Press `Ctrl+S` on one to make it the default for new sessions.
+
+### 2. Choose the mode for your agents
+
+The mode decides which model your agents use and which login pays for it. That makes it a choice about quality and money.
+
+**Single mode** is the default. Every agent uses the same model as your session:
+
+```text
+/model-mode single
+```
+
+**Anthropic mode** gives most of the default agents a Claude model that fits their job. A few, such as the juror that checks answers, stay on your session's model. Log in to Anthropic first:
+
+```text
+/login anthropic
+```
+
+Then switch:
+
+```text
+/model-mode anthropic
+```
+
+Pi tells you who bills you when you switch. A Claude subscription doesn't cover this: use through Pi is billed per token, on top of your plan. An API key is billed per token too.
+
+You can also reach the Claude models through another login you have in Pi. Replace `openrouter` with yours:
+
+```text
+/model-mode anthropic --provider openrouter
+```
+
+To see the mode you're in and the model each agent uses:
+
+```text
+/model-mode status
+```
+
+Your own session never changes with the mode. Agents that are already running keep the model they started with.
+
+### 3. Read the work list
+
+The work list is what you asked for and what isn't finished yet. You don't fill it in. Just ask, and each request becomes a row. It shows above the prompt while there's work, and you can open it any time:
+
+```text
+/workforce
+```
+
+| A row says | What it means |
+| --- | --- |
+| `open` | Still to do |
+| `waiting` | An agent is working on it, or you asked to leave it alone |
+| `blocked` | It needs something from you or from outside |
+| `decision` | It's a question only you can answer |
+
+Finished rows disappear. Each session has its own list, and a new session starts with an empty one. To carry your rows over, you need a handoff.
+
+### 4. Hand off, then pick up again
+
+A handoff saves your work so a new session can continue it. Write one before you close Pi, before you start fresh with `/new`, when a session has become long, or when you stop for the day.
+
+**To save**, type:
+
+```text
+/handoff
+```
+
+It writes down what's done, what isn't committed yet, the next step and the questions waiting for you. It stops the agents and scripts this session started and notes how to restart them. It doesn't commit anything.
+
+**To pick up**, open Pi in the same project and say:
+
+```text
+continue from the handoff
+```
+
+Pi doesn't remind you that a handoff is waiting, so you have to say it.
+
+**Your work list comes along.** This is how it moves:
+
+1. When you save, every unfinished row goes into the handoff. A row with several things in it is split up.
+2. When you pick up, each item is a row on the new session's work list.
+3. Questions come back as `decision` and wait for your answer.
+4. The session works through the rows and ticks them off.
+
+The model you used comes back too, and a line starting with `Model from the handoff:` tells you so. If you already chose another model, or you're not logged in to that provider, Pi doesn't switch and tells you why.
+
+You can pick up a handoff once. After that, its rows live in the new session. Handoffs are kept in `.pi/workforce/jobs/` and aren't put in git, so they stay on this computer.
 
 ## Quick start
 
 Open a project in Pi. If you chose a project install, trust the project when Pi asks. Then:
 
-1. **Ask for something real.** Say it the way you'd say it to a person: "fix the login bug, then write the release note." Each request becomes a line on a work list, and the session is told to hand the code to the coder and the prose to the writer.
+1. **Ask for something real.** Say it the way you'd say it to a person: "fix the login bug, then write the release note." The session is told to hand the code to the coder and the prose to the writer.
 2. **Watch them work.** Press `↓` from the prompt. Every running agent is in the list with the job it's doing. `Enter` opens one, and you can read along or type to it. `x` stops it, `Esc` takes you back.
-3. **Check what's still open.** `/workforce` shows the work list. If you want something left alone for now, say so ("only do the first one, then stop"), and it stays untouched until you write again.
-4. **Meet the team.** `/org` lists who you have. When a job keeps coming up that nobody owns, hire for it.
+3. **Set something aside.** If you want a request left alone for now, say so ("only do the first one, then stop"), and it stays untouched until you write again.
+4. **Meet the team.** This lists who you have. When a job keeps coming up that nobody owns, hire for it.
+
+```text
+/org
+```
 
 ### Reading the lines under an answer
 
@@ -64,38 +199,59 @@ When you ask about the cause of something outside your project, and nobody has l
 
 ## Commands worth knowing
 
-Inside Pi:
+Inside Pi, besides the ones in the [cheat sheet](#cheat-sheet):
 
 | Type this | What it does |
 | --- | --- |
 | `↓` from the prompt | Opens the list of running agents. `←` / `→` switches to running scripts |
-| `/workforce` | Shows the work list for this session |
 | `/org` | Shows your agents and what each one is for |
 | `/subagent-stop` | Lists running agents. Add an id to stop one |
-| `/model-mode status` | Shows which model each agent uses, and through which login |
-| `/model-mode anthropic` | Gives each agent its own Anthropic model. `/model-mode single` goes back |
-| `/model-mode anthropic --provider NAME` | The same, through another login you have in Pi |
 | `/blueprint` | Writes a plan without building it |
-| `/handoff` | Saves where you are, so a later session can pick it up, on the model you were using |
 | `/workforce update` | Updates Pi Workforce |
 
-Agents that run on their own model can be billed differently from your session. `/model-mode` tells you who bills you when you switch.
+The rest runs in a terminal, through a small program called `pwf`. Run these inside your project's folder. They're written for a personal install; for a project install, replace `~/.pi/agent/workforce/bin/pwf` with `.pi/workforce/bin/pwf`.
 
-The rest runs in a terminal, through a small program called `pwf`:
+Is the install complete and unchanged?
 
 ```bash
-PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"   # project install: .pi/workforce/bin/pwf
-"$PWF" verify --user                                  # is the install complete and unchanged?
-"$PWF" audit survey --project /home/user/my-project   # what does this project have?
-"$PWF" audit design --project /home/user/my-project   # is a role missing?
-"$PWF" hire --name release-notes --description "Draft release notes" --tools read --project /home/user/my-project
+~/.pi/agent/workforce/bin/pwf verify --user
+```
+
+For a project install, use this one instead:
+
+```bash
+.pi/workforce/bin/pwf verify --project .
+```
+
+What does this project have?
+
+```bash
+~/.pi/agent/workforce/bin/pwf audit survey --project .
+```
+
+Is a role missing?
+
+```bash
+~/.pi/agent/workforce/bin/pwf audit design --project .
+```
+
+Hire an agent. Change the name, the description and the tools to fit the job:
+
+```bash
+~/.pi/agent/workforce/bin/pwf hire --name release-notes --description "Draft release notes" --tools read --project .
 ```
 
 `hire` writes a handbook to `.pi/agents/` in your project. Open it and fill in the real check, because that's the part nobody can guess for you. Every command and option is in [COMMANDS.md](COMMANDS.md).
 
 ## Convert a Claude project
 
-Already have a project set up for Claude Code? Inside Pi, say "convert this Claude project to Pi," or type `/skill:convert-claude`. It shows you the plan first, in plain words, and waits for your yes. Your `.claude/` folder isn't changed, and the project keeps working in Claude Code.
+Already have a project set up for Claude Code? Inside Pi, say "convert this Claude project to Pi," or type:
+
+```text
+/skill:convert-claude
+```
+
+It shows you the plan first, in plain words, and waits for your yes. Your `.claude/` folder isn't changed, and the project keeps working in Claude Code.
 
 Skills, agents, commands and MCP servers come over. Secrets don't. They're replaced by placeholders and never printed, and you set those variables yourself.
 
@@ -103,17 +259,48 @@ Hooks and deny rules come over too, if you say yes. They aren't advice to the mo
 
 Commit `.pi/workforce/claude-hooks.json` after converting. Without it a clone or a second worktree has no hooks, and Pi says so when you start.
 
-The same thing from a terminal, using `PWF` from above:
+You can do the same from a terminal, inside the project's folder.
+
+Show the plan and write nothing:
 
 ```bash
-P=/home/user/my-claude-project
-"$PWF" convert --project "$P" --text                    # show the plan, write nothing
-"$PWF" convert --project "$P" --apply                   # convert, without the hooks
-"$PWF" convert --project "$P" --apply --accept-hooks    # bring the hooks and deny rules; asks you to type yes
-"$PWF" convert --project "$P" --approve-hooks           # approve the hooks of a project someone else converted
-"$PWF" convert --project "$P" --check                   # test the result; runs the hooks you approved once
-"$PWF" convert --project "$P" --forget-hooks            # the list of hooks is gone for good: go on without it
-"$PWF" convert --project "$P" --undo                    # take the conversion back out
+~/.pi/agent/workforce/bin/pwf convert --project . --text
+```
+
+Convert, without the hooks:
+
+```bash
+~/.pi/agent/workforce/bin/pwf convert --project . --apply
+```
+
+Convert and bring the hooks and deny rules. It asks you to type yes:
+
+```bash
+~/.pi/agent/workforce/bin/pwf convert --project . --apply --accept-hooks
+```
+
+Approve the hooks of a project someone else converted. This asks for a yes too:
+
+```bash
+~/.pi/agent/workforce/bin/pwf convert --project . --approve-hooks
+```
+
+Test the result. This runs the hooks you approved once:
+
+```bash
+~/.pi/agent/workforce/bin/pwf convert --project . --check
+```
+
+Go on without the list of hooks when it's gone for good:
+
+```bash
+~/.pi/agent/workforce/bin/pwf convert --project . --forget-hooks
+```
+
+Take the conversion back out:
+
+```bash
+~/.pi/agent/workforce/bin/pwf convert --project . --undo
 ```
 
 A few things wait for a separate yes, each with its own flag:
@@ -127,10 +314,16 @@ Not everything in the source project has a match in Pi. A hook or rule marked `N
 
 ## Uninstall
 
+A personal install:
+
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/odysseyalive/pi-workforce/main/install)" -- --user --uninstall
-# or for a project:
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/odysseyalive/pi-workforce/main/install)" -- --project /home/user/my-project --uninstall
+```
+
+A project install, from inside the project's folder:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/odysseyalive/pi-workforce/main/install)" -- --project . --uninstall
 ```
 
 It removes only the files it installed. Anything you've changed is kept and named. Each project's records stay in its `.pi/workforce/` folder until you delete it.
