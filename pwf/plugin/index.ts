@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { activityCounts } from "./activity.ts";
+import { AGENT_LIST_WIDGET, createAgentListState, renderAgentListLines, syncAgentListState, type AgentListState } from "./agents-ui.ts";
 import { discoverAgents } from "./agents.ts";
 import { openCount } from "./asks.ts";
 import { asksPathFor, captureLastGood, checkAsksFile, recoverAsksFile, resolveAsksTarget, saveLastGood } from "./asks-recovery.ts";
@@ -78,6 +79,15 @@ export default function workforce(pi: ExtensionAPI): void {
     agentsChanged?.(ctx, session, agents);
   };
   const liveAgents = new Map<string, LiveAgentSnapshot[]>();
+  const agentListStates = new Map<string, AgentListState>();
+  const agentListState = (session: string): AgentListState => {
+    let state = agentListStates.get(session);
+    if (!state) {
+      state = createAgentListState();
+      agentListStates.set(session, state);
+    }
+    return state;
+  };
   const currentIssue = new Map<string, string>();
   const asksWrites = new Map<string, { path: string; captured?: string }>();
   const asksRepairs = new Map<string, Map<string, AsksRepairInfo>>();
@@ -337,6 +347,15 @@ export default function workforce(pi: ExtensionAPI): void {
         if (repaired) view = buildWorkView(ctx.cwd, session, issueId);
       }
       if (ctx.hasUI) {
+        const agents = liveAgents.get(session) ?? [];
+        const listState = agentListState(session);
+        syncAgentListState(listState, agents);
+        const agentLines = renderAgentListLines(agents, listState);
+        if (agentLines.length) {
+          ctx.ui.setWidget(AGENT_LIST_WIDGET, agentLines, { placement: "belowEditor" });
+        } else {
+          ctx.ui.setWidget(AGENT_LIST_WIDGET, undefined);
+        }
         if (!view) {
           ctx.ui.setWidget("workforce", undefined);
           ctx.ui.setStatus("workforce", undefined);
@@ -1324,6 +1343,7 @@ export default function workforce(pi: ExtensionAPI): void {
     stopActivityTimer(session);
     activeTools.delete(session);
     liveAgents.delete(session);
+    agentListStates.delete(session);
     sessionContexts.delete(session);
     currentIssue.delete(session);
     asksWrites.clear();
@@ -1338,6 +1358,7 @@ export default function workforce(pi: ExtensionAPI): void {
     juryNotices.delete(session);
     if (ctx.hasUI) {
       ctx.ui.setWidget("workforce", undefined);
+      ctx.ui.setWidget(AGENT_LIST_WIDGET, undefined);
       ctx.ui.setStatus("workforce", undefined);
       ctx.ui.setStatus("workforce-jury", undefined);
     }

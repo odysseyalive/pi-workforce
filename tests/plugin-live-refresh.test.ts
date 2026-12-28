@@ -117,9 +117,19 @@ async function createHost(project: string, session: string) {
   };
 }
 
-function widgetText(host: { widgets: Array<{ value: any }> }): string {
-  const value = host.widgets.at(-1)?.value;
+function widgetText(host: { widgets: Array<{ name: string; value: any }> }, name = "workforce"): string {
+  let value: any;
+  for (let index = host.widgets.length - 1; index >= 0; index--) {
+    if (host.widgets[index].name === name) {
+      value = host.widgets[index].value;
+      break;
+    }
+  }
   return Array.isArray(value) ? value.join("\n") : String(value ?? "");
+}
+
+function agentWidgetText(host: { widgets: Array<{ name: string; value: any }> }): string {
+  return widgetText(host, "workforce-agents");
 }
 
 function statusText(host: { statuses: Array<{ value: any }> }): string {
@@ -224,11 +234,13 @@ test("periodic refresh runs only while a tool/background is active and clears on
   await host.emit("input", { source: "user", text: "Please implement timer refresh" });
 
   const beforeCall = host.widgets.length;
+  const beforeStatuses = host.statuses.length;
   await host.emit("tool_call", {
     toolCallId: "call-timer", toolName: "read", input: { path: "README.md" },
   });
-  await waitFor(() => host.widgets.length >= beforeCall + 3, 1500, "periodic widget ticks");
-  assert.ok(host.statuses.length >= beforeCall + 3, "periodic status ticks");
+  await waitFor(() => host.widgets.length >= beforeCall + 3
+    && host.statuses.length >= beforeStatuses + 3, 1500, "periodic widget and status ticks");
+  assert.ok(host.statuses.length >= beforeStatuses + 3, "periodic status ticks");
 
   await host.emit("tool_execution_end", {
     toolCallId: "call-timer", toolName: "read", isError: false, result: "ok", durationMs: 1,
@@ -384,14 +396,13 @@ test("index widget shows a live agent row and timer updates elapsed while runnin
   assert.equal(result.details.status, "running");
 
   await waitFor(() => {
-    const text = widgetText(host);
-    return /agent\s+worker\s+running\s+\d+s/.test(text)
-      && text.includes("task: hold row task")
-      && text.includes("last: read src/app.ts");
-  }, 4000, "live agent row in widget");
+    const text = agentWidgetText(host);
+    return /^> ● main$/m.test(text)
+      && /worker\s+read src\/app\.ts\s+\d+s\s+·\s+↓\s+0 tokens/.test(text);
+  }, 4000, "live agent row in below-editor list");
   const beforeTicks = host.widgets.length;
   await waitFor(() => host.widgets.length >= beforeTicks + 2, 1500, "timer ticks while agent runs");
-  await waitFor(() => /agent\s+worker\s+running\s+[1-9]\d*s/.test(widgetText(host)),
+  await waitFor(() => /worker\s+read src\/app\.ts\s+[1-9]\d*s\s+·\s+↓\s+0 tokens/.test(agentWidgetText(host)),
     4000, "timer updates elapsed seconds on the live agent row");
 
   await waitFor(() => existsSync(pidFile), 4000, "live child pid captured");
@@ -423,20 +434,20 @@ test("index widget shows a live agent row and timer updates elapsed while runnin
     version: 1, active: [], notices: [],
     queue: [{ id: "h-live", session: spawnId, state: "queued", pid: childPid, lane: "cpu" }],
   }, null, 2) + "\n");
-  await waitFor(() => /agent\s+worker\s+waiting for the heavy queue\s+\d+s/.test(widgetText(host)),
-    4000, "timer refreshes waiting-heavy state in widget");
+  await waitFor(() => /worker\s+waiting for the heavy queue\s+\d+s\s+·\s+↓\s+0 tokens/.test(agentWidgetText(host)),
+    4000, "timer refreshes waiting-heavy state in list widget");
   const startEvent: any = { systemPromptOptions: { sections: {} } };
   await host.emit("before_agent_start", startEvent);
   assert.match(startEvent.systemPromptOptions.sections["workforce"] ?? "",
     /agent\s+worker\s+waiting for the heavy queue/, "system section to main shows waiting-heavy");
 
   writeFileSync(heavyStatePath, JSON.stringify({ version: 1, active: [], queue: [], notices: [] }));
-  await waitFor(() => /agent\s+worker\s+running\s+\d+s/.test(widgetText(host))
-    && !widgetText(host).includes("waiting for the heavy queue"),
+  await waitFor(() => /worker\s+read src\/app\.ts\s+\d+s/.test(agentWidgetText(host))
+    && !agentWidgetText(host).includes("waiting for the heavy queue"),
   4000, "timer refreshes running state after queue clears");
 
   writeFileSync(release, "go\n");
-  await waitFor(() => !widgetText(host).includes("agent  worker"), 4000, "live agent row removed on finish");
+  await waitFor(() => !agentWidgetText(host).includes("worker"), 4000, "live agent list cleared on finish");
   const afterFinish = host.widgets.length;
   await new Promise((resolve) => setTimeout(resolve, 180));
   assert.equal(host.widgets.length, afterFinish, "timer stops after the live agent finishes");

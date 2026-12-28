@@ -254,7 +254,7 @@ test("waiting for the heavy queue is a live snapshot state and renders in widget
     assert.equal(waitingSnapshot?.state, "waiting-heavy");
 
     const widget = renderWidget({ ...work, agents: [waiting] }).join("\n");
-    assert.match(widget, /agent\s+worker\s+waiting for the heavy queue/);
+    assert.doesNotMatch(widget, /agent\s+worker\s+waiting for the heavy queue/);
     const section = renderSystemSection({ ...work, agents: [waiting] });
     assert.match(section, /agent\s+worker\s+waiting for the heavy queue/);
 
@@ -268,32 +268,28 @@ test("waiting for the heavy queue is a live snapshot state and renders in widget
   }
 });
 
-test("renderWidget renders one row per live agent and keeps activity/status lines", { concurrency: false }, async (t) => {
+test("renderWidget leaves live agents to the below-editor list while system section keeps rows", { concurrency: false }, async (t) => {
   const { project } = isolated(t);
   const work = createIssue(project, "session-widget", "Render live agents");
   const now = Date.now();
   const agents = [
     { spawnId: "a1", agent: "coder", task: "Implement feature X", state: "running" as const,
-      startedAt: now - 12_000, latestTool: "read src/app.ts", elapsedSeconds: 12 },
+      startedAt: now - 12_000, latestTool: "read src/app.ts", elapsedSeconds: 12, tokens: 1200 },
     { spawnId: "a2", agent: "tester", task: "Run the test suite", state: "queued" as const,
-      startedAt: now - 2_000, latestTool: undefined, elapsedSeconds: 2 },
+      startedAt: now - 2_000, latestTool: undefined, elapsedSeconds: 2, tokens: 0 },
   ];
   const activity = { runningSubagents: 2, runningScripts: 1, heavy: 1, background: 0 };
   const view = { ...work, agents, activity };
   const lines = renderWidget(view);
   const text = lines.join("\n");
-  const coder = lines.filter((line) => line.includes("agent  coder"));
-  const tester = lines.filter((line) => line.includes("agent  tester"));
-  assert.equal(coder.length, 1, "one row for coder");
-  assert.equal(tester.length, 1, "one row for tester");
-  assert.match(coder[0], /agent  coder  running  (?:12|13)s  task: Implement feature X  ·  last: read src\/app\.ts/);
-  assert.match(tester[0], /agent  tester  queued  [23]s  task: Run the test suite  ·  last: no tool yet/);
+  assert.equal(lines.some((line) => line.includes("agent  coder")), false, "no plain coder row in main widget");
+  assert.equal(lines.some((line) => line.includes("agent  tester")), false, "no plain tester row in main widget");
   assert.ok(lines.includes("Running: 2 subagents, 1 script (1 heavy, 0 background)"));
   assert.equal(renderStatusLine(work.issue.id, 0, activity), `${work.issue.id}: 0 open · 2 agents · 1 script`);
 
   const queueLines = renderWidget({ ...view, queueRows: [] });
-  assert.equal(queueLines.filter((line) => line.includes("agent  coder")).length, 1);
-  assert.equal(queueLines.filter((line) => line.includes("agent  tester")).length, 1);
+  assert.equal(queueLines.some((line) => line.includes("agent  coder")), false);
+  assert.equal(queueLines.some((line) => line.includes("agent  tester")), false);
   const section = renderSystemSection(view);
   assert.match(section, /agent  coder  running/);
   assert.match(section, /agent  tester  queued/);
@@ -304,7 +300,7 @@ test("renderWidget renders one row per live agent and keeps activity/status line
     { spawnId: "a3", agent: "coder", task: "Wait for the heavy queue", state: "waiting-heavy" as const,
       startedAt: now - 4_000, latestTool: "bash npm test", elapsedSeconds: 4 },
   ] };
-  assert.match(renderWidget(waitingView).join("\n"), /agent\s+coder\s+waiting for the heavy queue/);
+  assert.doesNotMatch(renderWidget(waitingView).join("\n"), /agent\s+coder\s+waiting for the heavy queue/);
   assert.match(renderSystemSection(waitingView), /agent\s+coder\s+waiting for the heavy queue/);
 });
 
@@ -433,12 +429,8 @@ test("live agent rows are cut to the terminal width including long name, task, a
     }
     const view = { ...work, agents, activity: { runningSubagents: 2, runningScripts: 0, heavy: 0, background: 0 } };
     for (const lines of [renderWidget(view, width), renderWidget({ ...view, queueRows: [] }, width)]) {
-      const agentRows = lines.filter((line) => /^  agent  /.test(line));
-      assert.equal(agentRows.length, 2);
-      for (const row of agentRows) {
-        assert.ok(visibleLineWidth(row) <= width);
-        assert.equal(row.includes("TOOL_TAIL_SENTINEL"), false);
-      }
+      assert.equal(lines.some((line) => /^  agent  /.test(line)), false,
+        "main widget no longer carries plain agent rows");
       assert.ok(lines.some((line) => line.startsWith("Running: 2 subagents")));
     }
     for (const section of [renderSystemSection(view, width), renderSystemSection({ ...view, queueRows: [] }, width)]) {
@@ -471,8 +463,7 @@ test("agent row cutting is ANSI-aware and wide-character-aware", { concurrency: 
     assert.ok(visibleLineWidth(row) <= width, `wide row fits ${width}: ${JSON.stringify(row)}`);
     assert.ok(row.includes("\x1b["), "keeps ANSI escape sequences intact");
     assert.ok(row.includes("\x1b[0m"), "resets styling after cutting");
-    const widgetRow = renderWidget({ ...work, agents }, width).find((line) => /^  agent  /.test(line));
-    assert.ok(widgetRow && visibleLineWidth(widgetRow) <= width);
+    assert.equal(renderWidget({ ...work, agents }, width).some((line) => /^  agent  /.test(line)), false);
     const sectionRow = renderSystemSection({ ...work, agents }, width).split("\n")
       .find((line) => /^  agent  /.test(line));
     assert.ok(sectionRow && visibleLineWidth(sectionRow) <= width);

@@ -156,11 +156,11 @@ try {
   // Standalone host tests do not map Pi's package table; the ANSI/wide-aware fallback bounds rows.
 }
 
-function visibleWidth(text: string): number {
+export function visibleWidth(text: string): number {
   return widthHelpers ? widthHelpers.visibleWidth(text) : fallbackVisibleWidth(text);
 }
 
-function cutToWidth(text: string, maxWidth: number, ellipsis = "..."): string {
+export function cutToWidth(text: string, maxWidth: number, ellipsis = "..."): string {
   const max = Math.max(0, Math.floor(maxWidth));
   if (max === 0) return "";
   if (visibleWidth(text) <= max) return text;
@@ -176,7 +176,7 @@ function cutToWidth(text: string, maxWidth: number, ellipsis = "..."): string {
   return fallbackTruncateToWidth(text, max, ellipsis);
 }
 
-function resolveTerminalWidth(width?: number): number {
+export function resolveTerminalWidth(width?: number): number {
   if (typeof width === "number" && Number.isFinite(width) && width > 0) return Math.floor(width);
   const columns = (process.stdout as any)?.columns;
   if (typeof columns === "number" && Number.isFinite(columns) && columns > 0) return Math.floor(columns);
@@ -263,12 +263,10 @@ function shownRows(work: WorkView): any[] {
 }
 
 export function renderWidget(work: WorkView, width?: number): string[] {
-  const maxWidth = resolveTerminalWidth(width);
+  // Live agents render in the shared below-editor list (agents-ui.ts), not this widget.
   if (Array.isArray(work.queueRows)) {
     const lines = renderVisibleList(work).split("\n");
     if (work.activity) lines.splice(1, 0, renderActivityLine(work.activity));
-    const agentLines = renderAgentLines(work.agents, maxWidth);
-    if (agentLines.length) lines.splice(work.activity ? 2 : 1, 0, ...agentLines);
     return lines;
   }
   const count = openCountFor(work.issue, work.asks);
@@ -284,8 +282,6 @@ export function renderWidget(work: WorkView, width?: number): string[] {
   }
   if (lines.length === 1) lines.push("No open asks");
   if (work.activity) lines.splice(1, 0, renderActivityLine(work.activity));
-  const agentLines = renderAgentLines(work.agents, maxWidth);
-  if (agentLines.length) lines.splice(work.activity ? 2 : 1, 0, ...agentLines);
   return lines;
 }
 

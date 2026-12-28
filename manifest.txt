@@ -79,6 +79,7 @@ pwf/data/thresholds.json	0644
 pwf/platform.md	0644
 pwf/plugin/activity.ts	0644
 pwf/plugin/agent-slots.ts	0644
+pwf/plugin/agents-ui.ts	0644
 pwf/plugin/agents.ts	0644
 pwf/plugin/asks-recovery.ts	0644
 pwf/plugin/asks.ts	0644

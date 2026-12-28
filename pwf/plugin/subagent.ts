@@ -431,6 +431,61 @@ export function latestToolFromEvent(event: any): string | undefined {
   return undefined;
 }
 
+export interface TokenUsageState {
+  completed: number;
+  current: number;
+}
+
+export function createTokenUsageState(): TokenUsageState {
+  return { completed: 0, current: 0 };
+}
+
+/** Total tokens from a Pi usage payload, or undefined when the payload has no usage. */
+export function usageTokens(usage: any): number | undefined {
+  if (!usage || typeof usage !== "object") return undefined;
+  const total = Number(usage.totalTokens);
+  if (Number.isFinite(total) && total >= 0) return Math.floor(total);
+  const keys = ["input", "output", "cacheRead", "cacheWrite"];
+  let found = false;
+  let sum = 0;
+  for (const key of keys) {
+    const value = Number(usage[key]);
+    if (!Number.isFinite(value)) continue;
+    found = true;
+    if (value > 0) sum += value;
+  }
+  return found ? Math.floor(sum) : undefined;
+}
+
+export function totalTokenUsage(state: TokenUsageState): number {
+  return Math.max(0, state.completed + state.current);
+}
+
+/**
+ * Update cumulative session tokens from a child JSON/RPC event.
+ * message_update carries the in-progress assistant response usage; message_end finalizes it.
+ * Returns true only when the displayed total changed.
+ */
+export function applyTokenUsageEvent(state: TokenUsageState, event: any): boolean {
+  if (!event || typeof event !== "object") return false;
+  const before = totalTokenUsage(state);
+  if (event.type === "message_update") {
+    const usage = event.usage ?? event.message?.usage;
+    const tokens = usageTokens(usage);
+    if (tokens !== undefined) state.current = tokens;
+  } else if (event.type === "message_end" && event.message?.role === "assistant") {
+    const tokens = usageTokens(event.message?.usage ?? event.usage);
+    if (tokens !== undefined) {
+      state.completed += tokens;
+      state.current = 0;
+    } else if (state.current > 0) {
+      state.completed += state.current;
+      state.current = 0;
+    }
+  }
+  return totalTokenUsage(state) !== before;
+}
+
 export const BACKGROUND_AGENT_GUIDANCE =
   "Do not check on this subagent while it is still running (no polling, sleep, pgrep, or reading its " +
   "session files, including Python time.sleep or python3 -c 'import time; time.sleep(...)' in place " +
@@ -716,6 +771,7 @@ export interface LiveAgentSnapshot {
   state: "queued" | "waiting-heavy" | "running";
   pid?: number;
   latestTool?: string;
+  tokens?: number;
   elapsedSeconds: number;
 }
 
@@ -747,6 +803,7 @@ interface BackgroundAgentEntry {
   state: "queued" | "running";
   pid?: number;
   latestTool?: string;
+  tokenState: TokenUsageState;
   stopReason?: "user" | "shutdown";
   finished: boolean;
   promise: Promise<void>;
@@ -762,6 +819,7 @@ interface SyncAgentEntry {
   state: "running";
   pid?: number;
   latestTool?: string;
+  tokenState: TokenUsageState;
 }
 
 interface RenderComponent {
@@ -896,6 +954,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     state: entry.state === "running" && heavyQueued.has(entry.spawnId) ? "waiting-heavy" : entry.state,
     pid: entry.pid,
     latestTool: entry.latestTool,
+    tokens: totalTokenUsage(entry.tokenState),
     elapsedSeconds: Math.max(0, Math.floor((now - entry.startedAt) / 1000)),
   });
 
@@ -909,6 +968,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     state: heavyQueued.has(entry.spawnId) ? "waiting-heavy" : entry.state,
     pid: entry.pid,
     latestTool: entry.latestTool,
+    tokens: totalTokenUsage(entry.tokenState),
     elapsedSeconds: Math.max(0, Math.floor((now - entry.startedAt) / 1000)),
   });
 
@@ -1182,6 +1242,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           description: params.description,
           startedAt: Date.now(),
           state: "queued",
+          tokenState: createTokenUsageState(),
           finished: false, promise: Promise.resolve(),
         };
         backgroundAgents.set(spawnId, entry);
@@ -1221,9 +1282,11 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
                 },
                 onEvent: (event) => {
                   const latest = latestToolFromEvent(event);
-                  if (!latest || latest === entry.latestTool) return;
-                  entry.latestTool = latest;
-                  notifyAgents(ctx, ownerSession, "tool");
+                  const toolChanged = Boolean(latest && latest !== entry.latestTool);
+                  if (toolChanged) entry.latestTool = latest;
+                  const tokenChanged = applyTokenUsageEvent(entry.tokenState, event);
+                  if (!toolChanged && !tokenChanged) return;
+                  notifyAgents(ctx, ownerSession, toolChanged ? "tool" : "tokens");
                 },
               });
             }
@@ -1284,6 +1347,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           task: String(params.description ?? "").trim() || params.prompt,
           description: params.description,
           startedAt: Date.now(), state: "running",
+          tokenState: createTokenUsageState(),
         };
         syncAgents.set(spawnId, syncEntry);
         notifyAgents(ctx, ownerSession, "running");
@@ -1298,9 +1362,10 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
             notifyAgents(ctx, ownerSession, "pid");
           },
           onEvent: (event) => {
+            if (!syncEntry) return;
             const latest = latestToolFromEvent(event);
-            if (!latest || !syncEntry || latest === syncEntry.latestTool) return;
-            syncEntry.latestTool = latest;
+            if (latest && latest !== syncEntry.latestTool) syncEntry.latestTool = latest;
+            applyTokenUsageEvent(syncEntry.tokenState, event);
           } });
         finishSpawn(ctx.cwd, ownerSession, heldIssueId, spawnId,
           result.status === "completed" ? "returned" : "handoff",
