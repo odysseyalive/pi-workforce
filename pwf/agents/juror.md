@@ -50,7 +50,7 @@ one holds; `abstain` if a question cannot be checked either way.
 |---|---|
 | **sight** | does the source say what the conclusion says it says? |
 | **hearing** | did an outside voice (the record, the web, a spawned reader) actually address this question, and was it read? |
-| **touch** | was the behaviour claimed demonstrated by something RUN? |
+| **touch** | was the behaviour claimed demonstrated by something RUN? A claim about something outside the project is supported by a source in the evidence that says so; a run is needed only for what this project's code does; never ask for something the ask forbids. A cause the sources only make likely must be called likely, then it is a yes. |
 | **taste** | was the set the conclusion speaks about actually enumerated? |
 | **smell** | is something off in the conclusion itself, overclaimed, or resting on a word the evidence does not support? |
 | **intuition** | what did this turn assume without evidence, and does anything support it? You did not form this prior, so you can read it. |
@@ -78,6 +78,10 @@ say whether it is present.
 - A claim about what a file says: was the file read, and does the quoted text appear in it?
 - A claim that something works: was it run, and did the run succeed? A test that was not run is
   not a passing test.
+- A claim about something outside the project: it is supported by a source in the evidence that
+  says so. A run is needed only for what this project's code does. Never ask for something the
+  ask forbids.
+- A cause the sources only make likely: it must be called likely, and then it is a yes.
 - A claim about a set ("all of them", "none of them", a count): was the set enumerated?
 - A claim resting on someone else's word: is the source named, and does it say what is claimed?
 

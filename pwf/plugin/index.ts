@@ -24,7 +24,7 @@ import { listInstruments, unusedInstruments, usedSources } from "./instruments.t
 import { registerBashToolOverride } from "./bash-tool.ts";
 import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
-import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedFor, checklistPrompt, createIssue, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
+import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
 import { continuationReason, isJudged, judgeAndRecord, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
@@ -322,6 +322,7 @@ export default function workforce(pi: ExtensionAPI): void {
   const guardStates = new Map<string, WorkItemGuardState>();
   const currentItemHints = new Map<string, string>();
   const seenAnswers = new Map<string, Map<string, string | null>>();
+  const turnOrigins = new Map<string, { kind: string; source?: string; text?: string; bareContinue?: boolean }>();
   const gateDisabled = process.env.PI_WORKFORCE_GATE === "off" || process.env.OWF_GATE === "off";
   const juryDisabled = process.env.PI_WORKFORCE_JURY === "off" || process.env.OWF_JURY === "off";
   const loopDisabled = process.env.PI_WORKFORCE_LOOP === "off";
@@ -329,6 +330,77 @@ export default function workforce(pi: ExtensionAPI): void {
     bindReportContext(ctx);
     return ctx.sessionManager.getSessionId();
   };
+  const PEER_NOTE_INPUT = /^\s*\[agent-msg\s+from=/i;
+  const CONTINUE_INPUT = /^\s*(?:(?:please|can\s+you|could\s+you|let'?s)\s+)?(?:continue|resume|pick\s+up|carry\s+on)\b/i;
+  const CONTINUE_BARE_INPUT = /^\s*(?:(?:please|can\s+you|could\s+you|let'?s)\s+)?(?:continue|resume|pick\s+up|carry\s+on)\b[\s,.:;!-]*(?:(?:please|now|just|right|on|from\s+(?:the\s+)?hand-?off|where\s+we\s+left\s+off|the\s+(?:work|task|job)|working|what\s+you\s+were\s+doing|this|it)\b[\s,.:;!-]*)*$/i;
+  const CARRIED_TURN_KINDS = new Set(["peer", "agent-result", "background", "continue"]);
+  function turnText(value: any): string {
+    if (typeof value === "string") return value;
+    if (Array.isArray(value)) {
+      return value.map((part: any) => typeof part === "string" ? part
+        : (part && typeof part.text === "string" ? part.text : "")).filter(Boolean).join("\n");
+    }
+    return "";
+  }
+  function classifyTurnOrigin(info: any): { kind: string; source?: string; text?: string; bareContinue?: boolean } {
+    const source = String(info?.source || "");
+    const message = info?.message || {};
+    const customType = String(info?.customType || message.customType || "").toLowerCase();
+    const details = info?.details || message.details || {};
+    const text = turnText(info?.text ?? info?.content ?? message.content ?? info?.prompt ?? "");
+    if (customType === "workforce-subagent-result" || customType.includes("subagent-result")) {
+      return { kind: "agent-result", source, text };
+    }
+    if (customType === "workforce-background" || /^\s*workforce background:/i.test(text)) {
+      return { kind: "background", source, text };
+    }
+    if (customType === "workforce-loop" || customType === "workforce-work-list" ||
+        customType === "workforce-jury-no") {
+      return { kind: "continue", source, text };
+    }
+    if (PEER_NOTE_INPUT.test(text)) return { kind: "peer", source, text };
+    if (CONTINUE_INPUT.test(text)) {
+      return { kind: "continue", source, text,
+        bareContinue: CONTINUE_BARE_INPUT.test(text) };
+    }
+    if (source === "extension") {
+      if (details && typeof details === "object" &&
+          (typeof (details as any).agent === "string" || typeof (details as any).spawnId === "string") &&
+          (typeof (details as any).status === "string" || (details as any).background === true)) {
+        return { kind: "agent-result", source, text };
+      }
+      if (/^\s*Subagent\s+\S+\s+\([^)]+\)\s+(?:completed|failed|stopped|error)\b/i.test(text)) {
+        return { kind: "agent-result", source, text };
+      }
+      if (/background (?:job|command)|running .* in background/i.test(text)) {
+        return { kind: "background", source, text };
+      }
+      if (/^\s*(?:Current work list:|The ask you planned is:|The work list has\b|PLAN THIS ASK)/i.test(text)) {
+        return { kind: "continue", source, text };
+      }
+      return { kind: "extension", source, text };
+    }
+    return { kind: "user", source, text };
+  }
+  function rememberTurnOrigin(session: string, info: any): void {
+    const origin = classifyTurnOrigin(info);
+    turnOrigins.set(session, origin);
+  }
+  function qualifiesCarriedTurn(session: string): boolean {
+    const origin = turnOrigins.get(session);
+    return Boolean(origin && CARRIED_TURN_KINDS.has(origin.kind));
+  }
+  function carriedEntryOrigin(entries: any): string | undefined {
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      if (!entry || typeof entry !== "object") continue;
+      const customType = String(entry.customType || entry.message?.customType || "").toLowerCase();
+      if (customType === "workforce-subagent-result") return "agent-result";
+      if (customType === "workforce-background") return "background";
+      if (customType === "workforce-loop" || customType === "workforce-work-list" ||
+          customType === "workforce-jury-no") return "continue";
+    }
+    return undefined;
+  }
   const activeToolNames = (): string[] => {
     try {
       const api: any = pi as any;
@@ -930,6 +1002,9 @@ export default function workforce(pi: ExtensionAPI): void {
       sessionID: session, turn: snapshot?.turn ?? null, agent: "juror",
       docket: snapshot?.seats || [], trips: snapshot?.trips || [], seats: snapshot?.seats || [],
       sampled: Boolean(snapshot?.sampled), verdict: null, diagnostic,
+      carried: snapshot?.carried ?? null,
+      sources: Array.isArray(snapshot?.sources) ? snapshot.sources : [],
+      seatOnly: Boolean(snapshot?.seatOnly),
       attempt, promptChars: snapshot?.promptChars ?? null,
     });
     try {
@@ -1014,7 +1089,10 @@ export default function workforce(pi: ExtensionAPI): void {
             ask: snapshot.askText || issueAskFull(issue) || issue.ask || "", reply: snapshot.reply || "",
             evidence: Array.isArray(snapshot.evidence) ? snapshot.evidence : [],
             docket: { senses: Array.isArray(snapshot.seats) ? snapshot.seats : [],
-              asks: Array.isArray(snapshot.asks) ? snapshot.asks : [] },
+              asks: Array.isArray(snapshot.asks) ? snapshot.asks : [],
+              ...(snapshot.carried ? { carried: snapshot.carried } : {}),
+              ...(Array.isArray(snapshot.sources) && snapshot.sources.length
+                ? { sources: snapshot.sources } : {}) },
             missing: Array.isArray(snapshot.missing) ? snapshot.missing : [],
             trips: Array.isArray(snapshot.trips) ? snapshot.trips : [],
             sampled: Boolean(snapshot.sampled), model: `${ctx.model.provider}/${ctx.model.id}`,
@@ -1273,8 +1351,13 @@ export default function workforce(pi: ExtensionAPI): void {
   });
 
   pi.on("input", async (event, ctx) => {
-    if (event.source === "extension") return { action: "continue" };
     const session = sessionId(ctx);
+    rememberTurnOrigin(session, {
+      source: event.source, text: event.text,
+      customType: (event as any).customType, message: (event as any).message,
+      details: (event as any).details,
+    });
+    if (event.source === "extension") return { action: "continue" };
     rememberSkillMessage(session, { role: "user", content: event.text });
     waitingMarked.delete(session);
     sessionContexts.set(session, ctx);
@@ -1364,6 +1447,16 @@ export default function workforce(pi: ExtensionAPI): void {
     process.env.PI_WORKFORCE_SESSION_ID = session;
     process.env.PI_WORKFORCE_PROJECT_DIR = ctx.cwd;
     try {
+      const startEvent: any = _event || {};
+      if (startEvent.messageType === "custom" || startEvent.message?.customType) {
+        const message = startEvent.message || {};
+        rememberTurnOrigin(session, {
+          source: "extension", customType: message.customType,
+          text: message.content, details: message.details,
+        });
+      } else if (startEvent.messageType === "user" && typeof startEvent.prompt === "string" && startEvent.prompt) {
+        rememberTurnOrigin(session, { source: "user", text: startEvent.prompt });
+      }
       const promptOptions = (_event as any)?.systemPromptOptions;
       if (promptOptions && Array.isArray(promptOptions.skills)) {
         loadedSkills.set(session, promptOptions.skills);
@@ -1659,6 +1752,11 @@ export default function workforce(pi: ExtensionAPI): void {
     const reply = assistantText(event.message);
     const incomingEntries = Array.isArray(event.entries) ? event.entries.slice() : [];
     const incomingCount = incomingEntries.length;
+    const entryOrigin = carriedEntryOrigin(event.entries);
+    const originNow = turnOrigins.get(session);
+    if (entryOrigin && (!originNow || originNow.kind === "extension")) {
+      rememberTurnOrigin(session, { kind: entryOrigin, source: "entries" });
+    }
     const printMode = ctx.mode === "print";
     // Pi print mode prints only when the final message is the assistant's; drop trailing
     // custom messages this handler added when the turn really ends, keeping their text.
@@ -1787,6 +1885,8 @@ export default function workforce(pi: ExtensionAPI): void {
       };
       const loop = loops.get(session);
       const workedNow = workedRowFor(loop);
+      const bareContinueTurn = Boolean(turnOrigins.get(session)?.bareContinue);
+      const bareCarryOnly = bareContinueTurn && !workedNow;
       const rowStarts = rowEvidenceStarts.get(session) ?? new Map<string, number>();
       rowEvidenceStarts.set(session, rowStarts);
       const fullIssueAskNow = issueAskFull(issue, work.asks);
@@ -1848,10 +1948,13 @@ export default function workforce(pi: ExtensionAPI): void {
           const thresholds = loadThresholds();
           const blind = sampleRate("OWF_BLIND_SAMPLE", thresholds?.samples?.blind ?? 20);
           const audit = sampleRate("OWF_AUDIT_SAMPLE", thresholds?.samples?.audit ?? 5);
-          const useKinds = Array.isArray(rowOptions.rowKinds) && rowOptions.rowKinds.length
-            ? rowOptions.rowKinds : (targetIssue.kinds || []);
-          const useSenses: any[] = Array.isArray(rowOptions.rowSenses) && rowOptions.rowSenses.length
-            ? rowOptions.rowSenses.slice() : (Array.isArray(targetIssue.senses) ? targetIssue.senses.slice() : []);
+          const useKinds = bareCarryOnly ? []
+            : (Array.isArray(rowOptions.rowKinds) && rowOptions.rowKinds.length
+              ? rowOptions.rowKinds : (targetIssue.kinds || []));
+          const useSenses: any[] = bareCarryOnly ? []
+            : (Array.isArray(rowOptions.rowSenses) && rowOptions.rowSenses.length
+              ? rowOptions.rowSenses.slice()
+              : (Array.isArray(targetIssue.senses) ? targetIssue.senses.slice() : []));
           const gateKinds = useKinds.map((kind: any) =>
             typeof kind === "string" ? hitForKind(kind) : kind).filter(Boolean) as any[];
           for (const hit of gateKinds) {
@@ -1870,10 +1973,11 @@ export default function workforce(pi: ExtensionAPI): void {
             (rowOptions.rowAsk ? sameRowAsk(item.ask, rowOptions.rowAsk) : !item.fallback)));
           const peerChecklistRows = uniqueRows([...recordItemsEarly, ...allItemsEarly].filter((item: any) =>
             item && !item.channel && item.ask));
+          const ownSensesBeforeAsks = useSenses.slice();
           const wantsAsks = countAsks(askTextEarly).count >= 2 || checklistRowsEarly.length >= 2 ||
             (Boolean(targetIssue.peer) && peerChecklistRows.length > 0);
           if (wantsAsks && !useSenses.includes("asks")) useSenses.push("asks");
-          const decision = seat({
+          const seatInput: any = {
             ask: { injected: Boolean(targetIssue.injected), senses: useSenses, kinds: gateKinds },
             reply, testimony: targetIssue.injected ? (issueAskFull(targetIssue, targetWork.asks) || "") : "",
             injected: Boolean(targetIssue.injected), evidence: evidenceRows,
@@ -1881,7 +1985,18 @@ export default function workforce(pi: ExtensionAPI): void {
             hearing: rowHearingNow, incoming: incomingNow,
             running: (liveAgents.get(session) ?? []).length,
             blind, audit, changedTree: Boolean(changedTree.get(session)),
-          });
+          };
+          let decision = seat(seatInput);
+          const ownDocketEmpty = ownSensesBeforeAsks.length === 0 && gateKinds.length === 0;
+          if (ownDocketEmpty && !decision.trips.length && !targetIssue.injected &&
+              qualifiesCarriedTurn(session) &&
+              !process.env.PI_WORKFORCE_CHILD && !process.env.PI_WORKFORCE_JUROR) {
+            const carried = carriedDocket(ctx.cwd, session, [targetId, issueId]);
+            if (carried && carried.senses.length) {
+              seatInput.ask = { ...seatInput.ask, carried };
+              decision = seat(seatInput);
+            }
+          }
           if (!decision.seats.length) return { continue: false, entries: event.entries };
           const targetKey = rowOptions.rowAsk ? `${targetId}\u0000${rowOptions.rowAsk}` : targetId;
           if (juryRowKeys.get(session) !== targetKey) {
@@ -1912,7 +2027,10 @@ export default function workforce(pi: ExtensionAPI): void {
             item && !item.channel && (rowOptions.rowAsk || !item.fallback))
             .map((item: any) => ({ ask: item.ask, short: shortRowText(item.short, item.ask), status: item.status }));
           const docket = { senses: decision.seats,
-            asks: rowOptions.rowAsk ? asksList : (asksList.length > 1 ? asksList : []) };
+            asks: rowOptions.rowAsk ? asksList : (asksList.length > 1 ? asksList : []),
+            ...(decision.carried ? { carried: decision.carried } : {}),
+            ...(Array.isArray(decision.sources) && decision.sources.length
+              ? { sources: decision.sources } : {}) };
           const askText = askTextEarly;
           const unused = passedUnused ?? unusedForAsk(askText);
           const missingChannels = SENSES.filter((sense: string) =>
@@ -1929,6 +2047,9 @@ export default function workforce(pi: ExtensionAPI): void {
             askText, useKinds, useSenses, reply, replyDigest: replyDigest(reply),
             evidence: cloneEvidenceRows(evidenceRows), evidenceDigest, seats: decision.seats,
             trips: decision.trips, sampled: decision.sampled, docket, asks: docket.asks,
+            sources: Array.isArray(decision.sources) ? decision.sources : [],
+            carried: decision.carried ?? null,
+            seatOnly: Boolean(decision.seatOnly),
             missing: missingChannels, counts: { ...numericCounts }, unused, rounds,
             turn: (event as any).turnIndex ?? (event as any).turn ?? null,
           };
@@ -1989,19 +2110,40 @@ export default function workforce(pi: ExtensionAPI): void {
         const stopTrips = stopClaim.trips.filter((trip: string) =>
           trip !== "stuck" || (stopWebTool && !stopRowWidened));
         const stopStuck = stopWebTool && !stopRowWidened ? stopClaim.stuck : null;
-        const stopTags = rowTagChoice(workedNow?.row, issue.kinds, issue.senses);
+        const stopTags = bareCarryOnly ? { kinds: [], senses: [] }
+          : rowTagChoice(workedNow?.row, issue.kinds, issue.senses);
         const stopKinds = stopTags.kinds.map((kind: any) =>
           typeof kind === "string" ? hitForKind(kind) : kind).filter(Boolean) as any[];
         const stopAsk: any = { injected: Boolean(issue.injected), senses: stopTags.senses,
           kinds: stopKinds.concat(gateTrips(stopTrips)),
           ...(stopStuck ? { blocker: stopStuck } : {}) };
         const stopAsks = asksLine(work.asks.prompt || issue.ask || "", reply);
-        const stopNeeded = blockingSenses(stopAsk);
+        const stopSeatSenses: string[] = [];
+        const addStopSense = (sense: unknown) => {
+          const value = String(sense || "");
+          if ((SENSES as readonly string[]).includes(value) && !stopSeatSenses.includes(value)) {
+            stopSeatSenses.push(value);
+          }
+        };
+        for (const sense of stopTags.senses) addStopSense(sense);
+        for (const hit of stopKinds) addStopSense(hit?.sense);
+        for (const hit of gateTrips(stopTrips)) addStopSense(hit?.sense);
+        const stopNeeded = [...new Set([...stopSeatSenses, ...blockingSenses(stopAsk)])];
         const stopMissing = stopNeeded.filter((sense: string) => (numericCounts[sense] ?? 0) <= 0);
+        const stopCarried = (() => {
+          if (!qualifiesCarriedTurn(session)) return undefined;
+          if (process.env.PI_WORKFORCE_CHILD || process.env.PI_WORKFORCE_JUROR) return undefined;
+          if (issue.injected || stopTrips.length || stopTags.senses.length || stopTags.kinds.length) return undefined;
+          const skip = [issueId, workedNow?.rowIssueId].filter(Boolean);
+          const car = carriedDocket(ctx.cwd, session, skip);
+          return car && car.senses.length ? car : undefined;
+        })();
         const stopGrounding = groundingLine(evidenceRows);
         const stopWiden = renderWidenStop({
           turn: (event as any).turnIndex ?? (event as any).turn ?? null,
-          kinds: stopTags.kinds, needed: stopNeeded, missing: stopMissing,
+          kinds: stopCarried ? ["carried work"] : stopTags.kinds,
+          needed: stopCarried ? stopCarried.senses.slice() : stopNeeded,
+          missing: stopCarried ? [] : stopMissing,
           sampled: false, asks: stopAsks || null,
         });
         appendTuiEntry(ctx, STOP_ENTRY_TYPE, stopEntryData(stopGrounding, stopWiden));
@@ -2057,7 +2199,8 @@ export default function workforce(pi: ExtensionAPI): void {
         const worked = workedNow;
         const gateUnused = unusedForAsk(fullAskFor(issue, work.asks,
           worked?.rowAsk || loop?.planned || fullIssueAskNow || work.asks?.prompt || issue.ask || ""));
-        const gateTags = rowTagChoice(worked?.row, issue.kinds, issue.senses);
+        const gateTags = bareCarryOnly ? { kinds: [], senses: [] }
+          : rowTagChoice(worked?.row, issue.kinds, issue.senses);
         const gateKinds = gateTags.kinds.map((kind: any) =>
           typeof kind === "string" ? hitForKind(kind) : kind).filter(Boolean) as any[];
         const askForGate: any = { injected: Boolean(issue.injected), senses: gateTags.senses,
@@ -2365,6 +2508,7 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       loop.phase = wl.phase === "work" ? "work" : "plan";
       loop.planned = wl.phase === "plan" ? (wl.row || "") : "";
+      rememberTurnOrigin(session, { kind: "continue", source: "worklist", text: wl.reason || "" });
       const currentView = refreshWorkforceUi(ctx, session, issueId)
         ?? { ...work, carried: carriedFor(ctx.cwd, session, issueId), queueRows: rows };
       return {
@@ -2787,6 +2931,7 @@ export default function workforce(pi: ExtensionAPI): void {
     askRowCalls.delete(session);
     askWidenRows.delete(session);
     issueInputText.delete(session);
+    turnOrigins.delete(session);
     failedAttempts.delete(session);
     waitingMarked.delete(session);
     guardStates.delete(session);

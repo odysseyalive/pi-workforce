@@ -18,7 +18,10 @@ export const SENSE_QUESTIONS: Record<string, string> = {
   sight: "does the source say what the conclusion says it says?",
   hearing: "did an outside voice (the record, the web, a spawned reader) actually address " +
     "this question, and was it read?",
-  touch: "was the behaviour claimed demonstrated by something RUN?",
+  touch: "was the behaviour claimed demonstrated by something RUN? A claim about something " +
+    "outside the project is supported by a source in the evidence that says so; a run is " +
+    "needed only for what this project's code does; never ask for something the ask forbids. " +
+    "A cause that the sources only make likely must be called likely, then it is a yes.",
   taste: "was the set the conclusion speaks about actually enumerated?",
   smell: "is something off in the conclusion itself, overclaimed, or resting on a word the " +
     "evidence does not support?",
@@ -187,10 +190,19 @@ export function collectTurn(messages: any[]): { reply: string; prompt: string; e
   return { reply, prompt, evidence };
 }
 
+function carriedMetaOf(value: any): any {
+  if (!value || typeof value !== "object") return null;
+  const senses = Array.isArray(value.senses) ? value.senses.filter((sense: any) => typeof sense === "string" && sense) : [];
+  const issues = Array.isArray(value.issues) ? value.issues.filter((issue: any) => issue && typeof issue === "object") : [];
+  if (!senses.length && !issues.length) return null;
+  return { ...value, senses, issues };
+}
+
 export function composePrompt(input: any): string {
   const source = input || {};
   const ask = source.ask || {};
   const docket = source.docket || {};
+  const carried = carriedMetaOf(docket.carried ?? ask.carried ?? source.carried);
   const prompt = typeof ask.prompt === "string" ? ask.prompt : "";
   const kinds = (ask.kinds || []).map((hit: any) => (typeof hit === "string" ? hit : hit && hit.kind)).filter(Boolean);
   const reply = typeof source.reply === "string" ? source.reply : "";
@@ -228,6 +240,22 @@ export function composePrompt(input: any): string {
   if (asks.length) {
     beforeEvidence.push("asks:");
     for (const item of asks) beforeEvidence.push("- " + clip(jsonish(item), 500));
+  }
+  if (carried) {
+    beforeEvidence.push("carried work (seat-only, never gates):");
+    if (carried.senses.length) beforeEvidence.push("carried senses: " + carried.senses.join(", "));
+    for (const issue of carried.issues) {
+      const id = String(issue.issue ?? issue.id ?? "");
+      if (!id && !issue.prompt) continue;
+      const who = issue.peer ? " from " + String(issue.peer) : "";
+      const title = issue.title ? " — " + String(issue.title) : "";
+      const prompt = issue.prompt ? ": " + clip(String(issue.prompt), 400) : "";
+      beforeEvidence.push("- " + (id || "issue") + who + title + prompt);
+      for (const row of Array.isArray(issue.rows) ? issue.rows : []) {
+        const text = row && (row.ask || row.row || row.short);
+        if (text) beforeEvidence.push("  - row: " + clip(String(text), 300));
+      }
+    }
   }
   const prefix = beforeEvidence.join("\n") + "\n\n## evidence\n";
   const evidenceBudget = Math.max(0, Math.min(EVIDENCE_LIMIT, PROMPT_LIMIT - prefix.length));
@@ -465,12 +493,17 @@ export function verdictRecord(input: any): any {
   const attemptValue = Number(source.attempt);
   const attempt = Number.isFinite(attemptValue) && attemptValue >= 0 ? Math.floor(attemptValue) : 1;
   const status = verdict ? "judged" : "unjudged";
+  const carried = carriedMetaOf(source.carried);
+  const sources = Array.isArray(source.sources) ? source.sources : [];
+  const seatOnly = Boolean(source.seatOnly) || Boolean(carried) ||
+    sources.some((entry: any) => entry && entry.seatOnly === true);
   return {
     v: 1, record: "verdict", status, attempt, at: source.at || utcNow(), sessionID: source.sessionID || null,
     turn: typeof source.turn === "number" ? source.turn : null, agent: source.agent || null,
     docket: Array.isArray(source.docket) ? source.docket : [],
     trips: Array.isArray(source.trips) ? source.trips : [],
     seats: Array.isArray(source.seats) ? source.seats : [], sampled: Boolean(source.sampled),
+    carried, seatOnly, sources,
     verdict, category: verdict?.category || null, diagnostic, exit: typeof source.exit === "number" ? source.exit : null,
     ms: typeof source.ms === "number" ? source.ms : null,
     promptChars: typeof source.promptChars === "number" ? source.promptChars : null,
@@ -543,7 +576,7 @@ export interface JuryOptions {
   ask: string;
   reply: string;
   evidence: EvidenceRow[];
-  docket: { senses: string[]; asks?: any[] };
+  docket: { senses: string[]; asks?: any[]; carried?: any; sources?: any[] };
   missing?: string[];
   trips?: string[];
   sampled?: boolean;
@@ -586,6 +619,11 @@ export async function judgeAndRecord(options: JuryOptions): Promise<JuryOutcome>
     sessionID: options.sessionId, turn: options.turn ?? null, agent: "juror",
     docket: options.docket.senses, trips: options.trips ?? [], seats: options.docket.senses,
     sampled: options.sampled, verdict: result.verdict, diagnostic: result.diagnostic,
+    carried: options.docket.carried, sources: options.docket.sources,
+    seatOnly: Boolean(options.docket.carried && Array.isArray(options.docket.carried.senses) &&
+      options.docket.carried.senses.length) ||
+      Boolean(Array.isArray(options.docket.sources) &&
+        options.docket.sources.some((entry: any) => entry && entry.seatOnly === true)),
     exit: result.exit ?? undefined, attempt: attempts, promptChars: prompt.length,
   });
   const target = join(paths(options.cwd).jury, `${safeId(options.sessionId)}.${safeId(options.issue.id)}.jsonl`);

@@ -25,11 +25,13 @@ export const SENSE_HOW: Record<string, string> = {
   taste: "enumerate the set (glob, find, ls, grep -l) before saying what is in it or missing from it",
 };
 
-export interface GateKind { kind: string; sense: string; juryOnly?: boolean }
+export interface GateKind { kind: string; sense: string; juryOnly?: boolean; seatOnly?: boolean; carried?: string | boolean }
 export interface GateAsk {
   injected?: boolean;
   kinds?: GateKind[];
   senses?: string[];
+  carried?: { senses?: string[]; issues?: any[]; hits?: any[]; seatOnly?: boolean };
+  seatOnly?: boolean;
   blocker?: string;
   blockerScope?: "outside" | "project";
   trigger?: "ask" | "reply" | "stuck" | string;
@@ -40,7 +42,8 @@ export function blockingSenses(ask: GateAsk | null | undefined): string[] {
   if (!ask || ask.injected) return [];
   const out: string[] = [];
   for (const hit of ask.kinds ?? []) {
-    if (!hit.juryOnly && hit.sense && !out.includes(hit.sense)) out.push(hit.sense);
+    if (hit.juryOnly || hit.seatOnly || hit.carried) continue;
+    if (hit.sense && !out.includes(hit.sense)) out.push(hit.sense);
   }
   return out;
 }

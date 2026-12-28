@@ -2,7 +2,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ASK_STATUSES, clipAskText, type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
-import { classifyPrompt, type Sense, type TaskKind } from "./classify.ts";
+import { classifyPrompt, hitForKind, SENSES, type Sense, type TaskKind } from "./classify.ts";
 import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, pruneFile, readFile as readChecklist, reminderLine, tagRow, untitledIssues, wantsChecklist } from "./checklist.ts";
 import { asksPathFor, readLastGood, reconstructAskFile, saveLastGood } from "./asks-recovery.ts";
 import { fileRows, queueRows, quiet } from "./queue.ts";
@@ -395,6 +395,268 @@ export function carriedFor(cwd: string, sessionId: string, skipId?: string): Ask
     ...(Array.isArray(row.kinds) ? { kinds: row.kinds.slice() } : {}),
     ...(Array.isArray(row.senses) ? { senses: row.senses.slice() } : {}),
   })) as AskItem[];
+}
+
+// W8: carried_docket. A turn with no docket of its own (a peer note, an agent result, a
+// background notice, or a bare continue/resume) inherits the senses of the session's
+// earlier open work rows. It seats a juror and never gates or blocks a channel.
+export const CARRIED_PROMPT_MAX = 400;
+export const CARRIED_TITLE_MAX = 60;
+export const CARRIED_ASK_MAX = 200;
+
+export interface CarriedDocketRow {
+  issue: string;
+  ask: string;
+  short?: string;
+  status?: string;
+  kinds?: string[];
+  senses?: string[];
+  peer?: string;
+}
+export interface CarriedDocketIssue {
+  issue: string;
+  title: string;
+  prompt: string;
+  peer?: string;
+  rows: CarriedDocketRow[];
+}
+export interface CarriedDocketHit {
+  kind: string;
+  sense: string;
+  why?: string;
+  juryOnly?: boolean;
+  seatOnly: true;
+  carried: string;
+  issue: string;
+  row?: string;
+  peer?: string;
+}
+export interface CarriedDocket {
+  senses: Sense[];
+  kinds: string[];
+  hits: CarriedDocketHit[];
+  issues: CarriedDocketIssue[];
+  rows: CarriedDocketRow[];
+}
+
+const CARRIED_PRIVATE_PATH = /(?:\/home\/|\/Users\/|\/root\/|\/tmp\/|[A-Za-z]:\\)[^\s"'`<>|]+/g;
+const CARRIED_TILDE_PATH = /~\/[^\s"'`<>|]+/g;
+
+function sanitizeCarriedText(value: unknown, max: number): string {
+  let text = String(value ?? "").replace(/\s+/g, " ").trim();
+  text = text.replace(CARRIED_PRIVATE_PATH, "[path]").replace(CARRIED_TILDE_PATH, "[path]");
+  return text.length > max ? text.slice(0, max).trim() : text;
+}
+
+function carriedPeerSender(peer: any): string | undefined {
+  const raw = peer && typeof peer === "object"
+    ? (peer.fromName ?? peer["from-name"] ?? peer.from ?? peer.teammate_id ?? peer.teammateId)
+    : peer;
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  let sender = raw.replace(/\s+/g, " ").trim();
+  sender = sender.replace(CARRIED_PRIVATE_PATH, "peer").replace(CARRIED_TILDE_PATH, "peer");
+  if (/[\\/]/.test(sender)) sender = sender.replace(/[\\/][^\s]*/g, "").trim();
+  if (!sender) sender = "peer";
+  return sender.slice(0, 64);
+}
+
+function carriedKinds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const raw of value) {
+    const kind = typeof raw === "string" ? raw.trim()
+      : raw && typeof raw === "object" && typeof (raw as any).kind === "string"
+        ? String((raw as any).kind).trim() : "";
+    if (kind && !out.includes(kind)) out.push(kind);
+  }
+  return out;
+}
+
+function carriedSenses(value: unknown): Sense[] {
+  if (!Array.isArray(value)) return [];
+  const out: Sense[] = [];
+  for (const raw of value) {
+    const sense = typeof raw === "string" ? raw.trim() : "";
+    if ((SENSES as readonly string[]).includes(sense) && !out.includes(sense as Sense)) {
+      out.push(sense as Sense);
+    }
+  }
+  return out;
+}
+
+function carriedOpenRows(issue: any): any[] {
+  const items = Array.isArray(issue?.items) ? issue.items : [];
+  return items.filter((item: any) => item && typeof item === "object" &&
+    !item.channel && typeof item.ask === "string" && item.ask.trim() && !itemDone(item));
+}
+
+function carriedIssueNumber(issue: any): number {
+  const match = /^i(\d+)$/.exec(String(issue?.id || ""));
+  return match ? Number(match[1]) : -1;
+}
+
+function carriedRowHits(row: any, issueText: string, issueCls: any): Array<{
+  kind: string; sense: Sense; why?: string; juryOnly?: boolean;
+}> {
+  const explicitKinds = carriedKinds(row?.kinds);
+  const explicitSenses = carriedSenses(row?.senses);
+  let rowCls: any = undefined;
+  const classifyRow = () => {
+    if (!rowCls) rowCls = classifyPrompt(String(row?.ask || ""));
+    return rowCls;
+  };
+  if (explicitKinds.length || explicitSenses.length) {
+    let cls = classifyRow();
+    if (!cls.kinds.length && !cls.senses.length) cls = classifyPrompt(issueText);
+    const kinds = explicitKinds.length ? explicitKinds
+      : (cls.kinds.length ? cls.kinds.map((hit: any) => hit.kind) : issueCls.kinds.map((hit: any) => hit.kind));
+    const senses: Sense[] = explicitSenses.length ? explicitSenses
+      : (cls.senses.length ? cls.senses.slice() : issueCls.senses.slice());
+    const out: Array<{ kind: string; sense: Sense; why?: string; juryOnly?: boolean }> = [];
+    const covered = new Set<string>();
+    for (let index = 0; index < kinds.length; index += 1) {
+      const kind = kinds[index];
+      const resolved = hitForKind(kind);
+      let sense: Sense | undefined = resolved?.sense;
+      if (sense && senses.length && !senses.includes(sense)) {
+        sense = senses[index] ?? senses[0];
+      }
+      if (!sense) sense = senses[index] ?? senses[0];
+      if (!sense) continue;
+      covered.add(sense);
+      out.push({ kind, sense, why: resolved?.why || "", juryOnly: Boolean(resolved?.juryOnly) });
+    }
+    for (const sense of senses) {
+      if (covered.has(sense)) continue;
+      const fromCls = (cls.kinds || []).find((hit: any) => hit.sense === sense)
+        ?? (issueCls.kinds || []).find((hit: any) => hit.sense === sense);
+      const kind = fromCls?.kind || (sense === "touch" ? "work" : sense);
+      out.push({ kind, sense, why: fromCls?.why || "", juryOnly: Boolean(fromCls?.juryOnly) });
+    }
+    return out;
+  }
+  let cls = classifyRow();
+  if (!cls.kinds.length && !cls.senses.length) cls = classifyPrompt(issueText);
+  if (cls.kinds.length) {
+    return cls.kinds.map((hit: any) => ({
+      kind: String(hit.kind), sense: hit.sense as Sense, why: hit.why || "", juryOnly: Boolean(hit.juryOnly),
+    }));
+  }
+  return (cls.senses || []).map((sense: Sense) => {
+    const fromIssue = (issueCls.kinds || []).find((hit: any) => hit.sense === sense);
+    return { kind: fromIssue?.kind || (sense === "touch" ? "work" : sense),
+      sense, why: fromIssue?.why || "", juryOnly: Boolean(fromIssue?.juryOnly) };
+  });
+}
+
+/** Pure carried_docket selection over full issue records (newest issue first). */
+export function selectCarriedDocket(issues: any[], options: {
+  skip?: string | string[] | null;
+  mainOnly?: boolean;
+} = {}): CarriedDocket | undefined {
+  if (options.mainOnly !== false &&
+      (process.env.PI_WORKFORCE_CHILD || process.env.PI_WORKFORCE_JUROR)) return undefined;
+  const wrapsSkip = Array.isArray(options.skip) ? options.skip : (options.skip ? [options.skip] : []);
+  const skip = new Set(wrapsSkip.map((id) => String(id || "")).filter(Boolean));
+  const ordered = (Array.isArray(issues) ? issues.slice() : [])
+    .filter((issue) => issue && typeof issue === "object")
+    .sort((a, b) => carriedIssueNumber(b) - carriedIssueNumber(a));
+  const hits: CarriedDocketHit[] = [];
+  const seenKinds = new Set<string>();
+  const seenSenses = new Set<string>();
+  const outIssues: CarriedDocketIssue[] = [];
+  const outRows: CarriedDocketRow[] = [];
+  for (const issue of ordered) {
+    if (!issue.id || issue.state !== "open" || skip.has(String(issue.id))) continue;
+    const rows = carriedOpenRows(issue);
+    if (!rows.length) continue;
+    const issueText = String(issue.askFull ?? issue.ask ?? issue.prompt ?? rows[0].ask ?? "").trim();
+    const issueCls = classifyPrompt(issueText);
+    const peer = carriedPeerSender(issue.peer);
+    let issueEntry: CarriedDocketIssue | undefined;
+    const contributedRows = new Set<string>();
+    const addRow = (row: any, rowTags: { kinds: string[]; senses: string[] }) => {
+      const ask = sanitizeCarriedText(row.ask, CARRIED_ASK_MAX);
+      const key = ask;
+      if (contributedRows.has(key)) return;
+      contributedRows.add(key);
+      const meta: CarriedDocketRow = {
+        issue: String(issue.id),
+        ask,
+        ...(typeof row.short === "string" && row.short.trim()
+          ? { short: sanitizeCarriedText(row.short, CARRIED_ASK_MAX) } : {}),
+        ...(typeof row.status === "string" && row.status.trim() ? { status: row.status.trim() } : {}),
+        ...(rowTags.kinds.length ? { kinds: rowTags.kinds.slice() } : {}),
+        ...(rowTags.senses.length ? { senses: rowTags.senses.slice() } : {}),
+        ...(peer ? { peer } : {}),
+      };
+      if (issueEntry) issueEntry.rows.push(meta);
+      outRows.push(meta);
+    };
+    for (const row of rows) {
+      const rowHits = carriedRowHits(row, issueText, issueCls);
+      for (const candidate of rowHits) {
+        if (seenKinds.has(candidate.kind) || seenSenses.has(candidate.sense)) continue;
+        seenKinds.add(candidate.kind);
+        seenSenses.add(candidate.sense);
+        if (!issueEntry) {
+          issueEntry = {
+            issue: String(issue.id),
+            title: sanitizeCarriedText(issue.title || "", CARRIED_TITLE_MAX),
+            prompt: sanitizeCarriedText(issueText, CARRIED_PROMPT_MAX),
+            ...(peer ? { peer } : {}),
+            rows: [],
+          };
+          outIssues.push(issueEntry);
+        }
+        const rowTags = {
+          kinds: rowHits.map((hit) => hit.kind).filter((kind, at, list) => list.indexOf(kind) === at),
+          senses: rowHits.map((hit) => hit.sense).filter((sense, at, list) => list.indexOf(sense) === at),
+        };
+        addRow(row, rowTags);
+        hits.push({
+          kind: candidate.kind,
+          sense: candidate.sense,
+          why: candidate.why || "",
+          juryOnly: Boolean(candidate.juryOnly),
+          seatOnly: true,
+          carried: String(issue.id),
+          issue: String(issue.id),
+          row: sanitizeCarriedText(row.ask, CARRIED_ASK_MAX),
+          ...(peer ? { peer } : {}),
+        });
+      }
+    }
+  }
+  if (!hits.length) return undefined;
+  const senses: Sense[] = [];
+  const kinds: string[] = [];
+  for (const hit of hits) {
+    if (!senses.includes(hit.sense as Sense)) senses.push(hit.sense as Sense);
+    if (!kinds.includes(hit.kind)) kinds.push(hit.kind);
+  }
+  return { senses, kinds, hits, issues: outIssues, rows: outRows };
+}
+
+/** Carried work docket for a session's earlier open issues; main sessions only.
+ * Also accepts a ledger/issue array directly (the source `carriedDocket(ledger)` shape). */
+export function carriedDocket(cwdOrLedger: string | any[] | { issues?: any[] },
+  sessionIdOrOptions?: string | string[] | { skip?: string | string[] | null; mainOnly?: boolean } | null,
+  skipArg?: string | string[] | { skip?: string | string[] | null; mainOnly?: boolean } | null):
+  CarriedDocket | undefined {
+  if (Array.isArray(cwdOrLedger) ||
+      (cwdOrLedger && typeof cwdOrLedger === "object" && Array.isArray((cwdOrLedger as any).issues))) {
+    const issues = Array.isArray(cwdOrLedger) ? cwdOrLedger : ((cwdOrLedger as any).issues || []);
+    const options = sessionIdOrOptions && typeof sessionIdOrOptions === "object" && !Array.isArray(sessionIdOrOptions)
+      ? sessionIdOrOptions as any
+      : { ...(sessionIdOrOptions ? { skip: sessionIdOrOptions as string | string[] } : {}) };
+    return selectCarriedDocket(issues, options);
+  }
+  const session = safeId(String(sessionIdOrOptions || ""));
+  const options = skipArg && typeof skipArg === "object" && !Array.isArray(skipArg)
+    ? skipArg as any
+    : { ...(skipArg ? { skip: skipArg } : {}) };
+  return selectCarriedDocket(loadSessionIssues(String(cwdOrLedger || ""), session), options);
 }
 
 export function createIssue(cwd: string, sessionId: string, prompt: string,

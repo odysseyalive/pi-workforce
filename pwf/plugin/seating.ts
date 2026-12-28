@@ -314,21 +314,31 @@ function resultTextOf(result: any): string {
   return "";
 }
 
-// A web search result that reports a failure, refusal or rate limit is not a hearing
-// source. Status error/isError always counts; a completed call counts only when its
-// output reports failure, never merely because the content mentions a status code.
-const WEB_SEARCH_FAILURE = new RegExp(
-  "\\b(?:fail(?:ed|ure|s)?|refus(?:ed|es|al|e)|blocked|forbidden|unauthorized" +
-  "|permission denied|access denied|denied|not permitted|not allowed|no access" +
-  "|unavailable|rate[- ]?limit(?:ed|ing)?|too many requests|quota(?: exceeded)?" +
-  "|timed out|connection refused|ECONNREFUSED|ENOTFOUND|EACCES|EPERM)\\b" +
-  "|\\bHTTP\\s+[45]\\d\\d\\b" +
-  "|^\\s*(?:HTTP\\s+)?(?:401|403|429)\\b" +
-  "|\\b(?:429|5\\d\\d)\\b" +
-  "|\\b(?:search|query|service|request|tool|api|returned|returning|got|status|code)\\b" +
-    "[^.\\n]{0,30}\\b(?:401|403|429)\\b" +
-  "|\\b(?:search|query|service|request|tool|api)\\b[^.\\n]{0,30}\\berror\\b" +
-  "|^\\s*error\\b|\\berror\\s*:", "i");
+// A web search fails only when its own status field/isError says so, or when its text
+// begins with "Error:" and holds no result. Words inside successful results (403, 429,
+// blocked, forbidden, rate limit) mean nothing. The page reader uses its own status
+// field/isError only.
+const WEB_SEARCH_ERROR_PREFIX = /^Error:/;
+const WEB_SEARCH_RESULT_BLOCK = /(?:^|\n)\s*(?:Title|URL|Link|Snippet|Source|Text)\s*:|https?:\/\//i;
+
+function rowOwnError(row: any): boolean {
+  if (!row || typeof row !== "object") return false;
+  const status = String(row.status || "").toLowerCase();
+  const outputStatus = String(row.output?.status ?? row.result?.status ?? "").toLowerCase();
+  const detailsStatus = String(row.output?.details?.status ?? row.result?.details?.status ?? "").toLowerCase();
+  return row.isError === true || status === "error" || status === "failed" ||
+    row.output?.isError === true || row.result?.isError === true ||
+    outputStatus === "error" || outputStatus === "failed" ||
+    detailsStatus === "error" || detailsStatus === "failed";
+}
+
+function webSearchTextFailure(text: unknown): boolean {
+  const trimmed = String(text || "").trim();
+  if (!WEB_SEARCH_ERROR_PREFIX.test(trimmed)) return false;
+  const rest = trimmed.split(/\r?\n/).slice(1).join("\n");
+  if (!rest.trim()) return true;
+  return !WEB_SEARCH_RESULT_BLOCK.test(rest);
+}
 
 function firstLineOf(text: unknown): string {
   const line = String(text || "").split(/\r?\n/).map((part) => part.trim()).find(Boolean) || "";
@@ -344,13 +354,9 @@ export function webSearchFailureOfRow(row: any): string | null {
   const output = row.output !== undefined ? row.output : row.result;
   const text = resultTextOf(output) + "\n" +
     String(row.error ?? row.output?.error ?? row.result?.error ?? "");
-  const status = String(row.status || "").toLowerCase();
-  const detailsStatus = String(row.output?.details?.status ?? row.result?.details?.status ?? "").toLowerCase();
-  const isError = row.isError === true || status === "error" || status === "failed" ||
-    row.output?.isError === true || row.result?.isError === true ||
-    detailsStatus === "error" || detailsStatus === "failed";
-  if (isError) return firstLineOf(text) || "web search failed";
-  if (WEB_SEARCH_FAILURE.test(text)) return firstLineOf(text) || "web search failed";
+  if (rowOwnError(row) || webSearchTextFailure(text)) {
+    return firstLineOf(text) || "web search failed";
+  }
   return null;
 }
 
@@ -393,9 +399,11 @@ function exitCodeOfRow(row: any): number | string | undefined {
 }
 
 // Only a refusal of the session's own call counts for the phrase trigger: a failed tool
-// result (isError or nonzero exit) whose text carries refusal wording, or a web tool whose
-// result reports a block. A failed grep or test is not a refusal. File contents the
-// session merely read never suppress W4, even when the log or source says "403: Forbidden".
+// result (isError or nonzero exit) whose text carries refusal wording, or a failed web
+// search text that carries refusal wording. A successful web result's words never count,
+// and the page reader counts only through its own status field/isError. A failed grep or
+// test is not a refusal. File contents the session merely read never suppress W4, even
+// when the log or source says "403: Forbidden".
 function ownCallRefused(row: any): boolean {
   if (!row || typeof row !== "object") return false;
   const name = String(row.name ?? row.toolName ?? "");
@@ -403,17 +411,15 @@ function ownCallRefused(row: any): boolean {
   const input = row.input ?? row.args ?? row.arguments ?? {};
   const text = resultTextOf(row.output !== undefined ? row.output : row.result) +
     "\n" + String(row.error ?? row.output?.error ?? row.result?.error ?? "");
-  const status = String(row.status || "").toLowerCase();
-  const isError = row.isError === true || status === "error" ||
-    row.output?.isError === true || row.result?.isError === true;
+  const sources = toolSources(name, input);
+  const web = sources.some((source) =>
+    source.source === "web_search" || source.source === "web_fetch");
   const exit = exitCodeOfRow(row);
   const nonzero = typeof exit === "number" ? exit !== 0 : undefined;
-  if (isError || nonzero) return hasRefusalOrPermission(text);
-  const web = toolSources(name, input).some((source) =>
-    source.source === "web_search" || source.source === "web_fetch");
-  if (web && (hasRefusalOrPermission(text) ||
-      /\b(?:blocked|block|forbidden|403|401|429|denied|unavailable|rate[- ]?limit(?:ed)?)\b/i.test(text))) {
-    return true;
+  if (rowOwnError(row) || nonzero) return hasRefusalOrPermission(text);
+  if (web) {
+    const search = sources.some((source) => source.source === "web_search");
+    return search && webSearchFailureOfRow(row) !== null && hasRefusalOrPermission(text);
   }
   return false;
 }
@@ -568,7 +574,7 @@ export function evidenceHearingForScope(rows: any[], scope: "outside" | "project
   let count = 0;
   for (const row of rows || []) {
     if (!row || typeof row !== "object") continue;
-    if (String(row.status || "").toLowerCase() === "error" || row.isError === true) continue;
+    if (rowOwnError(row)) continue;
     if (webSearchFailureOfRow(row)) continue;
     const name = String(row.name ?? row.toolName ?? "");
     if (!name) continue;
@@ -593,7 +599,7 @@ export function evidenceHearing(rows: any[]): number {
   let count = 0;
   for (const row of rows || []) {
     if (!row || typeof row !== "object") continue;
-    if (String(row.status || "").toLowerCase() === "error" || row.isError === true) continue;
+    if (rowOwnError(row)) continue;
     if (webSearchFailureOfRow(row)) continue;
     const name = String(row.name ?? row.toolName ?? "");
     if (!name) continue;
@@ -962,12 +968,86 @@ export function sampleRate(name, fallback) {
 
 // seat answers which jurors to convene. It is pure except for the two sample hashes,
 // which are deterministic in the reply, so a replay seats the same turn the same way.
+// W8: carried work is a seat-only docket inherited from earlier open issue rows. It never
+// gates, never counts as a reply trip, and is always tried when it seats.
+function carriedEntriesOf(carried: any): Array<{
+  kind: string; sense: string; issue?: string; peer?: string; row?: string; why?: string; juryOnly?: boolean;
+}> {
+  if (Array.isArray(carried)) carried = { senses: carried };
+  if (!carried || typeof carried !== "object") return [];
+  const out: Array<{
+    kind: string; sense: string; issue?: string; peer?: string; row?: string; why?: string; juryOnly?: boolean;
+  }> = [];
+  const seen = new Set<string>();
+  const push = (raw: any) => {
+    if (!raw || typeof raw !== "object") return;
+    const sense = typeof raw.sense === "string" ? raw.sense.trim() : "";
+    if (!sense || seen.has(sense)) return;
+    seen.add(sense);
+    const kind = String(raw.kind || raw.name || "work").trim() || "work";
+    out.push({
+      kind,
+      sense,
+      ...(raw.issue || raw.carried ? { issue: String(raw.issue || raw.carried) } : {}),
+      ...(raw.peer ? { peer: String(raw.peer) } : {}),
+      ...(raw.row ? { row: String(raw.row) } : {}),
+      ...(raw.why ? { why: String(raw.why) } : {}),
+      ...(raw.juryOnly ? { juryOnly: true } : {}),
+    });
+  };
+  if (Array.isArray(carried.hits) && carried.hits.length) {
+    for (const hit of carried.hits) push(hit);
+    return out;
+  }
+  const senses = Array.isArray(carried.senses)
+    ? carried.senses.filter((sense: any) => typeof sense === "string" && sense.trim()) : [];
+  const kinds = Array.isArray(carried.kinds)
+    ? carried.kinds.filter((kind: any) => typeof kind === "string" && kind.trim()) : [];
+  const issues = Array.isArray(carried.issues) ? carried.issues : [];
+  for (let index = 0; index < senses.length; index += 1) {
+    const sense = String(senses[index]).trim();
+    const issue = issues.find((entry: any) => entry && Array.isArray(entry.senses) && entry.senses.includes(sense))
+      ?? issues[index] ?? issues[0];
+    const row = issue && Array.isArray(issue.rows) && issue.rows[0]
+      ? (issue.rows[0].ask || issue.rows[0].row) : undefined;
+    push({
+      kind: kinds[index] || kinds[0] || "work",
+      sense,
+      issue: issue?.issue || issue?.id,
+      peer: issue?.peer,
+      row,
+    });
+  }
+  return out;
+}
+
+function normalizeCarriedMeta(carried: any, entries: Array<{ sense: string }>): any {
+  if (Array.isArray(carried)) carried = { senses: carried };
+  if (!carried || typeof carried !== "object" || !entries.length) return null;
+  const senses: string[] = [];
+  for (const entry of entries) {
+    if (entry.sense && !senses.includes(entry.sense)) senses.push(entry.sense);
+  }
+  if (!senses.length) return null;
+  const issues = Array.isArray(carried.issues) ? carried.issues : [];
+  const kinds = Array.isArray(carried.kinds) ? carried.kinds : [];
+  return {
+    ...carried,
+    senses,
+    ...(kinds.length ? { kinds } : {}),
+    issues,
+  };
+}
+
 export function seat(input) {
   const source = input || {};
   const ask = source.ask || {};
   const reply = source.reply || "";
   const injected = Boolean(ask.injected);
   const docket = Array.isArray(ask.senses) ? ask.senses.slice() : [];
+  const carriedInput = ask.carried ?? source.carried ?? null;
+  const carriedEntries = carriedEntriesOf(carriedInput);
+  const carriedMeta = normalizeCarriedMeta(carriedInput, carriedEntries);
   const claim = claimTrips({
     reply: reply,
     testimony: source.testimony || "",
@@ -1005,6 +1085,14 @@ export function seat(input) {
       add(sense, { kind: "trip", name: "handback", sense: sense });
     }
   }
+  for (const entry of carriedEntries) {
+    add(entry.sense, {
+      kind: "carried", name: entry.kind, sense: entry.sense, seatOnly: true,
+      ...(entry.issue ? { issue: entry.issue } : {}),
+      ...(entry.peer ? { peer: entry.peer } : {}),
+      ...(entry.row ? { row: entry.row } : {}),
+    });
+  }
 
   // THE AUDIT SAMPLE. A seat that came only from a gating claim trip (`absence`,
   // `universal`) is priced at 1 in `samples.audit`, because auditing only the turns that
@@ -1013,7 +1101,7 @@ export function seat(input) {
   // any seat-only trip, is tried every time (wf-widen:3004-3042).
   let sampled = false;
   const gating = claim.trips.some((trip) => JURY_ONLY_TRIPS.indexOf(trip) === -1);
-  const always = docket.length > 0 ||
+  const always = docket.length > 0 || Boolean(carriedMeta) ||
     claim.trips.some((trip) => JURY_ONLY_TRIPS.indexOf(trip) !== -1);
   if (seats.length && gating && !always) {
     const rate = auditRate(source.audit);
@@ -1042,6 +1130,8 @@ export function seat(input) {
     sources: sources,
     trips: claim.trips,
     docket: docket,
+    carried: carriedMeta,
+    seatOnly: Boolean(carriedMeta),
     sampled: sampled,
     images: claim.images.files.length ? claim.images : null,
     stuck: claim.stuck || null,

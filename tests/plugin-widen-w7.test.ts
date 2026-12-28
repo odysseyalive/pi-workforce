@@ -7,6 +7,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { visibleWidth } from "../pwf/plugin/worklist.ts";
+import { createIssue } from "../pwf/plugin/issues.ts";
 import { STOP_ENTRY_TYPE, JURY_ENTRY_TYPE, WHY_ENTRY_TYPE, renderDimEntry, verdictEntryData } from "../pwf/plugin/tui-lines.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
@@ -408,6 +409,65 @@ test("a no-verdict judge result shows a dimmed no verdict line with its diagnost
   assert.ok(statuses.some((value) => /unjudged/.test(String(value ?? ""))),
     "status is updated to the unjudged notice after judging");
   await host.shutdown();
+});
+
+test("worked-row and carried Stop WIDEN lines carry their senses in the dimmed TUI entry", { concurrency: false, timeout: 30000 }, async (t) => {
+  const worked = isolated(t, "w7-worked-line");
+  installJuror(worked.agent);
+  installFakePi(worked.root);
+  enableJury(worked.root);
+  process.env.PI_WORKFORCE_LOOP = "on";
+  const workedSession = "ses-w7-worked-line";
+  const workedHost = await createHost(worked.project, workedSession);
+  await workedHost.emit("input", { source: "user", text: "Run the gateway tests now." });
+  await workedHost.emit("turn_end", turnEnd("Plan the gateway tests now."));
+  await workedHost.emit("before_agent_start", {
+    messageType: "custom",
+    message: { customType: "workforce-loop",
+      content: "The ask you planned is: Run the gateway tests now. Do it now." },
+    systemPromptOptions: { sections: {} },
+  });
+  await workedHost.emit("turn_end", turnEnd("The ask is to run the gateway tests now."));
+  await workedHost.emit("before_agent_start", {
+    messageType: "custom",
+    message: { customType: "workforce-loop",
+      content: "The ask you planned is: Run the gateway tests now. Do it now." },
+    systemPromptOptions: { sections: {} },
+  });
+  await workedHost.emit("tool_execution_end", {
+    toolCallId: "c-touch", toolName: "bash", isError: false,
+    args: { command: "pytest -q tests/test_gateway.py" },
+    result: { content: [{ type: "text", text: "1 passed" }], details: { exitCode: 0 } },
+  });
+  await workedHost.emit("turn_end", turnEnd("The gateway tests pass."));
+  const workedStops = workedHost.appended.filter((entry) => entry.customType === STOP_ENTRY_TYPE);
+  assert.equal(String(workedStops.at(-1).data.widen),
+    "Stop says: WIDEN work claim · needed touch · opened");
+  const workedRender = renderEntry(workedHost, STOP_ENTRY_TYPE, workedStops.at(-1).data, 120);
+  assert.equal(workedRender.lines.find((line) => /^Stop says: WIDEN /.test(line)),
+    "Stop says: WIDEN work claim · needed touch · opened");
+  assert.ok(workedRender.calls.some((call) => call.color === "dim"));
+  await workedHost.shutdown();
+
+  const carried = isolated(t, "w7-carried-line");
+  installJuror(carried.agent);
+  installFakePi(carried.root);
+  enableJury(carried.root);
+  process.env.PI_WORKFORCE_LOOP = "off";
+  const carriedSession = "ses-w7-carried-line";
+  createIssue(carried.project, carriedSession, "Investigate intermittent 403 errors on the gateway.");
+  createIssue(carried.project, carriedSession, "acknowledged");
+  const carriedHost = await createHost(carried.project, carriedSession);
+  await carriedHost.emit("input", { source: "user", text: "continue" });
+  await carriedHost.emit("turn_end", turnEnd("The third run is still on the pod."));
+  const carriedStops = carriedHost.appended.filter((entry) => entry.customType === STOP_ENTRY_TYPE);
+  assert.equal(String(carriedStops.at(-1).data.widen),
+    "Stop says: WIDEN carried work claim · needed touch · opened");
+  const carriedRender = renderEntry(carriedHost, STOP_ENTRY_TYPE, carriedStops.at(-1).data, 80);
+  assert.equal(carriedRender.lines.find((line) => /^Stop says: WIDEN /.test(line)),
+    "Stop says: WIDEN carried work claim · needed touch · opened");
+  assert.ok(carriedRender.calls.some((call) => call.color === "dim"));
+  await carriedHost.shutdown();
 });
 
 test("long verdict reasons are cut to renderer width without cutting the Judge label", async () => {

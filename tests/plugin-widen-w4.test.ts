@@ -324,7 +324,7 @@ test("blockerSourceNames and reasonFor honor the resolved blocker scope", () => 
 
 test("failed web searches are excluded from hearing counts and shape the widen order", () => {
   const failed = {
-    name: "web_search", status: "completed", input: { query: "test_calc" },
+    name: "web_search", status: "error", input: { query: "test_calc" },
     output: { content: [{ type: "text",
       text: "rate limit of the search service\nsecond line detail" }] },
   };
@@ -332,13 +332,17 @@ test("failed web searches are excluded from hearing counts and shape the widen o
     name: "mcp__any__web_search", status: "error", isError: true,
     input: { query: "test_calc" }, output: "service unavailable tomorrow\nmore detail",
   };
+  const successfulRateLimit = {
+    name: "web_search", status: "completed", input: { query: "test_calc" },
+    output: { content: [{ type: "text",
+      text: "rate limit of the search service\nsecond line detail" }] },
+  };
   assert.equal(webSearchFailureOfRow(failed), "rate limit of the search service");
   assert.equal(webSearchFailureOfRow(errored), "service unavailable tomorrow");
   assert.equal(failedWebSearch([failed, errored]), "rate limit of the search service");
-  assert.equal(webSearchFailureOfRow({
-    name: "web_search", status: "completed", input: { query: "x" },
-    output: "Gateway 403 caused by an expired upstream token.",
-  }), null, "a successful result that merely explains a 403 is not a failed search");
+  assert.equal(webSearchFailureOfRow(successfulRateLimit), null,
+    "a successful result that mentions a rate limit is not a failed search");
+  assert.equal(evidenceHearingForScope([successfulRateLimit], "outside"), 1);
   assert.equal(evidenceHearingForScope([failed], "outside"), 0);
   assert.equal(evidenceHearingForScope([failed], "project"), 0);
   assert.equal(evidenceHearing([failed]), 0);
@@ -363,6 +367,73 @@ test("failed web searches are excluded from hearing counts and shape the widen o
   assert.match(pageReader, /web_fetch \(the web page reader\)/);
   assert.match(pageReader, /The web search failed with "rate limit of the search service"/);
   assert.doesNotMatch(pageReader, /researcher/);
+});
+
+test("web search failure uses own status or a leading Error: text; result words mean nothing", () => {
+  const search = (output: string, options: { status?: string; isError?: boolean } = {}) => ({
+    name: "web_search", status: options.status ?? (options.isError ? "error" : "completed"),
+    ...(options.isError ? { isError: true } : {}), input: { query: "q" }, output,
+  });
+  const successful = [
+    ["pasta recipe", "Title: Pasta\nURL: https://a.example\nText: boil water"],
+    ["HTTP 403 result", "Title: Policy\nURL: https://a.example\nText: generic agents get HTTP 403"],
+    ["the word blocked", "Title: IP blocked?\nURL: https://a.example\nText: how to ask"],
+    ["rate limit result", "Title: API rate limits\nURL: https://a.example\nText: 429 explained"],
+    ["no results found", "No results found."],
+  ] as const;
+  for (const [label, output] of successful) {
+    const row = search(output);
+    assert.equal(webSearchFailureOfRow(row), null, label + " is not a failed search");
+    assert.equal(failedWebSearch([row]), null, label + " is not a failed search");
+    assert.equal(evidenceHearingForScope([row], "outside"), 1, label + " counts as a hearing source");
+    assert.equal(evidenceHearing([row]), 1, label + " counts as hearing");
+    assert.equal(hasOwnRefusal([row]), false, label + " is not an own refused call");
+  }
+
+  const realError = search("You've hit the search service's rate limit", { isError: true });
+  assert.equal(webSearchFailureOfRow(realError), "You've hit the search service's rate limit");
+  assert.equal(evidenceHearingForScope([realError], "outside"), 0);
+  assert.equal(hasOwnRefusal([realError]), true);
+
+  const errorText = search("Error: You've hit Exa's free MCP rate limit.");
+  assert.equal(webSearchFailureOfRow(errorText), "Error: You've hit Exa's free MCP rate limit.");
+  assert.equal(failedWebSearch([errorText]), "Error: You've hit Exa's free MCP rate limit.");
+  assert.equal(evidenceHearingForScope([errorText], "outside"), 0);
+  assert.equal(hasOwnRefusal([errorText]), true);
+
+  const errorWithResult = search("Error: partial failure\nTitle: Pasta\nURL: https://a.example\nText: boil water");
+  assert.equal(webSearchFailureOfRow(errorWithResult), null,
+    "an Error: prefix that still holds a result is not a failed search");
+
+  const pageContent403 = {
+    name: "web_fetch", status: "completed", input: { url: "https://a.example" },
+    output: "HTTP 403: Forbidden",
+  };
+  assert.equal(webSearchFailureOfRow(pageContent403), null);
+  assert.equal(evidenceHearingForScope([pageContent403], "outside"), 1,
+    "a completed page read whose content mentions 403 counts as a source");
+  assert.equal(hasOwnRefusal([pageContent403]), false,
+    "page content words do not make an own refused call");
+  const pageErrorText = {
+    name: "web_fetch", status: "completed", input: { url: "https://a.example" },
+    output: "Error: rate limit on page",
+  };
+  assert.equal(hasOwnRefusal([pageErrorText]), false,
+    "the page reader ignores Error: text and uses its own status/isError only");
+  assert.equal(evidenceHearingForScope([pageErrorText], "outside"), 1);
+  const pageError = {
+    name: "web_fetch", status: "error", isError: true, input: { url: "https://a.example" },
+    output: "HTTP 403: Forbidden",
+  };
+  assert.equal(evidenceHearingForScope([pageError], "outside"), 0);
+  assert.equal(hasOwnRefusal([pageError]), true);
+  const pageStatusFailed = {
+    name: "web_fetch", status: "completed", input: { url: "https://a.example" },
+    output: { status: "failed", content: [{ type: "text", text: "permission denied" }] },
+  };
+  assert.equal(evidenceHearingForScope([pageStatusFailed], "outside"), 0,
+    "the page reader's own output status field marks a failed call");
+  assert.equal(hasOwnRefusal([pageStatusFailed]), true);
 });
 
 test("ask-triggered widening uses the job wording and reply stuck claims keep the blocker quote", () => {
@@ -680,11 +751,21 @@ test("refusal: only the session's own refused call counts, never a log or source
   }];
   assert.equal(hasOwnRefusal(failedOwn), true);
   assert.equal(stuckBlocker({ reply: "The cause is unknown.", incoming, evidence: failedOwn }), null);
-  const webBlock = [{
+  const webContentBlock = [{
     name: "web_fetch", status: "completed", input: { url: "https://vendor.example/search" },
     output: "HTTP 403: Forbidden",
   }];
-  assert.equal(hasOwnRefusal(webBlock), true, "a web tool reporting a block is an own refused call");
+  assert.equal(hasOwnRefusal(webContentBlock), false,
+    "page content that mentions 403 is not the session's own refused call");
+  assert.equal(evidenceHearingForScope(webContentBlock, "outside"), 1,
+    "the completed page read counts as a hearing source, not a refusal");
+  assert.equal(stuckBlocker({ reply: "The cause is unknown.", incoming, evidence: webContentBlock }), null,
+    "the hearing source settles the outside blocker; no refusal is needed");
+  const webBlock = [{
+    name: "web_fetch", status: "error", isError: true, input: { url: "https://vendor.example/search" },
+    output: "HTTP 403: Forbidden",
+  }];
+  assert.equal(hasOwnRefusal(webBlock), true, "a failed web call whose own status is error is an own refused call");
   assert.equal(stuckBlocker({ reply: "The cause is unknown.", incoming, evidence: webBlock }), null);
   for (const row of [
     { name: "bash", status: "error", isError: true, input: { command: "grep foo x" }, output: "" },
@@ -882,9 +963,9 @@ test("ask widening after a failed web search names the failure and retries once"
   await host.emit("input", { source: "user",
     text: "Investigate the intermittent HTTP 403 on the vendor site. The cause is still unknown." });
   await host.emit("tool_execution_end", {
-    toolCallId: "call-search-fail", toolName: "mcp__proof__web_search", isError: false,
+    toolCallId: "call-search-fail", toolName: "mcp__proof__web_search", isError: true,
     args: { query: "vendor intermittent 403" },
-    result: { content: [{ type: "text",
+    result: { isError: true, content: [{ type: "text",
       text: "rate limit of the search service\nplease retry later" }] },
   });
   const event = turnEnd("The cause is unknown.");
