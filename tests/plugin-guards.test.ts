@@ -899,9 +899,13 @@ test("heavy test commands wrap wf-heavy run inside the grace wrapper without wai
     content: [{ type: "text", text: `\nPWF_BG_PID=${process.pid}\nPWF_BG_LOG=${logPath}\n` }],
   }, ctx);
   const visible = resultText(toolResult);
-  assert.equal(visible, `Running test command in background (pid ${process.pid}).`);
+  assert.match(visible, /Run the tests/);
+  assert.match(visible, new RegExp(`pid ${process.pid}`));
+  assert.match(visible, /still running/i);
+  assert.match(visible, /MUST NOT be started again/i);
+  assert.match(visible, /result will arrive by itself when it ends/i);
   assert.doesNotMatch(visible, /PWF_BG_|\[workforce background\]/);
-  assert.ok(!visible.includes(logPath));
+  assert.ok(visible.includes(logPath));
   const modelMessage = messages.find((entry) => entry.message.customType === "workforce-background-start")?.message;
   assert.ok(modelMessage, "full background start detail goes to the model as a hidden custom message");
   assert.equal(modelMessage.display, false);
@@ -940,9 +944,13 @@ test("non-heavy test commands use the grace wrapper with a log and no wf-heavy r
     content: [{ type: "text", text: `\nPWF_BG_PID=${process.pid}\nPWF_BG_LOG=${logPath}\n` }],
   }, ctx);
   const visible = resultText(toolResult);
-  assert.equal(visible, `Running test command in background (pid ${process.pid}).`);
+  assert.match(visible, /Run the tests/);
+  assert.match(visible, new RegExp(`pid ${process.pid}`));
+  assert.match(visible, /still running/i);
+  assert.match(visible, /MUST NOT be started again/i);
+  assert.match(visible, /result will arrive by itself when it ends/i);
   assert.doesNotMatch(visible, /PWF_BG_|\[workforce background\]/);
-  assert.ok(!visible.includes(logPath));
+  assert.ok(visible.includes(logPath));
   const modelMessage = messages.find((entry) => entry.message.customType === "workforce-background-start")?.message;
   assert.ok(modelMessage);
   assert.equal(modelMessage.display, false);
@@ -1058,9 +1066,13 @@ test("long non-test script commands auto-background detached with a log, quick s
     content: [{ type: "text", text: run.stdout }],
   }, ctx);
   const visible = resultText(toolResult);
-  assert.equal(visible, `Running script command in background (pid ${pid}).`);
+  assert.match(visible, /Run slow\.sh/);
+  assert.match(visible, new RegExp(`pid ${pid}`));
+  assert.match(visible, /still running/i);
+  assert.match(visible, /MUST NOT be started again/i);
+  assert.match(visible, /result will arrive by itself when it ends/i);
   assert.doesNotMatch(visible, /PWF_BG_|\[workforce background\]/);
-  assert.ok(!visible.includes(logPath!));
+  assert.ok(visible.includes(logPath!));
   const modelMessage = messages.find((entry) => entry.message.customType === "workforce-background-start")?.message;
   assert.ok(modelMessage);
   assert.equal(modelMessage.display, false);
@@ -1134,9 +1146,13 @@ test("heavy long scripts wait in the heavy queue without blocking the main sessi
     content: [{ type: "text", text: run.stdout }],
   }, ctx);
   const visible = resultText(toolResult);
-  assert.equal(visible, `Running heavy command in background (pid ${pid}).`);
+  assert.match(visible, /Run heavy\.sh/);
+  assert.match(visible, new RegExp(`pid ${pid}`));
+  assert.match(visible, /still running/i);
+  assert.match(visible, /MUST NOT be started again/i);
+  assert.match(visible, /result will arrive by itself when it ends/i);
   assert.doesNotMatch(visible, /PWF_BG_|\[workforce background\]/);
-  assert.ok(!visible.includes(logPath!));
+  assert.ok(visible.includes(logPath!));
   const modelMessage = messages.find((entry) => entry.message.customType === "workforce-background-start")?.message;
   assert.ok(modelMessage);
   assert.equal(modelMessage.display, false);
@@ -1713,7 +1729,12 @@ test("background job completion wakes the session with exit code and log tail, t
       content: [{ type: "text", text: `\nPWF_BG_PID=${child.pid}\nPWF_BG_LOG=${logPath}\n` }],
     }, ctx);
     const visible = resultText(toolResult);
-    assert.equal(visible, `Running in background (pid ${child.pid}).`);
+    assert.match(visible, /Run a sleep command/);
+    assert.match(visible, new RegExp(`pid ${child.pid}`));
+    assert.match(visible, /still running/i);
+    assert.match(visible, /MUST NOT be started again/i);
+    assert.match(visible, /result will arrive by itself when it ends/i);
+    assert.ok(visible.includes(logPath));
     assert.doesNotMatch(visible, /PWF_BG_|\[workforce background\]/);
     const startMessage = messages.find((entry) => entry.message.customType === "workforce-background-start")?.message;
     assert.ok(startMessage, "start detail is delivered to the model");
@@ -1760,8 +1781,12 @@ test("raw background markers are reduced to one short user line and full pid/log
     content: [{ type: "text", text: "\nPWF_BG_PID=4242\nPWF_BG_LOG=/tmp/raw-bg.log\n" }],
   }, ctx);
   const visible = resultText(result);
-  assert.equal(visible, "Running in background (pid 4242).");
-  assert.doesNotMatch(visible, /PWF_BG_|\[workforce background\]|\/tmp\/raw-bg\.log/);
+  assert.match(visible, /pid 4242/);
+  assert.match(visible, /still running/i);
+  assert.match(visible, /MUST NOT be started again/i);
+  assert.match(visible, /result will arrive by itself when it ends/i);
+  assert.ok(visible.includes("/tmp/raw-bg.log"));
+  assert.doesNotMatch(visible, /\[workforce background\]/);
   const hidden = messages.find((entry) => entry.message.customType === "workforce-background-start");
   assert.ok(hidden, "raw marker result still gives the model a hidden detail message");
   assert.equal(hidden!.message.display, false);

@@ -687,6 +687,74 @@ export function commandDigest(command: string): string {
   return createHash("sha256").update(command).digest("hex");
 }
 
+/** Whitespace-insensitive command text used for duplicate-run checks and stored digests. */
+export function normalizeScriptCommand(command: string): string {
+  const text = String(command ?? "").replace(/\r\n?/g, "\n").trim();
+  if (!text) return "";
+  const withoutBackground = text.replace(/&\s*$/, "").trim();
+  return withoutBackground.replace(/\s+/g, " ");
+}
+
+function sidecarErrorText(error: unknown): string {
+  const parts: string[] = [];
+  const candidate = error as any;
+  for (const key of ["stderr", "stdout"]) {
+    const value = candidate?.[key];
+    if (typeof value === "string") parts.push(value);
+    else if (value && typeof value.toString === "function") parts.push(value.toString());
+  }
+  if (typeof candidate?.message === "string") parts.push(candidate.message);
+  return parts.join("\n");
+}
+
+/** Options named by an argparse "unrecognized arguments" failure. */
+export function unrecognizedCliOptions(error: unknown, stderr?: string): string[] {
+  let text = sidecarErrorText(error);
+  if (stderr) text += `\n${stderr}`;
+  const options = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const marker = "unrecognized arguments:";
+    const index = line.toLowerCase().indexOf(marker);
+    if (index < 0) continue;
+    const fragment = line.slice(index + marker.length);
+    for (const match of fragment.matchAll(/--[A-Za-z0-9][A-Za-z0-9-]*/g)) options.add(match[0]);
+  }
+  return [...options];
+}
+
+export function cliFailureStatus(error: unknown): number | undefined {
+  const candidate = error as any;
+  if (typeof candidate?.status === "number") return candidate.status;
+  if (typeof candidate?.code === "number") return candidate.code;
+  return undefined;
+}
+
+export function argsWithoutCliOptions(args: string[], options: Iterable<string>): string[] | undefined {
+  const remove = new Set(options);
+  if (!remove.size) return undefined;
+  const kept: string[] = [];
+  let removed = false;
+  for (let index = 0; index < args.length; index += 1) {
+    if (remove.has(args[index])) {
+      removed = true;
+      index += 1;
+      continue;
+    }
+    kept.push(args[index]);
+  }
+  return removed ? kept : undefined;
+}
+
+/** Retry only when a sidecar rejected one of the named optional arguments. */
+export function retryArgsWithoutUnknownOptions(args: string[], error: unknown,
+  removable: Iterable<string>, stderr?: string): string[] | undefined {
+  if (cliFailureStatus(error) !== 2) return undefined;
+  const allowed = new Set(removable);
+  const unknown = unrecognizedCliOptions(error, stderr).filter((option) => allowed.has(option));
+  if (!unknown.length) return undefined;
+  return argsWithoutCliOptions(args, unknown);
+}
+
 export function heavyRequestId(session: string, toolCallId: string, command: string): string {
   return "hreq-" + createHash("sha256")
     .update(`${session}\n${toolCallId}\n${commandDigest(command)}`)
@@ -773,12 +841,20 @@ function noticeText(parsed: any, fallback: string): string {
 export function heavyAdvisory(cwd: string, session: string, command: string, pid: number, requestId?: string, description?: string): HeavyAdvisory {
   const sidecar = sidecarPath(cwd);
   if (!sidecar) return { notice: "Workforce heavy sidecar unavailable; continuing without heavy queue.", degraded: true };
-  const args = [sidecar, "acquire", "--session", session, "--digest", commandDigest(command),
+  let args = [sidecar, "acquire", "--session", session, "--digest", commandDigest(normalizeScriptCommand(command)),
     "--label", "shell-heavy", "--lane", heavyLane(command), "--pid", String(pid),
     "--description", description || describeScriptCommand(command)];
   if (requestId) args.push("--request-id", requestId);
   try {
-    const output = execFileSync("python3", args, { cwd, env: process.env, encoding: "utf8", timeout: 1500 });
+    let output: string;
+    try {
+      output = execFileSync("python3", args, { cwd, env: process.env, encoding: "utf8", timeout: 1500 });
+    } catch (error) {
+      const retry = retryArgsWithoutUnknownOptions(args, error, ["--description"]);
+      if (!retry) throw error;
+      args = retry;
+      output = execFileSync("python3", args, { cwd, env: process.env, encoding: "utf8", timeout: 1500 });
+    }
     const parsed = JSON.parse(output.trim().split("\n").pop() || "{}");
     const notice = noticeText(parsed, parsed.acquired ? "Heavy slot acquired." : "Heavy slot busy; queued.");
     return { acquired: Boolean(parsed.acquired), ticketId: parsed.ticket?.id, notice };
@@ -793,6 +869,11 @@ function runSidecar<T>(cwd: string, sidecar: string, args: string[], signal?: Ab
       cwd, env: process.env, encoding: "utf8", maxBuffer: 1024 * 1024, signal,
     }, (error, stdout, stderr) => {
       if (error) {
+        const retry = retryArgsWithoutUnknownOptions(args, error, ["--description"], stderr ? String(stderr) : "");
+        if (retry) {
+          resolve(runSidecar<T>(cwd, sidecar, retry, signal));
+          return;
+        }
         const detail = stderr ? `: ${String(stderr).trim()}` : "";
         reject(new Error(`wf-heavy ${args[0]} failed: ${error.message}${detail}`));
         return;
@@ -822,7 +903,7 @@ function acquireArgs(request: HeavyAcquireRequest): string[] {
   const args = [
     "acquire",
     "--session", request.session,
-    "--digest", commandDigest(request.command),
+    "--digest", commandDigest(normalizeScriptCommand(request.command)),
     "--label", request.label ?? "shell-heavy",
     "--description", request.description || describeScriptCommand(request.command),
     "--lane", request.lane ?? heavyLane(request.command),

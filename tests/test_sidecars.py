@@ -636,6 +636,34 @@ class SidecarTests(unittest.TestCase):
                 child.kill()
             child.wait()
 
+    def test_bg_watch_add_persists_optional_command_and_digest(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.2)"])
+        try:
+            added = run_cli([sys.executable, str(BG), "add", "--pid", str(child.pid),
+                             "--session", "s-match", "--label", "fixture",
+                             "--description", "Run the fixture", "--command", "pytest -q",
+                             "--digest", "db6a8f"], self.env)
+            self.assertEqual(added["job"]["command"], "pytest -q")
+            self.assertEqual(added["job"]["digest"], "db6a8f")
+            status = run_cli([sys.executable, str(BG), "status"], self.env)
+            self.assertEqual(status["jobs"][0]["command"], "pytest -q")
+            self.assertEqual(status["jobs"][0]["digest"], "db6a8f")
+            child.wait()
+            plain = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.2)"])
+            try:
+                added_plain = run_cli([sys.executable, str(BG), "add", "--pid", str(plain.pid),
+                                       "--session", "s-match", "--label", "plain"], self.env)
+                self.assertNotIn("command", added_plain["job"])
+                self.assertNotIn("digest", added_plain["job"])
+            finally:
+                if plain.poll() is None:
+                    plain.kill()
+                plain.wait()
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+
     def test_heavy_acquire_and_run_persist_optional_description(self):
         acquired = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "s-desc",
                             "--digest", "d-desc", "--label", "test", "--description",

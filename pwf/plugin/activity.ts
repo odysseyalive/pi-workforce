@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentSlotsSidecar } from "./agent-slots.ts";
-import { scriptDescriptionFromStored } from "./heavy.ts";
+import { commandDigest, normalizeScriptCommand, scriptDescriptionFromStored } from "./heavy.ts";
 import { loadAllSessionLedgers } from "./issues.ts";
 
 export interface ActivityCounts {
@@ -128,6 +128,7 @@ export interface SessionScript {
 interface CollectedScript {
   row: SessionScript;
   kind: "heavy" | "background";
+  record: any;
 }
 
 function scriptElapsedSeconds(record: any): number {
@@ -162,6 +163,7 @@ function collectSessionScripts(cwd: string, session?: string): CollectedScript[]
       if (!backgroundAlive(job)) continue;
       collected.push({
         kind: "background",
+        record: job,
         row: {
           id: scriptId(job, "job"),
           description: scriptDescriptionFromStored(job),
@@ -182,6 +184,7 @@ function collectSessionScripts(cwd: string, session?: string): CollectedScript[]
       if (!pidAlive(ticket.pid)) continue;
       collected.push({
         kind: "heavy",
+        record: ticket,
         row: {
           id: scriptId(ticket, "heavy"),
           description: scriptDescriptionFromStored(ticket),
@@ -200,6 +203,7 @@ function collectSessionScripts(cwd: string, session?: string): CollectedScript[]
       if (queuedPid !== undefined && !pidAlive(queuedPid)) continue;
       collected.push({
         kind: "heavy",
+        record: ticket,
         row: {
           id: scriptId(ticket, "heavy"),
           description: scriptDescriptionFromStored(ticket),
@@ -215,6 +219,53 @@ function collectSessionScripts(cwd: string, session?: string): CollectedScript[]
 
 export function listSessionScripts(cwd: string, session?: string): SessionScript[] {
   return collectSessionScripts(cwd, session).map((entry) => entry.row);
+}
+
+export interface RunningScriptMatch extends SessionScript {
+  kind: "heavy" | "background";
+  pid?: number;
+  log?: string;
+}
+
+/** Find a live script in this session whose command/digest matches the same command. */
+export function findRunningScriptCommand(cwd: string, session: string, command: string): RunningScriptMatch | undefined {
+  const normalized = normalizeScriptCommand(command);
+  if (!normalized) return undefined;
+  const digests = new Set([
+    commandDigest(command),
+    commandDigest(command.trim()),
+    commandDigest(normalized),
+  ]);
+  const shortHashes = new Set([...digests].map((digest) => digest.slice(0, 10)));
+  for (const entry of collectSessionScripts(cwd, session)) {
+    const record = entry.record;
+    const storedCommand = typeof record?.command === "string" ? normalizeScriptCommand(record.command) : "";
+    if (storedCommand && storedCommand === normalized) {
+      return {
+        ...entry.row, kind: entry.kind,
+        ...(pidNumber(record.pid) !== undefined ? { pid: pidNumber(record.pid) } : {}),
+        ...(typeof record.log === "string" ? { log: record.log } : {}),
+      };
+    }
+    const storedDigest = typeof record?.digest === "string" ? record.digest : "";
+    if (storedDigest && digests.has(storedDigest)) {
+      return {
+        ...entry.row, kind: entry.kind,
+        ...(pidNumber(record.pid) !== undefined ? { pid: pidNumber(record.pid) } : {}),
+        ...(typeof record.log === "string" ? { log: record.log } : {}),
+      };
+    }
+    const label = typeof record?.label === "string" ? record.label : "";
+    const labelHash = /^bash-([0-9a-f]{6,})$/i.exec(label);
+    if (labelHash && shortHashes.has(labelHash[1].slice(0, 10))) {
+      return {
+        ...entry.row, kind: entry.kind,
+        ...(pidNumber(record.pid) !== undefined ? { pid: pidNumber(record.pid) } : {}),
+        ...(typeof record.log === "string" ? { log: record.log } : {}),
+      };
+    }
+  }
+  return undefined;
 }
 
 export function activityCounts(cwd: string, session?: string): ActivityCounts {

@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentDir } from "./config.ts";
-import { commandInvocations, describeScriptCommand, extractScriptDescription } from "./heavy.ts";
+import { commandDigest, commandInvocations, describeScriptCommand, extractScriptDescription, normalizeScriptCommand, retryArgsWithoutUnknownOptions } from "./heavy.ts";
 import { normalizeAgentDescription } from "./short-text.ts";
 
 const LIGHT_COMMANDS = new Set([
@@ -322,22 +322,37 @@ export interface HeavyBackgroundOptions {
   timeoutSeconds?: number;
 }
 
+function shellRetryWithoutDescription(withDescription: string[], withoutDescription: string[]): string {
+  const primary = withDescription.join(" ");
+  const fallback = withoutDescription.join(" ");
+  return `__pwf_desc_err=$(mktemp "\${TMPDIR:-/tmp}/pwf-desc.XXXXXX" 2>/dev/null || printf '/tmp/pwf-desc-%s' "$$"); ` +
+    `{ ${primary}; } 2>"$__pwf_desc_err"; __pwf_desc_ec=$?; ` +
+    `if [ "$__pwf_desc_ec" -eq 2 ] && grep -q 'unrecognized arguments:.*--description' "$__pwf_desc_err"; then ` +
+    `rm -f "$__pwf_desc_err"; ${fallback}; ` +
+    `else cat "$__pwf_desc_err" >&2; rm -f "$__pwf_desc_err"; (exit "$__pwf_desc_ec"); fi`;
+}
+
 /** Build the wf-heavy run invocation that waits for a slot and runs the command with output to the log. */
 export function heavyRunCommand(options: HeavyBackgroundOptions): string {
   const quotedLog = quoteShellArg(options.logPath);
   const description = options.description || describeScriptCommand(options.command);
-  const args = [
-    "python3", quoteShellArg(options.sidecar), "run",
-    "--session", quoteShellArg(options.session),
-    "--digest", quoteShellArg(options.digest),
-    "--label", quoteShellArg(options.label ?? "test"),
-    "--description", quoteShellArg(description),
-    "--lane", quoteShellArg(options.lane),
-    "--log", quotedLog,
-    "--request-id", quoteShellArg(options.requestId),
-    "--command", quoteShellArg(options.command),
-  ];
-  return args.join(" ");
+  const buildArgs = (includeDescription: boolean): string[] => {
+    const args = [
+      "python3", quoteShellArg(options.sidecar), "run",
+      "--session", quoteShellArg(options.session),
+      "--digest", quoteShellArg(options.digest),
+      "--label", quoteShellArg(options.label ?? "test"),
+    ];
+    if (includeDescription) args.push("--description", quoteShellArg(description));
+    args.push(
+      "--lane", quoteShellArg(options.lane),
+      "--log", quotedLog,
+      "--request-id", quoteShellArg(options.requestId),
+      "--command", quoteShellArg(options.command),
+    );
+    return args;
+  };
+  return shellRetryWithoutDescription(buildArgs(true), buildArgs(false));
 }
 
 /**
@@ -392,23 +407,54 @@ export function backgroundSidecar(cwd: string): string | undefined {
 }
 
 export function registerBackgroundJob(cwd: string, session: string, pid: number, command: string,
-  logPath?: string, description?: string): string {
+  logPath?: string, description?: string, matchCommand?: string): string {
   const sidecar = backgroundSidecar(cwd);
   if (!sidecar) return "Workforce background watcher unavailable; continuing.";
-  const label = `bash-${createHash("sha256").update(command).digest("hex").slice(0, 10)}`;
+  const normalized = normalizeScriptCommand(matchCommand ?? command);
+  const digest = commandDigest(normalized);
+  const label = `bash-${digest.slice(0, 10)}`;
   const scriptDescription = normalizeAgentDescription(description) || describeScriptCommand(command);
-  const args = [sidecar, "add", "--pid", String(pid), "--session", session, "--label", label,
-    "--description", scriptDescription];
+  let args = [sidecar, "add", "--pid", String(pid), "--session", session, "--label", label,
+    "--description", scriptDescription, "--command", command, "--digest", digest];
   if (logPath) args.push("--log", logPath, "--exit-file", `${logPath}.status`);
+  const removable = ["--description", "--command", "--digest"];
   try {
-    const output = execFileSync("python3", args,
-      { cwd, env: process.env, encoding: "utf8", timeout: 1500 });
+    let output: string | undefined;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        output = execFileSync("python3", args,
+          { cwd, env: process.env, encoding: "utf8", timeout: 1500 });
+        break;
+      } catch (error) {
+        const retry = retryArgsWithoutUnknownOptions(args, error, removable);
+        if (!retry) throw error;
+        args = retry;
+      }
+    }
+    if (output === undefined) throw new Error("wf-bg-watch add failed");
     const parsed = JSON.parse(output.trim().split("\n").pop() || "{}");
     const logPart = logPath ? ` (log ${logPath})` : "";
     return `tracked background pid ${pid} as ${parsed.job?.id ?? "unknown"}${logPart}`;
   } catch (error) {
     return `background watcher degraded: ${error instanceof Error ? error.message : String(error)}`;
   }
+}
+
+export interface RunningScriptNotice {
+  description: string;
+  pid?: number;
+  logPath?: string;
+  label?: string;
+}
+
+/** Wording shown when a bash command is still running in the background. */
+export function formatRunningScriptNotice(script: RunningScriptNotice): string {
+  const description = normalizeAgentDescription(script.description) ||
+    normalizeAgentDescription(script.label) || "A background script";
+  const pidPart = script.pid !== undefined ? ` (pid ${script.pid})` : "";
+  const logPart = script.logPath ? ` Log: ${script.logPath}` : " Log: not captured";
+  return `${description}${pidPart} is still running in the background. It MUST NOT be started again; ` +
+    `its result will arrive by itself when it ends.${logPart}`;
 }
 
 export interface BackgroundNotice {

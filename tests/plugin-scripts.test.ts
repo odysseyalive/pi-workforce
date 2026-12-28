@@ -288,12 +288,28 @@ test("S2 real leftover scripts are tracked for & mid-command, two jobs, nohup, s
       assert.deepEqual(jobs.map((job) => job.description).sort(), scenario.expectDescriptions.slice().sort(), scenario.name);
       for (const job of jobs) assert.equal(processAlive(job.pid), true, `${scenario.name}: job pid stays alive`);
       if (scenario.name === "nohup") {
-        assert.match(result.visible.trim(), /^pid \d+$/);
+        const lines = result.visible.trim().split("\n");
+        assert.match(lines[0], /^pid \d+$/);
         assert.ok(String(jobs[0].log).endsWith(scenario.log!));
+        assert.ok(result.visible.includes(String(jobs[0].log)));
+        assert.match(result.visible, /Run slow_report\.py/);
+        assert.match(result.visible, /still running/i);
+        assert.match(result.visible, /MUST NOT be started again/i);
+        assert.match(result.visible, /result will arrive by itself when it ends/i);
       } else if (scenario.name === "trailing") {
-        assert.match(result.visible.trim(), /^Running in background \(pid \d+\)\.$/);
+        assert.match(result.visible.trim(), /^Run slow_report\.py \(pid \d+\) is still running in the background\./);
+        assert.match(result.visible, /MUST NOT be started again/i);
+        assert.match(result.visible, /result will arrive by itself when it ends/i);
+        assert.match(result.visible, /Log: /);
       } else {
-        assert.equal(result.visible.trim(), "started", `${scenario.name}: normal output is preserved`);
+        assert.match(result.visible.trim(), /^started/, `${scenario.name}: normal output is preserved`);
+        for (const description of scenario.expectDescriptions) {
+          assert.ok(result.visible.includes(description), `${scenario.name}: names ${description}`);
+        }
+        assert.match(result.visible, /still running/i, scenario.name);
+        assert.match(result.visible, /MUST NOT be started again/i, scenario.name);
+        assert.match(result.visible, /result will arrive by itself when it ends/i, scenario.name);
+        assert.match(result.visible, /Log: /, scenario.name);
         assert.equal(result.visible.includes("PWF_"), false, `${scenario.name}: internal markers stay hidden`);
       }
       await stopJobs(jobs.map((job) => job.pid));
@@ -312,7 +328,12 @@ test("S2 non-auto-wrapped commands are observed, silent commands register nothin
     resetBgState();
     const light = await runObservedCommand(harness, project, "call-light-leftover", "tail -f /dev/null & echo ready");
     assert.equal(light.run.status, 0);
-    assert.equal(light.visible.trim(), "ready", "marker lines are stripped from normal output");
+    assert.match(light.visible.trim(), /^ready/, "normal output is preserved and marker lines are stripped");
+    assert.match(light.visible, /Run a tail command/);
+    assert.match(light.visible, /still running/i);
+    assert.match(light.visible, /MUST NOT be started again/i);
+    assert.match(light.visible, /result will arrive by itself when it ends/i);
+    assert.match(light.visible, /Log: /);
     const scripts = listSessionScripts(project, session);
     assert.equal(scripts.length, 1);
     assert.equal(scripts[0].description, "Run a tail command");
@@ -402,5 +423,217 @@ test("guards pass the extracted description into wf-heavy run and wf-bg-watch re
   } finally {
     child.kill("SIGKILL");
     await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  }
+});
+
+test("S2b helper option failure: old wf-heavy and wf-bg-watch rejecting --description still run commands and register jobs", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { project } = isolated(t);
+  const bin = join(project, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  const oldHeavyLog = join(project, "old-heavy-args.log");
+  const oldBgLog = join(project, "old-bg-args.log");
+  writeFileSync(join(bin, "wf-heavy"), `#!/usr/bin/env python3
+import argparse, json, os, subprocess, sys
+log = os.environ.get("OLD_HEAVY_LOG")
+if log:
+    with open(log, "a") as handle:
+        handle.write(json.dumps(sys.argv[1:]) + "\\n")
+if "--description" in sys.argv:
+    sys.stderr.write("usage: wf-heavy\\nwf-heavy: error: unrecognized arguments: --description\\n")
+    sys.exit(2)
+parser = argparse.ArgumentParser()
+sub = parser.add_subparsers(dest="command")
+acquire = sub.add_parser("acquire")
+acquire.add_argument("--session", required=True)
+acquire.add_argument("--digest", required=True)
+acquire.add_argument("--label")
+acquire.add_argument("--lane")
+acquire.add_argument("--pid")
+acquire.add_argument("--request-id")
+run = sub.add_parser("run")
+run.add_argument("--session", required=True)
+run.add_argument("--digest", required=True)
+run.add_argument("--label")
+run.add_argument("--lane")
+run.add_argument("--log", required=True)
+run.add_argument("--request-id")
+run.add_argument("--command", dest="run_command", required=True)
+args = parser.parse_args()
+if args.command == "acquire":
+    print(json.dumps({"acquired": True, "ticket": {"id": "h-old"}}))
+elif args.command == "run":
+    with open(args.log, "ab") as handle:
+        status = subprocess.call(["/bin/sh", "-c", args.run_command], stdout=handle, stderr=handle)
+    sys.exit(status)
+`);
+  writeFileSync(join(bin, "wf-bg-watch"), `#!/usr/bin/env python3
+import argparse, json, os, sys
+log = os.environ.get("OLD_BG_LOG")
+if log:
+    with open(log, "a") as handle:
+        handle.write(json.dumps(sys.argv[1:]) + "\\n")
+if "--description" in sys.argv:
+    sys.stderr.write("usage: wf-bg-watch\\nwf-bg-watch: error: unrecognized arguments: --description\\n")
+    sys.exit(2)
+parser = argparse.ArgumentParser()
+sub = parser.add_subparsers(dest="command")
+add = sub.add_parser("add")
+add.add_argument("--pid", type=int, required=True)
+add.add_argument("--session", required=True)
+add.add_argument("--label")
+add.add_argument("--log")
+add.add_argument("--exit-file")
+add.add_argument("--command", dest="job_command")
+add.add_argument("--digest")
+args = parser.parse_args()
+job = {"id": "job-old-bg", "pid": args.pid, "session": args.session, "label": args.label, "state": "running"}
+if args.job_command: job["command"] = args.job_command
+if args.digest: job["digest"] = args.digest
+if args.log: job["log"] = args.log
+if args.exit_file: job["exitFile"] = args.exit_file
+print(json.dumps({"job": job}))
+`);
+  chmodSync(join(bin, "wf-heavy"), 0o755);
+  chmodSync(join(bin, "wf-bg-watch"), 0o755);
+  process.env.OLD_HEAVY_LOG = oldHeavyLog;
+  process.env.OLD_BG_LOG = oldBgLog;
+  process.env.PI_WORKFORCE_BG = "off";
+  t.after(() => {
+    delete process.env.OLD_HEAVY_LOG;
+    delete process.env.OLD_BG_LOG;
+  });
+
+  // wf-heavy acquire with an old helper that refuses --description retries without it.
+  const advisory = heavyAdvisory(project, "ses-old-heavy", "ffmpeg -i in.mp4 out.mp4", process.pid);
+  assert.equal(advisory.degraded, undefined);
+  assert.equal(advisory.acquired, true);
+  const acquireCalls = readFileSync(oldHeavyLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(acquireCalls.length, 2);
+  assert.ok(acquireCalls[0].includes("--description"));
+  assert.equal(acquireCalls[1].includes("--description"), false, "retry omits --description");
+
+  // Foreground wf-heavy run wrapper falls back without --description and still runs the user command.
+  const fakeBin = join(project, "fakebin");
+  mkdirSync(fakeBin, { recursive: true });
+  const marker = join(project, "old-heavy-ran");
+  const fakeFfmpeg = join(fakeBin, "ffmpeg");
+  writeFileSync(fakeFfmpeg, `#!/bin/sh\nprintf OLD_HEAVY_RAN > "$OLD_HEAVY_MARKER"\nprintf 'OLD_OUTPUT\\n'\nexit 0\n`);
+  chmodSync(fakeFfmpeg, 0o755);
+  const handlers = new Map<string, any>();
+  registerGuards({
+    on(event: string, handler: any) { handlers.set(event, handler); },
+    sendMessage: async () => {},
+  } as any, {});
+  const ctx = {
+    cwd: project, hasUI: false,
+    sessionManager: { getSessionId: () => "ses-old-heavy-run" },
+    ui: { notify() {}, setWidget() {}, setStatus() {} },
+  };
+  writeFileSync(oldHeavyLog, "");
+  const input = { command: "# Run the old helper command\nffmpeg -i in.mp4 out.mp4" };
+  const preflight = await handlers.get("tool_call")({
+    toolName: "bash", toolCallId: "call-old-heavy-run", input,
+  }, ctx);
+  assert.equal(preflight, undefined);
+  assert.match(input.command, /--description 'Run the old helper command'/);
+  const run = spawnSync("bash", ["-c", input.command], {
+    cwd: project,
+    env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}`, OLD_HEAVY_MARKER: marker },
+    encoding: "utf8", timeout: 5000,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /OLD_OUTPUT/);
+  assert.equal(readFileSync(marker, "utf8"), "OLD_HEAVY_RAN");
+  const runCalls = readFileSync(oldHeavyLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(runCalls.length, 2);
+  assert.ok(runCalls[0].includes("--description"));
+  assert.equal(runCalls[1].includes("--description"), false, "user command ran after the option fallback");
+
+  // wf-bg-watch add with an old helper that refuses --description still registers the job.
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+  try {
+    const message = registerBackgroundJob(project, "ses-old-bg", child.pid!, "pytest -q", undefined, "Run the tests");
+    assert.match(message, /tracked background pid/);
+    assert.doesNotMatch(message, /degraded/);
+    const bgCalls = readFileSync(oldBgLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.equal(bgCalls.length, 2);
+    assert.ok(bgCalls[0].includes("--description"));
+    assert.equal(bgCalls[1].includes("--description"), false, "description is optional for wf-bg-watch add");
+  } finally {
+    child.kill("SIGKILL");
+    await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  }
+});
+
+test("S2b helper option failure: unrelated helper errors are reported without retrying", { concurrency: false, timeout: 10000 }, async (t) => {
+  const { project } = isolated(t);
+  const bin = join(project, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  const calls = join(project, "bg-calls.log");
+  writeFileSync(join(bin, "wf-bg-watch"), `#!/usr/bin/env python3
+import sys
+with open(${JSON.stringify(calls)}, "a") as handle:
+    handle.write("call\\n")
+sys.stderr.write("wf-bg-watch: fatal: permission denied\\n")
+sys.exit(2)
+`);
+  chmodSync(join(bin, "wf-bg-watch"), 0o755);
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+  try {
+    const message = registerBackgroundJob(project, "ses-old-error", child.pid!, "pytest -q", undefined, "Run the tests");
+    assert.match(message, /degraded/);
+    assert.equal(readFileSync(calls, "utf8").trim().split("\n").length, 1, "other errors are not retried");
+  } finally {
+    child.kill("SIGKILL");
+    await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  }
+});
+
+test("S2b refuses the same running command in this session, names it, and allows a different or finished command", { concurrency: false, timeout: 30000 }, async (t) => {
+  const { project } = isolated(t);
+  installScriptSidecars(project);
+  writeSlowScript(project, "slow_dup.py");
+  writeSlowScript(project, "slow_other.py");
+  const session = "ses-s2b-duplicate";
+  const harness = scriptGuardHarness(project, session);
+  try {
+    resetBgState();
+    const command = "python3 slow_dup.py & echo first";
+    const first = await runObservedCommand(harness, project, "call-dup-first", command);
+    assert.equal(first.run.status, 0, first.run.stderr);
+    assert.equal(bgJobs().length, 1);
+    const running = bgJobs();
+
+    const duplicateInput: any = { command };
+    const duplicate = await harness.handlers.get("tool_call")({
+      toolName: "bash", toolCallId: "call-dup-second", input: duplicateInput,
+    }, harness.ctx);
+    assert.equal(duplicate?.block, true);
+    assert.match(String(duplicate.reason), /Run slow_dup\.py/);
+    assert.match(String(duplicate.reason), /is still running in this session/i);
+    assert.match(String(duplicate.reason), /MUST NOT be started again/i);
+    assert.equal(duplicateInput.command, command, "a refused command is left untouched");
+
+    const whitespaceInput: any = { command: "python3  slow_dup.py  & echo first" };
+    const whitespaceDuplicate = await harness.handlers.get("tool_call")({
+      toolName: "bash", toolCallId: "call-dup-spaces", input: whitespaceInput,
+    }, harness.ctx);
+    assert.equal(whitespaceDuplicate?.block, true, "normalized whitespace digest also matches");
+
+    const differentInput: any = { command: "printf different-command-ok" };
+    const different = await harness.handlers.get("tool_call")({
+      toolName: "bash", toolCallId: "call-dup-different", input: differentInput,
+    }, harness.ctx);
+    assert.equal(different, undefined, "a different command is not refused");
+    assert.match(differentInput.command, /printf different-command-ok/);
+
+    await stopJobs(running.map((job) => job.pid));
+    const afterInput: any = { command };
+    const after = await harness.handlers.get("tool_call")({
+      toolName: "bash", toolCallId: "call-dup-after", input: afterInput,
+    }, harness.ctx);
+    assert.equal(after, undefined, "the same command is allowed after the script ends");
+  } finally {
+    await stopJobs(bgJobs().map((job) => job.pid));
   }
 });

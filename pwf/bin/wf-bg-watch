@@ -97,6 +97,12 @@ def cmd_add(args):
         description = getattr(args, "description", None)
         if description:
             job["description"] = description
+        command = getattr(args, "job_command", None)
+        if command:
+            job["command"] = command
+        digest = getattr(args, "digest", None)
+        if digest:
+            job["digest"] = digest
         state["jobs"].append(job)
         return {"job": job}
     return with_lock(operation)
@@ -115,7 +121,8 @@ def cmd_sample(_args):
                     job["notified"] = True
                     exit_code = read_exit_code(job.get("exitFile"))
                     tail = read_log_tail(job.get("log"))
-                    message = "Background job ended: %s" % job.get("label", job["pid"])
+                    job_name = job.get("description") or job.get("label", job["pid"])
+                    message = "Background job ended: %s" % job_name
                     if job.get("log"):
                         message += " (log: %s)" % job["log"]
                     if exit_code is not None:
@@ -161,6 +168,8 @@ def main():
     add.add_argument("--log")
     add.add_argument("--exit-file")
     add.add_argument("--description")
+    add.add_argument("--command", dest="job_command")
+    add.add_argument("--digest")
     sub.add_parser("sample")
     sub.add_parser("status")
     args = parser.parse_args()
