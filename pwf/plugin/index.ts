@@ -20,6 +20,7 @@ import { agentDir } from "./config.ts";
 import { renderModelModeStatus, setModelMode, type ModelMode, type ModelModeScope } from "./model-modes.ts";
 import { delegationReminder, file_change, inChildSession, isCountedTool, isSubagentTool, INLINE_REASON, REMINDER_EVERY, workItemIdentity, type WorkItemGuardState } from "./dispatch-guard.ts";
 import { blockingSenses, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck } from "./gate.ts";
+import { listInstruments, unusedInstruments, usedSources } from "./instruments.ts";
 import { registerBashToolOverride } from "./bash-tool.ts";
 import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
@@ -261,6 +262,14 @@ export default function workforce(pi: ExtensionAPI): void {
   const toolArgs = new Map<string, any>();
   const channels = new Map<string, ReturnType<typeof emptyChannels>>();
   const evidence = new Map<string, EvidenceRow[]>();
+  const loadedSkills = new Map<string, unknown[]>();
+  const skillUseMessages = new Map<string, any[]>();
+  const rememberSkillMessage = (session: string, message: any) => {
+    if (!message) return;
+    const list = skillUseMessages.get(session) ?? [];
+    if (list.length < 100) list.push(message);
+    skillUseMessages.set(session, list);
+  };
   const changedTree = new Map<string, boolean>();
   const correctedIssues = new Set<string>();
   const asksSent = new Set<string>();
@@ -863,6 +872,7 @@ export default function workforce(pi: ExtensionAPI): void {
   pi.on("input", async (event, ctx) => {
     if (event.source === "extension") return { action: "continue" };
     const session = sessionId(ctx);
+    rememberSkillMessage(session, { role: "user", content: event.text });
     waitingMarked.delete(session);
     sessionContexts.set(session, ctx);
     process.env.PI_WORKFORCE_SESSION_ID = session;
@@ -940,6 +950,14 @@ export default function workforce(pi: ExtensionAPI): void {
     process.env.PI_WORKFORCE_SESSION_ID = session;
     process.env.PI_WORKFORCE_PROJECT_DIR = ctx.cwd;
     try {
+      const promptOptions = (_event as any)?.systemPromptOptions;
+      if (promptOptions && Array.isArray(promptOptions.skills)) {
+        loadedSkills.set(session, promptOptions.skills);
+      }
+      if (typeof (_event as any)?.prompt === "string" && (_event as any).prompt) {
+        rememberSkillMessage(session, { role: "user", content: (_event as any).prompt });
+      }
+      if ((_event as any)?.message) rememberSkillMessage(session, (_event as any).message);
       const preId = currentIssue.get(session);
       if (preId) checkAndRecoverAsks(ctx, session, preId);
       const view = refreshWorkforceUi(ctx, session, currentIssue.get(session));
@@ -1253,8 +1271,25 @@ export default function workforce(pi: ExtensionAPI): void {
         const row = rows.find((entry: any) => entry && !entry.channel && sameRowAsk(entry.ask, rowAsk));
         return { row, rowAsk, rowIssue, rowAsks, rowSession, rowIssueId };
       };
+      const loop = loops.get(session);
+      const foundInstruments = (() => {
+        try {
+          return listInstruments({ cwd: ctx.cwd, loadedSkills: loadedSkills.get(session) });
+        } catch (error) {
+          degrade(ctx, "instruments", error);
+          return { agents: [], skills: [], skillEntries: [] };
+        }
+      })();
+      const usedAtStop = usedSources(evidenceRows, skillUseMessages.get(session) ?? []);
+      const unusedForAsk = (preferred?: string): any => {
+        const workedRow = workedRowFor(loop);
+        const askText = preferred ?? workedRow?.rowAsk ?? loop?.planned ??
+          work.asks?.prompt ?? issue.ask ?? "";
+        return unusedInstruments(foundInstruments, usedAtStop, { ask: askText });
+      };
       const tryJury = async (targetWork: { issue: any; asks: any }, targetId: string,
-        rowOptions: { rowAsk?: string; rowStatus?: string; rowKinds?: any[]; rowSenses?: any[] } = {}):
+        rowOptions: { rowAsk?: string; rowStatus?: string; rowKinds?: any[]; rowSenses?: any[] } = {},
+        passedUnused?: any):
         Promise<{ continue: boolean; entries: any[] }> => {
         if (juryDisabled) return { continue: false, entries: event.entries };
         if (ownSessionBusy(ctx, session)) return { continue: false, entries: event.entries };
@@ -1311,6 +1346,8 @@ export default function workforce(pi: ExtensionAPI): void {
           const docket = { senses: decision.seats,
             asks: rowOptions.rowAsk ? asksList : (asksList.length > 1 ? asksList : []) };
           const askText = rowOptions.rowAsk || targetWork.asks?.prompt || targetIssue.ask || "";
+          const unused = passedUnused ?? unusedForAsk(askText);
+          const missingChannels = useSenses.filter((sense: any) => (numericCounts[sense] ?? 0) <= 0);
           const prompt = composePrompt({ ask: { prompt: askText, kinds: useKinds,
             senses: useSenses }, reply, evidence: evidenceRows, docket });
           const result = await runJuror({ cwd: ctx.cwd,
@@ -1335,7 +1372,7 @@ export default function workforce(pi: ExtensionAPI): void {
               return {
                 continue: true,
                 entries: [...event.entries, { type: "custom_message", customType: "workforce-jury-no",
-                  content: "Stop hook reported a problem:\n" + continuationReason(result.verdict!, [], undefined, numericCounts), display: false }],
+                  content: "Stop hook reported a problem:\n" + continuationReason(result.verdict!, missingChannels, unused, numericCounts), display: false }],
               };
             }
           } else {
@@ -1344,7 +1381,6 @@ export default function workforce(pi: ExtensionAPI): void {
         } catch (error) { degrade(ctx, "jury", error); }
         return { continue: false, entries: event.entries };
       };
-      const loop = loops.get(session);
       let sideWork: { issue: any; asks: any } | undefined;
       if (answeredSide && lastSideId) {
         try {
@@ -1353,7 +1389,8 @@ export default function workforce(pi: ExtensionAPI): void {
         } catch (error) { degrade(ctx, "side_question", error); }
       }
       if (sideWork) {
-        const outcome = await tryJury(sideWork, lastSideId!);
+        const outcome = await tryJury(sideWork, lastSideId!, {},
+          unusedForAsk(sideWork.asks?.prompt || sideWork.issue.ask || ""));
         if (outcome.continue) return { entries: outcome.entries, continue: true };
       }
       // Count only agents alive in this process; stale on-disk spawn rows from a crashed
@@ -1387,6 +1424,8 @@ export default function workforce(pi: ExtensionAPI): void {
           testimony: issue.injected ? (work.asks.prompt || issue.ask || "") : "" });
         const trips = claim.trips;
         const worked = workedRowFor(loop);
+        const gateUnused = unusedForAsk(worked?.rowAsk || loop?.planned ||
+          work.asks?.prompt || issue.ask || "");
         const gateTags = rowTagChoice(worked?.row, issue.kinds, issue.senses);
         const gateKinds = gateTags.kinds.map((kind: any) =>
           typeof kind === "string" ? hitForKind(kind) : kind).filter(Boolean) as any[];
@@ -1437,7 +1476,7 @@ export default function workforce(pi: ExtensionAPI): void {
               };
             }
           }
-          const decision = decideGate({ ask: askForGate, counts: numericCounts, continuation: false, enabled: true });
+          const decision = decideGate({ ask: askForGate, counts: numericCounts, continuation: false, enabled: true, unused: gateUnused });
           if (decision.block) {
             const input = { required: gateTags.senses as any, counts: sessionChannels, reply,
               corrected: false, openCount: openCount(work.asks) };
@@ -1480,7 +1519,8 @@ export default function workforce(pi: ExtensionAPI): void {
                 ...(Array.isArray(row?.senses) && row.senses.length ? { rowSenses: row.senses } : {}) };
             }
           }
-          const outcome = await tryJury(targetWork, targetId, rowOptions);
+          const outcome = await tryJury(targetWork, targetId, rowOptions,
+            rowOptions.rowAsk ? unusedForAsk(rowOptions.rowAsk) : undefined);
           if (outcome.continue) return { entries: outcome.entries, continue: true };
         }
       }

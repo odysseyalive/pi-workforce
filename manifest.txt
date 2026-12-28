@@ -103,6 +103,7 @@ pwf/plugin/guards.ts	0644
 pwf/plugin/handoff.ts	0644
 pwf/plugin/heal.ts	0644
 pwf/plugin/heavy.ts	0644
+pwf/plugin/instruments.ts	0644
 pwf/plugin/index.ts	0644
 pwf/plugin/issues.ts	0644
 pwf/plugin/jury.ts	0644

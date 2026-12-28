@@ -6,6 +6,7 @@ import { appendOwnedJsonl, paths, safeId, utcNow, withStateLock } from "./state.
 import { runChild } from "./subagent.ts";
 import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice } from "./model-modes.ts";
 import { parseVerdict, type Verdict } from "./verdict.ts";
+import { appendUnused } from "./instruments.ts";
 
 export const JUROR_AGENT = "juror";
 export const DEFAULT_JURY_ROUNDS = 3;
@@ -174,9 +175,10 @@ export function continuationReason(verdict: Verdict, missing: string[], unused?:
   const next = channels
     ? " The ask named " + channels + " and this turn recorded no call that opens it. Open the channel, or state in one line why it does not apply."
     : " The evidence does not support the reply's claim. Correct the claim, or state in one line why the verdict does not apply.";
-  return "A jury check, not a new request. An outside reader judged this turn's claims and " +
+  const text = "A jury check, not a new request. An outside reader judged this turn's claims and " +
     "returned no" + (said ? ": " + said + punctuation : ".") + note + next +
     " This is the only continuation for this turn.";
+  return appendUnused(text, unused, counts);
 }
 
 export function verdictRecord(input: any): any {

@@ -116,12 +116,18 @@ export function hitForKind(kind: string, table: CompiledTable = loadTable()): Ki
 // Tool and shell-source accounting shared by channels, grounding, and later source audits.
 const RECORD_PATH = /(?:^|[\/=:])(?:changelog|changes|decisions?|adr)(?:\/|\.|$)/i;
 const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish"]);
-const SETUP_COMMANDS = new Set(["cd", "echo", "printf", "export", "unset", "true", "false", "pwd", ":", "read"]);
+const SETUP_COMMANDS = new Set([
+  "cd", "echo", "printf", "export", "unset", "true", "false", "pwd", ":", "read",
+  "date", "sleep", "mkdir", "touch", "cp", "mv", "rm", "kill", "wait", "agent-say",
+]);
 const READ_COMMANDS = new Set([
   "cat", "head", "tail", "less", "more", "awk", "gawk", "mawk", "cut", "sort", "uniq",
-  "tac", "nl", "strings", "od", "xxd", "hexdump",
+  "tac", "nl", "strings", "od", "xxd", "hexdump", "stat", "file", "jq",
 ]);
-const SEARCH_COMMANDS = new Set(["grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "ls", "tree", "comm", "diff"]);
+const SEARCH_COMMANDS = new Set([
+  "grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "ls", "tree", "comm", "diff",
+  "which", "type", "ps", "pgrep",
+]);
 const CODEMODE_TOOL_NAMES = new Set(["codemode", "code_mode"]);
 const AGENT_HEARING = new Map<string, string>([
   ["researcher", "researcher"],
@@ -324,21 +330,79 @@ function gitSubcommand(args: string[]): { sub: string; rest: string[] } {
   return { sub, rest: args.slice(i + 1) };
 }
 
+function hostOfAddress(raw: string): string | undefined {
+  let value = String(raw || "").trim();
+  if (!value) return undefined;
+  if (/^file:\/\//i.test(value)) return "";
+  const scheme = value.match(/^[a-z][a-z0-9+.-]*:\/\/([^/?#\s]+)/i);
+  if (scheme) value = scheme[1];
+  else if (/^[a-z][a-z0-9+.-]*:/i.test(value) && !/^\d/.test(value)) return undefined;
+  if (value.startsWith("[")) {
+    const end = value.indexOf("]");
+    if (end > 0) return value.slice(1, end).toLowerCase();
+  }
+  const at = value.lastIndexOf("@");
+  if (at >= 0) value = value.slice(at + 1);
+  const colon = value.indexOf(":");
+  if (colon >= 0 && value.indexOf(":", colon + 1) === -1) value = value.slice(0, colon);
+  return value.replace(/^\/+/, "").toLowerCase();
+}
+
+function localHost(host: string): boolean {
+  if (host === "") return true; // file:// address
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (host === "::1" || host === "0.0.0.0" || host === "host.docker.internal") return true;
+  if (host.endsWith(".local") || host.endsWith(".internal")) return true;
+  if (/^127(?:\.\d{1,3}){3}$/.test(host)) return true;
+  if (/^10(?:\.\d{1,3}){3}$/.test(host)) return true;
+  if (/^192\.168(?:\.\d{1,3}){2}$/.test(host)) return true;
+  if (/^169\.254(?:\.\d{1,3}){2}$/.test(host)) return true;
+  if (/^172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}$/.test(host)) return true;
+  if (/^f[cd][0-9a-f]{0,2}:/.test(host)) return true;
+  if (!host.includes(".") && !host.includes(":")) return true; // single-label host name
+  return false;
+}
+
+function networkCommandSources(name: string, args: string[]): ToolSource[] {
+  const candidates: string[] = [];
+  const URL_RE = /(?:https?|wss?|ftp):\/\/[^\s"'`<>]+/gi;
+  for (const arg of args) {
+    if (!arg) continue;
+    for (const match of arg.matchAll(URL_RE)) candidates.push(match[0]);
+    if (!arg.startsWith("-") && /^(?:localhost|127\.|\[::1\]|[A-Za-z0-9.-]+\.[A-Za-z0-9-]+)(?::\d+)?(?:\/|$)/.test(arg)) {
+      candidates.push(arg);
+    }
+  }
+  if (!candidates.length) return [{ source: "command", sense: "touch", name, target: firstArgTarget(args) }];
+  const out: ToolSource[] = [];
+  let hearing = false;
+  let touch = false;
+  let target: string | undefined;
+  for (const candidate of candidates) {
+    const host = hostOfAddress(candidate);
+    if (host === undefined) continue;
+    target ??= candidate;
+    if (localHost(host)) touch = true;
+    else hearing = true;
+  }
+  if (hearing) out.push({ source: "web_fetch", sense: "hearing", name, target });
+  if (touch) out.push({ source: "command", sense: "touch", name, target });
+  if (!out.length) out.push({ source: "command", sense: "touch", name, target: target ?? firstArgTarget(args) });
+  return out;
+}
+
 function invocationSources(invocation: ShellInvocation, depth: number): ToolSource[] {
   const name = invocation.name;
   const args = invocation.args;
   if (SETUP_COMMANDS.has(name)) return [];
+  if (name === "curl" || name === "wget") return networkCommandSources(name, args);
   if (SHELL_INTERPRETERS.has(name)) {
     const code = shellCodeArgument(args);
     if (code !== undefined && depth < 3) return commandSources(code, depth + 1);
     return [{ source: "command", sense: "touch", name: invocation.raw, target: firstArgTarget(args) }];
   }
   if (name === "sed") {
-    if (sedInPlace(args)) {
-      const out: ToolSource[] = [{ source: "command", sense: "touch", name, target: firstArgTarget(args) }];
-      if (hasRecordArg(args)) out.push({ source: "record", sense: "hearing", name, target: recordArg(args) });
-      return out;
-    }
+    if (sedInPlace(args)) return [];
     const out: ToolSource[] = [{ source: "read", sense: "sight", name, target: firstArgTarget(args) }];
     if (hasRecordArg(args)) out.push({ source: "record", sense: "hearing", name, target: recordArg(args) });
     return out;
@@ -362,10 +426,13 @@ function invocationSources(invocation: ShellInvocation, depth: number): ToolSour
   }
   if (name === "git") {
     const { sub, rest } = gitSubcommand(args);
-    if (["log", "show", "blame", "diff"].includes(sub)) {
-      const out: ToolSource[] = [{ source: "git_log", sense: "hearing", name: `git ${sub}`, target: firstArgTarget(rest) }];
-      if (sub === "diff") out.push({ source: "search", sense: "taste", name: `git ${sub}`, target: firstArgTarget(rest) });
+    if (sub === "status" || sub === "diff") {
+      const out: ToolSource[] = [{ source: "read", sense: "sight", name: `git ${sub}`, target: firstArgTarget(rest) }];
+      if (hasRecordArg(rest)) out.push({ source: "record", sense: "hearing", name: `git ${sub}`, target: recordArg(rest) });
       return out;
+    }
+    if (["log", "show", "blame"].includes(sub)) {
+      return [{ source: "git_log", sense: "hearing", name: `git ${sub}`, target: firstArgTarget(rest) }];
     }
     if (sub === "ls-files" || sub === "grep") {
       const out: ToolSource[] = [{ source: "search", sense: "taste", name: `git ${sub}`, target: firstArgTarget(rest) }];

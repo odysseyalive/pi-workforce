@@ -111,6 +111,8 @@ test("runChild omits --no-context-files for write/test agents and keeps it for r
   const [coderArgs, researcherArgs] = calls;
   assert.equal(coderArgs.includes("--no-context-files"), false,
     "write/test agents must load project context files");
+  assert.equal(coderArgs.includes("--no-skills"), true, "children run without skills");
+  assert.equal(researcherArgs.includes("--no-skills"), true, "children run without skills");
   assert.equal(coderArgs.includes("--append-system-prompt"), true);
   assert.equal(coderArgs[coderArgs.length - 1], "write it");
   assert.equal(researcherArgs.includes("--no-context-files"), true,

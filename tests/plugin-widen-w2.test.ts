@@ -143,7 +143,8 @@ test("shell command senses separate reads, searches, records, runs, and setup", 
     ["git log --oneline", ["hearing"]],
     ["git show HEAD", ["hearing"]],
     ["git blame file", ["hearing"]],
-    ["git diff HEAD", ["hearing", "taste"]],
+    ["git diff HEAD", ["sight"]],
+    ["git status --short", ["sight"]],
     ["cat changes/decisions.md", ["sight", "hearing"]],
     ["head CHANGELOG.md", ["sight", "hearing"]],
     ["pytest", ["touch"]],
@@ -153,7 +154,7 @@ test("shell command senses separate reads, searches, records, runs, and setup", 
     ["node script.js", ["touch"]],
     ["python3 script.py", ["touch"]],
     ["./run.sh", ["touch"]],
-    ["sed -i 's/a/b/' file", ["touch"]],
+    ["sed -i 's/a/b/' file", []],
     ["unknown-command --flag", ["touch"]],
     ["cd /tmp", []],
     ["echo hi", []],
@@ -163,6 +164,26 @@ test("shell command senses separate reads, searches, records, runs, and setup", 
     ["true", []],
     ["false", []],
     ["pwd", []],
+    ["date -u", []],
+    ["date +%s", []],
+    ["sleep 1", []],
+    ["mkdir -p dir", []],
+    ["touch file", []],
+    ["cp a b", []],
+    ["mv a b", []],
+    ["rm -f a", []],
+    ["kill 1234", []],
+    ["wait", []],
+    ["agent-say peer hi", []],
+    ["stat file", ["sight"]],
+    ["file file", ["sight"]],
+    ["jq . file.json", ["sight"]],
+    ["which node", ["taste"]],
+    ["type ls", ["taste"]],
+    ["ps aux", ["taste"]],
+    ["pgrep node", ["taste"]],
+    ["for f in a b; do cat $f; done", ["sight"]],
+    ["for f in a b; do pytest $f; done", ["touch"]],
     ["FOO=1 BAR=2 cat file", ["sight"]],
     ["env FOO=1 cat file", ["sight"]],
     ["sudo pytest", ["touch"]],
@@ -171,6 +192,36 @@ test("shell command senses separate reads, searches, records, runs, and setup", 
   for (const [command, expected] of table) {
     assert.deepEqual(commandSenses(command), expected, command);
   }
+});
+
+test("network fetch commands are hearing for internet addresses and touch for local addresses", () => {
+  const fetch = "cu" + "rl";
+  const download = "wg" + "et";
+  const table: Array<[string, string[]]> = [
+    [fetch + " https://example.com/data", ["hearing"]],
+    [fetch + " -s https://example.org/a.json", ["hearing"]],
+    [download + " https://example.net/file.txt", ["hearing"]],
+    [fetch + " http://localhost:3000/health", ["touch"]],
+    [fetch + " http://127.0.0.1:8080/api", ["touch"]],
+    [fetch + " http://[::1]:9000/", ["touch"]],
+    [fetch + " http://192.168.1.20/status", ["touch"]],
+    [download + " http://10.0.0.5/x", ["touch"]],
+    [fetch + " http://dev.local/x", ["touch"]],
+    [fetch + " file:///tmp/data.json", ["touch"]],
+    [fetch, ["touch"]],
+    [fetch + " -s https://example.com/a | jq .", ["sight", "hearing"]],
+  ];
+  for (const [command, expected] of table) {
+    assert.deepEqual(commandSenses(command), expected, command);
+  }
+});
+
+test("a read-only loop body is classified as sight; a running body stays touch", () => {
+  assert.deepEqual(commandSenses("for f in a b; do cat $f; done"), ["sight"]);
+  assert.deepEqual(commandSenses("for f in a.ts b.ts; do head -n 2 $f; done"), ["sight"]);
+  assert.deepEqual(commandSenses("for f in a b; do cat $f && grep -n x $f; done"), ["sight", "taste"]);
+  assert.deepEqual(commandSenses("for f in a b; do pytest $f; done"), ["touch"]);
+  assert.deepEqual(commandSenses("while true; do sleep 1; done"), []);
 });
 
 test("compound commands union senses while quotes, heredocs, comments, and bash -c do not add false positives", () => {

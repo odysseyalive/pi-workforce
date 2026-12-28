@@ -6,6 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type { Sense } from "./classify.ts";
+import { appendUnused } from "./instruments.ts";
 import { type ChannelSnapshot, ledgerGate } from "./ledger.ts";
 import { appendOwnedJsonl, paths, safeId, sha256, utcNow, withStateLock } from "./state.ts";
 
@@ -33,23 +34,23 @@ export function blockingSenses(ask: GateAsk | null | undefined): string[] {
   return out;
 }
 
-export function reasonFor(missing: string[], ask: GateAsk, unused?: { agents?: string[]; skills?: string[] }, _counts?: unknown): string {
+export interface GateUnused {
+  agents?: string[];
+  skills?: string[];
+  sources?: string[];
+  skillsInstalled?: number;
+  skillsFitting?: number;
+}
+
+export function reasonFor(missing: string[], ask: GateAsk, unused?: GateUnused, counts?: unknown): string {
   const kinds = (ask?.kinds ?? []).map((hit) => hit.kind);
   const channels = missing.map((sense) => `${sense} (${SENSE_HOW[sense] || "open it"})`);
-  let text = "A gate check, not a new request. The ask was tagged " +
+  const text = "A gate check, not a new request. The ask was tagged " +
     (kinds.length ? kinds.join(", ") : "with a docket") +
     ", which is closed by " + channels.join(" and ") +
     ". This turn recorded none of that. Before you finish, open the channel, or state in " +
     "one line why it does not apply. This is the only continuation for this turn.";
-  const agents = (unused?.agents ?? []).filter(Boolean);
-  const skills = (unused?.skills ?? []).filter(Boolean);
-  if (agents.length || skills.length) {
-    const parts: string[] = [];
-    if (agents.length) parts.push(`agents: ${agents.join(", ")}`);
-    if (skills.length) parts.push(`skills: ${skills.join(", ")}`);
-    text += ` On this machine, unused: ${parts.join("; ")}.`;
-  }
-  return text;
+  return appendUnused(text, unused, counts);
 }
 
 export interface DecideInput {
@@ -57,7 +58,7 @@ export interface DecideInput {
   counts?: Record<string, number> | ChannelSnapshot | null;
   continuation?: boolean;
   enabled?: boolean;
-  unused?: { agents?: string[]; skills?: string[] };
+  unused?: GateUnused;
 }
 export interface DecideResult { block: boolean; missing: string[]; reason?: string }
 

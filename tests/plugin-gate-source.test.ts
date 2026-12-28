@@ -169,14 +169,47 @@ test("a gate block hands the turn the instrument that was here and untouched", (
 
 test("a gate block with nothing left to name still states the channel", () => {
   const result = decide({
-    ask: ask([{ kind: "existence", sense: "taste", juryOnly: false }]),
-    counts: counts({ hearing: 1 }),
+    ask: ask([{ kind: "rely", sense: "sight", juryOnly: false }]),
+    counts: counts({ hearing: 1, taste: 1 }),
     continuation: false,
     enabled: true,
-    unused: { agents: [], skills: [] },
+    unused: { agents: [], skills: [], sources: [] },
   });
+  assert.equal(result.block, true);
   assert.doesNotMatch(result.reason, /On this machine/);
-  assert.match(result.reason, /taste/);
+  assert.match(result.reason, /sight/);
+});
+
+test("a gate block names every unused source category and the untouched channels", () => {
+  const savedChild = process.env.PI_WORKFORCE_CHILD;
+  delete process.env.PI_WORKFORCE_CHILD;
+  try {
+    const result = decide({
+      ask: ask([{ kind: "history", sense: "hearing", juryOnly: false }]),
+      counts: counts(),
+      continuation: false,
+      enabled: true,
+      unused: {
+        agents: ["researcher", "advisor"],
+        skills: ["evidence"],
+        sources: ["web_search", "web_fetch", "researcher", "code-design-advisor", "advisor", "git_log"],
+        skillsInstalled: 9,
+        skillsFitting: 1,
+      },
+    });
+    assert.equal(result.block, true);
+    assert.match(result.reason, /On this machine, unused:/);
+    assert.match(result.reason, /hearing — no web search, no web fetch, no spawned reader/);
+    assert.match(result.reason, /taste — nothing enumerated/);
+    assert.match(result.reason, /2 agent\(s\) available: researcher, advisor/);
+    assert.match(result.reason, /9 skill\(s\) installed · 1 fitting: evidence/);
+    for (const label of ["web search", "web page reader", "researcher", "code-design-advisor", "advisor", "git log"]) {
+      assert.ok(result.reason.includes(label + " — unused"), label);
+    }
+  } finally {
+    if (savedChild === undefined) delete process.env.PI_WORKFORCE_CHILD;
+    else process.env.PI_WORKFORCE_CHILD = savedChild;
+  }
 });
 
 // 6.5's background half: a child still running is not judged.

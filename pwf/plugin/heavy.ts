@@ -497,14 +497,27 @@ export interface ShellInvocation {
   args: string[];
 }
 
-/** Command-position invocations, after env assignments and shell prefixes are skipped. */
+const LOOP_HEADER_WORDS = new Set(["for", "select", "case", "function"]);
+const LOOP_PREFIX_WORDS = new Set(["do", "then", "else", "elif", "if", "while", "until", "!"]);
+const LOOP_END_WORDS = new Set(["done", "fi", "esac", "in"]);
+
+/** Command-position invocations, after env assignments, shell prefixes, and loop headers are skipped. */
 export function commandInvocations(command: string): ShellInvocation[] {
   const result: ShellInvocation[] = [];
   for (const tokens of parseShellCommands(command)) {
-    const start = commandStart(tokens);
-    if (start >= tokens.length) continue;
-    const raw = tokens[start];
-    result.push({ name: commandName(raw), raw, args: tokens.slice(start + 1) });
+    let slice = tokens;
+    // Unwrap shell control constructs so a read-only loop body is classified by its reads.
+    for (;;) {
+      if (!slice.length) break;
+      const keyword = commandName(slice[0]);
+      if (LOOP_HEADER_WORDS.has(keyword) || LOOP_END_WORDS.has(keyword)) { slice = []; break; }
+      if (LOOP_PREFIX_WORDS.has(keyword)) { slice = slice.slice(1); continue; }
+      break;
+    }
+    const start = commandStart(slice);
+    if (start >= slice.length) continue;
+    const raw = slice[start];
+    result.push({ name: commandName(raw), raw, args: slice.slice(start + 1) });
   }
   return result;
 }
