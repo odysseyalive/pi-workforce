@@ -27,7 +27,7 @@ test("tool channels follow the source ledger mapping", () => {
   assert.deepEqual(channelsForTool("read", { path: "x" }), ["sight"]);
   assert.deepEqual(channelsForTool("edit", {}), []);
   assert.deepEqual(channelsForTool("mcp__e2e_proof_mcp__web_fetch", {}), ["hearing"]);
-  assert.deepEqual(channelsForTool("bash", { command: "grep -l foo *.ts" }), ["taste", "touch"]);
+  assert.deepEqual(channelsForTool("bash", { command: "grep -l foo *.ts" }), ["taste"]);
   const failed = recordChannels(emptyChannels(), ["sight"], true);
   assert.equal(failed.sight.attempts, 1);
   assert.equal(failed.sight.successes, 0);

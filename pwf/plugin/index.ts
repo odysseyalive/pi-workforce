@@ -77,6 +77,14 @@ function toolResultText(result: any): string {
   return "";
 }
 
+function toolResultStatus(result: unknown): string | undefined {
+  if (!result || typeof result !== "object") return undefined;
+  const details = (result as any).details;
+  if (details && typeof details === "object" && typeof details.status === "string") return details.status;
+  if (typeof (result as any).status === "string") return (result as any).status;
+  return undefined;
+}
+
 interface AgentOverlayController {
   openId: string;
   component: AgentViewComponent;
@@ -196,6 +204,13 @@ export default function workforce(pi: ExtensionAPI): void {
   const subagentRuntime = registerSubagentTool(pi, {
     onActivityChange: reportActivityChange, onAgentsChange: reportAgentsChange,
     onResultArrived: (session) => clearPassedFor(session),
+    onResultDelivered: (session, agent, result, background) => {
+      if (!background) return; // sync results are recorded by tool_execution_end
+      const senses = channelsForTool("subagent", { agent });
+      if (!senses.length) return;
+      const success = result.status === "completed" || result.status === "partial";
+      channels.set(session, recordChannels(channels.get(session) ?? emptyChannels(), senses, !success));
+    },
     currentWorkRow: (session, cwd) => {
       const issueId = currentIssue.get(session);
       if (!issueId) return null;
@@ -1077,7 +1092,9 @@ export default function workforce(pi: ExtensionAPI): void {
       toolCounts.set(session, (toolCounts.get(session) ?? 0) + 1);
       const args = toolArgs.get(event.toolCallId) ?? (event as any).args ?? (event as any).input ?? {};
       toolArgs.delete(event.toolCallId);
-      const toolChannels = channelsForTool(event.toolName, args);
+      const runningBackgroundAgent = isSubagentTool(event.toolName) &&
+        toolResultStatus((event as any).result) === "running";
+      const toolChannels = runningBackgroundAgent ? [] : channelsForTool(event.toolName, args);
       const counts = recordChannels(channels.get(session) ?? emptyChannels(), toolChannels, event.isError);
       channels.set(session, counts);
       if (isWriteTool(event.toolName) && !event.isError) changedTree.set(session, true);

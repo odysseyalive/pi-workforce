@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentDir } from "./config.ts";
+import { commandInvocations, type ShellInvocation } from "./heavy.ts";
 import { currentReportContext, reportDegrade } from "./report.ts";
 
 export const SENSES = ["sight", "hearing", "taste", "touch"] as const;
@@ -112,50 +113,353 @@ export function hitForKind(kind: string, table: CompiledTable = loadTable()): Ki
   return { kind: found.name, sense: found.sense, why: found.why, juryOnly: found.juryOnly };
 }
 
-// Tool-channel accounting, ported from ledger.js classify with Pi's tool spellings.
-const RECORD_CMD = /\bgit\s+(?:log|show|blame|diff)\b|\bchanges\/|\bchangelog\b/i;
-const SET_CMD = new RegExp(
-  "\\b(?:find|ls|tree|comm|diff)\\b" +
-  "|\\bgit\\s+ls-files\\b" +
-  "|\\bgrep\\b[^|;\\n]*?\\s-[A-Za-z]*[lcnro]" +
-  "|\\brg\\b[^|;\\n]*?\\s-[A-Za-z]*[lc]" +
-  "|\\bwc\\s+-l\\b", "i");
-const WRITE_CMD = new RegExp(
-  "\\bgit\\s+(?:commit|apply|checkout|reset|rm|mv|add)\\b" +
-  "|\\b(?:sed|perl)\\b[^|;\\n]*\\s-i\\b" +
-  "|\\b(?:tee|mv|rm|cp|mkdir|touch|chmod)\\b" +
-  "|>\\s*[\\w./-]+" +
-  "|<<\\s*.?[A-Z]{2,}", "i");
-const RECORD_PATH = /(?:^|\/)(?:changelog|changes|decisions?|adr)(?:\/|\.|$)/i;
+// Tool and shell-source accounting shared by channels, grounding, and later source audits.
+const RECORD_PATH = /(?:^|[\/=:])(?:changelog|changes|decisions?|adr)(?:\/|\.|$)/i;
+const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish"]);
+const SETUP_COMMANDS = new Set(["cd", "echo", "printf", "export", "unset", "true", "false", "pwd", ":", "read"]);
+const READ_COMMANDS = new Set([
+  "cat", "head", "tail", "less", "more", "awk", "gawk", "mawk", "cut", "sort", "uniq",
+  "tac", "nl", "strings", "od", "xxd", "hexdump",
+]);
+const SEARCH_COMMANDS = new Set(["grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "ls", "tree", "comm", "diff"]);
+const CODEMODE_TOOL_NAMES = new Set(["codemode", "code_mode"]);
+const AGENT_HEARING = new Map<string, string>([
+  ["researcher", "researcher"],
+  ["advisor", "advisor"],
+  ["code-design-advisor", "code-design-advisor"],
+]);
+
+export interface ToolSource {
+  source: string;
+  sense: Sense | null;
+  name: string;
+  target?: string;
+  nested?: boolean;
+}
+
+export function isCodemodeToolName(toolName: string): boolean {
+  return CODEMODE_TOOL_NAMES.has(String(toolName || "").toLowerCase().replace(/-/g, "_"));
+}
+
+function normalizeToken(value: string): string {
+  return String(value || "").toLowerCase().replace(/-/g, "_");
+}
+
+function stringLeaves(value: unknown, out: string[] = [], seen = new Set<unknown>()): string[] {
+  if (typeof value === "string") {
+    if (value) out.push(value);
+    return out;
+  }
+  if (!value || typeof value !== "object") return out;
+  if (seen.has(value)) return out;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) stringLeaves(item, out, seen);
+    return out;
+  }
+  for (const item of Object.values(value)) stringLeaves(item, out, seen);
+  return out;
+}
+
+function extractUrl(value: string): string | undefined {
+  const match = value.match(/https?:\\?\/\\?\/[^\s"'`<>\])},]+/i);
+  if (!match) return undefined;
+  return match[0].replace(/\\\//g, "/").replace(/[.;,]+$/, "");
+}
+
+function extractUrlProperty(value: string): string | undefined {
+  const match = value.match(/\b(?:url|uri|href)\s*[:=]\s*["'`]([^"'`\r\n]+)["'`]/i);
+  return match ? match[1] : undefined;
+}
+
+function firstStringField(a: any, keys: string[]): string | undefined {
+  if (!a || typeof a !== "object") return undefined;
+  for (const key of keys) {
+    if (typeof a[key] === "string" && a[key]) return a[key];
+  }
+  return undefined;
+}
+
+function firstStringLeaf(a: unknown): string | undefined {
+  const leaves = stringLeaves(a);
+  return leaves.length ? leaves[0] : undefined;
+}
+
+function webToolKind(raw: string, mcp = false, directSearchAllowed = false): "web_fetch" | "web_search" | undefined {
+  const token = normalizeToken(raw);
+  const isSearch = token === "web_search" || token === "websearch" ||
+    token === "search_web" || token === "web_query" ||
+    (mcp && token === "search") || (directSearchAllowed && token === "search");
+  if (isSearch) return "web_search";
+  const isFetch = token === "web_fetch" || token === "webfetch" || token === "fetch" ||
+    token === "read_page" || token === "page_read" || token === "page_fetch" ||
+    token === "fetch_page" || token === "read_url" || token === "get_page" ||
+    token === "get_url" || token === "browser_read" || token === "page_content" ||
+    token.startsWith("web_fetch_");
+  if (isFetch) return "web_fetch";
+  if (mcp && /(?:^|_)(?:web_fetch|web_search)(?:$|_)/.test(token)) {
+    return normalizeToken(raw).includes("search") ? "web_search" : "web_fetch";
+  }
+  return undefined;
+}
+
+function mcpToolPart(token: string): string | undefined {
+  const lower = String(token || "").toLowerCase();
+  if (lower.startsWith("mcp__")) {
+    const rest = lower.slice(5);
+    const index = rest.lastIndexOf("__");
+    return index >= 0 ? rest.slice(index + 2) : rest;
+  }
+  const index = lower.lastIndexOf("__");
+  return index >= 0 ? lower.slice(index + 2) : undefined;
+}
+
+function classifyMcpTool(token: string): ToolSource | undefined {
+  const part = mcpToolPart(token);
+  if (!part) return undefined;
+  const kind = webToolKind(part, true);
+  if (!kind) return undefined;
+  return { source: kind, sense: "hearing", name: token };
+}
+
+const NESTED_TOOL_RE = new RegExp([
+  String.raw`mcp__[A-Za-z0-9_.-]+__[A-Za-z0-9_.-]+`,
+  String.raw`[A-Za-z0-9][A-Za-z0-9_.-]*__(?:web[_-]?(?:search|fetch)|fetch|read[_-]?page|page[_-]?(?:read|fetch)|read[_-]?url|get[_-]?page)`,
+  String.raw`(?<![A-Za-z0-9_])(?:web[_-]?search|web[_-]?fetch|webfetch|read[_-]?page|page[_-]?read|fetch)(?![A-Za-z0-9_])`,
+].join("|"), "gi");
+
+function classifyNestedToken(token: string): ToolSource | undefined {
+  const lower = token.toLowerCase();
+  if (lower.startsWith("mcp__") || lower.includes("__")) {
+    return classifyMcpTool(lower);
+  }
+  const kind = webToolKind(lower, false, false);
+  return kind ? { source: kind, sense: "hearing", name: token } : undefined;
+}
+
+function codemodeSources(value: unknown): ToolSource[] {
+  const out: ToolSource[] = [];
+  for (const text of stringLeaves(value)) {
+    NESTED_TOOL_RE.lastIndex = 0;
+    const matches = [...text.matchAll(NESTED_TOOL_RE)];
+    for (let index = 0; index < matches.length; index += 1) {
+      const match = matches[index];
+      const classified = classifyNestedToken(match[0]);
+      if (!classified) continue;
+      const start = match.index ?? 0;
+      const end = start + match[0].length;
+      const nextStart = index + 1 < matches.length ? (matches[index + 1].index ?? text.length) : text.length;
+      const previousEnd = index > 0
+        ? (matches[index - 1].index ?? 0) + matches[index - 1][0].length
+        : Math.max(0, start - 200);
+      const after = text.slice(end, Math.min(nextStart, end + 500));
+      const before = text.slice(previousEnd, start);
+      const target = extractUrl(after) ?? extractUrlProperty(after)
+        ?? extractUrl(before) ?? extractUrlProperty(before)
+        ?? match[0].toLowerCase();
+      out.push({ ...classified, name: match[0], target, nested: true });
+    }
+  }
+  return out;
+}
+
+function shellCodeArgument(args: string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--") return undefined;
+    if (arg === "-o" || arg === "+o" || arg === "--rcfile") { i++; continue; }
+    if (arg.startsWith("-") || arg.startsWith("+")) {
+      if (arg === "-c" || /^-[A-Za-z]*c[A-Za-z]*$/.test(arg)) return args[i + 1];
+      continue;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+function firstArgTarget(args: string[]): string | undefined {
+  for (const arg of args) {
+    if (!arg) continue;
+    if (arg.startsWith("-") && arg !== "-") continue;
+    if (/^\d*(?:>>?|<<?|<>|>&|<&)/.test(arg)) continue;
+    return arg;
+  }
+  return undefined;
+}
+
+function recordArg(args: string[]): string | undefined {
+  return args.find((arg) => RECORD_PATH.test(arg));
+}
+
+function hasRecordArg(args: string[]): boolean {
+  return recordArg(args) !== undefined;
+}
+
+function sedInPlace(args: string[]): boolean {
+  for (const arg of args) {
+    if (arg === "--in-place" || arg.startsWith("--in-place=")) return true;
+    if (arg.startsWith("-") && !arg.startsWith("--") && /^-[A-Za-z0-9]*i/.test(arg)) return true;
+  }
+  return false;
+}
+
+function wcLineFlag(args: string[]): boolean {
+  return args.some((arg) => arg === "--lines" || arg.startsWith("--lines=") ||
+    (arg.startsWith("-") && !arg.startsWith("--") && /^-[A-Za-z0-9]*l/.test(arg)));
+}
+
+function gitSubcommand(args: string[]): { sub: string; rest: string[] } {
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i];
+    if (arg === "--") { i++; break; }
+    if (["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"].includes(arg)) {
+      i += 2;
+      continue;
+    }
+    if (arg.startsWith("-")) { i++; continue; }
+    break;
+  }
+  const sub = (args[i] ?? "").toLowerCase();
+  return { sub, rest: args.slice(i + 1) };
+}
+
+function invocationSources(invocation: ShellInvocation, depth: number): ToolSource[] {
+  const name = invocation.name;
+  const args = invocation.args;
+  if (SETUP_COMMANDS.has(name)) return [];
+  if (SHELL_INTERPRETERS.has(name)) {
+    const code = shellCodeArgument(args);
+    if (code !== undefined && depth < 3) return commandSources(code, depth + 1);
+    return [{ source: "command", sense: "touch", name: invocation.raw, target: firstArgTarget(args) }];
+  }
+  if (name === "sed") {
+    if (sedInPlace(args)) {
+      const out: ToolSource[] = [{ source: "command", sense: "touch", name, target: firstArgTarget(args) }];
+      if (hasRecordArg(args)) out.push({ source: "record", sense: "hearing", name, target: recordArg(args) });
+      return out;
+    }
+    const out: ToolSource[] = [{ source: "read", sense: "sight", name, target: firstArgTarget(args) }];
+    if (hasRecordArg(args)) out.push({ source: "record", sense: "hearing", name, target: recordArg(args) });
+    return out;
+  }
+  if (READ_COMMANDS.has(name)) {
+    const out: ToolSource[] = [{ source: "read", sense: "sight", name, target: firstArgTarget(args) }];
+    if (hasRecordArg(args)) out.push({ source: "record", sense: "hearing", name, target: recordArg(args) });
+    return out;
+  }
+  if (SEARCH_COMMANDS.has(name)) {
+    const out: ToolSource[] = [{ source: "search", sense: "taste", name, target: firstArgTarget(args) }];
+    if (hasRecordArg(args)) out.push({ source: "record", sense: "hearing", name, target: recordArg(args) });
+    return out;
+  }
+  if (name === "wc") {
+    const taste = wcLineFlag(args);
+    const out: ToolSource[] = [{ source: taste ? "search" : "read", sense: taste ? "taste" : "sight",
+      name, target: firstArgTarget(args) }];
+    if (hasRecordArg(args)) out.push({ source: "record", sense: "hearing", name, target: recordArg(args) });
+    return out;
+  }
+  if (name === "git") {
+    const { sub, rest } = gitSubcommand(args);
+    if (["log", "show", "blame", "diff"].includes(sub)) {
+      const out: ToolSource[] = [{ source: "git_log", sense: "hearing", name: `git ${sub}`, target: firstArgTarget(rest) }];
+      if (sub === "diff") out.push({ source: "search", sense: "taste", name: `git ${sub}`, target: firstArgTarget(rest) });
+      return out;
+    }
+    if (sub === "ls-files" || sub === "grep") {
+      const out: ToolSource[] = [{ source: "search", sense: "taste", name: `git ${sub}`, target: firstArgTarget(rest) }];
+      if (hasRecordArg(rest)) out.push({ source: "record", sense: "hearing", name: `git ${sub}`, target: recordArg(rest) });
+      return out;
+    }
+    return [{ source: "command", sense: "touch", name: "git", target: sub || firstArgTarget(args) }];
+  }
+  return [{ source: "command", sense: "touch", name: invocation.raw, target: firstArgTarget(args) }];
+}
+
+function commandSources(command: string, depth = 0): ToolSource[] {
+  const out: ToolSource[] = [];
+  for (const invocation of commandInvocations(command)) {
+    out.push(...invocationSources(invocation, depth));
+  }
+  return out;
+}
+
+/** Shell-aware command senses, unioned across compound segments and recursive bash -c. */
+export function commandSenses(command: string): Sense[] {
+  const senses: Sense[] = [];
+  for (const source of commandSources(String(command ?? ""))) {
+    if (source.sense && !senses.includes(source.sense)) senses.push(source.sense);
+  }
+  return SENSES.filter((sense) => senses.includes(sense));
+}
+
+function agentNameOf(a: any): string {
+  const raw = a?.agent ?? a?.input?.agent ?? a?.params?.agent ?? "";
+  return String(raw ?? "").trim().toLowerCase().replace(/_/g, "-");
+}
+
+function directReadTarget(a: any, raw: unknown): string | undefined {
+  if (typeof raw === "string") return raw;
+  return firstStringField(a, ["path", "file_path", "pattern", "command"]) ?? firstStringLeaf(a);
+}
+
+function directFetchTarget(a: any): string | undefined {
+  if (typeof a === "string") return extractUrl(a) ?? a;
+  return firstStringField(a, ["url", "uri", "href", "page_url", "query", "q", "path", "file_path"]);
+}
+
+/** Shared tool/source recognition for channel counts, grounding, and source audits. */
+export function toolSources(toolName: string, args: unknown): ToolSource[] {
+  const rawName = String(toolName || "").toLowerCase();
+  const name = normalizeToken(rawName);
+  const a = (args && typeof args === "object" && !Array.isArray(args) ? args : {}) as any;
+  if (name === "read") {
+    const path = firstStringField(a, ["path", "file_path"]);
+    const out: ToolSource[] = [{ source: "read", sense: "sight", name: rawName, target: path ?? directReadTarget(a, args) }];
+    if (path && RECORD_PATH.test(path)) out.push({ source: "record", sense: "hearing", name: rawName, target: path });
+    return out;
+  }
+  if (["grep", "find", "glob", "list", "ls"].includes(name)) {
+    const path = firstStringField(a, ["path", "file_path"]);
+    const target = directReadTarget(a, args);
+    const out: ToolSource[] = [{ source: "search", sense: "taste", name: rawName, target }];
+    if (path && RECORD_PATH.test(path)) out.push({ source: "record", sense: "hearing", name: rawName, target: path });
+    return out;
+  }
+  if (["webfetch", "web_fetch", "fetch"].includes(name)) {
+    return [{ source: "web_fetch", sense: "hearing", name: rawName, target: directFetchTarget(a) }];
+  }
+  if (["websearch", "web_search", "search"].includes(name)) {
+    return [{ source: "web_search", sense: "hearing", name: rawName, target: directFetchTarget(a) }];
+  }
+  if (["task", "subagent", "agent"].includes(name)) {
+    const agent = agentNameOf(a);
+    const source = AGENT_HEARING.get(agent);
+    if (!source) return [];
+    return [{ source, sense: "hearing", name: rawName, target: agent }];
+  }
+  if (["shell", "bash", "powershell"].includes(name)) {
+    const command = typeof a.command === "string" ? a.command
+      : (typeof a.cmd === "string" ? a.cmd : (typeof args === "string" ? args : ""));
+    return command ? commandSources(command) : [];
+  }
+  if (isCodemodeToolName(rawName)) return codemodeSources(args);
+  if (name === "edit" || name === "write" || name === "patch") return [];
+  if (rawName.startsWith("mcp__") || rawName.includes("__")) {
+    const mcp = classifyMcpTool(rawName);
+    if (mcp) {
+      mcp.target = directFetchTarget(a);
+      return [mcp];
+    }
+  }
+  return [];
+}
 
 export function channelsForTool(toolName: string, args: unknown): Sense[] {
-  const name = String(toolName || "").toLowerCase();
-  const a = (args && typeof args === "object" ? args : {}) as any;
   const senses: Sense[] = [];
-  const push = (sense: Sense) => { if (!senses.includes(sense)) senses.push(sense); };
-  if (name === "read") {
-    push("sight");
-    if (typeof a.path === "string" && RECORD_PATH.test(a.path)) push("hearing");
-  } else if (name === "grep" || name === "find") {
-    push("taste");
-  } else if (name === "glob" || name === "list" || name === "ls") {
-    push("taste");
-  } else if (name === "webfetch" || name === "web_fetch" || name === "fetch") {
-    push("hearing");
-  } else if (name === "websearch" || name === "web_search" || name === "search") {
-    push("hearing");
-  } else if (name === "task" || name === "subagent" || name === "agent") {
-    push("hearing");
-  } else if (name === "shell" || name === "bash" || name === "powershell") {
-    const command = typeof a.command === "string" ? a.command : "";
-    push("touch");
-    if (RECORD_CMD.test(command)) push("hearing");
-    if (SET_CMD.test(command)) push("taste");
-  } else if (name === "edit" || name === "write" || name === "patch") {
-    // A write is not a sense; it is recorded apart from channel counts.
-  } else if (name.startsWith("mcp__e2e_proof_mcp__") || name.startsWith("e2e-proof")) {
-    if (/web_fetch|fetch|browser|page/.test(name)) push("hearing");
-    if (/read|snapshot|screenshot|browser/.test(name)) push("sight");
+  for (const source of toolSources(toolName, args)) {
+    if (source.sense && !senses.includes(source.sense)) senses.push(source.sense);
   }
   return SENSES.filter((sense) => senses.includes(sense));
 }

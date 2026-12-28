@@ -1439,6 +1439,7 @@ export interface SubagentToolOptions {
   onActivityChange?: (ctx: any, session: string, reason: string) => void;
   onAgentsChange?: (ctx: any, session: string, agents: LiveAgentSnapshot[]) => void;
   onResultArrived?: (session: string, spawnId?: string) => void;
+  onResultDelivered?: (session: string, agent: string, result: ChildResult, background: boolean) => void;
   currentWorkRow?: (session: string, cwd: string) => { issue: string; ask: string } | null;
 }
 
@@ -1820,6 +1821,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       entry.deliveredUserMessages = nextDelivered;
       const retained = retainedAgents.get(entry.spawnId);
       if (retained) retained.meta.deliveredUserMessages = nextDelivered;
+      try { options.onResultDelivered?.(entry.ownerSession, entry.agent, result, true); }
+      catch { /* result-delivery bookkeeping is advisory */ }
     } catch (error) {
       fail(error);
     }
@@ -2434,6 +2437,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           result.error ?? result.partialNote);
         try { options.onResultArrived?.(ownerSession, spawnId); }
         catch { /* result-arrival bookkeeping is advisory */ }
+        try { options.onResultDelivered?.(ownerSession, agent.name, result, false); }
+        catch { /* result-delivery bookkeeping is advisory */ }
         return {
           content: [{ type: "text", text: formatSubagentOutput(result) }],
           details: { ...result, limit },
