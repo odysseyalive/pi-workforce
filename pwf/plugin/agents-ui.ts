@@ -189,8 +189,22 @@ export function agentListHintText(focused?: AgentListRenderOptionInput): string 
 
 export function renderAgentListHintLine(width?: number, options?: AgentListRenderOptionInput): string {
   const maxWidth = resolveTerminalWidth(width);
-  const text = agentListHintText(options);
-  return visibleWidth(text) <= maxWidth ? text : cutToWidth(text, maxWidth, "...");
+  const focused = resolveRenderFocused(options);
+  if (!focused) {
+    const text = AGENT_LIST_HINT_EDITOR;
+    return visibleWidth(text) <= maxWidth ? text : cutToWidth(text, maxWidth, "...");
+  }
+  const candidates = [
+    AGENT_LIST_HINT_LIST,
+    "enter to view · x stop · ctrl+x ctrl+k stop all · esc back",
+    "enter to view · x stop · stop all · esc back",
+    "enter to view · esc back",
+    "esc back",
+  ];
+  for (const candidate of candidates) {
+    if (visibleWidth(candidate) <= maxWidth) return candidate;
+  }
+  return cutToWidth("esc back", maxWidth, "...");
 }
 
 export function renderAgentListRow(row: AgentListRow, widthOrOptions?: number | AgentListRenderOptionInput,

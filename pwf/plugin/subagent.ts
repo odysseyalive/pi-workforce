@@ -572,6 +572,7 @@ export interface AgentTranscriptEntry {
   toolName?: string;
   status?: AgentTranscriptEntryStatus;
   result?: string;
+  partialResult?: string;
   timestamp?: number;
   source?: "client" | "event";
   confirmed?: boolean;
@@ -649,10 +650,17 @@ function clipTranscriptEntry(text: string, maxChars: number): string {
   return value.slice(0, maxChars) + `\n… [truncated ${removed} chars]`;
 }
 
+function clipTranscriptTail(text: string, maxChars: number): string {
+  const value = String(text ?? "").replace(/\r\n?/g, "\n");
+  if (value.length <= maxChars) return value;
+  const removed = value.length - maxChars;
+  return `… [truncated ${removed} chars]\n` + value.slice(-maxChars);
+}
+
 function transcriptSize(transcript: AgentTranscript): number {
   let chars = 0;
   for (const entry of transcript.entries) {
-    chars += entry.text.length + (entry.result?.length ?? 0);
+    chars += entry.text.length + Math.max(entry.result?.length ?? 0, entry.partialResult?.length ?? 0);
   }
   return chars;
 }
@@ -674,10 +682,14 @@ function trimTranscript(transcript: AgentTranscript, limits: TranscriptLimits): 
   }
   if (transcript.entries.length === 1 && transcriptSize(transcript) > maxChars) {
     const only = transcript.entries[0];
-    const textBudget = Math.max(1, maxChars - (only.result?.length ?? 0));
+    const extra = Math.max(only.result?.length ?? 0, only.partialResult?.length ?? 0);
+    const textBudget = Math.max(1, maxChars - extra);
     only.text = clipTranscriptEntry(only.text, textBudget);
     if (only.result && only.text.length + only.result.length > maxChars) {
       only.result = clipTranscriptEntry(only.result, Math.max(1, maxChars - only.text.length));
+    }
+    if (only.partialResult && only.text.length + only.partialResult.length > maxChars) {
+      only.partialResult = clipTranscriptTail(only.partialResult, Math.max(1, maxChars - only.text.length));
     }
     transcript.truncated = true;
   }
@@ -736,6 +748,8 @@ export function finalizeAgentTranscript(transcript: AgentTranscript | undefined,
     const streaming = transcript.entries.find((entry) => entry.id === transcript.streamingAssistantId);
     if (streaming && !streaming.text.trim()) {
       transcript.entries = transcript.entries.filter((entry) => entry !== streaming);
+    } else if (streaming) {
+      streaming.status = "done";
     }
     transcript.streamingAssistantId = undefined;
   }
@@ -772,6 +786,19 @@ export function applyAgentTranscriptEvent(transcript: AgentTranscript,
     if (entryChanged) changed = true;
     return entryChanged;
   };
+  const ensureStreamingAssistant = (): AgentTranscriptEntry => {
+    let streaming = transcript.streamingAssistantId
+      ? transcript.entries.find((entry) => entry.id === transcript.streamingAssistantId) : undefined;
+    if (!streaming) {
+      streaming = {
+        id: newId(), kind: "assistant", text: "", status: "running", timestamp: Date.now(),
+      };
+      transcript.entries.push(streaming);
+      transcript.streamingAssistantId = streaming.id;
+      changed = true;
+    }
+    return streaming;
+  };
 
   if (event.type === "session") {
     if (!transcript.childSessionId && typeof event.id === "string" && event.id) {
@@ -781,21 +808,34 @@ export function applyAgentTranscriptEvent(transcript: AgentTranscript,
   } else if (event.type === "message_update") {
     const assistantEvent = event.assistantMessageEvent;
     if (assistantEvent?.type === "text_delta" && typeof assistantEvent.delta === "string" && assistantEvent.delta) {
-      let streaming = transcript.streamingAssistantId
-        ? transcript.entries.find((entry) => entry.id === transcript.streamingAssistantId) : undefined;
-      if (!streaming) {
-        streaming = {
-          id: newId(), kind: "assistant", text: "", timestamp: Date.now(),
-        };
-        transcript.entries.push(streaming);
-        transcript.streamingAssistantId = streaming.id;
-        changed = true;
-      }
+      const streaming = ensureStreamingAssistant();
       const nextText = clipTranscriptEntry((streaming.text ?? "") + assistantEvent.delta, maxEntryChars);
-      if (nextText !== streaming.text) {
+      if (nextText !== streaming.text || streaming.status !== "running") {
         streaming.text = nextText;
+        streaming.status = "running";
         streaming.timestamp = Date.now();
         changed = true;
+      }
+    } else if (assistantEvent?.type === "text_end" && typeof assistantEvent.content === "string") {
+      const streaming = ensureStreamingAssistant();
+      const nextText = clipTranscriptEntry(assistantEvent.content, maxEntryChars);
+      if (nextText !== streaming.text || streaming.status !== "running") {
+        streaming.text = nextText;
+        streaming.status = "running";
+        streaming.timestamp = Date.now();
+        changed = true;
+      }
+    } else if (event.message?.role === "assistant") {
+      const text = messageTextContent(event.message);
+      if (text) {
+        const streaming = ensureStreamingAssistant();
+        const nextText = clipTranscriptEntry(text, maxEntryChars);
+        if (nextText !== streaming.text || streaming.status !== "running") {
+          streaming.text = nextText;
+          streaming.status = "running";
+          streaming.timestamp = Date.now();
+          changed = true;
+        }
       }
     }
   } else if (event.type === "message_end") {
@@ -809,8 +849,9 @@ export function applyAgentTranscriptEvent(transcript: AgentTranscript,
         transcript.streamingAssistantId = undefined;
         if (text.trim()) {
           const clipped = clipTranscriptEntry(text, maxEntryChars);
-          if (streaming.text !== clipped) {
+          if (streaming.text !== clipped || streaming.status !== "done") {
             streaming.text = clipped;
+            streaming.status = "done";
             changed = true;
           }
           streaming.timestamp = Date.now();
@@ -821,7 +862,7 @@ export function applyAgentTranscriptEvent(transcript: AgentTranscript,
       } else if (text.trim()) {
         transcript.entries.push({
           id: newId(), kind: "assistant", text: clipTranscriptEntry(text, maxEntryChars),
-          timestamp: Date.now(),
+          status: "done", timestamp: Date.now(),
         });
         changed = true;
       }
@@ -868,9 +909,14 @@ export function applyAgentTranscriptEvent(transcript: AgentTranscript,
       const text = messageTextContent(message) || resultTextContent(message);
       const existing = toolCallId ? findTool(toolCallId) : undefined;
       if (existing) {
-        if (text && !existing.result) {
-          existing.result = clipTranscriptEntry(text, maxEntryChars);
-          changed = true;
+        const wasRunning = existing.status === "running";
+        if (text && (wasRunning || !existing.result)) {
+          const clipped = clipTranscriptEntry(text, maxEntryChars);
+          if (existing.result !== clipped || existing.partialResult !== undefined) {
+            existing.result = clipped;
+            delete existing.partialResult;
+            changed = true;
+          }
         }
         if (message?.isError && existing.status !== "error") {
           existing.status = "error";
@@ -901,6 +947,34 @@ export function applyAgentTranscriptEvent(transcript: AgentTranscript,
       });
       changed = true;
     }
+  } else if (event.type === "tool_execution_update") {
+    const toolCallId = oneLine(event.toolCallId ?? event.id ?? event.callId);
+    const name = oneLine(event.toolName ?? event.name ?? event.tool) || "tool";
+    const textValue = formatToolActivity(name, event.args ?? event.input ?? event.arguments, 400);
+    const partialText = resultTextContent(event.partialResult);
+    const existing = toolCallId ? findTool(toolCallId) : undefined;
+    if (!existing) {
+      const clipped = partialText.trim() ? clipTranscriptTail(partialText, maxEntryChars) : undefined;
+      transcript.entries.push({
+        id: newId(), kind: "tool", toolCallId: toolCallId || undefined,
+        toolName: name, text: textValue, status: "running",
+        ...(clipped ? { partialResult: clipped, result: clipped } : {}),
+        timestamp: Date.now(),
+      });
+      changed = true;
+    } else if (existing.status === "running" || existing.status === undefined) {
+      const patch: Partial<AgentTranscriptEntry> = { toolName: existing.toolName || name, status: "running", timestamp: Date.now() };
+      if (!existing.text || existing.text === "tool") patch.text = textValue;
+      updateEntry(existing, patch);
+      if (partialText.trim()) {
+        const clipped = clipTranscriptTail(partialText, maxEntryChars);
+        if (existing.partialResult !== clipped || existing.result !== clipped) {
+          existing.partialResult = clipped;
+          existing.result = clipped;
+          changed = true;
+        }
+      }
+    }
   } else if (event.type === "tool_execution_end") {
     const toolCallId = oneLine(event.toolCallId ?? event.id ?? event.callId);
     const name = oneLine(event.toolName ?? event.name ?? event.tool) || "tool";
@@ -910,14 +984,24 @@ export function applyAgentTranscriptEvent(transcript: AgentTranscript,
     const existing = toolCallId ? findTool(toolCallId) : undefined;
     const clippedResult = resultText.trim() ? clipTranscriptEntry(resultText, maxEntryChars) : undefined;
     if (existing) {
+      const wasRunning = existing.status === "running" || existing.status === undefined;
       const patch: Partial<AgentTranscriptEntry> = {
         toolName: existing.toolName || name,
         status: isError ? "error" : "done",
         timestamp: Date.now(),
       };
       if (!existing.text || existing.text === "tool") patch.text = textValue;
-      if (clippedResult) patch.result = clippedResult;
       updateEntry(existing, patch);
+      if (clippedResult) {
+        if (existing.result !== clippedResult || existing.partialResult !== undefined) {
+          existing.result = clippedResult;
+          delete existing.partialResult;
+          changed = true;
+        }
+      } else if (wasRunning) {
+        if (existing.result !== undefined) { delete existing.result; changed = true; }
+        if (existing.partialResult !== undefined) { delete existing.partialResult; changed = true; }
+      }
     } else {
       transcript.entries.push({
         id: newId(), kind: "tool", toolCallId: toolCallId || undefined,
@@ -937,6 +1021,9 @@ export function applyAgentTranscriptEvent(transcript: AgentTranscript,
       }
       if (entry.result && entry.result.length > maxEntryChars) {
         entry.result = clipTranscriptEntry(entry.result, maxEntryChars);
+      }
+      if (entry.partialResult && entry.partialResult.length > maxEntryChars) {
+        entry.partialResult = clipTranscriptTail(entry.partialResult, maxEntryChars);
       }
     }
     trimTranscript(transcript, limits);

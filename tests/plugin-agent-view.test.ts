@@ -18,6 +18,7 @@ import {
   agentOverlayOptions,
   formatAgentViewTitle,
   mainPromptNote,
+  renderAgentViewHintLine,
   renderAgentViewTitleLine,
   renderTranscriptLines,
   withRetainedAgentSnapshots,
@@ -250,6 +251,23 @@ test("overlay options, sizing, resize, and markers never go full height or show 
   const resizedBack = harness.component.render(80);
   assert.equal(resizedBack.length, 21, "resize back recomputes size");
   assertLinesFit(resizedBack, 80, "resize back");
+  for (const [width, lines] of [[80, at24], [130, at45], [80, resizedBack]] as const) {
+    const tokenRows = lines.filter((line) => line.includes("tokens"));
+    assert.ok(tokenRows.length >= 2, `overlay list rows present at ${width}`);
+    for (const row of tokenRows) {
+      assert.ok(row.endsWith("tokens"), `overlay row tokens stay at the right edge at ${width}`);
+      assert.equal(visibleWidth(row), width, `overlay row uses full render width ${width}`);
+    }
+    const hint = lines.at(-1)!;
+    assert.match(hint, /esc back/, `overlay hint keeps esc back at ${width}`);
+    assert.ok(visibleWidth(hint) <= width);
+  }
+  for (const width of [80, 110]) {
+    const hint = renderAgentViewHintLine({ width, start: 1, end: 20, total: 100 });
+    assert.match(hint, /esc back/);
+    assert.ok(visibleWidth(hint) <= width);
+    assert.equal(hint.trimEnd().endsWith("..."), false, `hint is not truncated at ${width}`);
+  }
 
   const completedTranscript = transcriptWith(Array.from({ length: 4 }, (_, i) => `DONE_${i}`));
   finalizeAgentTranscript(completedTranscript, { status: "completed" });
@@ -473,6 +491,81 @@ test("transcript capture keeps start-to-live events, bounds memory, and renders 
   assertLinesFit(lines, 80, "scrolled");
 });
 
+test("transcript streams tool output and assistant text live, replaces with finals, and folds long results", { concurrency: false }, () => {
+  const transcript = createAgentTranscript({ spawnId: "a1", agent: "coder", task: "Stream" });
+  applyAgentTranscriptEvent(transcript, {
+    type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "long-job" },
+  });
+  let cumulative = "";
+  for (let index = 0; index < 20; index += 1) {
+    cumulative += `STREAM_${String(index).padStart(2, "0")}\n`;
+    assert.equal(applyAgentTranscriptEvent(transcript, {
+      type: "tool_execution_update", toolCallId: "t1", toolName: "bash", args: { command: "long-job" },
+      partialResult: { content: [{ type: "text", text: cumulative }], details: {} },
+    }), true);
+  }
+  const toolEntry = transcript.entries.find((entry) => entry.kind === "tool")!;
+  assert.equal(toolEntry.status, "running");
+  assert.match(toolEntry.partialResult ?? "", /STREAM_19/);
+  assert.match(toolEntry.result ?? "", /STREAM_19/);
+  let rendered = renderTranscriptLines(transcript, { width: 80, theme: themeStub(), name: "coder", spawnId: "a1" });
+  let joined = rendered.join("\n");
+  assert.match(joined, /STREAM_19/, "latest streaming tool output is visible");
+  assert.match(joined, /STREAM_10/, "last ten streaming lines are kept");
+  assert.equal(joined.includes("STREAM_00"), false, "older streaming lines fall off the tail");
+  assertLinesFit(rendered, 80, "streaming tool output");
+
+  const finalTool = Array.from({ length: 40 }, (_, index) =>
+    `FINAL_${String(index).padStart(2, "0")}`).join("\n");
+  applyAgentTranscriptEvent(transcript, {
+    type: "tool_execution_end", toolCallId: "t1", toolName: "bash",
+    result: { content: [{ type: "text", text: finalTool }] }, isError: false,
+  });
+  assert.equal(toolEntry.status, "done");
+  assert.equal(toolEntry.partialResult, undefined, "final tool result replaces streaming output");
+  assert.match(toolEntry.result ?? "", /FINAL_00/);
+  assert.match(toolEntry.result ?? "", /FINAL_39/);
+  rendered = renderTranscriptLines(transcript, { width: 80, theme: themeStub(), name: "coder", spawnId: "a1" });
+  joined = rendered.join("\n");
+  assert.match(joined, /FINAL_00/);
+  assert.match(joined, /FINAL_39/);
+  assert.match(joined, /30 more lines omitted \(folded\)/);
+  assert.equal(joined.includes("FINAL_20"), false, "middle of long final result is folded");
+  assert.equal(joined.includes("STREAM_"), false, "old streaming output is gone after completion");
+  assertLinesFit(rendered, 80, "folded tool result");
+
+  const partialAssistant = Array.from({ length: 15 }, (_, index) =>
+    `PARTIAL_${String(index).padStart(2, "0")}`).join("\n");
+  applyAgentTranscriptEvent(transcript, {
+    type: "message_update", assistantMessageEvent: { type: "text_delta", delta: partialAssistant },
+  });
+  const streamingEntry = transcript.entries.find((entry) => entry.kind === "assistant")!;
+  assert.equal(streamingEntry.status, "running");
+  rendered = renderTranscriptLines(transcript, { width: 80, theme: themeStub(), name: "coder", spawnId: "a1" });
+  joined = rendered.join("\n");
+  assert.match(joined, /PARTIAL_14/, "assistant partial text renders while streaming");
+  assert.match(joined, /PARTIAL_05/);
+  assert.equal(joined.includes("PARTIAL_00"), false, "streaming assistant text keeps the recent tail");
+
+  const finalAssistant = Array.from({ length: 30 }, (_, index) =>
+    `ANSWER_${String(index).padStart(2, "0")}`).join("\n");
+  applyAgentTranscriptEvent(transcript, {
+    type: "message_end", message: { role: "assistant", content: [{ type: "text", text: finalAssistant }] },
+  });
+  const assistants = transcript.entries.filter((entry) => entry.kind === "assistant");
+  assert.equal(assistants.length, 1, "final assistant message replaces the streaming entry");
+  assert.equal(assistants[0].status, "done");
+  assert.equal(assistants[0].text, finalAssistant);
+  rendered = renderTranscriptLines(transcript, { width: 80, theme: themeStub(), name: "coder", spawnId: "a1" });
+  joined = rendered.join("\n");
+  assert.match(joined, /ANSWER_00/);
+  assert.match(joined, /ANSWER_29/);
+  assert.match(joined, /20 more lines omitted \(folded\)/);
+  assert.equal(joined.includes("ANSWER_15"), false, "long final assistant message is folded");
+  assert.equal(joined.includes("PARTIAL_"), false, "streaming assistant text is replaced by the final");
+  assertLinesFit(rendered, 80, "folded assistant final");
+});
+
 async function createRuntimeHost(project: string, session: string) {
   const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
   const tools = new Map<string, any>();
@@ -678,6 +771,7 @@ test("index opens overlay from list, shares list/drafts, announces main question
     "  started = true;",
     "  emit({ type: 'session', id: 'child-view-' + process.pid });",
     "  emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: { path: 'src/view.ts' } });",
+    "  emit({ type: 'tool_execution_update', toolCallId: 't1', toolName: 'read', partialResult: { content: [{ type: 'text', text: 'LIVE_OUTPUT_' + prompt }] } });",
     "  emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'LIVE_' + prompt } });",
     "  const wait = () => {",
     "    if (fs.existsSync(process.env.PWF_TEST_RELEASE)) {",
@@ -779,6 +873,10 @@ test("index opens overlay from list, shares list/drafts, announces main question
     const custom = uiHarness.getCustom();
     const component: AgentViewComponent = custom.component;
     assert.ok(component instanceof AgentViewComponent);
+    const hiddenWidget = [...uiHarness.widgets].reverse()
+      .find((entry) => entry.name === "workforce-agents");
+    assert.equal(hiddenWidget?.value, undefined,
+      "opening the overlay hides the below-editor agent list widget");
     let lines = component.render(80);
     assertLinesFit(lines, 80, "opened overlay");
     assert.ok(lines.length <= 23);
@@ -812,16 +910,23 @@ test("index opens overlay from list, shares list/drafts, announces main question
     assert.ok(lines.some((line) => line.includes("Message @coder…")));
     component.handleInput("c");
     // Live transcript update for the open agent appears while overlay is open.
-    await waitFor(() => component.render(80).some((line) => line.includes("LIVE_two")),
-      4000, "live transcript lines for open agent");
+    await waitFor(() => component.render(80).some((line) => line.includes("LIVE_two"))
+      && component.render(80).some((line) => line.includes("LIVE_OUTPUT_two")),
+      4000, "live transcript lines and streaming tool output for open agent");
     lines = component.render(80);
     assert.ok(lines.some((line) => line.includes("LIVE_two")), "live transcript lines visible");
-    // Main widgets still update underneath.
+    assert.ok(lines.some((line) => line.includes("LIVE_OUTPUT_two")), "live tool output visible while running");
+    assert.ok(lines.at(-1)?.includes("esc back"), "overlay hint keeps esc back at 80 columns");
+    // Main widgets still update underneath, while the below-editor agent copy stays hidden.
     const widgetsBefore = uiHarness.widgets.length;
     await emit("tool_execution_end", {
       toolCallId: "main-output", toolName: "read", isError: false, result: "ok", durationMs: 1,
     });
     assert.ok(uiHarness.widgets.length >= widgetsBefore, "main UI refresh continues under overlay");
+    const hiddenUnderOverlay = [...uiHarness.widgets].reverse()
+      .find((entry) => entry.name === "workforce-agents");
+    assert.equal(hiddenUnderOverlay?.value, undefined,
+      "below-editor agent list stays hidden while overlay is open");
 
     // Main question/dialog while overlay open is announced in the title line.
     await emit("ui_prompt_start", { kind: "select", title: "Pick a target" });
@@ -862,6 +967,9 @@ test("index opens overlay from list, shares list/drafts, announces main question
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(uiHarness.customCalls.length, 1);
     assert.match(uiHarness.text("workforce-agents"), /^> ● main$/m, "focus in list on main after close");
+    const restoredWidget = [...uiHarness.widgets].reverse()
+      .find((entry) => entry.name === "workforce-agents");
+    assert.notEqual(restoredWidget?.value, undefined, "closing the overlay restores the below-editor list widget");
     assert.equal(mainEditor.getText(), "main draft text", "main draft preserved after close");
     // Up from main row returns to main editor with draft intact.
     mainEditor.handleInput("\x1b[A");

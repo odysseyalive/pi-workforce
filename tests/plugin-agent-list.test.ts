@@ -300,8 +300,16 @@ test("selection marker and hint follow list focus; hint is hidden with no agents
   assert.equal(renderAgentListLines(agents, state, 80, now, { focus: "list" })[0], AGENT_LIST_HINT_LIST);
   assert.equal(renderAgentListLines(agents, state, { focused: true })[0], AGENT_LIST_HINT_LIST);
 
+  for (const width of [80, 110]) {
+    const hint = renderAgentListLines(agents, state, width, now, { focused: true })[0];
+    assert.match(hint, /esc/, `list hint keeps esc at ${width}`);
+    assert.match(hint, /back|go back/, `list hint keeps the way back at ${width}`);
+    assert.ok(visibleLineWidth(hint) <= width);
+    assert.equal(hint.trimEnd().endsWith("..."), false, `list hint is not truncated at ${width}`);
+  }
   const clipped = renderAgentListLines(agents, state, 28, now, { focused: true });
   assert.ok(clipped[0].startsWith("enter to view"));
+  assert.ok(clipped[0].includes("esc back"), "narrow hint keeps the return path");
   assert.ok(visibleLineWidth(clipped[0]) <= 28);
   assert.deepEqual(renderAgentListLines([], state, 80, now, { focused: true }), []);
 });

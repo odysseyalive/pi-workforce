@@ -246,6 +246,76 @@ function entryColor(entry: any): string {
   return "toolTitle";
 }
 
+export const TRANSCRIPT_STREAM_TAIL_LINES = 10;
+export const TRANSCRIPT_FINAL_HEAD_LINES = 4;
+export const TRANSCRIPT_FINAL_TAIL_LINES = 6;
+export const TRANSCRIPT_FINAL_FOLD_THRESHOLD = 12;
+
+function splitTranscriptLines(text: string): string[] {
+  const normalized = String(text ?? "").replace(/\r\n?/g, "\n").replace(/\t/g, "  ");
+  if (!normalized) return [];
+  const lines = normalized.split("\n");
+  while (lines.length && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+function tailTranscriptLines(lines: string[], max = TRANSCRIPT_STREAM_TAIL_LINES): string[] {
+  const limit = Math.max(1, Math.floor(max));
+  return lines.length > limit ? lines.slice(-limit) : lines;
+}
+
+function foldTranscriptLines(lines: string[]): { lines: string[]; markerIndexes: Set<number> } {
+  const markerIndexes = new Set<number>();
+  if (lines.length <= TRANSCRIPT_FINAL_FOLD_THRESHOLD) return { lines, markerIndexes };
+  const head = lines.slice(0, TRANSCRIPT_FINAL_HEAD_LINES);
+  const tail = lines.slice(-TRANSCRIPT_FINAL_TAIL_LINES);
+  const omitted = lines.length - head.length - tail.length;
+  markerIndexes.add(head.length);
+  return {
+    lines: [...head, `… ${omitted} more lines omitted (folded) …`, ...tail],
+    markerIndexes,
+  };
+}
+
+/** Adaptive overlay hint line: keeps the way back ("esc back") visible at narrow widths. */
+export function renderAgentViewHintLine(input: {
+  width: number;
+  start: number;
+  end: number;
+  total: number;
+  sendError?: string;
+}): string {
+  const width = Math.max(1, Math.floor(Number(input?.width) || 1));
+  const start = Math.max(0, Math.floor(Number(input?.start) || 0));
+  const end = Math.max(start, Math.floor(Number(input?.end) || 0));
+  const total = Math.max(0, Math.floor(Number(input?.total) || 0));
+  const lead = input?.sendError ? `! ${oneLine(input.sendError)} · ` : "";
+  const fullRange = `lines ${start}-${end}/${total}`;
+  const compactRange = `L${start}-${end}/${total}`;
+  const bodies = [
+    `${fullRange} · PgUp/PgDn scroll · enter open/switch · x stop · ctrl+x ctrl+k stop all`,
+    `${fullRange} · PgUp/PgDn · enter open · x stop · ctrl+x ctrl+k stop all`,
+    `${compactRange} · PgUp/PgDn scroll · enter open · x stop · ^X^K stop all`,
+    `${compactRange} · PgUp/PgDn scroll · enter · x stop · ^X^K stop all`,
+    `${compactRange} · PgUp/Dn · enter open · x stop · ^X^K stop all`,
+    `${compactRange} · PgUp/Dn · enter · x stop · ^X^K all`,
+    `${compactRange} · PgUp/Dn · x · esc`,
+    "",
+  ];
+  const suffix = "esc back";
+  if (lead) {
+    for (const body of bodies) {
+      const core = body ? `${body} · ${suffix}` : suffix;
+      if (visibleWidth(`${lead}${core}`) <= width) return `${lead}${core}`;
+    }
+  }
+  for (const body of bodies) {
+    const core = body ? `${body} · ${suffix}` : suffix;
+    if (visibleWidth(core) <= width) return core;
+  }
+  return cutToWidth(`${lead}${suffix}`, width, "...");
+}
+
 /** Render a captured agent transcript as wrapped terminal lines. */
 export function renderTranscriptLines(
   transcript: AgentTranscript | undefined,
@@ -273,15 +343,39 @@ export function renderTranscriptLines(
   for (const entry of transcript.entries) {
     const prefix = entryPrefix(entry);
     const color = entryColor(entry);
-    const text = entry.text || (entry.kind === "tool" ? (entry.toolName || "tool") : "");
+    const running = entry.status === "running";
+    let text = entry.text || (entry.kind === "tool" ? (entry.toolName || "tool") : "");
+    if (entry.kind === "assistant") {
+      const logical = splitTranscriptLines(text);
+      if (running) {
+        text = tailTranscriptLines(logical).join("\n");
+      } else {
+        text = foldTranscriptLines(logical).lines.join("\n");
+      }
+    }
     const wrapped = wrapPrefixed(prefix, text, width);
     for (const line of wrapped) {
       lines.push(fitLine(style(theme, color, line), width));
     }
-    if (entry.result) {
-      const resultWrapped = wrapPrefixed("  ", entry.result, width);
-      for (const line of resultWrapped) {
-        lines.push(fitLine(style(theme, entry.status === "error" ? "error" : "toolOutput", line), width));
+    if (entry.kind === "tool" && running) {
+      const live = entry.partialResult ?? entry.result ?? "";
+      if (live) {
+        const tail = tailTranscriptLines(splitTranscriptLines(live));
+        for (const logicalLine of tail) {
+          for (const line of wrapPrefixed("  ", logicalLine, width)) {
+            lines.push(fitLine(style(theme, "toolOutput", line), width));
+          }
+        }
+      }
+    } else if (entry.result) {
+      const folded = foldTranscriptLines(splitTranscriptLines(entry.result));
+      const resultColor = entry.status === "error" ? "error" : "toolOutput";
+      for (let index = 0; index < folded.lines.length; index += 1) {
+        const logicalLine = folded.lines[index];
+        const tint = folded.markerIndexes.has(index) ? "dim" : resultColor;
+        for (const line of wrapPrefixed("  ", logicalLine, width)) {
+          lines.push(fitLine(style(theme, tint, line), width));
+        }
       }
     }
   }
@@ -814,9 +908,10 @@ export class AgentViewComponent {
     while (visibleTranscript.length < transcriptViewport) visibleTranscript.push("");
     const start = transcriptLines.length ? this.scrollOffset + 1 : 0;
     const end = Math.min(transcriptLines.length, this.scrollOffset + transcriptViewport);
-    const sendNote = this.sendError ? `! ${oneLine(this.sendError)} · ` : "";
-    const hintText = sendNote + `lines ${start}-${end}/${transcriptLines.length} · PgUp/PgDn scroll · ` +
-      `enter open/switch · x stop · ctrl+x ctrl+k stop all · esc back`;
+    const hintText = renderAgentViewHintLine({
+      width: safeWidth, start, end, total: transcriptLines.length,
+      ...(this.sendError ? { sendError: this.sendError } : {}),
+    });
     const titleLine = renderAgentViewTitleLine({
       name: info.name, task: info.task, state: info.state,
       pending: this.options.getMainPrompt?.(), width: safeWidth, theme: this.theme,

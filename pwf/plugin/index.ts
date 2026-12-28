@@ -488,8 +488,9 @@ export default function workforce(pi: ExtensionAPI): void {
           editorBinding.setFocus("editor");
         }
         const focused = editorBinding?.focus === "list";
+        const overlayOpen = agentOverlays.has(session);
         const agentLines = renderAgentListLines(agents, listState, undefined, Date.now(), { focused });
-        if (agentLines.length) {
+        if (!overlayOpen && agentLines.length) {
           if (ctx.mode === "tui") {
             const snapshotAgents = agents;
             ctx.ui.setWidget(AGENT_LIST_WIDGET, () => createAgentListWidgetComponent({
@@ -501,6 +502,7 @@ export default function workforce(pi: ExtensionAPI): void {
             ctx.ui.setWidget(AGENT_LIST_WIDGET, agentLines, { placement: "belowEditor" });
           }
         } else {
+          // The overlay draws the shared list itself; hide the below-editor copy so it cannot poke out.
           ctx.ui.setWidget(AGENT_LIST_WIDGET, undefined);
         }
         if (!view || (!panelHasWork(view, session, liveForPanel) && !notice)) {
@@ -560,6 +562,7 @@ export default function workforce(pi: ExtensionAPI): void {
           listAgents: () => listAgentsFor(session),
         };
         agentOverlays.set(session, controller);
+        try { ctx.ui.setWidget(AGENT_LIST_WIDGET, undefined); } catch { /* widget hide is advisory */ }
         return component;
       }, agentOverlayOptions());
       Promise.resolve(promise).then((result: any) => {
@@ -579,7 +582,10 @@ export default function workforce(pi: ExtensionAPI): void {
         }
       }).catch((error: unknown) => {
         const current = agentOverlays.get(session);
-        if (current && component && current.component === component) agentOverlays.delete(session);
+        if (current && component && current.component === component) {
+          agentOverlays.delete(session);
+          try { refreshWorkforceUi(ctx, session, currentIssue.get(session)); } catch { /* restore advisory */ }
+        }
         degrade(ctx, "agent_view", error);
       });
     } catch (error) { degrade(ctx, "agent_view_open", error); }
