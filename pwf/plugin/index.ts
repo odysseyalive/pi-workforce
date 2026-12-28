@@ -13,7 +13,7 @@ import { discoverAgents } from "./agents.ts";
 import { openCount } from "./asks.ts";
 import { asksPathFor, captureLastGood, checkAsksFile, recoverAsksFile, resolveAsksTarget, saveLastGood } from "./asks-recovery.ts";
 import { blueprintAskItems, currentBlueprintSteps } from "./blueprint.ts";
-import { asksLine, itemDone, opensIssue, sideQuestion } from "./checklist.ts";
+import { agentSpawnIdFor, asksLine, itemDone, opensIssue, sideQuestion } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
 import { agentDir } from "./config.ts";
@@ -160,9 +160,40 @@ export default function workforce(pi: ExtensionAPI): void {
   const sideIssues = new Map<string, Set<string>>();
   const checklistSynced = new Set<string>();
   const loops = new Map<string, LoopState>();
+  const waitingMarked = new Map<string, Set<string>>();
+  const waitingRowKey = (session: string, targetSession: string, issueId: string, ask: string) =>
+    [targetSession === safeId(session) || targetSession === session ? "" : targetSession, issueId, ask].join("\n");
+  const recordWaitingMark = (session: string, targetSession: string, issueId: string, ask: string) => {
+    const key = waitingRowKey(session, targetSession, issueId, ask);
+    const marks = waitingMarked.get(session) ?? new Set<string>();
+    marks.add(key);
+    waitingMarked.set(session, marks);
+  };
+  const clearPassedFor = (session?: string) => {
+    if (!session) return;
+    const loop = loops.get(session);
+    if (!loop) return;
+    if (Array.isArray(loop.passed) && loop.passed.length) loop.passed.length = 0;
+    loop.still = 0;
+  };
+  const recordWaitingFromAsks = (session: string, cwd: string, targetSession: string, issueId: string) => {
+    let issue: any;
+    let asks: any;
+    try { issue = loadIssue(cwd, targetSession, issueId); } catch { issue = undefined; }
+    try { asks = loadAskFile(cwd, targetSession, issueId); } catch { return; }
+    for (const item of Array.isArray(asks?.items) ? asks.items : []) {
+      if (!item || item.channel || itemDone(item)) continue;
+      const status = String(item.status || "").trim().toLowerCase().replace(/\.+$/, "");
+      if (status !== "waiting" && status !== "blocked" && !item.waitingOn) continue;
+      const agentWait = status === "waiting" || Boolean(item.waitingOn) ||
+        (status === "blocked" && Boolean(agentSpawnIdFor(issue, item, status)));
+      if (agentWait) recordWaitingMark(session, targetSession, issueId, String(item.ask || ""));
+    }
+  };
   registerNestedStepCap(pi);
   const subagentRuntime = registerSubagentTool(pi, {
     onActivityChange: reportActivityChange, onAgentsChange: reportAgentsChange,
+    onResultArrived: (session) => clearPassedFor(session),
     currentWorkRow: (session, cwd) => {
       const issueId = currentIssue.get(session);
       if (!issueId) return null;
@@ -197,6 +228,7 @@ export default function workforce(pi: ExtensionAPI): void {
   });
   registerGuards(pi, {
     onActivityChange: reportActivityChange,
+    onResultArrived: (session) => clearPassedFor(session),
     getLiveAgentPids: () => subagentRuntime.liveAgentPids(),
     getLiveAgents: () => subagentRuntime.liveAgents(),
   });
@@ -765,6 +797,20 @@ export default function workforce(pi: ExtensionAPI): void {
         });
         currentIssue.set(session, issueId);
         clearAskRepair(session, result.path);
+        try {
+          const rawStatus = String(result.status || "").trim().toLowerCase().replace(/\.+$/, "");
+          const targetIssue = loadIssue(ctx.cwd, result.targetSession, result.targetIssue);
+          const targetRow = (targetIssue?.items ?? []).find((entry: any) =>
+            entry && !entry.channel && String(entry.ask) === result.ask)
+            ?? (targetIssue?.items ?? []).find((entry: any) =>
+              entry && !entry.channel && oneLine(entry.ask) === oneLine(result.ask));
+          const rowStatus = String(targetRow?.status || "").trim().toLowerCase();
+          const agentWait = rawStatus === "waiting" || rowStatus === "waiting" || Boolean(targetRow?.waitingOn) ||
+            ((["blocked", "open"].includes(rawStatus) || ["blocked", "open"].includes(rowStatus)) &&
+              Boolean(agentSpawnIdFor(targetIssue, targetRow ||
+                { ask: result.ask, status: rawStatus, proof: result.proof }, rawStatus || rowStatus)));
+          if (agentWait) recordWaitingMark(session, result.targetSession, result.targetIssue, result.ask);
+        } catch { /* waiting-intent bookkeeping is advisory */ }
         refreshWorkforceUi(ctx, session, issueId);
         const proofText = result.proof ? ` (proof: ${result.proof})` : "";
         const carried = result.location === "carried" && result.targetIssue !== issueId
@@ -785,6 +831,10 @@ export default function workforce(pi: ExtensionAPI): void {
         };
       }
     },
+  });
+
+  pi.on("turn_start", async (_event, ctx) => {
+    waitingMarked.delete(sessionId(ctx));
   });
 
   pi.on("input", async (event, ctx) => {
@@ -850,6 +900,7 @@ export default function workforce(pi: ExtensionAPI): void {
         Number(process.env.PI_WORKFORCE_LOOP_CAP ?? 25));
       loop.prompt = event.text;
       loops.set(session, loop);
+      waitingMarked.delete(session);
       if (admitted) {
         try { writeQueueFile(ctx.cwd, session, work.issue.id); }
         catch (error) { degrade(ctx, "queue_file", error); }
@@ -979,6 +1030,7 @@ export default function workforce(pi: ExtensionAPI): void {
           } else if (check.exists && check.valid) {
             if (check.text !== undefined) saveLastGood(ctx.cwd, target.path, check.text);
             clearAskRepair(session, target.path);
+            recordWaitingFromAsks(session, ctx.cwd, target.session, target.issue);
           }
         }
       }
@@ -1028,6 +1080,8 @@ export default function workforce(pi: ExtensionAPI): void {
       const writtenPath = String((args as any)?.path ?? (args as any)?.file_path ?? "");
       if (!event.isError && isWriteTool(event.toolName) && /[\\/]\.pi[\\/]workforce[\\/]asks[\\/]/.test(writtenPath)) {
         try {
+          const asksTarget = resolveAsksTarget(ctx.cwd, writtenPath);
+          if (asksTarget) recordWaitingFromAsks(session, ctx.cwd, asksTarget.session, asksTarget.issue);
           const fileName = writtenPath.replace(/\\/g, "/").split("/").pop() || "";
           const prefix = safeId(session) + ".";
           const targetId = fileName.startsWith(prefix) && fileName.endsWith(".json")
@@ -1355,17 +1409,23 @@ export default function workforce(pi: ExtensionAPI): void {
       if (loop.worked && answeredSide) {
         refreshWorkforceUi(ctx, session, issueId);
       } else if (loop.worked) {
-        const moved = signature(rows) !== loop.worked.before;
+        const workedKey = loop.worked.key;
+        const markedWaiting = Boolean(waitingMarked.get(session)?.has(workedKey));
+        const moved = markedWaiting || signature(rows) !== loop.worked.before;
         loop.still = moved || running ? 0 : (loop.still || 0) + 1;
-        const workRow = rows.find((entry: any) => rowKey(entry) === loop.worked!.key);
+        const workRow = rows.find((entry: any) => rowKey(entry) === workedKey);
         if (!moved && workRow && running) {
-          if (!heldByAgent(workRow)) passed.push(loop.worked.key);
+          if (!heldByAgent(workRow)) passed.push(workedKey);
         }
         else if (!moved && workRow) {
-          passed.push(loop.worked.key);
+          passed.push(workedKey);
           try { updateQueueItem(ctx.cwd, session, workRow, (item: any) => {
             item.tries = (item.tries || 0) + 1;
           }); } catch (error) { degrade(ctx, "queue_item", error); }
+        }
+        if (moved) {
+          const at = passed.indexOf(workedKey);
+          if (at !== -1) passed.splice(at, 1);
         }
         loop.worked = null;
       }
@@ -1387,6 +1447,14 @@ export default function workforce(pi: ExtensionAPI): void {
       loop.blockedHandled = (loop.blockedHandled ?? []).filter((key) => blockedKeys.has(key));
       const freshBlocked = running ? [] : blockedOwn.filter((row: any) =>
         loop.blockedHandled!.indexOf(rowKey(row)) === -1);
+      const passedKeys = new Set(passed);
+      const openRemaining = rows.filter((row: any) => !heldByAgent(row) && row.rank !== WAITING);
+      const passedRemaining = openRemaining.filter((row: any) => passedKeys.has(rowKey(row)));
+      loop.passedHandled = (loop.passedHandled ?? []).filter((key) => passedKeys.has(key));
+      const freshPassed = !running && !queueWork.length && openRemaining.length > 0 &&
+        passedRemaining.length === openRemaining.length
+        ? passedRemaining.filter((row: any) => loop.passedHandled!.indexOf(rowKey(row)) === -1)
+        : [];
       const closedWithNoWork = issue.state === "closed" && !queueWork.length;
       let wl = shouldContinueQueue({
         rows: queueWork, left: rows.length,
@@ -1414,6 +1482,24 @@ export default function workforce(pi: ExtensionAPI): void {
             "; if it still cannot be done, say so plainly to the user in your " +
             "reply, naming the blocked row and what the user or the outside world must settle. " +
             "Do not mark it done unless it is done.",
+        };
+      }
+      if (!closedWithNoWork && !running && !queueWork.length && freshPassed.length) {
+        // Every remaining open row was already marked passed. Hand each out once more; if a
+        // row still does not move, main must name it and why to the user, then the loop stops.
+        for (const row of freshPassed) loop.passedHandled!.push(rowKey(row));
+        loop.still = 0;
+        const names = freshPassed.map((row: any) => String(row.ask));
+        wl = {
+          continue: true,
+          rows: names,
+          reason: "The work list has open item(s) that did not move when last worked: " +
+            names.join("; ") + ". No agent is running. This row is handed out once more: if it " +
+            "can be done now, do it and mark it done with workforce_done" +
+            names.map((ask) => " (workforce_done { \"item\": " + JSON.stringify(ask) +
+              ", \"status\": \"done\", \"proof\": \"<commit, file or run>\" })").join("") +
+            "; if it still does not move, say so plainly to the user in your reply, naming the " +
+            "open row and why it did not move. Do not mark it done unless it is done.",
         };
       }
       if (closedWithNoWork) {
@@ -1454,6 +1540,7 @@ export default function workforce(pi: ExtensionAPI): void {
         continue: true,
       };
     } catch (error) { degrade(ctx, "turn_end", error); }
+    finally { waitingMarked.delete(session); }
   });
 
   pi.registerCommand("workforce", {

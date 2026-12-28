@@ -211,6 +211,7 @@ export interface LoopState {
   still?: number;
   passed?: string[];
   blockedHandled?: string[];
+  passedHandled?: string[];
 }
 
 export interface LoopDecision {
@@ -225,7 +226,7 @@ export interface LoopDecision {
 export function initialLoopState(issue: string, cap = WORKLIST_LOOP_CAP): LoopState {
   if (!Number.isInteger(cap) || cap < 1 || cap > WORKLIST_LOOP_CAP) throw new Error("loop cap must be 1..25");
   return { issue, phase: "plan", planned: "", count: 0, cap, questionStop: false, choiceSent: false,
-    prompt: "", worked: null, still: 0, passed: [], blockedHandled: [] };
+    prompt: "", worked: null, still: 0, passed: [], blockedHandled: [], passedHandled: [] };
 }
 
 /** Host-state adapter around the source shouldContinue mechanism. */

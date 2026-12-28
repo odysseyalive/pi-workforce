@@ -1425,6 +1425,7 @@ export interface SubagentRuntime {
 export interface SubagentToolOptions {
   onActivityChange?: (ctx: any, session: string, reason: string) => void;
   onAgentsChange?: (ctx: any, session: string, agents: LiveAgentSnapshot[]) => void;
+  onResultArrived?: (session: string, spawnId?: string) => void;
   currentWorkRow?: (session: string, cwd: string) => { issue: string; ask: string } | null;
 }
 
@@ -1785,6 +1786,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       userMessages,
       ...(stopped ? { stopped: true } : {}),
     };
+    try { options.onResultArrived?.(entry.ownerSession, entry.spawnId); }
+    catch { /* result-arrival bookkeeping is advisory */ }
     const sendMessage = (pi as any).sendMessage;
     if (typeof sendMessage !== "function") {
       process.stderr.write(`Workforce subagent result delivery degraded: pi.sendMessage unavailable for ${entry.spawnId}\n`);
@@ -2406,6 +2409,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         finishSpawn(ctx.cwd, ownerSession, heldIssueId, spawnId,
           result.status === "completed" ? "returned" : "handoff",
           result.error ?? result.partialNote);
+        try { options.onResultArrived?.(ownerSession, spawnId); }
+        catch { /* result-arrival bookkeeping is advisory */ }
         return {
           content: [{ type: "text", text: formatSubagentOutput(result) }],
           details: { ...result, limit },

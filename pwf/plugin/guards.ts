@@ -826,6 +826,7 @@ export interface LiveAgentTarget {
 
 export interface GuardOptions {
   onActivityChange?: (ctx: any, session: string, reason: string) => void;
+  onResultArrived?: (session: string, jobId?: string) => void;
   getLiveAgents?: () => LiveAgentTarget[];
   getLiveAgentPids?: () => number[];
   liveAgentPids?: number[] | (() => number[]);
@@ -1064,6 +1065,8 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
   };
   const deliverBackgroundNotice = (ctx: any, notice: any) => {
     const content = `Workforce background: ${formatBackgroundNotice(notice)}`;
+    try { options.onResultArrived?.(String(notice?.session ?? ""), notice?.id); }
+    catch { /* result-arrival bookkeeping is advisory */ }
     notifyBackgroundUser(ctx, notice);
     const sendMessage = (pi as any).sendMessage;
     if (typeof sendMessage !== "function") {
@@ -1132,6 +1135,10 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       stopBackgroundWakeTimer(session);
     }
     if (!notices.length) return;
+    for (const notice of notices) {
+      try { options.onResultArrived?.(session, notice?.id); }
+      catch { /* result-arrival bookkeeping is advisory */ }
+    }
     const messages = notices.map((notice) => formatBackgroundNotice(notice));
     const current = event.systemPromptOptions.sections["workforce-bg"];
     const lines = messages.map((message) => `- ${message}`);
