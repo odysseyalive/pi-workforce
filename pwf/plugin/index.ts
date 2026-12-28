@@ -23,6 +23,7 @@ import { blockerScope, blockingSenses, claimWidenFire, correctionText, decide as
 import { listInstruments, unusedInstruments, usedSources } from "./instruments.ts";
 import { registerBashToolOverride } from "./bash-tool.ts";
 import { registerGuards } from "./guards.ts";
+import { registerClaudeHooks } from "./hooks.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
 import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
 import { continuationReason, isJudged, judgeAndRecord, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
@@ -291,6 +292,7 @@ export default function workforce(pi: ExtensionAPI): void {
       return pick ? { issue: pick.issue, ask: pick.ask } : null;
     },
   });
+  registerClaudeHooks(pi);
   registerGuards(pi, {
     onActivityChange: reportActivityChange,
     onResultArrived: (session) => { clearPassedFor(session); scheduleIdleJuryDrain(session); },

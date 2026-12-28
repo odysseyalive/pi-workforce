@@ -21,6 +21,9 @@ const PROTECTED_PATHS = new Set([
   ".pi/workforce/issues/index.json",
   ".pi/workforce/owners",
   ".pi/workforce/owners/issues__index.json.json",
+  ".pi/workforce/claude-hooks.json",
+  ".pi/workforce/claude-hooks.last-good.json",
+  ".pi/workforce/last-good/claude-hooks.json",
 ]);
 const PROTECTED_PREFIXES = [".pi/workforce/owners/"];
 
@@ -51,6 +54,9 @@ export function protectedPathReason(cwd: string, target: string): string | undef
   const rel = relative(resolve(cwd), absolute).replace(/\\/g, "/");
   if (basename(absolute) === "CLAUDE.md") return "CLAUDE.md is forbidden";
   if (rel.split("/").some((part) => PROTECTED_SEGMENTS.has(part))) return ".claude/.opencode are forbidden";
+  if (/(?:^|\/)\.pi\/workforce\/(?:claude-hooks(?:\.last-good)?\.json|last-good\/claude-hooks\.json)$/.test(rel)) {
+    return "protected Claude hooks manifest";
+  }
   if (PROTECTED_PATHS.has(rel) || PROTECTED_PREFIXES.some((prefix) => rel.startsWith(prefix))) {
     return "protected Workforce directive/ownership file";
   }
@@ -61,7 +67,7 @@ export function isFetchCommand(command: string): boolean {
   return /\b(?:curl|wget)\b[^\n]*(?:https?:\/\/)/i.test(command);
 }
 
-const BASH_WRITE_COMMANDS = new Set(["tee", "touch", "mkdir", "rm", "cp", "mv", "truncate", "dd", "install", "ln"]);
+const BASH_WRITE_COMMANDS = new Set(["tee", "touch", "mkdir", "rm", "cp", "mv", "chmod", "truncate", "dd", "install", "ln"]);
 const PYTHON_INTERPRETER = /^python(?:\d+(?:\.\d+)*)?$/;
 const NODE_INTERPRETER = /^node(?:js)?$/;
 const BASH_REDIRECTION = /^(\d*)(<<<|<<-|<<|<&|<>|&>>|&>|>>|>\||>&|>|<)(.*)$/;
@@ -87,21 +93,24 @@ function bashProtectedTargetReason(target: string): string | undefined {
       /(?:^|\/)\.pi\/workforce\/owners(?=$|\/)/.test(normalized)) {
     return "protected Workforce issue index/ownership file";
   }
+  if (/(?:^|\/)\.pi\/workforce\/(?:claude-hooks(?:\.last-good)?\.json|last-good\/claude-hooks\.json)(?=$|\/)/.test(normalized)) {
+    return "protected Claude hooks manifest";
+  }
   return undefined;
 }
 
-interface GuardShellToken {
+export interface GuardShellToken {
   value: string;
   unquotedPrefix: number;
 }
 
 /** Shell-aware tokens with the leading unquoted character count, so quoted `>` stays data. */
-interface GuardShellSegment {
+export interface GuardShellSegment {
   tokens: GuardShellToken[];
   heredocs: string[];
 }
 
-function parseGuardShellCommands(command: string): GuardShellSegment[] {
+export function parseGuardShellCommands(command: string): GuardShellSegment[] {
   const segments: GuardShellSegment[] = [];
   let tokens: GuardShellToken[] = [];
   let token = "";
@@ -308,7 +317,7 @@ function parseBashRedirection(token: GuardShellToken): BashRedirection | undefin
   return { op, rest, kind: "output" };
 }
 
-function scanBashRedirections(tokens: GuardShellToken[]): { targets: string[]; consumed: Set<number> } {
+export function scanBashRedirections(tokens: GuardShellToken[]): { targets: string[]; consumed: Set<number> } {
   const targets: string[] = [];
   const consumed = new Set<number>();
   for (let index = 0; index < tokens.length; index++) {
@@ -567,6 +576,11 @@ function bashWriteTargets(name: string, args: string[]): string[] {
     }
     return targetDir !== undefined ? [targetDir, ...operands] : operands;
   }
+  if (name === "chmod") {
+    const hasReference = args.some((arg) => arg === "--reference" || arg.startsWith("--reference="));
+    const { operands } = bashCommandOperands(args, new Set(["--reference"]));
+    return hasReference ? operands : operands.slice(1);
+  }
   return [];
 }
 
@@ -574,7 +588,7 @@ function normalizeShellPath(value: string): string {
   return posix.normalize(value.replace(/\\/g, "/"));
 }
 
-function resolveBashTarget(target: string, cwd: string): string {
+export function resolveBashTarget(target: string, cwd: string): string {
   const cleaned = target.replace(/^['"]|['"]$/g, "");
   if (!cleaned) return cleaned;
   if (cleaned.startsWith("/") || cleaned.startsWith("~") || /^[A-Za-z]:[\\/]/.test(cleaned)) {

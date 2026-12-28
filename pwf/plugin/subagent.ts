@@ -5,6 +5,7 @@ import { closeSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, unl
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { agentSlotsSidecar, waitForAgentSlot } from "./agent-slots.ts";
@@ -1168,8 +1169,13 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
   if (request.sessionDir) args.push("--session-dir", request.sessionDir);
   if (request.agent.readonly && request.agent.tools.length === 0) args.push("--no-tools");
   else args.push("--tools", request.agent.tools.join(","));
-  if (process.env.PWF_PROVIDER_EXTENSION) {
-    args.push("--no-extensions", "-e", process.env.PWF_PROVIDER_EXTENSION, "-e", process.env.PWF_WORKFORCE_EXTENSION!);
+  const workforceExtension = process.env.PWF_WORKFORCE_EXTENSION ||
+    fileURLToPath(new URL("./index.ts", import.meta.url));
+  const extensions = [process.env.PWF_PROVIDER_EXTENSION, workforceExtension]
+    .filter((value): value is string => Boolean(value));
+  if (extensions.length) {
+    args.push("--no-extensions");
+    for (const extension of extensions) args.push("-e", extension);
   }
   if (mode === "json") args.push(request.prompt);
   const childDepth = String(Number(process.env.PI_WORKFORCE_DEPTH ?? "0") + 1);

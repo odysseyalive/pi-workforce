@@ -634,6 +634,13 @@ export function exemptRoots(project: string): string[] {
   return roots.filter((root) => !under(home, root));
 }
 
+const PROTECTED_CLAUDE_HOOKS_RX = /(?:^|\/)\.pi\/workforce\/(?:claude-hooks(?:\.last-good)?\.json|last-good\/claude-hooks\.json)(?=$|\/)/;
+
+/** True for the carried Claude hooks manifest and its last-good copies. */
+export function isProtectedClaudeHooksPath(path: string): boolean {
+  return PROTECTED_CLAUDE_HOOKS_RX.test(String(path || "").replace(/\\/g, "/"));
+}
+
 export function path_exempt(path: string, project: string): boolean {
   const raw = String(path || "");
   if (!raw) return true;
@@ -641,6 +648,7 @@ export function path_exempt(path: string, project: string): boolean {
   const projectReal = realPath(project);
   const full = realPath(isAbsolute(raw) ? raw : join(project, raw));
   if (!under(full, projectReal)) return true;
+  if (isProtectedClaudeHooksPath(full)) return false;
   if (exemptRoots(project).some((root) => under(full, root))) return true;
   return scratchName(full, project);
 }

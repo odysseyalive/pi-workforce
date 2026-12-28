@@ -97,6 +97,7 @@ pwf/plugin/checklist.ts	0644
 pwf/plugin/child-stuck.ts	0644
 pwf/plugin/classify.ts	0644
 pwf/plugin/config.ts	0644
+pwf/plugin/deny-rules.ts	0644
 pwf/plugin/dispatch.ts	0644
 pwf/plugin/dispatch-guard.ts	0644
 pwf/plugin/evaluators.ts	0644
@@ -105,6 +106,7 @@ pwf/plugin/guards.ts	0644
 pwf/plugin/handoff.ts	0644
 pwf/plugin/heal.ts	0644
 pwf/plugin/heavy.ts	0644
+pwf/plugin/hooks.ts	0644
 pwf/plugin/instruments.ts	0644
 pwf/plugin/index.ts	0644
 pwf/plugin/issues.ts	0644
