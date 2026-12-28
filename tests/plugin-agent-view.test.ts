@@ -239,7 +239,7 @@ test("overlay options, sizing, resize, and markers never go full height or show 
   const listFocused = harness.component.render(80);
   assert.ok(listFocused.some((line) => /> ● coder/.test(line)), "overlay list focus marks the selected row");
   assert.ok(listFocused.some((line) => line.includes(
-    "enter to view · x to stop · ctrl+x ctrl+k to stop all · esc to go back")),
+    "enter to view · x stop · ctrl+x ctrl+k stop all · ←/→ scripts · esc back")),
     "list focus hint above overlay list");
   assertLinesFit(listFocused, 80, "overlay list focus");
   harness.component.handleInput("\x1b");
@@ -285,7 +285,7 @@ test("overlay options, sizing, resize, and markers never go full height or show 
   assert.equal(retained[1].state, "finished");
   const rows = buildAgentListRows(retained, createAgentListState({ selectedId: "a1", openId: "a1" }));
   assert.deepEqual(rows.map((row) => [row.id, row.open]), [["main", false], ["a2", false], ["a1", true]]);
-  assert.match(renderAgentListLines(retained, createAgentListState({ selectedId: "a1", openId: "a1" }), 80)[3], /finished/);
+  assert.match(renderAgentListLines(retained, createAgentListState({ selectedId: "a1", openId: "a1" }), 80)[4], /finished/);
 
   assert.match(renderTranscriptLines(undefined, { width: 80, name: "coder", spawnId: "gone" }).join("\n"),
     /Transcript unavailable.*gone/);
@@ -312,7 +312,7 @@ test("overlay keys share list state, switch agents, preserve drafts, close on ma
   lines = component.render(80);
   assert.ok(lines.some((line) => /> ● coder/.test(line)), "list focus shows selection marker");
   assert.ok(lines.some((line) => line.includes(
-    "enter to view · x to stop · ctrl+x ctrl+k to stop all · esc to go back")));
+    "enter to view · x stop · ctrl+x ctrl+k stop all · ←/→ scripts · esc back")));
   assert.equal(calls.done.length, 0);
   assert.equal(calls.stop.length, 0);
   // Down moves to tester; Enter switches/opens tester and loads its draft.
@@ -940,7 +940,7 @@ test("index opens overlay from list, shares list/drafts, announces main question
     lines = component.render(80);
     assert.ok(lines.some((line) => /> ● worker/.test(line)), "overlay list focus marks the selected worker");
     assert.ok(lines.some((line) => line.includes(
-      "enter to view · x to stop · ctrl+x ctrl+k to stop all · esc to go back")));
+      "enter to view · x stop · ctrl+x ctrl+k stop all · ←/→ scripts · esc back")));
     component.handleInput("\x1b[B"); // worker -> coder
     component.handleInput("\r"); // switch/open coder
     lines = component.render(80);

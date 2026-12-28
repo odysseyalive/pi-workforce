@@ -629,7 +629,7 @@ test("index wires session_start editor install, list keys to shared state and ru
     editor.handleInput("\x1b[B");
     assert.equal(editor.getText(), "draft text", "half-typed text preserved while list has focus");
     widgetText = uiHarness.text(AGENT_LIST_WIDGET);
-    assert.match(widgetText, /^enter to view · x to stop · ctrl\+x ctrl\+k to stop all · esc to go back$/m);
+    assert.match(widgetText, /^enter to view · x stop · ctrl\+x ctrl\+k stop all · ←\/→ scripts · esc back$/m);
     assert.match(widgetText, /^> ● main$/m);
     editor.handleInput("\x1b[B");
     assert.match(uiHarness.text(AGENT_LIST_WIDGET), /^> ○ worker/m);

@@ -6,6 +6,7 @@ import {
   matchesAgentKey,
   readEditorBottomSnapshot,
   renderAgentListHintLine,
+  renderAgentListLines,
   renderAgentListRow,
   type AgentListState,
   type AgentListKeyRow,
@@ -670,6 +671,7 @@ export interface AgentViewOptions {
   state: AgentListState;
   initialAgentId: string;
   getAgents: () => any[];
+  getScripts?: () => any[];
   getTranscript: (spawnId: string) => AgentTranscript | undefined;
   getDraft: (spawnId: string) => string;
   setDraft: (spawnId: string, text: string) => void;
@@ -782,6 +784,10 @@ export class AgentViewComponent {
     }));
   }
 
+  private scripts(): any[] {
+    try { return this.options.getScripts?.() ?? []; } catch { return []; }
+  }
+
   private commitDraft(): void {
     const id = this.openId;
     if (id && id !== MAIN_AGENT_ID) this.options.setDraft?.(id, this.editor.getText());
@@ -864,10 +870,13 @@ export class AgentViewComponent {
       const decision = handleAgentListKey({
         data, focus: "editor", pendingCtrlX: this.pendingCtrlX,
         selectedId: this.state.selectedId, rows: this.rows(),
+        scripts: this.scripts(), selectedScriptId: this.state.selectedScriptId, tab: this.state.tab,
         editorBottom: readEditorBottomSnapshot(this.editor),
       });
       this.pendingCtrlX = decision.state.pendingCtrlX;
       if (decision.selectedId !== undefined) this.state.selectedId = decision.selectedId;
+      if (decision.selectedScriptId !== undefined) this.state.selectedScriptId = decision.selectedScriptId;
+      if (decision.tab !== undefined) this.state.tab = decision.tab;
       if (decision.action === "enter-list") {
         this.focus = "list";
         this.pendingCtrlX = false;
@@ -882,10 +891,13 @@ export class AgentViewComponent {
     const decision = handleAgentListKey({
       data, focus: "list", pendingCtrlX: this.pendingCtrlX,
       selectedId: this.state.selectedId, rows: this.rows(),
+      scripts: this.scripts(), selectedScriptId: this.state.selectedScriptId, tab: this.state.tab,
       editorBottom: readEditorBottomSnapshot(this.editor),
     });
     this.pendingCtrlX = decision.state.pendingCtrlX;
     if (decision.selectedId !== undefined) this.state.selectedId = decision.selectedId;
+    if (decision.selectedScriptId !== undefined) this.state.selectedScriptId = decision.selectedScriptId;
+    if (decision.tab !== undefined) this.state.tab = decision.tab;
     switch (decision.action) {
       case "return-editor":
         this.focus = "editor";
@@ -896,6 +908,8 @@ export class AgentViewComponent {
         this.requestRender();
         return;
       case "select":
+      case "switch-tab":
+        try { this.options.onChange?.(); } catch { /* refresh advisory */ }
         this.requestRender();
         return;
       case "open": {
@@ -934,7 +948,7 @@ export class AgentViewComponent {
     const maxRows = agentOverlayMaxRows(terminalRows);
     const now = Date.now();
     const agents = this.currentAgents();
-    const rows = buildAgentListRows(agents, this.state, now);
+    const scripts = this.scripts();
     const transcript = this.options.getTranscript(this.openId);
     const info = agentDisplayInfo(this.openId, agents, transcript);
     const transcriptLines = renderTranscriptLines(transcript, {
@@ -946,21 +960,25 @@ export class AgentViewComponent {
       title: editorTitle, placeholder: `Message @${info.name}…`,
     }).slice(0, 5);
     const listFocused = this.focus === "list";
-    const listHint = rows.length
-      ? [fitLine(renderAgentListHintLine(safeWidth, listFocused), safeWidth)] : [];
-    const allRowLines = rows.map((row) => renderAgentListRow(row, safeWidth, listFocused));
+    const renderedList = renderAgentListLines(agents, this.state, safeWidth, now,
+      { focused: listFocused, scripts });
+    const listHeaders = renderedList.slice(0, Math.min(2, renderedList.length))
+      .map((line) => fitLine(line, safeWidth));
+    const allRowLines = renderedList.slice(Math.min(2, renderedList.length))
+      .map((line) => fitLine(line, safeWidth));
     const listBudget = Math.max(2, maxRows - 1 - 1 - editorLines.length - 1);
-    const rowBudget = Math.max(1, listBudget - listHint.length);
+    const rowBudget = Math.max(1, listBudget - listHeaders.length);
     let listRowLines = allRowLines;
     if (listRowLines.length > rowBudget) {
       const hidden = listRowLines.length - (rowBudget > 1 ? rowBudget - 1 : rowBudget);
       const keep = rowBudget > 1 ? rowBudget - 1 : rowBudget;
       listRowLines = listRowLines.slice(0, keep);
       if (rowBudget > 1) {
-        listRowLines.push(fitLine(style(this.theme, "dim", `… ${hidden} more agent${hidden === 1 ? "" : "s"}`), safeWidth));
+        const what = this.state.tab === "scripts" ? "script" : "agent";
+        listRowLines.push(fitLine(style(this.theme, "dim", `… ${hidden} more ${what}${hidden === 1 ? "" : "s"}`), safeWidth));
       }
     }
-    const listLines = [...listHint, ...listRowLines];
+    const listLines = [...listHeaders, ...listRowLines];
     const transcriptViewport = Math.max(1,
       maxRows - 1 - 1 - editorLines.length - listLines.length);
     const maxScroll = Math.max(0, transcriptLines.length - transcriptViewport);

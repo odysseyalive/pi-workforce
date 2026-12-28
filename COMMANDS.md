@@ -74,9 +74,14 @@ Lists running background subagents with no argument, or stops one background sub
 
 ## Agent list and agent view inside Pi (TUI, on by default)
 
-When a session has live or recently finished agents, a list widget sits below the editor with
-main first, then each agent (short plain description first, state only when not simply running, elapsed time, and
-right-aligned tokens). It is hidden when no agent exists and works in both regular and fullscreen
+When a session has live or recently finished agents or running scripts, a list widget sits below
+the editor with two one-line tabs: `Agents N · Scripts M`, the open tab bracketed. The Agents tab has
+main first, then each agent (short plain description first, state only when not simply running, elapsed
+time, and right-aligned tokens). The Scripts tab lists only this session's running scripts (short
+description, `waiting for the heavy queue` only when waiting, elapsed time; no command, log path or
+pid), matching the `Running: ... scripts` line count; scripts are shown, never opened. Empty tabs say
+`No agents` or `No scripts running`. With no agents and a running script, Down opens on Scripts; it is
+hidden when nothing runs and no agent exists. It works in both regular and fullscreen
 
   The main work-list panel shows a running line only when something runs, in the list's
   words (`Running: 1 agent, 2 scripts`), omitting zero counts and adding
@@ -86,21 +91,24 @@ TUI modes.
 
 | Context | Key | Action |
 | --- | --- | --- |
-| Editor | `Down` | Move into the list (only on the last visual line, with no newer history and no autocomplete open) |
-| List | `Up` / `Down` | Move selection; `Up` from the main row returns to the editor |
-| List | `Enter` | Open the selected agent view, or close to main when main is selected |
-| List | `x` | Stop the selected agent (`x` on main is a no-op) |
-| List | `ctrl+x` then `ctrl+k` | Stop all agents (only while the list has focus; `ctrl+x` alone stays Pi's copy key elsewhere) |
+| Editor | `Down` | Move into the list (only on the last visual line, with no newer history and no autocomplete open); opens Scripts when no agents exist |
+| Editor | `Left` / `Right` | Move the prompt cursor normally |
+| List | `Left` / `Right` | Switch between Agents and Scripts tabs, wrapping around |
+| List | `Up` / `Down` | Move selection; `Up` from the first row (main on Agents, first script on Scripts) returns to the editor |
+| List | `Enter` | Open the selected agent view, or close to main when main is selected; does nothing to a script |
+| List | `x` | Stop the selected agent (`x` on main or on a script is a no-op) |
+| List | `ctrl+x` then `ctrl+k` | Stop all agents (only while the list has focus on Agents; no-op on Scripts; `ctrl+x` alone stays Pi's copy key elsewhere) |
 | List | `Esc` | Return to the editor without stopping anything; a printable character also returns to the editor and is kept |
 | Agent view | `Enter` | Send the editor text to that agent (running: `steer`, finished: resume same session) |
 | Agent view | `Esc` | Back to the list (never stops the agent or aborts main) |
 | Agent view | `PgUp` / `PgDn` | Scroll the conversation transcript; reaching the bottom resumes live tail |
 | Agent view | `ctrl+u` | Clear the agent editor draft |
 
-Focus hints: `↓ to select an agent` while the editor has focus, and
-`enter to view · x to stop · ctrl+x ctrl+k to stop all · esc to go back` in the list (narrow
-widths shorten it without cutting `esc back`). Stopping shows `Stopped <name>: <task>` or
-`Stopped N agents: <task>, <task>`.
+Focus hints: `↓ to select an agent` while the editor has focus;
+`enter to view · x to stop · ctrl+x ctrl+k to stop all · ←/→ scripts · esc to go back` on the Agents
+tab and `←/→ agents · esc to go back` on the Scripts tab (narrow widths shorten without cutting
+`esc back`). The same tabs and hints appear in the list below an opened agent view. Stopping shows
+`Stopped <name>: <task>` or `Stopped N agents: <task>, <task>`.
 
 The overlay draws the conversation from the agent's first event and then live: tool calls and
 results (last 10 streaming output lines while running; long finals folded), assistant partial

@@ -5,9 +5,29 @@ import { cutToWidth, normalizeAgentDescription, resolveTerminalWidth, visibleWid
 export const AGENT_LIST_WIDGET = "workforce-agents";
 export const MAIN_AGENT_ID = "main";
 
+export type AgentListTab = "agents" | "scripts";
+
 export interface AgentListState {
   selectedId: string;
   openId: string;
+  tab: AgentListTab;
+  selectedScriptId?: string;
+}
+
+export interface AgentListScript {
+  id: string;
+  description: string;
+  state?: "running" | "waiting-heavy";
+  elapsedSeconds?: number;
+  live?: boolean;
+}
+
+export interface ScriptListRow {
+  id: string;
+  description: string;
+  state: "running" | "waiting-heavy";
+  elapsedSeconds: number;
+  selected: boolean;
 }
 
 export interface AgentListRow {
@@ -27,7 +47,9 @@ export interface AgentListRow {
 export function createAgentListState(initial: Partial<AgentListState> = {}): AgentListState {
   const selectedId = String(initial.selectedId ?? "").trim() || MAIN_AGENT_ID;
   const openId = String(initial.openId ?? "").trim() || MAIN_AGENT_ID;
-  return { selectedId, openId };
+  const tab: AgentListTab = initial.tab === "scripts" ? "scripts" : "agents";
+  const selectedScriptId = String(initial.selectedScriptId ?? "").trim() || undefined;
+  return { selectedId, openId, tab, ...(selectedScriptId ? { selectedScriptId } : {}) };
 }
 
 function oneLine(value: unknown): string {
@@ -152,11 +174,47 @@ export function buildAgentListRows(agents?: Array<LiveAgentSnapshot | any> | nul
   return rows;
 }
 
-export function syncAgentListState(state: AgentListState, agents?: Array<LiveAgentSnapshot | any> | null): void {
+export function syncAgentListState(state: AgentListState, agents?: Array<LiveAgentSnapshot | any> | null,
+  scripts?: AgentListScript[] | null): void {
   const rows = buildAgentListRows(agents, state);
   const ids = new Set(rows.map((row) => row.id));
   if (!ids.has(state.selectedId)) state.selectedId = MAIN_AGENT_ID;
   if (!ids.has(state.openId)) state.openId = MAIN_AGENT_ID;
+  if (state.tab !== "scripts") state.tab = "agents";
+  const scriptIds = (Array.isArray(scripts) ? scripts : []).map((script) => oneLine(script?.id)).filter(Boolean);
+  if (state.selectedScriptId && !scriptIds.includes(state.selectedScriptId)) state.selectedScriptId = undefined;
+  if (!state.selectedScriptId && scriptIds.length) state.selectedScriptId = scriptIds[0];
+  if (!scriptIds.length) state.selectedScriptId = undefined;
+}
+
+export function buildScriptListRows(scripts?: AgentListScript[] | null,
+  state?: Partial<AgentListState>, now = Date.now()): ScriptListRow[] {
+  const list = Array.isArray(scripts) ? scripts.filter((script) => script && typeof script === "object") : [];
+  if (!list.length) return [];
+  const requested = String(state?.selectedScriptId ?? "").trim();
+  const ids = list.map((script) => oneLine(script.id));
+  const selectedId = requested && ids.includes(requested) ? requested : ids[0];
+  return list.map((script, index) => {
+    const rawState = String(script.state ?? "running");
+    const stateValue: "running" | "waiting-heavy" = rawState === "waiting-heavy"
+      || rawState === "waiting for the heavy queue" ? "waiting-heavy" : "running";
+    const elapsed = Number.isFinite(Number(script.elapsedSeconds))
+      ? Math.max(0, Math.floor(Number(script.elapsedSeconds))) : 0;
+    return {
+      id: ids[index],
+      description: normalizeAgentDescription(script.description) || "Run a command",
+      state: stateValue,
+      elapsedSeconds: elapsed,
+      selected: ids[index] === selectedId,
+    };
+  });
+}
+
+export function resolveAgentListTab(state: Partial<AgentListState> | undefined,
+  agentCount: number, scriptCount: number, focused = false): AgentListTab {
+  const raw: AgentListTab = state?.tab === "scripts" ? "scripts" : "agents";
+  if (!focused && agentCount === 0 && scriptCount > 0) return "scripts";
+  return raw;
 }
 
 export interface AgentListRenderOptions {
@@ -165,13 +223,17 @@ export interface AgentListRenderOptions {
   /** The agent view overlay is open: keep the widget mounted but render blank lines for height only. */
   hidden?: boolean;
   overlayOpen?: boolean;
+  scripts?: AgentListScript[];
+  tab?: AgentListTab;
+  theme?: any;
 }
 
 export type AgentListRenderOptionInput = boolean | "editor" | "list" | AgentListRenderOptions | null | undefined;
 
 export const AGENT_LIST_HINT_EDITOR = "↓ to select an agent";
 export const AGENT_LIST_HINT_LIST =
-  "enter to view · x to stop · ctrl+x ctrl+k to stop all · esc to go back";
+  "enter to view · x to stop · ctrl+x ctrl+k to stop all · ←/→ scripts · esc to go back";
+export const AGENT_LIST_HINT_SCRIPTS = "←/→ agents · esc to go back";
 
 function resolveRenderFocused(options?: AgentListRenderOptionInput): boolean {
   if (typeof options === "boolean") return options;
@@ -189,28 +251,94 @@ function resolveRenderHidden(options?: AgentListRenderOptionInput): boolean {
   return options.hidden === true || options.overlayOpen === true;
 }
 
-export function agentListHintText(focused?: AgentListRenderOptionInput): string {
-  return resolveRenderFocused(focused) ? AGENT_LIST_HINT_LIST : AGENT_LIST_HINT_EDITOR;
+function resolveRenderScripts(options?: AgentListRenderOptionInput): AgentListScript[] {
+  if (!options || typeof options !== "object") return [];
+  return Array.isArray(options.scripts) ? options.scripts : [];
 }
 
-export function renderAgentListHintLine(width?: number, options?: AgentListRenderOptionInput): string {
+function resolveRenderTab(options?: AgentListRenderOptionInput, agentCount = 0,
+  scriptCount = 0): AgentListTab {
+  if (options && typeof options === "object" && options.tab === "scripts") return "scripts";
+  if (!resolveRenderFocused(options) && agentCount === 0 && scriptCount > 0) return "scripts";
+  return "agents";
+}
+
+export function agentListHintText(focused?: AgentListRenderOptionInput, tab: AgentListTab = "agents"): string {
+  if (!resolveRenderFocused(focused)) return AGENT_LIST_HINT_EDITOR;
+  return tab === "scripts" ? AGENT_LIST_HINT_SCRIPTS : AGENT_LIST_HINT_LIST;
+}
+
+export function renderAgentListHintLine(width?: number, options?: AgentListRenderOptionInput,
+  tab: AgentListTab = "agents"): string {
   const maxWidth = resolveTerminalWidth(width);
   const focused = resolveRenderFocused(options);
   if (!focused) {
     const text = AGENT_LIST_HINT_EDITOR;
     return visibleWidth(text) <= maxWidth ? text : cutToWidth(text, maxWidth, "...");
   }
-  const candidates = [
-    AGENT_LIST_HINT_LIST,
-    "enter to view · x stop · ctrl+x ctrl+k stop all · esc back",
-    "enter to view · x stop · stop all · esc back",
-    "enter to view · esc back",
-    "esc back",
-  ];
+  const candidates = tab === "scripts"
+    ? [AGENT_LIST_HINT_SCRIPTS, "←/→ agents · esc back", "esc back"]
+    : [
+      AGENT_LIST_HINT_LIST,
+      "enter to view · x stop · ctrl+x ctrl+k stop all · ←/→ scripts · esc back",
+      "enter to view · x stop · ←/→ scripts · esc back",
+      "enter to view · ←/→ scripts · esc back",
+      "esc back",
+    ];
   for (const candidate of candidates) {
     if (visibleWidth(candidate) <= maxWidth) return candidate;
   }
-  return cutToWidth("esc back", maxWidth, "...");
+  return cutToWidth(tab === "scripts" ? "←/→ agents · esc back" : "esc back", maxWidth, "...");
+}
+
+export function renderAgentListTabLine(width: number, agentCount: number, scriptCount: number,
+  tab: AgentListTab, theme?: any): string {
+  const maxWidth = Math.max(1, Math.floor(Number(width) || 1));
+  const agentLabel = `Agents ${Math.max(0, Math.floor(Number(agentCount) || 0))}`;
+  const scriptLabel = `Scripts ${Math.max(0, Math.floor(Number(scriptCount) || 0))}`;
+  const mark = (label: string, active: boolean) => {
+    const text = active ? `[${label}]` : label;
+    if (!active || !theme) return text;
+    try {
+      if (typeof theme.fg === "function") return theme.fg("accent", text);
+      if (typeof theme.bold === "function") return theme.bold(text);
+    } catch { /* styling is best effort */ }
+    return text;
+  };
+  const text = `${mark(agentLabel, tab === "agents")} · ${mark(scriptLabel, tab === "scripts")}`;
+  return visibleWidth(text) <= maxWidth ? text : cutToWidth(text, maxWidth, "...");
+}
+
+export function renderScriptListRow(row: ScriptListRow, widthOrOptions?: number | AgentListRenderOptionInput,
+  maybeOptions?: AgentListRenderOptionInput): string {
+  const width = typeof widthOrOptions === "number" ? widthOrOptions : undefined;
+  const options = typeof widthOrOptions === "number" ? maybeOptions : (widthOrOptions ?? maybeOptions);
+  const maxWidth = resolveTerminalWidth(width);
+  const focused = resolveRenderFocused(options);
+  const marker = `${focused && row.selected ? ">" : " "} `;
+  const stateLabel = row.state === "waiting-heavy" ? "waiting for the heavy queue" : "";
+  const elapsed = formatAgentElapsed(row.elapsedSeconds ?? 0);
+  const elapsedWidth = visibleWidth(elapsed);
+  const markerWidth = visibleWidth(marker);
+  const minGap = 2;
+  const contentBudget = Math.max(1, maxWidth - markerWidth - minGap - elapsedWidth);
+  const desc = normalizeAgentDescription(row.description) || "Run a command";
+  let body: string;
+  if (stateLabel) {
+    const stateWidth = visibleWidth(stateLabel);
+    const descBudget = Math.max(1, contentBudget - stateWidth - 2);
+    const shownDesc = visibleWidth(desc) <= descBudget ? desc : cutToWidth(desc, descBudget, "...");
+    const room = contentBudget - visibleWidth(shownDesc) - 2;
+    const shownState = room >= 1
+      ? (visibleWidth(stateLabel) <= room ? stateLabel : cutToWidth(stateLabel, room, "...")) : "";
+    body = shownState ? `${shownDesc}  ${shownState}` : shownDesc;
+  } else {
+    body = visibleWidth(desc) <= contentBudget ? desc : cutToWidth(desc, contentBudget, "...");
+  }
+  const left = `${marker}${body}`;
+  const gap = Math.max(minGap, maxWidth - visibleWidth(left) - elapsedWidth);
+  const line = `${left}${" ".repeat(gap)}${elapsed}`;
+  return visibleWidth(line) <= maxWidth ? line : cutToWidth(line, maxWidth, "...");
 }
 
 export function renderAgentListRow(row: AgentListRow, widthOrOptions?: number | AgentListRenderOptionInput,
@@ -310,13 +438,27 @@ export function renderAgentListLines(agents?: Array<LiveAgentSnapshot | any> | n
     if (maybeOptions !== undefined) options = maybeOptions;
   }
   const rows = buildAgentListRows(agents, state, now);
-  if (!rows.length) return [];
+  const scripts = resolveRenderScripts(options);
+  if (!rows.length && !scripts.length) return [];
   const resolvedWidth = resolveTerminalWidth(width);
   const focused = resolveRenderFocused(options);
-  return [
-    renderAgentListHintLine(resolvedWidth, focused),
-    ...rows.map((row) => renderAgentListRow(row, resolvedWidth, focused)),
-  ];
+  const agentCount = Array.isArray(agents) ? agents.length : 0;
+  const resolvedTab: AgentListTab = state?.tab === "scripts" ? "scripts" : "agents";
+  const activeTab: AgentListTab = !focused && agentCount === 0 && scripts.length > 0
+    ? "scripts" : resolvedTab;
+  const tabLine = renderAgentListTabLine(resolvedWidth, agentCount, scripts.length, activeTab);
+  const hintLine = renderAgentListHintLine(resolvedWidth, focused, activeTab);
+  const content: string[] = [];
+  if (activeTab === "scripts") {
+    const scriptRows = buildScriptListRows(scripts, state, now);
+    if (!scriptRows.length) content.push(cutToWidth("No scripts running", resolvedWidth, "..."));
+    else content.push(...scriptRows.map((row) => renderScriptListRow(row, resolvedWidth, focused)));
+  } else if (!rows.length) {
+    content.push(cutToWidth("No agents", resolvedWidth, "..."));
+  } else {
+    content.push(...rows.map((row) => renderAgentListRow(row, resolvedWidth, focused)));
+  }
+  return [tabLine, hintLine, ...content];
 }
 
 export interface AgentListWidgetComponent {
@@ -327,6 +469,7 @@ export interface AgentListWidgetComponent {
 
 export interface AgentListWidgetSource {
   getAgents: () => Array<LiveAgentSnapshot | any> | null | undefined;
+  getScripts?: () => AgentListScript[] | null | undefined;
   state?: Partial<AgentListState>;
   getOptions?: () => AgentListRenderOptionInput;
   now?: () => number;
@@ -342,10 +485,13 @@ export function createAgentListWidgetComponent(source: AgentListWidgetSource): A
       const maxWidth = Math.max(1, Math.floor(Number(width) || 1));
       const agents = source.getAgents?.();
       const state = source.state ?? undefined;
-      const options = source.getOptions?.();
+      const baseOptions = source.getOptions?.();
+      const scripts = source.getScripts?.() ?? resolveRenderScripts(baseOptions);
+      const mergedOptions = { ...(baseOptions && typeof baseOptions === "object" ? baseOptions : {}),
+        ...(scripts.length ? { scripts } : {}) };
       const now = source.now?.() ?? Date.now();
-      const lines = renderAgentListLines(agents, state, maxWidth, now, options);
-      if (resolveRenderHidden(options)) return lines.map(() => " ".repeat(maxWidth));
+      const lines = renderAgentListLines(agents, state, maxWidth, now, mergedOptions);
+      if (resolveRenderHidden(mergedOptions)) return lines.map(() => " ".repeat(maxWidth));
       return lines.map((line) => visibleWidth(line) <= maxWidth ? line : cutToWidth(line, maxWidth, "..."));
     },
     invalidate() { /* derived from live source on each render */ },
@@ -516,6 +662,9 @@ export interface AgentListKeyInput {
   pendingCtrlX?: boolean;
   selectedId: string;
   rows?: AgentListKeyRow[] | null;
+  scripts?: Array<{ id?: string }> | null;
+  selectedScriptId?: string;
+  tab?: AgentListTab;
   editorBottom?: Partial<EditorBottomSnapshot> | null;
 }
 
@@ -527,12 +676,15 @@ export type AgentListKeyAction =
   | "select"
   | "open"
   | "stop-agent"
-  | "stop-all";
+  | "stop-all"
+  | "switch-tab";
 
 export interface AgentListKeyDecision {
   action: AgentListKeyAction;
   state: AgentListKeyState;
   selectedId?: string;
+  selectedScriptId?: string;
+  tab?: AgentListTab;
   targetId?: string;
   passData?: string;
 }
@@ -554,13 +706,52 @@ export function handleAgentListKey(input: AgentListKeyInput): AgentListKeyDecisi
   const rowById = new Map(rows.map((row) => [String(row?.id ?? ""), row]));
   const requested = String(input?.selectedId ?? "").trim();
   const selectedId = ids.includes(requested) ? requested : MAIN_AGENT_ID;
+  const scripts = Array.isArray(input?.scripts) ? input!.scripts! : [];
+  const scriptIds = scripts.map((script) => String(script?.id ?? "")).filter(Boolean);
+  const requestedScript = String(input?.selectedScriptId ?? "").trim();
+  const selectedScriptId = scriptIds.includes(requestedScript) ? requestedScript : (scriptIds[0] ?? "");
+  const tab: AgentListTab = input?.tab === "scripts" ? "scripts" : "agents";
   const pending = Boolean(input?.pendingCtrlX);
+  const hasList = rows.length > 0 || scriptIds.length > 0;
 
   if (focus === "editor") {
-    if (matchesAgentKey(data, "down") && rows.length > 0 && editorCanEnterList(input?.editorBottom)) {
-      return keyDecision("enter-list", "list", false, { selectedId });
+    if (matchesAgentKey(data, "down") && hasList && editorCanEnterList(input?.editorBottom)) {
+      return keyDecision("enter-list", "list", false, { selectedId, selectedScriptId,
+        tab: rows.length > 0 ? "agents" : "scripts" });
     }
     return keyDecision("pass", "editor", false, { selectedId, passData: data });
+  }
+
+  if (matchesAgentKey(data, "left") || matchesAgentKey(data, "right")) {
+    return keyDecision("switch-tab", "list", false, { selectedId, selectedScriptId,
+      tab: tab === "agents" ? "scripts" : "agents" });
+  }
+  if (tab === "scripts") {
+    if (matchesAgentKey(data, "escape")) {
+      return keyDecision("return-editor", "editor", false, { selectedId, selectedScriptId, tab });
+    }
+    if (matchesAgentKey(data, "up")) {
+      const index = scriptIds.indexOf(selectedScriptId);
+      if (index <= 0) return keyDecision("return-editor", "editor", false, { selectedId, selectedScriptId, tab });
+      return keyDecision("select", "list", false, { selectedId, tab,
+        selectedScriptId: scriptIds[index - 1] });
+    }
+    if (matchesAgentKey(data, "down")) {
+      const index = scriptIds.indexOf(selectedScriptId);
+      if (index >= 0 && index < scriptIds.length - 1) {
+        return keyDecision("select", "list", false, { selectedId, tab,
+          selectedScriptId: scriptIds[index + 1] });
+      }
+      return keyDecision("consume", "list", false, { selectedId, selectedScriptId, tab });
+    }
+    if (matchesAgentKey(data, "enter") || matchesAgentKey(data, "x")
+      || matchesAgentKey(data, "ctrl+x") || matchesAgentKey(data, "ctrl+k")) {
+      return keyDecision("consume", "list", false, { selectedId, selectedScriptId, tab });
+    }
+    if (isPrintableInput(data)) {
+      return keyDecision("return-editor", "editor", false, { selectedId, selectedScriptId, tab, passData: data });
+    }
+    return keyDecision("consume", "list", false, { selectedId, selectedScriptId, tab });
   }
 
   if (data === "\x18\x0b") {

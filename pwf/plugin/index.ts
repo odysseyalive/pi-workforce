@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { activityCounts } from "./activity.ts";
+import { activityCounts, listSessionScripts } from "./activity.ts";
 import { AGENT_LIST_WIDGET, MAIN_AGENT_ID, createAgentListState, createAgentListWidgetComponent, formatStoppedAgentLine, formatStoppedAgentsLine, renderAgentListLines, syncAgentListState, type AgentListState } from "./agents-ui.ts";
 import { installAgentListEditor, type AgentListEditorBinding } from "./agent-editor.ts";
 import { AgentViewComponent, agentOverlayOptions, withRetainedAgentSnapshots, type MainPromptNotice } from "./agent-view.ts";
@@ -530,24 +530,28 @@ export default function workforce(pi: ExtensionAPI): void {
       if (ctx.hasUI) {
         const listState = agentListState(session);
         const agents = listAgentsFor(session);
+        let scripts: any[] = [];
+        try { scripts = listSessionScripts(ctx.cwd, session); } catch { scripts = []; }
         const liveForPanel = liveAgents.get(session) ?? [];
-        syncAgentListState(listState, agents);
+        syncAgentListState(listState, agents, scripts);
         const editorBinding = agentEditorBindings.get(session);
-        if (editorBinding && !agents.length && editorBinding.focus === "list") {
+        if (editorBinding && !agents.length && !scripts.length && editorBinding.focus === "list") {
           editorBinding.setFocus("editor");
         }
         const focused = editorBinding?.focus === "list";
         const overlayOpen = agentOverlays.has(session);
-        const agentLines = renderAgentListLines(agents, listState, undefined, Date.now(), { focused });
+        const agentLines = renderAgentListLines(agents, listState, undefined, Date.now(), { focused, scripts });
         if (agentLines.length) {
           if (ctx.mode === "tui") {
             const snapshotAgents = agents;
+            const snapshotScripts = scripts;
             ctx.ui.setWidget(AGENT_LIST_WIDGET, () => createAgentListWidgetComponent({
               getAgents: () => snapshotAgents,
+              getScripts: () => snapshotScripts,
               state: listState,
               getOptions: () => {
                 const open = overlayOpen || agentOverlays.has(session);
-                return { focused, hidden: open, overlayOpen: open };
+                return { focused, hidden: open, overlayOpen: open, scripts: snapshotScripts };
               },
             }), { placement: "belowEditor" });
           } else {
@@ -586,6 +590,7 @@ export default function workforce(pi: ExtensionAPI): void {
           state,
           initialAgentId: agentId,
           getAgents: () => listAgentsFor(session),
+          getScripts: () => { try { return listSessionScripts(ctx.cwd, session); } catch { return []; } },
           getTranscript: (id) => subagentRuntime.agentTranscript(id),
           getDraft: (id) => drafts.get(id) ?? "",
           setDraft: (id, text) => {
@@ -818,7 +823,9 @@ export default function workforce(pi: ExtensionAPI): void {
         const closeText = result.closed
           ? ` Issue ${result.targetIssue} closed.`
           : ` ${result.openCount} open.`;
-        const text = `Marked "${result.short}" ${result.status}${proofText}${carried}.${closeText}`;
+        const splitText = result.fallbackPending
+          ? " The request still has to be split into items." : "";
+        const text = `Marked "${result.short}" ${result.status}${proofText}${carried}.${closeText}${splitText}`;
         return {
           content: [{ type: "text", text }],
           details: { status: "ok", ...result },
@@ -1918,6 +1925,7 @@ export default function workforce(pi: ExtensionAPI): void {
       const binding = installAgentListEditor(ctx, {
         state: agentListState(session),
         getAgents: () => listAgentsFor(session),
+        getScripts: () => { try { return listSessionScripts(ctx.cwd, session); } catch { return []; } },
         onOpen: (id) => {
           if (id === MAIN_AGENT_ID) agentEditorBindings.get(session)?.setFocus("editor");
           else openAgentOverlay(ctx, session, id);

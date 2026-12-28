@@ -63,6 +63,7 @@ export interface AgentListEditorControl {
   focus: AgentListFocus;
   pendingCtrlX: boolean;
   getRows: () => AgentListKeyRow[];
+  getScripts?: () => Array<{ id: string }>;
   onOpen: (id: string) => void;
   onStopAgent: (id: string) => void;
   onStopAll: () => void;
@@ -72,6 +73,7 @@ export interface AgentListEditorControl {
 export interface InstallAgentListEditorOptions {
   state: AgentListState;
   getAgents: () => any[];
+  getScripts?: () => any[];
   onOpen?: (id: string) => void;
   onStopAgent?: (id: string) => void;
   onStopAll?: () => void;
@@ -109,11 +111,16 @@ export function processAgentEditorInput(editor: any, data: string, control: Agen
     pendingCtrlX: control.pendingCtrlX,
     selectedId: control.state.selectedId,
     rows: control.getRows(),
+    scripts: control.getScripts?.() ?? [],
+    selectedScriptId: control.state.selectedScriptId,
+    tab: control.state.tab,
     editorBottom: readEditorBottomSnapshot(editor),
   });
   control.focus = decision.state.focus;
   control.pendingCtrlX = decision.state.pendingCtrlX;
   if (decision.selectedId !== undefined) control.state.selectedId = decision.selectedId;
+  if (decision.selectedScriptId !== undefined) control.state.selectedScriptId = decision.selectedScriptId;
+  if (decision.tab !== undefined) control.state.tab = decision.tab;
   switch (decision.action) {
     case "pass":
       forward(decision.passData ?? data);
@@ -125,6 +132,7 @@ export function processAgentEditorInput(editor: any, data: string, control: Agen
       return;
     case "enter-list":
     case "select":
+    case "switch-tab":
       safeCall(control.onChange, "refresh");
       return;
     case "open": {
@@ -198,6 +206,8 @@ export function installAgentListEditor(ctx: any, options: InstallAgentListEditor
       kind: row.kind,
       spawnId: row.spawnId,
     })),
+    getScripts: () => (options.getScripts?.() ?? [])
+      .map((script) => ({ id: String(script?.id ?? "") })).filter((script) => script.id),
     onOpen: (id) => safeCall(() => options.onOpen?.(id), "open"),
     onStopAgent: (id) => safeCall(() => options.onStopAgent?.(id), "stop"),
     onStopAll: () => safeCall(() => options.onStopAll?.(), "stop-all"),
