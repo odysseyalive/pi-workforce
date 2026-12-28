@@ -114,10 +114,10 @@ Then switch:
 
 Pi tells you who bills you when you switch. A Claude subscription doesn't cover this: use through Pi is billed per token, on top of your plan. An API key is billed per token too.
 
-You can also reach the Claude models through another login you have in Pi. Replace `openrouter` with yours:
+You can also reach the Claude models through another login you have in Pi. Replace `radius` with yours:
 
 ```text
-/model-mode anthropic --provider openrouter
+/model-mode anthropic --provider radius
 ```
 
 To see the mode you're in and the model each agent uses:
