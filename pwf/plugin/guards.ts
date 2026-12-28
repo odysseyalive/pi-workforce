@@ -332,6 +332,124 @@ function bashCommandName(value: string): string {
   return (slash >= 0 ? cleaned.slice(slash + 1) : cleaned).toLowerCase();
 }
 
+const JUROR_READ_ONLY_COMMANDS = new Set([
+  "basename", "cat", "cd", "cmp", "cut", "df", "diff", "dirname", "du", "echo",
+  "file", "find", "git", "grep", "head", "hexdump", "id", "ls", "nl", "od",
+  "printenv", "printf", "pwd", "readlink", "realpath", "rg", "sed", "sha1sum",
+  "sha256sum", "sha512sum", "sort", "stat", "strings", "tail", "tr", "uname", "wc",
+  "which", "whoami", "xxd",
+]);
+
+const JUROR_GIT_READ_ONLY_SUBCOMMANDS = new Set([
+  "blame", "cat-file", "describe", "diff", "grep", "log", "ls-files", "rev-parse",
+  "shortlog", "show", "status",
+]);
+
+const JUROR_READ_ONLY_GUIDANCE =
+  "Jurors must not run scripts, project test commands, or other side-effecting commands. " +
+  "Read the files with read, check the recorded output in the turn's evidence, or use " +
+  "read-only commands such as cat, grep, ls, find, head, tail, sed -n, wc, git log and git diff.";
+
+/** True for a nested juror child, marked by the subagent runner. */
+export function isJurorRole(env: NodeJS.ProcessEnv = process.env): boolean {
+  const marker = String(env.PI_WORKFORCE_JUROR ?? "").trim().toLowerCase();
+  if (marker && marker !== "0" && marker !== "false") return true;
+  return String(env.PI_WORKFORCE_CHILD ?? "").trim() === "juror";
+}
+
+function hasJurorShellSubstitution(command: string): boolean {
+  let quote: "'" | '"' | null = null;
+  for (let index = 0; index < command.length; index++) {
+    const ch = command[index];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\") { index++; continue; }
+      if (ch === '"') { quote = null; continue; }
+      if (ch === "`" || (ch === "$" && command[index + 1] === "(")) return true;
+      continue;
+    }
+    if (ch === "\\") { index++; continue; }
+    if (ch === "'") { quote = "'"; continue; }
+    if (ch === '"') { quote = '"'; continue; }
+    if (ch === "`" || (ch === "$" && command[index + 1] === "(")) return true;
+    if ((ch === "<" || ch === ">") && command[index + 1] === "(") return true;
+  }
+  return false;
+}
+
+function jurorReadOnlyCommandDetail(name: string, args: string[]): string | undefined {
+  if (name === "sed") {
+    if (args.some((arg) => arg === "--in-place" || arg.startsWith("--in-place=") || /^-[A-Za-z]*i/.test(arg))) {
+      return "sed in-place edits files";
+    }
+    return undefined;
+  }
+  if (name === "find") {
+    const dangerous = new Set(["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls", "-fprint", "-fprint0", "-fprintf"]);
+    if (args.some((arg) => dangerous.has(arg) || /^-(?:exec|execdir|ok|okdir|fls|fprint|fprint0|fprintf)(?:=|$)/.test(arg))) {
+      return "find can delete files or execute commands";
+    }
+    return undefined;
+  }
+  if (name === "sort") {
+    if (args.some((arg) => arg === "-o" || arg === "--output" || arg.startsWith("--output=") ||
+      arg === "--compress-program" || arg.startsWith("--compress-program=") || (/^-o./.test(arg)))) {
+      return "sort can write files or run a compressor";
+    }
+    return undefined;
+  }
+  if (name === "rg") {
+    if (args.some((arg) => arg === "--pre" || arg.startsWith("--pre="))) return "rg --pre runs a command";
+    return undefined;
+  }
+  if (name === "git") {
+    const subcommand = args[0];
+    if (!subcommand || !JUROR_GIT_READ_ONLY_SUBCOMMANDS.has(subcommand)) {
+      return "only read-only git subcommands are allowed";
+    }
+    if (args.some((arg) => arg === "--output" || arg.startsWith("--output=") ||
+      arg === "--ext-diff" || arg === "--textconv" || arg === "-O" || arg.startsWith("-O") ||
+      arg === "--open-files-in-pager" || arg.startsWith("--open-files-in-pager="))) {
+      return "git option can write a file or run a helper";
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+/** Reason to block a bash command for the read-only juror role. */
+export function jurorBashBlockReason(command: string): string | undefined {
+  const text = String(command ?? "");
+  if (!text.trim()) return undefined;
+  if (hasJurorShellSubstitution(text)) {
+    return `P03_JUROR_GUARD: refusing shell substitution; ${JUROR_READ_ONLY_GUIDANCE}`;
+  }
+  for (const segment of parseGuardShellCommands(text)) {
+    const tokens = segment.tokens;
+    const scan = scanBashRedirections(tokens);
+    if (scan.targets.length) {
+      return `P03_JUROR_GUARD: refusing output redirection; ${JUROR_READ_ONLY_GUIDANCE}`;
+    }
+    const words = tokens.filter((_token, index) => !scan.consumed.has(index)).map((token) => token.value);
+    const start = bashCommandStart(words);
+    if (start >= words.length) continue;
+    if (words.slice(0, start).some((word) => BASH_SHELL_PREFIXES.has(bashCommandName(word)))) {
+      return `P03_JUROR_GUARD: refusing shell command wrapper; ${JUROR_READ_ONLY_GUIDANCE}`;
+    }
+    const name = bashCommandName(words[start]);
+    const args = words.slice(start + 1);
+    if (!JUROR_READ_ONLY_COMMANDS.has(name)) {
+      return `P03_JUROR_GUARD: refusing command "${name}"; ${JUROR_READ_ONLY_GUIDANCE}`;
+    }
+    const detail = jurorReadOnlyCommandDetail(name, args);
+    if (detail) return `P03_JUROR_GUARD: refusing command "${name}": ${detail}; ${JUROR_READ_ONLY_GUIDANCE}`;
+  }
+  return undefined;
+}
+
 function bashIsEnvAssignment(token: string): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]*=/.test(token);
 }
@@ -1194,6 +1312,10 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
     }
     if (event.toolName === "bash" || event.toolName === "powershell") {
       let command = String((event.input as any)?.command ?? "");
+      if (isJurorRole()) {
+        const jurorReason = jurorBashBlockReason(command);
+        if (jurorReason) return { block: true, reason: jurorReason };
+      }
       if (process.env.PI_WORKFORCE_TZ !== "off") {
         const zoned = applyZoneCommand(ctx.cwd, command);
         if (zoned !== command) { (event.input as any).command = zoned; command = zoned; }

@@ -8,7 +8,7 @@ import { createAskFile } from "../pwf/plugin/asks.ts";
 import { backgroundGraceMs, extractBackgroundLog, extractBackgroundPid, isBackgroundCommand, isLongScriptCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand } from "../pwf/plugin/background.ts";
 import { dispatchBlockReason } from "../pwf/plugin/dispatch.ts";
 import { evaluateBrowserProof, evaluateEvidence, isBrowserProofTool } from "../pwf/plugin/evaluators.ts";
-import { isFetchCommand, isProtectedBashWrite, isTestCommand, needsStdinWarning, protectedPathReason, registerGuards } from "../pwf/plugin/guards.ts";
+import { isFetchCommand, isJurorRole, isProtectedBashWrite, isTestCommand, jurorBashBlockReason, needsStdinWarning, protectedPathReason, registerGuards } from "../pwf/plugin/guards.ts";
 import { commandDigest, heavyAdvisory, heavyLane, isHeavyCommand, isHeavyReleaseCommand, releaseAdvisory, waitForHeavySlot } from "../pwf/plugin/heavy.ts";
 import { readMemory } from "../pwf/plugin/memory.ts";
 import { parsePeerEnvelope, peerFrom, peerWords } from "../pwf/plugin/peer.ts";
@@ -1917,6 +1917,139 @@ test("background wrapping and evaluators are deterministic", () => {
   assert.equal(isBrowserProofTool("mcp__e2e_proof_mcp__web_fetch"), true);
   assert.equal(evaluateBrowserProof(["mcp__e2e_proof_mcp__web_fetch"]).ok, true);
   assert.match(evaluateBrowserProof(["read"]).checks[0].detail ?? "", /UNAVAILABLE/);
+});
+
+test("juror bash commands block scripts, test commands, writes and side effects with read-only guidance", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  process.env.PI_WORKFORCE_JUROR = "1";
+  const { handlers, ctx } = guardHarness(root, "session-juror-blocked", true);
+  const blocked = [
+    "python3 long.py",
+    "python3 check.py",
+    "poetry run python3 long.py",
+    "python3 -m unittest discover -s tests",
+    "pytest -q",
+    "npm test",
+    "make test",
+    "./long.py",
+    "bash scripts/run.sh",
+    "sh -c 'cat long.py'",
+    "echo hi > out.txt",
+    "printf x >> out.txt",
+    "sed -i 's/a/b/' calc.py",
+    "sed --in-place 's/a/b/' calc.py",
+    "find . -name '*.py' -delete",
+    "find . -name '*.py' -exec cat {} ;",
+    "sort -o out.txt file.txt",
+    "rg --pre 'rm -rf x' pattern .",
+    "git checkout -- calc.py",
+    "git commit -am x",
+    "git diff --output=out.patch",
+    "cat long.py | tee out.txt",
+    "echo $(rm -rf x)",
+    "echo `rm -rf x`",
+    "cat <(rm -rf x)",
+    "nohup cat long.py",
+    "FOO=1 python3 long.py",
+    "xargs cat",
+    "curl https://example.com",
+  ];
+  for (const [index, command] of blocked.entries()) {
+    const input = { command };
+    const result = await handlers.get("tool_call")!({
+      toolName: "bash", toolCallId: `call-juror-blocked-${index}`, input,
+    }, ctx);
+    assert.equal(result?.block, true, command);
+    assert.match(result?.reason ?? "", /P03_JUROR_GUARD/, command);
+    assert.match(result?.reason ?? "", /read the files/i, command);
+    assert.match(result?.reason ?? "", /recorded output/i, command);
+    assert.match(result?.reason ?? "", /read-only commands/i, command);
+    assert.equal(input.command, command, "blocked juror command must not be rewritten");
+  }
+  process.env.PI_WORKFORCE_JUROR = "";
+  process.env.PI_WORKFORCE_CHILD = "juror";
+  const childMarker = await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-juror-child-marker", input: { command: "python3 long.py" },
+  }, ctx);
+  assert.equal(childMarker?.block, true, "PI_WORKFORCE_CHILD=juror also identifies the juror role");
+  assert.equal(isJurorRole({ PI_WORKFORCE_JUROR: "1" }), true);
+  assert.equal(isJurorRole({ PI_WORKFORCE_CHILD: "juror" }), true);
+  assert.equal(isJurorRole({ PI_WORKFORCE_CHILD: "coder", PI_WORKFORCE_JUROR: "" }), false);
+  assert.equal(jurorBashBlockReason("python3 long.py")?.includes("recorded output"), true);
+});
+
+test("juror read-only commands and file reads remain allowed", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  process.env.PI_WORKFORCE_JUROR = "1";
+  const { handlers, ctx } = guardHarness(root, "session-juror-allowed", true);
+  const allowed = [
+    "ls -la",
+    "cat long.py",
+    "grep -n parse calc.py",
+    "rg -n parse .",
+    "find . -name '*.py'",
+    "head -5 long.py",
+    "tail -5 long.py",
+    "wc -l long.py",
+    "sed -n '1,20p' long.py",
+    "sha256sum long.py",
+    "stat long.py",
+    "file long.py",
+    "cd sub && ls && cat long.py",
+    "cat long.py | grep parse",
+    "git log --oneline -5",
+    "git diff --stat",
+    "git status --short",
+    "git show HEAD:long.py",
+  ];
+  for (const [index, command] of allowed.entries()) {
+    const input = { command };
+    const result = await handlers.get("tool_call")!({
+      toolName: "bash", toolCallId: `call-juror-allowed-${index}`, input,
+    }, ctx);
+    assert.equal(result, undefined, command);
+    assert.equal(input.command, command, command);
+  }
+  const readResult = await handlers.get("tool_call")!({
+    toolName: "read", toolCallId: "call-juror-read", input: { path: "long.py" },
+  }, ctx);
+  assert.equal(readResult, undefined, "jurors keep file reads");
+});
+
+test("non-juror roles keep their existing bash behavior", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  const setups: Array<{ name: string; depth?: string; child?: string; juror?: string }> = [
+    { name: "main" },
+    { name: "depth", depth: "1" },
+    { name: "coder", child: "coder" },
+  ];
+  try {
+    for (const setup of setups) {
+      delete process.env.PI_WORKFORCE_DEPTH;
+      delete process.env.PI_WORKFORCE_CHILD;
+      delete process.env.PI_WORKFORCE_JUROR;
+      if (setup.depth) process.env.PI_WORKFORCE_DEPTH = setup.depth;
+      if (setup.child) process.env.PI_WORKFORCE_CHILD = setup.child;
+      const { handlers, ctx } = guardHarness(root, `session-juror-unaffected-${setup.name}`, false);
+      for (const [index, command] of ["python3 long.py", "touch out.txt", "sed -i 's/a/b/' file.txt", "echo hi > out.txt"].entries()) {
+        const input = { command };
+        const result = await handlers.get("tool_call")!({
+          toolName: "bash", toolCallId: `call-unaffected-${setup.name}-${index}`, input,
+        }, ctx);
+        assert.notEqual(result?.block, true, `${setup.name}: ${command}`);
+        assert.equal(input.command, command, `${setup.name}: ${command}`);
+      }
+      const testInput = { command: "npm test" };
+      const testResult = await handlers.get("tool_call")!({
+        toolName: "bash", toolCallId: `call-unaffected-test-${setup.name}`, input: testInput,
+      }, ctx);
+      assert.notEqual(testResult?.block, true, `${setup.name}: npm test is not blocked by the juror guard`);
+    }
+  } finally {
+    delete process.env.PI_WORKFORCE_DEPTH;
+    delete process.env.PI_WORKFORCE_CHILD;
+    delete process.env.PI_WORKFORCE_JUROR;
+  }
 });
 
 test("peer envelopes are cleaned and the issue keeps peer metadata", () => {
