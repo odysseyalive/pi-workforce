@@ -100,6 +100,7 @@ nothing. Inside Pi, ask "convert this Claude project to Pi" or run `/skill:conve
 bin/pwf convert --project /path/to/claude-project
 bin/pwf convert --project /path/to/claude-project --apply
 bin/pwf convert --project /path/to/claude-project --apply --accept-agents-md --accept-org-chart --accept-model-rows --copy-handoff handoff-NAME
+bin/pwf convert --project /path/to/claude-project --apply --project-wins NAME --rename-clash OLD=NEW --keep-clash NAME
 bin/pwf convert --project /path/to/claude-project --undo
 bin/pwf convert --project /path/to/claude-project --check
 ```
@@ -117,8 +118,11 @@ shown in the dry run and written only with `--apply --accept-model-rows`; rows a
 `anthropic` mode (`single` mode is unchanged), merge with unrelated rows/provider/mode, and
 never overwrite a conflicting existing row. Apply writes
 `.pi/workforce/convert-report.json` and `.md`; `--undo` restores an unchanged `AGENTS.md` or
-`.pi/workforce/model-modes.json` and removes unchanged files created by the converter. The Claude
-project keeps working unchanged beside it.
+`.pi/workforce/model-modes.json` and removes unchanged files created by the converter.
+Project-origin skill/agent clashes with Pi Workforce shipped names are one decision: recommended
+`--project-wins` (trusted project `.pi/` skills/agents win over user/installed copies in Pi 1.12;
+conversion writes project `.pi/` only), `--rename-clash`, or `--keep-clash`. The Claude project
+keeps working unchanged beside it.
 
 ## Uninstall
 

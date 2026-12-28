@@ -183,7 +183,7 @@ Gate, ledger, and jury records live under `.pi/workforce/gate/`, `.pi/workforce/
 ./bin/pwf stamp [--force] --project DIR
 ./bin/pwf hire --name NAME --description TEXT [--tools read,bash] [--steps 5] [--spawn] [--readonly] --project DIR
 ./bin/pwf legacy [--apply] --project DIR
-./bin/pwf convert [--apply] [--accept-agents-md] [--accept-org-chart] [--accept-model-rows] [--copy-handoff NAME] [--text] --project DIR
+./bin/pwf convert [--apply] [--accept-agents-md] [--accept-org-chart] [--accept-model-rows] [--copy-handoff NAME] [--project-wins NAME] [--rename-clash OLD=NEW] [--keep-clash NAME] [--text] --project DIR
 ./bin/pwf convert --undo --project DIR
 ./bin/pwf release --review --bump patch|minor|major
 ./bin/pwf handoff check|render <folder>
@@ -201,6 +201,7 @@ user's yes, then undo if needed:
 ./bin/pwf convert --project DIR
 ./bin/pwf convert --project DIR --apply
 ./bin/pwf convert --project DIR --apply --accept-agents-md --accept-org-chart --accept-model-rows --copy-handoff NAME
+./bin/pwf convert --project DIR --apply --project-wins NAME --rename-clash OLD=NEW --keep-clash NAME
 ./bin/pwf convert --project DIR --undo
 ./bin/pwf convert --project DIR --check
 ```
@@ -218,9 +219,18 @@ and keeps working beside the converted files. Both `CLAUDE.md` and `AGENTS.md` i
 model and effort/thinking are offered as project rows in `.pi/workforce/model-modes.json` (shown
 in the dry run; used only in `anthropic` mode, with `single` mode unchanged). Writing them needs
 `--accept-model-rows`; `--accept-model-rows` merges with unrelated rows, provider, and mode,
-preserves any existing row that conflicts, and reports it. Apply writes
-`.pi/workforce/convert-report.json` and `.md`; `--undo` restores an unchanged `AGENTS.md` or
-`.pi/workforce/model-modes.json` and removes unchanged created files.
+preserves any existing row that conflicts, and reports it. A project's own skill or agent whose
+name clashes with a Pi Workforce shipped name is one decision with three choices: recommended
+`--project-wins NAME` (project `.pi/` wins over user/installed copies in Pi 1.12; conversion
+writes project `.pi/` only and never the user/shipped copy), `--rename-clash NAME=NEW`, or
+`--keep-clash NAME` (the safe default). `--project-wins all` selects every project-origin clash;
+claude-workforce-origin clashes stay "Pi Workforce has its own". Leftover `.claude` body paths
+and `.claude/workforce` records are one-line information/counts in the readable report with full
+details in JSON; `--check` prints paths already missing in the Claude source separately as
+"already missing in the Claude project" and only fails on real faults. Settings give one decision
+per hook that matters. Apply writes `.pi/workforce/convert-report.json` and `.md`; `--undo`
+restores an unchanged `AGENTS.md` or `.pi/workforce/model-modes.json` and removes unchanged
+created files.
 
 ## Release/census tooling
 

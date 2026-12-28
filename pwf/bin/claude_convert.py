@@ -1535,11 +1535,34 @@ def agent_model_row(fields, agent_name, source_rel):
             "sourceRelative": str(source_rel)}
 
 
+def _choice_names(value):
+    """Normalize a repeated CLI/API choice option to a set of names."""
+    names = set()
+    if isinstance(value, dict):
+        for key, enabled in value.items():
+            if enabled and str(key).strip():
+                names.add(str(key).strip())
+        return names
+    if not value:
+        return names
+    if isinstance(value, str):
+        value = [value]
+    for item in value:
+        for part in str(item).split(","):
+            part = part.strip()
+            if part:
+                names.add(part)
+    return names
+
+
 class Converter(object):
     def __init__(self, project, apply=False, accept_instructions=False,
                  accept_org_chart=False, accept_agents_md=False,
-                 accept_model_rows=False, copy_handoffs=None, rename_clashes=None):
+                 accept_model_rows=False, copy_handoffs=None, rename_clashes=None,
+                 project_wins=None, keep_clashes=None):
         self.project = os.path.abspath(str(project))
+        self.project_wins = _choice_names(project_wins)
+        self.keep_clashes = _choice_names(keep_clashes)
         self.rename_clashes = {}
         if isinstance(rename_clashes, dict):
             for key, value in rename_clashes.items():
@@ -1596,8 +1619,11 @@ class Converter(object):
             "unchanged": [],
             "changedSince": [],
             "leftoverClaudePaths": [],
+            "bodyPathSourceChecks": [],
+            "sourceMissingPaths": [],
         }
         self._global_drops = OrderedDict()
+        self._seen_hook_decisions = {}
         self._shipped_skills, self._shipped_agents = shipped_workforce_names()
         self._prior_created = self._load_prior_created()
         self._claude_workforce_record_paths = None
@@ -1705,6 +1731,59 @@ class Converter(object):
                     break
         return reasons[0] if reasons else None
 
+    def _choice_selected(self, kind, name, choices):
+        return (name in choices or ("%s:%s" % (kind, name)) in choices
+                or "all" in choices or "*" in choices)
+
+    def _clash_options(self, kind, name):
+        """Options for a project-origin clash with a Pi Workforce shipped name.
+
+        Verified on Pi 1.12: a trusted project's .pi/agents and .pi/skills entries
+        take precedence over user/installed copies of the same name.  Converting
+        writes only project .pi files, never the user/shipped copies.
+        """
+        if kind == "agent":
+            target = ".pi/agents/%s.md" % name
+            what = "agent"
+        else:
+            target = ".pi/skills/%s/" % name
+            what = "skill"
+        return [
+            {
+                "choice": "project-wins",
+                "recommended": True,
+                "label": ("use the project's %s in this project (convert it to %s; it replaces "
+                          "Pi's %s there because Pi gives project .pi resources precedence)" % (
+                              what, target, what)),
+                "flag": "--project-wins %s" % name,
+            },
+            {
+                "choice": "rename",
+                "recommended": False,
+                "label": "convert it under a new name",
+                "flag": "--rename-clash %s=NEW" % name,
+            },
+            {
+                "choice": "keep-pi",
+                "recommended": False,
+                "label": "keep Pi's",
+                "flag": "--keep-clash %s" % name,
+            },
+        ], target, what
+
+    def _clash_decision_reason(self, kind, name, requested_rename=None):
+        options, target, what = self._clash_options(kind, name)
+        if requested_rename and requested_rename in (
+                self._shipped_skills if kind == "skill" else self._shipped_agents):
+            prefix = ("name clash with Pi Workforce shipped %s '%s': requested rename '%s' "
+                      "is also shipped by Pi Workforce" % (kind, name, requested_rename))
+        else:
+            prefix = ("name clash with Pi Workforce shipped %s '%s'" % (kind, name))
+        return ("%s: choose recommended --project-wins %s (use the project's copy in this "
+                "project at %s; it replaces Pi's %s there), --rename-clash %s=NEW (convert "
+                "under a new name), or --keep-clash %s (keep Pi's); not converted until you "
+                "choose" % (prefix, name, target, what, name, name))
+
     def _skip_shipped_name_clash(self, kind, names, logical_source, resolved_source=None,
                                  text=None, folder=None):
         shipped = self._shipped_skills if kind == "skill" else self._shipped_agents
@@ -1717,22 +1796,37 @@ class Converter(object):
         if origin:
             reason = ("Pi Workforce has its own %s named '%s' (project copy comes from "
                       "claude-workforce via %s); not converted" % (kind, name, origin))
-            adder = self.add_not_carried
-        else:
-            rename_to = self.rename_clashes.get(name)
-            if rename_to:
-                if rename_to in shipped:
-                    reason = ("name clash with Pi Workforce shipped %s '%s': requested "
-                              "rename '%s' is also shipped by Pi Workforce; not converted" % (
-                                  kind, name, rename_to))
-                    adder = self.add_needs
-                else:
-                    return False, rename_to
-            else:
-                reason = ("name clash with Pi Workforce shipped %s '%s': needs a decision to "
-                          "keep Pi's copy or convert this one under a new name; not converted "
-                          "by default" % (kind, name))
-                adder = self.add_needs
+            targets = []
+            if folder and os.path.isdir(folder):
+                for walk_kind, path in walk_no_follow(folder):
+                    if walk_kind in ("file", "symlink"):
+                        targets.append((path, walk_kind))
+            elif resolved_source or logical_source:
+                targets.append((logical_source, "symlink" if os.path.islink(logical_source)
+                                else "file"))
+            for path, walk_kind in targets:
+                item_kind = kind
+                if kind == "skill":
+                    rel_in = os.path.relpath(path, folder).replace(os.sep, "/") if folder else ""
+                    if rel_in and rel_in != "SKILL.md":
+                        item_kind = "skill-file"
+                entry = {"kind": item_kind, "name": name, "shippedName": name,
+                         "nameClash": True, "claudeWorkforceOrigin": origin,
+                         "reason": reason}
+                if walk_kind == "symlink":
+                    try:
+                        entry["linkTarget"] = os.readlink(path)
+                    except OSError:
+                        pass
+                self.add_not_carried(entry, path)
+            return True, None
+
+        # Project's own copy clashing with a Pi Workforce shipped name.
+        if self._choice_selected(kind, name, self.project_wins):
+            return False, None
+        rename_to = self.rename_clashes.get(name)
+        if rename_to and rename_to not in shipped:
+            return False, rename_to
         targets = []
         if folder and os.path.isdir(folder):
             for walk_kind, path in walk_no_follow(folder):
@@ -1741,21 +1835,59 @@ class Converter(object):
         elif resolved_source or logical_source:
             targets.append((logical_source, "symlink" if os.path.islink(logical_source)
                             else "file"))
-        for path, walk_kind in targets:
-            item_kind = kind
-            if kind == "skill":
-                rel_in = os.path.relpath(path, folder).replace(os.sep, "/") if folder else ""
-                if rel_in and rel_in != "SKILL.md":
-                    item_kind = "skill-file"
-            entry = {"kind": item_kind, "name": name, "shippedName": name,
-                     "nameClash": True, "claudeWorkforceOrigin": origin,
-                     "reason": reason}
-            if walk_kind == "symlink":
-                try:
-                    entry["linkTarget"] = os.readlink(path)
-                except OSError:
-                    pass
-            adder(entry, path)
+        if self._choice_selected(kind, name, self.keep_clashes):
+            reason = ("kept Pi's copy of %s '%s' by explicit --keep-clash choice; project "
+                      "copy not converted" % (kind, name))
+            for path, walk_kind in targets:
+                item_kind = kind
+                if kind == "skill":
+                    rel_in = os.path.relpath(path, folder).replace(os.sep, "/") if folder else ""
+                    if rel_in and rel_in != "SKILL.md":
+                        item_kind = "skill-file"
+                entry = {"kind": item_kind, "name": name, "shippedName": name,
+                         "nameClash": True, "choice": "keep-pi", "reason": reason}
+                if walk_kind == "symlink":
+                    try:
+                        entry["linkTarget"] = os.readlink(path)
+                    except OSError:
+                        pass
+                self.add_not_carried(entry, path)
+            return True, None
+
+        options, target_rel, what = self._clash_options(kind, name)
+        entry = {
+            "kind": kind,
+            "name": name,
+            "shippedName": name,
+            "nameClash": True,
+            "claudeWorkforceOrigin": None,
+            "options": options,
+            "recommendedChoice": "project-wins",
+            "reason": self._clash_decision_reason(kind, name, requested_rename=rename_to),
+        }
+        if kind == "skill":
+            # One decision for the whole skill folder, never one per file.
+            if not self.add_needs(entry, logical_source):
+                return True, None
+            for path, walk_kind in targets:
+                if os.path.abspath(path) == os.path.abspath(logical_source):
+                    continue
+                child = {
+                    "kind": "skill-file",
+                    "skill": name,
+                    "skillNeedsDecision": True,
+                    "reason": ("part of skill '%s' whose name clashes with Pi Workforce's copy; "
+                               "not copied until the skill decision is made (see %s)" % (
+                                   name, self._rel(logical_source))),
+                }
+                if walk_kind == "symlink":
+                    try:
+                        child["linkTarget"] = os.readlink(path)
+                    except OSError:
+                        pass
+                self.add_not_carried(child, path)
+            return True, None
+        self.add_needs(entry, logical_source)
         return True, None
 
     def _stamp(self, entry, source):
@@ -1779,7 +1911,10 @@ class Converter(object):
         return True
 
     def add_needs(self, entry, source):
-        if not self._unique_classified(source):
+        return self.add_needs_entry(entry, source, classify=True)
+
+    def add_needs_entry(self, entry, source, classify=True):
+        if classify and not self._unique_classified(source):
             return False
         self._stamp(entry, source)
         self.report["needsDecision"].append(entry)
@@ -2496,18 +2631,73 @@ class Converter(object):
                 source)
             return
         hooks, deny_rules, dropped = self._parse_settings(data, rel)
-        entry = {
-            "kind": "settings",
-            "reason": ("settings, permissions and hooks are never run or converted by "
-                       "pwf convert; review each hook and deny rule below"),
-            "hooks": hooks,
-            "denyRules": deny_rules,
-            "droppedSettings": dropped,
-        }
         self.report["hooks"].extend(hooks)
         self.report["denyRules"].extend(deny_rules)
         self.report["droppedSettings"].extend(dropped)
-        self.add_needs(entry, source)
+        # One decision per hook that matters (deduplicated across settings files),
+        # not one decision per settings field or per settings file.
+        appended = 0
+        for hook in hooks:
+            key = (hook.get("event"), hook.get("matcher"), hook.get("command"),
+                   hook.get("type"))
+            existing = self._seen_hook_decisions.get(key)
+            if existing is not None:
+                files = existing.setdefault("settingsFiles", [])
+                if rel not in files:
+                    files.append(rel)
+                continue
+            decision = {
+                "kind": "settings-hook",
+                "event": hook.get("event"),
+                "matcher": hook.get("matcher"),
+                "command": hook.get("command"),
+                "type": hook.get("type"),
+                "piEvent": hook.get("piEvent"),
+                "piNote": hook.get("piNote"),
+                "settingsFiles": [rel],
+                "options": [
+                    {"choice": "recreate", "recommended": True,
+                     "label": "recreate this hook as a Pi extension handler",
+                     "detail": "nearest Pi event %s: %s" % (
+                         hook.get("piEvent"), hook.get("piNote"))},
+                    {"choice": "drop", "recommended": False,
+                     "label": "drop this hook"},
+                ],
+                "recommendedChoice": "recreate",
+                "reason": ("settings hook %s matcher=%r command=%r is not run or converted; "
+                           "decide whether to recreate it as a Pi extension handler (nearest "
+                           "event %s) or drop it" % (
+                               hook.get("event"), hook.get("matcher"),
+                               hook.get("command"), hook.get("piEvent"))),
+            }
+            if appended == 0:
+                added = self.add_needs(decision, source)
+            else:
+                added = self.add_needs_entry(decision, source, classify=False)
+            self._seen_hook_decisions[key] = decision
+            if added:
+                appended += 1
+        if appended == 0:
+            if hooks:
+                # All hooks here duplicate decisions already listed from another file;
+                # keep the source classified without adding a per-file decision.
+                if not self._unique_classified(source):
+                    return
+                self.add_not_carried({
+                    "kind": "settings",
+                    "reason": ("all hooks here duplicate hooks already listed from another "
+                               "settings file; the same hook decisions apply; other fields are "
+                               "listed in droppedSettings (see JSON)")}, source)
+            else:
+                entry = {
+                    "kind": "settings",
+                    "reason": ("settings, permissions and hooks are never run or converted by "
+                               "pwf convert; review each hook and deny rule below"),
+                    "hooks": hooks,
+                    "denyRules": deny_rules,
+                    "droppedSettings": dropped,
+                }
+                self.add_needs(entry, source)
 
     PI_EVENT_MAP = {
         "PreToolUse": ("tool_call", "Pi extension tool_call event (can block or mutate input)"),
@@ -3111,6 +3301,91 @@ class Converter(object):
                     "reason": "unrecognized Claude file; not carried over"}, path)
 
     # -- finalize body rewrites / tool scans / report ---------------------
+    def _source_skill_dir_for(self, source):
+        skill_root = os.path.join(self.project, ".claude", "skills")
+        source_abs = os.path.abspath(str(source))
+        if inside(source_abs, skill_root):
+            rel = rel_to(source_abs, skill_root)
+            parts = rel.split("/")
+            if len(parts) >= 2:
+                return os.path.join(skill_root, parts[0])
+        return None
+
+    def _pi_path_existed_in_source(self, token):
+        candidates = []
+        if token.startswith(".pi/skills/"):
+            candidates.append(".claude/skills/" + token[len(".pi/skills/"):])
+        elif token.startswith(".pi/agents/"):
+            candidates.append(".claude/agents/" + token[len(".pi/agents/"):])
+        elif token.startswith(".pi/prompts/"):
+            rest = token[len(".pi/prompts/"):]
+            candidates.append(".claude/commands/" + rest)
+            commands_root = os.path.join(self.project, ".claude", "commands")
+            if os.path.isdir(commands_root) and not os.path.islink(commands_root):
+                for kind, path in walk_no_follow(commands_root):
+                    if kind not in ("file", "symlink") or not path.endswith(".md"):
+                        continue
+                    rel = os.path.relpath(path, commands_root).replace(os.sep, "/")
+                    parts = rel[:-3].split("/")
+                    flat = "-".join(
+                        re.sub(r"[^A-Za-z0-9_.-]+", "-", part).strip("-") or "command"
+                        for part in parts) + ".md"
+                    if flat == rest:
+                        candidates.append(".claude/commands/" + rel)
+        elif token.startswith(".pi/workforce/"):
+            candidates.append(".claude/workforce/" + token[len(".pi/workforce/"):])
+        elif token == ".pi/mcp.json":
+            candidates.append(".mcp.json")
+        candidates.append(token)
+        for candidate in candidates:
+            if os.path.exists(os.path.join(self.project, candidate)):
+                return True
+        return False
+
+    def _record_body_path_source_checks(self, task, rewritten, target_rel, line_offset):
+        entry = task["entry"]
+        source_rel = self._rel(task["source"])
+        skill_dir = None
+        if task.get("is_skill") or target_rel.startswith(".pi/skills/"):
+            skill_dir = self._source_skill_dir_for(task["source"])
+        refs = []
+        for index, line in enumerate(rewritten.splitlines(), 1):
+            line_no = line_offset + index
+            for match in PI_PATH_IN_BODY_RX.finditer(line):
+                token = _clean_body_path_token(match.group(1))
+                if token and token.startswith(".pi/"):
+                    refs.append(("pi-path", token, line_no))
+            if skill_dir:
+                for match in SKILL_REL_PATH_RX.finditer(line):
+                    token = _clean_body_path_token(match.group(1))
+                    if token:
+                        refs.append(("skill-relative-path", token, line_no))
+        seen = set()
+        for kind, token, line_no in refs:
+            key = (kind, token, line_no)
+            if key in seen:
+                continue
+            seen.add(key)
+            if kind == "pi-path":
+                existed = self._pi_path_existed_in_source(token)
+            else:
+                rel = token[2:] if token.startswith("./") else token
+                candidate = os.path.normpath(os.path.join(skill_dir, rel))
+                existed = inside(candidate, skill_dir) and os.path.exists(candidate)
+            record = {
+                "file": source_rel,
+                "sourceRelative": source_rel,
+                "targetRelative": target_rel,
+                "line": line_no,
+                "path": token,
+                "kind": kind,
+                "existedInSource": bool(existed),
+            }
+            self.report["bodyPathSourceChecks"].append(record)
+            if not existed:
+                self.report["sourceMissingPaths"].append(record)
+                entry.setdefault("sourceMissingPaths", []).append(record)
+
     def finalize_pending_text(self):
         for task in self._pending_text:
             entry = task["entry"]
@@ -3138,16 +3413,19 @@ class Converter(object):
                     self.report["unknownToolNames"].extend(unknown)
                 source_meta = task.get("sourceMeta") or meta
                 line_offset = max(0, int(source_meta.get("bodyStart", 1)) - 1)
+                target_rel = self._rel(task["target"])
                 leftovers = scan_leftover_claude_paths(
                     rewritten, source_rel, source_abs, self.project,
                     line_offset=line_offset,
-                    target_rel=self._rel(task["target"]))
+                    target_rel=target_rel)
                 if leftovers:
                     for item in leftovers:
                         item["target"] = task["target"]
+                        item["information"] = True
                     entry["leftoverClaudePaths"] = leftovers
                     self.report["leftoverClaudePaths"].extend(leftovers)
-                    self.report["needsDecision"].extend(leftovers)
+                self._record_body_path_source_checks(
+                    task, rewritten, target_rel, line_offset)
                 # update planned bytes
                 task["text"] = rewritten
                 content = task.get("front", "") + rewritten
@@ -3177,16 +3455,19 @@ class Converter(object):
                     self.report["unknownToolNames"].extend(unknown)
                 source_meta = task.get("sourceMeta") or {}
                 line_offset = max(0, int(source_meta.get("bodyStart", 1)) - 1)
+                target_rel = self._rel(task["target"])
                 leftovers = scan_leftover_claude_paths(
                     rewritten, source_rel, source_abs, self.project,
                     line_offset=line_offset,
-                    target_rel=self._rel(task["target"]))
+                    target_rel=target_rel)
                 if leftovers:
                     for item in leftovers:
                         item["target"] = task["target"]
+                        item["information"] = True
                     entry["leftoverClaudePaths"] = leftovers
                     self.report["leftoverClaudePaths"].extend(leftovers)
-                    self.report["needsDecision"].extend(leftovers)
+                self._record_body_path_source_checks(
+                    task, rewritten, target_rel, line_offset)
                 new_bytes = rewritten.encode("utf-8")
                 entry["sha256"] = sha_bytes(new_bytes)
                 for planned in self._planned:
@@ -3426,6 +3707,10 @@ class Converter(object):
             "changedSince": len(self.report.get("changedSince", [])),
             "unknownToolNames": len(self.report.get("unknownToolNames", [])),
             "leftoverClaudePaths": len(self.report.get("leftoverClaudePaths", [])),
+            "sourceMissingPaths": len(self.report.get("sourceMissingPaths", [])),
+            "workforceRecordsNotCarried": sum(
+                1 for item in self.report["notCarried"]
+                if str(item.get("sourceRelative", "")).startswith(".claude/workforce/")),
         }
         return self.report
 
@@ -3464,6 +3749,7 @@ class Converter(object):
         json_path = os.path.join(self.project, REPORT_JSON)
         previous_created = []
         previous_modified = []
+        previous = None
         if os.path.isfile(json_path) and not os.path.islink(json_path):
             try:
                 with open(json_path, "r", encoding="utf-8") as handle:
@@ -3473,12 +3759,45 @@ class Converter(object):
                 if isinstance(previous.get("modifiedFiles"), list):
                     previous_modified = previous["modifiedFiles"]
             except Exception:
+                previous = None
                 previous_created = []
                 previous_modified = []
         prior_modified_by_target = {}
         for item in previous_modified:
             if isinstance(item, dict) and item.get("target"):
                 prior_modified_by_target[item["target"]] = item
+        # Keep earlier conversion-time body path checks so --check still knows
+        # which paths were already missing in the Claude source after a repeat apply.
+        if isinstance(previous, dict):
+            seen_checks = set(
+                (item.get("targetRelative"), item.get("kind"), item.get("path"),
+                 item.get("line"))
+                for item in self.report.get("bodyPathSourceChecks", [])
+                if isinstance(item, dict))
+            for item in previous.get("bodyPathSourceChecks", []):
+                if not isinstance(item, dict):
+                    continue
+                key = (item.get("targetRelative"), item.get("kind"), item.get("path"),
+                       item.get("line"))
+                if key in seen_checks:
+                    continue
+                seen_checks.add(key)
+                self.report.setdefault("bodyPathSourceChecks", []).append(item)
+            seen_missing = set(
+                (item.get("targetRelative"), item.get("path"))
+                for item in self.report.get("sourceMissingPaths", [])
+                if isinstance(item, dict))
+            for item in previous.get("sourceMissingPaths", []):
+                if not isinstance(item, dict):
+                    continue
+                key = (item.get("targetRelative"), item.get("path"))
+                if key in seen_missing:
+                    continue
+                seen_missing.add(key)
+                self.report.setdefault("sourceMissingPaths", []).append(item)
+            if isinstance(self.report.get("summary"), dict):
+                self.report["summary"]["sourceMissingPaths"] = len(
+                    self.report.get("sourceMissingPaths", []))
         for plan in self._planned:
             target = plan["target"]
             entry = plan["entry"]
@@ -3585,6 +3904,10 @@ class Converter(object):
         not_carried = report.get("notCarried", [])
         unchanged = report.get("unchanged", [])
         changed_since = report.get("changedSince", [])
+        workforce_lost = [item for item in not_carried
+                          if str(item.get("sourceRelative", "")).startswith(
+                              ".claude/workforce/")]
+        other_lost = [item for item in not_carried if item not in workforce_lost]
         lines.append(
             "Counts: converted %d | already converted, unchanged %d | changed since, left alone %d | "
             "needs a decision %d | not carried over %d | conflicts %d | warnings %d" % (
@@ -3608,10 +3931,21 @@ class Converter(object):
                     short = reason
                 elif kind == "handoff":
                     short = "open handoff needs a decision (not copied by default)"
+                elif item.get("options") and item.get("nameClash"):
+                    short = ("name clash with Pi Workforce's %s '%s'; recommended "
+                             "--project-wins %s, or --rename-clash %s=NEW, or "
+                             "--keep-clash %s" % (
+                                 kind, item.get("name"), item.get("name"),
+                                 item.get("name"), item.get("name")))
+                elif item.get("options"):
+                    rec = next((opt for opt in item["options"]
+                                if opt.get("recommended")), item["options"][0])
+                    short = "recommended: %s" % rec.get("label")
                 else:
                     short = reason.split(";")[0].split("\n")[0].strip()
-                if len(short) > 92:
-                    short = short[:89].rstrip() + "..."
+                limit = 240 if item.get("options") else 92
+                if len(short) > limit:
+                    short = short[:limit - 3].rstrip() + "..."
                 key = (kind, short)
                 decision_groups[key] = decision_groups.get(key, 0) + 1
             for (kind, reason), count in list(decision_groups.items())[:8]:
@@ -3622,7 +3956,7 @@ class Converter(object):
         if not_carried:
             lines.append("Lost (not carried over):")
             lost_groups = OrderedDict()
-            for item in not_carried:
+            for item in other_lost:
                 kind = item.get("kind", "file")
                 reason = str(item.get("reason", ""))
                 short = reason.split(";")[0].split("\n")[0].strip()
@@ -3637,6 +3971,9 @@ class Converter(object):
             if len(lost_groups) > 8:
                 lines.append("- ... and %d more loss groups (full list in JSON)" % (
                     len(lost_groups) - 8))
+            if workforce_lost:
+                lines.append("- .claude/workforce records x %d: not carried over "
+                             "(details in convert-report.json)" % len(workforce_lost))
         dropped = report.get("droppedByRule", [])
         if dropped:
             lines.append("Lost by rule: " + ", ".join(
@@ -3663,8 +4000,13 @@ class Converter(object):
         if report.get("imports"):
             lines.append("Claude @path imports not expanded by Pi: %d" % len(report["imports"]))
         if report.get("leftoverClaudePaths"):
-            lines.append("Real .claude paths left in converted bodies: %d" % len(
-                report["leftoverClaudePaths"]))
+            lines.append("Leftover .claude paths in converted bodies (information only; "
+                         "details in convert-report.json): %d" % len(
+                             report["leftoverClaudePaths"]))
+        if report.get("sourceMissingPaths"):
+            lines.append("Body paths already missing in the Claude project (information only; "
+                         "details in convert-report.json): %d" % len(
+                             report["sourceMissingPaths"]))
         lines.extend(["", "## Converted"])
         for item in converted:
             lines.append("- %s: %s -> %s" % (
@@ -3676,12 +4018,13 @@ class Converter(object):
             lines.append("- %s: %s (%s)" % (
                 item.get("kind", "file"), item.get("sourceRelative", item.get("source")),
                 item.get("reason", "")))
-        lines.append("")
-        lines.append("## Not carried over")
-        for item in not_carried:
-            lines.append("- %s: %s (%s)" % (
-                item.get("kind", "file"), item.get("sourceRelative", item.get("source")),
-                item.get("reason", "")))
+        if other_lost:
+            lines.append("")
+            lines.append("## Not carried over")
+            for item in other_lost:
+                lines.append("- %s: %s (%s)" % (
+                    item.get("kind", "file"), item.get("sourceRelative", item.get("source")),
+                    item.get("reason", "")))
         if report.get("imports"):
             lines.extend(["", "## @path imports (not expanded by Pi)"])
             for item in report["imports"]:
@@ -3783,7 +4126,8 @@ class Converter(object):
 def convert_project(project, apply=False, accept_instructions=False,
                     accept_org_chart=False, accept_agents_md=False,
                     accept_model_rows=False,
-                    copy_handoffs=None, copy_handoff=None, rename_clashes=None):
+                    copy_handoffs=None, copy_handoff=None, rename_clashes=None,
+                    project_wins=None, keep_clashes=None):
     names = []
     if copy_handoffs is not None:
         if isinstance(copy_handoffs, str):
@@ -3800,7 +4144,8 @@ def convert_project(project, apply=False, accept_instructions=False,
                      accept_agents_md=accept_agents_md,
                      accept_org_chart=accept_org_chart,
                      accept_model_rows=accept_model_rows,
-                     copy_handoffs=names, rename_clashes=rename_clashes).run()
+                     copy_handoffs=names, rename_clashes=rename_clashes,
+                     project_wins=project_wins, keep_clashes=keep_clashes).run()
 
 
 def convert(project, apply=False, **kwargs):
@@ -3980,17 +4325,26 @@ def _check_frontmatter(text):
     return fields, body, meta.get("bodyStart", closing + 2)
 
 
-def _check_body_paths(body, body_start, target_rel, project, skill_dir):
+def _check_body_paths_split(body, body_start, target_rel, project, skill_dir,
+                             source_missing=None):
     faults = []
+    already = []
     if not body:
-        return faults
+        return faults, already
     seen = set()
+    source_missing = source_missing or set()
 
-    def add(message, key):
+    def add(token, line_no):
+        key = (token, line_no)
         if key in seen:
             return
         seen.add(key)
-        faults.append("%s: %s" % (target_rel, message))
+        if (target_rel, token) in source_missing:
+            already.append("%s: already missing in the Claude project: %s at line %d" % (
+                target_rel, token, line_no))
+        else:
+            faults.append("%s: missing path %s at line %d" % (
+                target_rel, token, line_no))
 
     for index, line in enumerate(body.splitlines(), 1):
         line_no = body_start + index - 1
@@ -4000,8 +4354,7 @@ def _check_body_paths(body, body_start, target_rel, project, skill_dir):
                 continue
             candidate = os.path.join(os.path.abspath(str(project)), token)
             if not os.path.exists(candidate):
-                add("missing path %s at line %d" % (token, line_no),
-                    ("pi", token, line_no))
+                add(token, line_no)
         if skill_dir:
             for match in SKILL_REL_PATH_RX.finditer(line):
                 token = _clean_body_path_token(match.group(1))
@@ -4012,18 +4365,25 @@ def _check_body_paths(body, body_start, target_rel, project, skill_dir):
                 if not inside(candidate, skill_dir):
                     continue
                 if not os.path.exists(candidate):
-                    add("missing path %s at line %d" % (token, line_no),
-                        ("skill", token, line_no))
-    return faults
+                    add(token, line_no)
+    return faults, already
 
 
-def check_project(project):
+def _check_body_paths(body, body_start, target_rel, project, skill_dir):
+    return _check_body_paths_split(
+        body, body_start, target_rel, project, skill_dir, None)[0]
+
+
+def check_project_detailed(project):
     """Validate converted skills/agents and paths named in their bodies.
 
-    Returns a list of one-line fault strings; an empty list means clean.
+    Returns (faults, already_missing).  Paths that were already absent from
+    the Claude source when conversion ran are reported separately as
+    "already missing in the Claude project" and do not count as faults.
     """
     project = os.path.abspath(str(project))
     targets = OrderedDict()
+    source_missing = set()
     report_path = os.path.join(project, REPORT_JSON)
     if os.path.isfile(report_path) and not os.path.islink(report_path):
         try:
@@ -4032,6 +4392,13 @@ def check_project(project):
         except Exception:
             report = None
         if isinstance(report, dict):
+            for item in report.get("sourceMissingPaths", []):
+                if not isinstance(item, dict):
+                    continue
+                rel = item.get("targetRelative")
+                token = item.get("path")
+                if rel and token:
+                    source_missing.add((str(rel).replace(os.sep, "/"), str(token)))
             for group in ("created", "converted"):
                 for item in report.get(group, []):
                     if not isinstance(item, dict):
@@ -4062,12 +4429,19 @@ def check_project(project):
                     targets[rel_to(os.path.join(agents_root, name), project)] = "agent"
 
     faults = []
+    already = []
     seen_faults = set()
+    seen_already = set()
 
     def add_fault(line):
         if line not in seen_faults:
             seen_faults.add(line)
             faults.append(line)
+
+    def add_already(line):
+        if line not in seen_already:
+            seen_already.add(line)
+            already.append(line)
 
     for rel, kind in targets.items():
         target = os.path.join(project, rel)
@@ -4120,9 +4494,18 @@ def check_project(project):
                 except ValueError:
                     add_fault("%s: steps must be an integer 1..100" % rel)
         skill_dir = os.path.dirname(target) if kind == "skill" else None
-        for fault in _check_body_paths(body, body_start, rel, project, skill_dir):
+        part_faults, part_already = _check_body_paths_split(
+            body, body_start, rel, project, skill_dir, source_missing)
+        for fault in part_faults:
             add_fault(fault)
-    return faults
+        for line in part_already:
+            add_already(line)
+    return faults, already
+
+
+def check_project(project):
+    """Return one-line fault strings; an empty list means clean."""
+    return check_project_detailed(project)[0]
 
 
 def convert_cli(argv=None):
@@ -4148,17 +4531,28 @@ def convert_cli(argv=None):
                         help="on --apply, copy the named open Claude handoff (repeatable; "
                              "open handoffs are not copied by default)")
     parser.add_argument("--rename-clash", action="append", default=[], metavar="OLD=NEW",
-                        help="non-claude-workforce skill/agent clashing with a Pi Workforce "
-                             "shipped name: opt in to convert it under NEW")
+                        help="project skill/agent clashing with a Pi Workforce shipped name: "
+                             "opt in to convert it under NEW")
+    parser.add_argument("--project-wins", action="append", default=[], metavar="NAME",
+                        help="project skill/agent clashing with a Pi Workforce shipped name: "
+                             "use the project's copy in this project (recommended; writes "
+                             "project .pi only, never user/shipped copies; repeatable)")
+    parser.add_argument("--keep-clash", action="append", default=[], metavar="NAME",
+                        help="project skill/agent clashing with a Pi Workforce shipped name: "
+                             "explicitly keep Pi's copy and do not convert the project copy "
+                             "(repeatable; also the default when no choice is given)")
     parser.add_argument("--text", action="store_true", help="print the readable report")
     parser.add_argument("--check", action="store_true",
                         help="validate converted skills/agents and paths named in bodies; "
-                             "prints one line per fault and exits nonzero on faults")
+                             "prints faults and source-already-missing paths separately; "
+                             "exits nonzero only on faults")
     args = parser.parse_args(argv)
     if args.check:
-        faults = check_project(args.project)
+        faults, already_missing = check_project_detailed(args.project)
         for fault in faults:
             print(fault)
+        for line in already_missing:
+            print(line)
         return 1 if faults else 0
     if args.undo:
         result = undo_project(args.project)
@@ -4177,7 +4571,9 @@ def convert_cli(argv=None):
                              accept_org_chart=args.accept_org_chart,
                              accept_model_rows=args.accept_model_rows,
                              copy_handoffs=args.copy_handoff,
-                             rename_clashes=args.rename_clash)
+                             rename_clashes=args.rename_clash,
+                             project_wins=args.project_wins,
+                             keep_clashes=args.keep_clash)
     if args.text:
         print(Converter(args.project, apply=args.apply).readable_report(report), end="")
     else:
