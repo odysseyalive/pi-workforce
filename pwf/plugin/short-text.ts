@@ -234,6 +234,17 @@ const REQUEST_VERBS = new Set([
 const QUESTION_START = /^(?:why|how|what|where|when|who|which|is|are|was|were|do|does|did|can|could|would|should|will|has|have)\b/i;
 const LIMIT_OR_NOTE = /^(?:limits?|constraints?|budget|note|notes|fyi|context|background)\s*:/i;
 const NEGATIVE_ORDER = /^(?:do not|don't|never|avoid|no)\b.*\b(?:web|search|research|browse|fetch|online|internet|limit|stop)\b/i;
+/** Whole sentences that only bound the work. Narrow on purpose: an unsure sentence counts as a request. */
+const LIMIT_SENTENCES = [
+  // "Do not touch main", but not when the sentence may also carry a job ("..., fix the tests instead").
+  /^(?:do not|don['\u2019]t|never)\s+(?:touch|refactor|redesign)\b(?!.*(?:[,:;?(\u2013\u2014]|\s-|\b(?:and|but|then|so|instead|just|only|until|unless|before|after|once|while|without|when|if|on)\b))/i,
+  // "Never push", "Do not commit or push to main": only these words, so "do not push alerts twice" is a job.
+  /^(?:do not|don['\u2019]t|never)\s+(?:push|commit|merge|deploy|publish|install|edit|change|modify)(?:\s+(?:or|push|commit|merge|deploy|publish|install|edit|change|modify|to|into|the|any|anything|other|else|yet|it|files?|code|main|master|release|production|branch|branches|[\w./-]+\.[a-z]{1,4}))*$/i,
+  /^(?:(?:make|add)\s+)?no\s+(?:(?:new|other|extra|additional|further|unrelated)\s+)?(?:changes|edits|commits|dependencies|packages|libraries)$/i,
+  /^(?:use only|only use)\s+(?:the\s+)?(?:(?:python|node)\s+)?(?:standard library|stdlib)$/i,
+  /^(?:keep\s+(?:it|(?:the|your)\s+(?:answer|reply|report|summary))|(?:answer|reply|respond)\s+in)\s+(?:(?:under|below|within|at most|up to|no more than|less than|fewer than)\s+)?\d+\s+(?:words|lines|sentences|paragraphs|pages|characters)$/i,
+  /^stop after\s+\d+\s+(?:minutes?|hours?)$/i,
+];
 const TRANSPORT_PLACEHOLDER = /\bnot read yet\b|\bagent-say show\s+[0-9]+-[0-9]+\b/i;
 const READ_MESSAGE_PLACEHOLDER = /^(?:please\s+)?(?:read|open|view|check|handle|process|review)\b(?:\s+and\s+[a-z]+)?\s+(?:(?:the|a|an|new|this|unread|pending)\s+)*(?:[a-z0-9_.-]+\s+){0,2}(?:message|msg|mail|mailbox)\b/i;
 
@@ -430,6 +441,12 @@ function requestCandidate(sentence: string): { text: string; score: number } | u
   return undefined;
 }
 
+function isLimitSentence(sentence: string): boolean {
+  const { text } = stripRequestLead(stripLeadingItemCode(sentence.trim()));
+  const clean = text.replace(/\s+/g, " ").replace(/[\s.!;]+$/, "");
+  return LIMIT_SENTENCES.some((pattern) => pattern.test(clean));
+}
+
 function shapeRequestShort(value: string, max: number): string {
   let text = stripLeadingItemCode(value).replace(/\s+/g, " ").trim();
   text = text.replace(/^please[,\s]+/i, "").trim();
@@ -468,6 +485,9 @@ export function requestShortText(value: unknown, max = SHORT_ROW_MAX, from?: str
   const limit = Math.max(4, Math.floor(Number(max) || SHORT_ROW_MAX));
   let best: { text: string; score: number } | undefined;
   let fallback = "";
+  // A limit never counts as a request; it names the row only when the message holds no request.
+  let limitBest: { text: string; score: number } | undefined;
+  let requestFallback = "";
   let proseRequests = 0;
   const listedRequests = new Set<number>();
   for (const segment of segments) {
@@ -476,6 +496,11 @@ export function requestShortText(value: unknown, max = SHORT_ROW_MAX, from?: str
       !TRANSPORT_PLACEHOLDER.test(sentence) && !READ_MESSAGE_PLACEHOLDER.test(sentence);
     if (!fallback && usable) fallback = sentence;
     const candidate = requestCandidate(sentence);
+    if (isLimitSentence(sentence)) {
+      if (candidate && (!limitBest || candidate.score > limitBest.score)) limitBest = candidate;
+      continue;
+    }
+    if (!requestFallback && usable) requestFallback = sentence;
     if (candidate && (!best || candidate.score > best.score)) best = candidate;
     if (segment.listed) {
       if (usable) listedRequests.add(segment.group);
@@ -490,7 +515,7 @@ export function requestShortText(value: unknown, max = SHORT_ROW_MAX, from?: str
     const phrase = peer ? `Do ${requestCount} jobs from ${peer}` : `Do ${requestCount} jobs`;
     return normalizeAgentDescription(phrase, limit);
   }
-  const chosen = best?.text ?? fallback;
+  const chosen = best?.text ?? (requestCount ? requestFallback : limitBest?.text ?? fallback);
   return chosen ? shapeRequestShort(chosen, limit) : "";
 }
 

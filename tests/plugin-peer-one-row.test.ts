@@ -352,6 +352,41 @@ test("multi-request short names the peer and never cuts inside brackets, quotes 
     "Fix the parser");
 });
 
+test("a limit beside one request is not a second request in the short name", () => {
+  const request = "Fix the parser in calc.ts";
+  for (const text of [
+    `${request}. Do not touch main.`,
+    `${request}. Keep it under 200 words.`,
+    `${request}. Use only the standard library.`,
+    `${request}. Make no other changes.`,
+    `${request}. Answer in under 100 words.`,
+    `${request}. Stop after 10 minutes.`,
+    `1. ${request}\n2. Do not touch main`,
+    `- ${request}\n- No new dependencies`,
+    `- ${request}\n- Never push`,
+    `${request}. Don't touch main.`,
+    `${request}. Never push.`,
+    `${request}. Limit: 200 words.`,
+    `Keep it under 200 words. ${request}.`,
+    `- Do not touch main\n- ${request}`,
+  ]) assert.equal(requestShortText(text, 60, "ops"), request, text);
+  for (const text of [
+    `${request}. Do the tests pass?`,
+    `${request}. Keep the changelog current.`,
+    `${request}. Use the new loader in main.ts.`,
+    `${request}. Stop the old server.`,
+    `${request}. Answer the question in notes.md.`,
+    `${request}. Do not touch main, update the docs instead.`,
+    `- ${request}\n- Do not push alerts to muted users`,
+    `- ${request}\n- Don't forget to update the changelog`,
+  ]) assert.equal(requestShortText(text, 60, "ops"), "Do 2 jobs from ops", text);
+  assert.equal(requestShortText("- Do not touch main\n- Parser bug in calc.ts", 60, "ops"),
+    "Parser bug in calc.ts");
+  for (const text of ["Do not touch main", "Keep it under 200 words", "No new dependencies", "Never push"]) {
+    assert.equal(requestShortText(`${text}.`, 60, "ops"), text);
+  }
+});
+
 test("peer placeholder predicate needs the peer or show id, not just message words", () => {
   const id = "20260101090000-42";
   assert.equal(peerPlaceholderText("New message type for the worker protocol", id, "ops"), false);
