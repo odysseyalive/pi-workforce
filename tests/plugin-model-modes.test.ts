@@ -10,9 +10,9 @@ import { join } from "node:path";
 import { parseAgent } from "../pwf/plugin/agents.ts";
 import { createIssue, loadIssue } from "../pwf/plugin/issues.ts";
 import {
-  BILLING_LINE, formatAgentStartFailure, loadModelModes, modelModesPaths,
-  renderModelModeStatus, resolveAgentModelChoice, setModelMode, updateModelModesOverride,
-  validateMappedModels,
+  ANTHROPIC_SUBSCRIPTION_AUTH_WARNING, BILLING_LINE, formatAgentRunFailure, formatAgentStartFailure,
+  loadModelModes, modelModesPaths, renderModelModeStatus, resolveAgentModelChoice, setModelMode,
+  updateModelModesOverride, validateAgentModelChoice, validateMappedModels,
 } from "../pwf/plugin/model-modes.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
@@ -346,12 +346,50 @@ test("switching to anthropic refuses missing login or model, changes nothing, an
   assert.equal(ok.changed, true);
   assert.equal(JSON.parse(readFileSync(paths.user, "utf8")).mode, "anthropic");
   assert.equal(loadModelModes({ cwd: project, agentDir: agent }).mode, "anthropic");
-  assert.match(ok.message, /billed per token/);
-  assert.match(ok.message, /extra usage/);
-  assert.match(ok.message, /warnings\.anthropicExtraUsage/);
-  assert.match(ok.message, /Anthropic subscription authentication may use paid extra usage/);
-  assert.match(BILLING_LINE, /draws from extra usage and is billed per token/);
+  assert.ok(ok.message.includes(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING));
+  assert.ok(ok.message.includes(
+    "Anthropic subscription auth is active. Third-party harness usage draws from extra usage and " +
+    "is billed per token, not your Claude plan limits. Manage extra usage at " +
+    "https://claude.ai/settings/usage. Disable this warning in /settings."));
+  assert.match(ok.message, /applies to a subscription login/);
+  assert.match(ok.message, /API key is billed per token anyway/);
+  assert.ok(BILLING_LINE.includes(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING));
+  assert.doesNotMatch(ok.message, /CHANGELOG|warnings\.anthropicExtraUsage/);
   assert.match(ok.message, /Choice in effect: anthropic for all projects/);
+});
+
+test("switch and login validation make no model call or network request", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const calls: string[] = [];
+  const base = makeRegistry();
+  const registry: any = {
+    ...base,
+    complete() { calls.push("complete"); throw new Error("complete must not be called during validation"); },
+    stream() { calls.push("stream"); throw new Error("stream must not be called during validation"); },
+    streamSimple() { calls.push("streamSimple"); throw new Error("streamSimple must not be called during validation"); },
+    generate() { calls.push("generate"); throw new Error("generate must not be called during validation"); },
+  };
+  const realFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    throw new Error("network fetch must not be called during validation");
+  }) as any;
+  try {
+    const switched = await setModelMode({
+      cwd: project, agentDir: agent, mode: "anthropic", scope: "all", registry,
+    });
+    assert.equal(switched.ok, true, switched.message);
+    const resolution = loadModelModes({ cwd: project, agentDir: agent });
+    const validation = await validateMappedModels(registry, resolution);
+    assert.equal(validation.ok, true, JSON.stringify(validation.problems));
+    const choice = resolveAgentModelChoice(resolution, "coder", "stub/session-model", "low");
+    assert.deepEqual(await validateAgentModelChoice(registry, choice), []);
+    assert.deepEqual(calls, []);
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test("status shows each agent model and thinking and whether the choice is project or all", { concurrency: false }, (t) => {
@@ -475,6 +513,14 @@ test("agent start failure names the model and gives the two ways out without spa
   assert.match(text, /No fallback model was used/);
   assert.equal(readArgLines(argvFile).length, 0, "no child pi was launched");
   assert.equal(loadIssue(project, "fail-session", "i1").spawns.length, 0, "no spawn row was written");
+
+  const mapped = resolveAgentModelChoice(loadModelModes({ cwd: project, agentDir: agent }),
+    "coder", "stub/session-model", "low");
+  const refused = formatAgentRunFailure("coder", mapped, "account refused model");
+  assert.match(refused, /anthropic\/claude-opus-5-6/);
+  assert.match(refused, /\/login anthropic/);
+  assert.match(refused, /\/model-mode single/);
+  assert.match(refused, /No fallback model was used/);
 });
 
 test("nested and juror starts use the same model map", { concurrency: false, timeout: 15000 }, async (t) => {
@@ -584,7 +630,8 @@ test("/model-mode command switches without a model turn, defaults to all project
 
   await command.handler("anthropic", ctx);
   assert.match(notifications.at(-1), /Model mode set to anthropic for all projects/);
-  assert.match(notifications.at(-1), /billed per token/);
+  assert.ok(notifications.at(-1).includes(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING));
+  assert.match(notifications.at(-1), /API key is billed per token anyway/);
   assert.equal(loadModelModes({ cwd: project, agentDir: agent }).mode, "anthropic");
   assert.equal(sent.length, 0, "switching anthropic does not start a model turn");
 
@@ -596,6 +643,6 @@ test("/model-mode command switches without a model turn, defaults to all project
   assert.match(notifications.at(-1), /^Choice: this project/m);
   assert.equal(sent.length, 0, "no command path starts a model turn");
   assert.equal(updateModelModesOverride(modelModesPaths(project, agent).user, {
-    agents: { "converted-agent": { model: "claude-opus-5-6", thinking: "high" } },
-  }).agents["converted-agent"].model, "claude-opus-5-6");
+    agents: { "project-agent": { model: "claude-opus-5-6", thinking: "high" } },
+  }).agents["project-agent"].model, "claude-opus-5-6");
 });

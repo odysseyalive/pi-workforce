@@ -134,22 +134,18 @@ use?").
   They are not manifest payload files, so install, update, and uninstall never overwrite them.
   The shipped map is the one data file under `pwf/data`; handbooks naming model/thinking stay
   refused. Custom project agents use the session model unless they have an override row.
-- Switching to `anthropic` validates through Pi's model registry that the provider has a login
-  and every mapped model exists. If not, nothing changes and the message says to run
+- Switching to `anthropic` validates through Pi's model registry only that the provider has a
+  credential and every mapped model is in Pi's model list; it makes no model call or
+  token-spending network request. If not, nothing changes and the message says to run
   `/login <provider>`, then the command again; no auth file is read or key requested in chat.
-- The switch prints the billing line: Anthropic use is billed per token, also with a Claude
-  subscription login. Current Pi evidence: CHANGELOG 0.66.0 says "Anthropic third-party usage
-  draws from extra usage and is billed per token"; `warnings.anthropicExtraUsage` defaults to
-  true and warns that "Anthropic subscription authentication may use extra usage" (settings:
-  "Warn when Anthropic subscription authentication may use paid extra usage.").
+- The switch quotes Pi's current warning exactly: "Anthropic subscription auth is active.
+  Third-party harness usage draws from extra usage and is billed per token, not your Claude plan
+  limits. Manage extra usage at https://claude.ai/settings/usage. Disable this warning in
+  /settings." The warning applies to a subscription login; an API key is billed per token anyway.
 - Running agents and resumed finished agents keep the model/thinking they started with.
   Agent view titles name the model in `anthropic` mode. If login is gone or a model is refused
   when an agent starts, that agent fails naming the model with two ways out
   (`/login <provider>` or `/model-mode single`), never a silent fallback.
-- Conversion hook: a converter that reads Claude agents naming an Anthropic model/effort should
-  merge rows into `.pi/workforce/model-modes.json` under `agents` (for example
-  `{"agents":{"converted": {"model":"claude-opus-5-6","thinking":"high"}}}`), leaving `mode`
-  as the user chose. Those rows apply only in `anthropic` mode; handbooks stay model-free.
 
 ## `/org`
 

@@ -15,12 +15,17 @@ export const MODEL_MODE_FILE = "model-modes.json";
 export const AGENT_MODELS_FILE = "agent-models.json";
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
-/** Current Pi warnings: do not describe a Claude subscription as free or plan-only. */
+/** Exact warning text from the installed Pi bundle (ANTHROPIC_SUBSCRIPTION_AUTH_WARNING). */
+export const ANTHROPIC_SUBSCRIPTION_AUTH_WARNING =
+  "Anthropic subscription auth is active. Third-party harness usage draws from extra usage and " +
+  "is billed per token, not your Claude plan limits. Manage extra usage at " +
+  "https://claude.ai/settings/usage. Disable this warning in /settings.";
+
+/** Current Pi warning: do not describe a Claude subscription as free or plan-only. */
 export const BILLING_LINE =
-  "Billing: Anthropic use is billed per token, also with a Claude subscription login — " +
-  "Pi says \"Anthropic third-party usage draws from extra usage and is billed per token\" " +
-  "(CHANGELOG 0.66.0); warnings.anthropicExtraUsage (default true) warns that " +
-  "\"Anthropic subscription authentication may use paid extra usage.\"";
+  "Billing: Anthropic use is billed per token, also with a Claude subscription login. " +
+  `Pi's current warning: "${ANTHROPIC_SUBSCRIPTION_AUTH_WARNING}" ` +
+  "That warning applies to a subscription login; an API key is billed per token anyway.";
 
 export interface AgentModelRow {
   model?: string;

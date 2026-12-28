@@ -287,17 +287,16 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   `model`/`thinking`; installs and updates never overwrite them. Handbooks naming
   model/thinking remain refused. `/model-mode [single|anthropic|status] [--project|--all]`
   defaults to all projects and runs without a model turn; skill `model-mode` covers the same
-  asks. Switching to `anthropic` validates Pi login and that every mapped model exists through
-  the Pi model registry, changes nothing on failure, and tells you to run `/login <provider>`
-  then again. Anthropic use is billed per token, also with a Claude subscription login: Pi
-  says "Anthropic third-party usage draws from extra usage and is billed per token"
-  (CHANGELOG 0.66.0), and `warnings.anthropicExtraUsage` defaults to true to warn that
-  "Anthropic subscription authentication may use paid extra usage." Running and resumed agents
-  keep the model/thinking they started with; if login is gone or a model is refused at agent
-  start, the agent fails naming the model with two ways out (`/login <provider>` or
-  `/model-mode single`), never a silent fallback. Converted agents that name an Anthropic
-  model/effort should be written as project rows in `.pi/workforce/model-modes.json` (used
-  only in `anthropic` mode), not into handbooks.
+  asks. Switching to `anthropic` validates credential presence and that every mapped model is
+  in Pi's model list through the Pi model registry (no model call), changes nothing on failure,
+  and tells you to run `/login <provider>` then again. The switch quotes Pi's current warning
+  exactly: "Anthropic subscription auth is active. Third-party harness usage draws from extra
+  usage and is billed per token, not your Claude plan limits. Manage extra usage at
+  https://claude.ai/settings/usage. Disable this warning in /settings." The warning applies to a
+  subscription login; an API key is billed per token anyway. Running and resumed agents keep the
+  model/thinking they started with; if login is gone or a model is refused at agent start, the
+  agent fails naming the model with two ways out (`/login <provider>` or `/model-mode single`),
+  never a silent fallback.
 - When agents exist, the main session's first file change of each work-list item is blocked
   once if no subagent was dispatched for it (covering edit/write and bash file writes, with
   `.pi/workforce/`, scratch, and outside-project paths exempt); the exact retry and later

@@ -48,12 +48,13 @@ Each file is JSON with optional `mode`, `provider` (default `anthropic`), and `a
 
 Custom project agents run on the session model unless they have a row in `agents`.
 
-Switching to `anthropic` checks that Pi has a login for the provider and that every mapped
-model exists. If not, nothing changes: run `/login anthropic`, then `/model-mode anthropic`
-again. Never paste an API key into chat. On switching, say plainly that Anthropic use is
-billed per token, also with a Claude subscription login: Pi warns that Anthropic
-third-party usage draws from extra usage and is billed per token, and
-`warnings.anthropicExtraUsage` defaults to true.
+Switching to `anthropic` checks only that Pi has a credential for the provider and that every
+mapped model is in Pi's model list, through Pi's model registry (no model call). If not, nothing
+changes: run `/login anthropic`, then `/model-mode anthropic` again. Never paste an API key into
+chat. On switching, quote Pi's current warning exactly: "Anthropic subscription auth is active.
+Third-party harness usage draws from extra usage and is billed per token, not your Claude plan
+limits. Manage extra usage at https://claude.ai/settings/usage. Disable this warning in
+/settings." That warning applies to a subscription login; an API key is billed per token anyway.
 
 Agents started after the switch use the new mode. Running agents and resumed finished
 agents keep the model and thinking level they started with. If a login is gone or a model

@@ -133,7 +133,11 @@ def main():
             message = command.get("message", "")
             checks.append(("command switches to anthropic with provider radius and billing line",
                            "Model mode set to anthropic for this project" in message
-                           and "billed per token" in message
+                           and "Anthropic subscription auth is active." in message
+                           and "Third-party harness usage draws from extra usage and is billed per token, not your Claude plan limits." in message
+                           and "Manage extra usage at https://claude.ai/settings/usage." in message
+                           and "Disable this warning in /settings." in message
+                           and "applies to a subscription login; an API key is billed per token anyway." in message
                            and "/login" not in message))
             saved = json.loads(override.read_text(encoding="utf-8"))
             checks.append(("command preserves provider and agent override rows",
