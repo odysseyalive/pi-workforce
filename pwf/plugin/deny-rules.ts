@@ -11,7 +11,8 @@ import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { realPath } from "./dispatch-guard.ts";
 import { commandInvocations, parseShellCommands } from "./heavy.ts";
-import { parseGuardShellCommands, resolveBashTarget, scanBashRedirections } from "./guards.ts";
+import { parseGuardShellCommands, resolveBashTarget } from "./guards.ts";
+import { shellCommands } from "./shell-words.ts";
 
 export const CLAUDE_TO_PI_TOOL: Record<string, string> = {
   Read: "read",
@@ -33,6 +34,9 @@ const PI_TOOL_NAMES = new Set([
   "subagent", "question", "codemode", "tool_search", "workforce_done", "patch",
 ]);
 
+const MAX_PATTERN_CHARS = 1000;
+/** Time all rules may take for one call. */
+const RULE_BUDGET_MS = 1000;
 const SUPPORTED_RULE_KINDS = new Set(["bash-prefix", "bash-glob", "path-glob", "mcp-exact", "tool"]);
 const SUPPORTED_RULE_MATCHES = new Set(["prefix", "glob", "exact"]);
 
@@ -138,6 +142,9 @@ export function parseClaudeDenyRule(raw: unknown): ParsedDenyRule {
   }
   const innerText = inner.trim();
   if (!innerText) throw new DenyRuleError(`deny rule for ${toolRaw} has an empty pattern`);
+  if (innerText.length > MAX_PATTERN_CHARS) throw new DenyRuleError(`deny rule for ${toolRaw} is longer than ${MAX_PATTERN_CHARS} characters`);
+  try { globMatcher(innerText); }
+  catch { throw new DenyRuleError(`deny rule for ${toolRaw} has a character class that cannot be read`); }
   if (innerText.includes("\0")) throw new DenyRuleError(`deny rule for ${toolRaw} contains a NUL byte`);
   if (toolRaw.toLowerCase() === "bash") {
     if (innerText.endsWith(":*")) {
@@ -253,52 +260,80 @@ export function validateManifestDenyRules(manifestOrRules: unknown): ValidatedDe
   return out;
 }
 
-function escapeRegExp(ch: string): string {
-  return /[\\^$.*+?()[\]{}|]/.test(ch) ? `\\${ch}` : ch;
-}
+type GlobStep = { kind: "char"; char: string } | { kind: "any" | "star" | "rest" | "folders" } | { kind: "class"; test: RegExp };
 
-/** Translate a glob (including globstar ** and character classes) to an anchored RegExp. */
-export function globToRegExp(pattern: string, pathMode = false): RegExp {
-  const text = String(pattern ?? "");
-  let out = "";
-  for (let index = 0; index < text.length; index++) {
-    const ch = text[index];
+/** Matcher for a glob (with globstar ** and character classes) over a whole text, or with
+ * `folders` over a path or any folder it lies in. It keeps the set of places it can be in, so no
+ * pattern makes it slow, and `*` also covers line breaks. */
+export function globMatcher(pattern: string, pathMode = false): { test(text: string, folders?: boolean): boolean } {
+  const steps: GlobStep[] = [];
+  for (let index = 0; index < pattern.length; index++) {
+    const ch = pattern[index];
     if (ch === "*") {
-      if (text[index + 1] === "*") {
-        index++;
-        if (pathMode && text[index + 1] === "/") {
-          index++;
-          out += "(?:.*/)?";
-        } else {
-          out += ".*";
-        }
-      } else {
-        out += pathMode ? "[^/]*" : ".*";
-      }
-      continue;
-    }
-    if (ch === "?") {
-      out += pathMode ? "[^/]" : ".";
-      continue;
-    }
-    if (ch === "[") {
+      if (pattern[index + 1] !== "*") { steps.push({ kind: pathMode ? "star" : "rest" }); continue; }
+      while (pattern[index + 1] === "*") index++;
+      if (pathMode && pattern[index + 1] === "/") { index++; steps.push({ kind: "folders" }); }
+      else steps.push({ kind: "rest" });
+    } else if (ch === "?") steps.push({ kind: "any" });
+    else if (ch === "[") {
       let end = index + 1;
-      if (text[end] === "!" || text[end] === "^") end++;
-      if (text[end] === "]") end++;
-      while (end < text.length && text[end] !== "]") end++;
-      if (end >= text.length) {
-        out += "\\[";
-        continue;
-      }
-      let cls = text.slice(index + 1, end);
-      if (cls.startsWith("!")) cls = "^" + cls.slice(1);
-      out += `[${cls.replace(/\\/g, "\\\\")}]`;
+      if (pattern[end] === "!" || pattern[end] === "^") end++;
+      if (pattern[end] === "]") end++;
+      while (end < pattern.length && pattern[end] !== "]") end++;
+      if (end >= pattern.length) { steps.push({ kind: "char", char: ch }); continue; }
+      const body = pattern.slice(index + 1, end).replace(/^!/, "^").replace(/[\\\]]/g, "\\$&");
+      steps.push({ kind: "class", test: new RegExp(`^[${body}]$`) });
       index = end;
-      continue;
-    }
-    out += escapeRegExp(ch);
+    } else steps.push({ kind: "char", char: ch });
   }
-  return new RegExp("^" + out + "$");
+  const fits = (step: GlobStep, ch: string): boolean =>
+    step.kind === "char" ? step.char === ch : step.kind === "any" || (step.kind === "class" && step.test.test(ch));
+  // Outside paths every star takes anything, so only the last one ever has to take more.
+  if (!pathMode) return { test(text: string): boolean {
+    let step = 0;
+    let star = -1;
+    let resume = 0;
+    for (let at = 0; at < text.length;) {
+      if (steps[step]?.kind === "rest") { star = step++; resume = at; }
+      else if (steps[step] && fits(steps[step], text[at])) { step++; at++; }
+      else if (star >= 0) { step = star + 1; at = ++resume; }
+      else return false;
+    }
+    while (steps[step]?.kind === "rest") step++;
+    return step === steps.length;
+  } };
+  return { test(text: string, folders = false): boolean {
+    // Place 2i stands before step i, place 2i+1 inside a run of folders that step i consumes.
+    const enter = (places: Set<number>, place: number): void => {
+      while (!places.has(place)) {
+        places.add(place);
+        const kind = steps[place >> 1]?.kind;
+        if (place & 1 || (kind !== "star" && kind !== "rest" && kind !== "folders")) return;
+        if (kind === "folders") places.add(place + 1);
+        place += 2;
+      }
+    };
+    let places = new Set<number>();
+    enter(places, 0);
+    for (const ch of text.split("")) {
+      if (folders && ch === "/" && places.has(steps.length * 2)) return true;
+      const next = new Set<number>();
+      for (const place of places) {
+        const step = steps[place >> 1];
+        if (!step) continue;
+        if (place & 1) {
+          next.add(place);
+          if (ch === "/") enter(next, place + 1);
+        } else if (step.kind === "rest" || (step.kind === "star" && ch !== "/")) enter(next, place);
+        else if (fits(step, ch) && (step.kind === "char" || ch !== "/")) {
+          enter(next, place + 2);
+        }
+      }
+      if (!next.size) return false;
+      places = next;
+    }
+    return places.has(steps.length * 2);
+  } };
 }
 
 function patternTokens(pattern: string): string[] {
@@ -309,49 +344,26 @@ function patternTokens(pattern: string): string[] {
   return pattern.trim().split(/\s+/).filter(Boolean);
 }
 
-function matchesBashWords(words: string[], parsed: ParsedDenyRule): boolean {
+function matchesBashWords(words: string[], { raw, parsed }: ValidatedDenyRule): boolean {
   if (!words.length) return false;
-  if (parsed.kind === "bash-glob") {
-    const pattern = parsed.pattern;
+  // `git push *` also names the bare `git push`; so does `:*` behind any pattern.
+  const open = /^([^*?[]*\S) \*$/.exec(parsed.pattern)?.[1];
+  if (parsed.kind === "bash-glob" && open === undefined) {
     const joined = words.join(" ").trim();
-    return globToRegExp(pattern, false).test(joined);
+    return globMatcher(parsed.pattern).test(joined) ||
+      (/:\*\)\s*$/.test(raw) && globMatcher(`${parsed.pattern} *`).test(joined));
   }
-  const tokens = patternTokens(parsed.pattern);
-  if (!tokens.length || words.length < tokens.length) return false;
-  for (let index = 0; index < tokens.length; index++) {
-    if (words[index] !== tokens[index]) return false;
-  }
-  if (parsed.match === "exact") return words.length === tokens.length;
-  return true;
+  const tokens = patternTokens(open ?? parsed.pattern);
+  if (!tokens.length || tokens.some((token, index) => words[index] !== token)) return false;
+  return open !== undefined || parsed.match !== "exact" || words.length === tokens.length;
 }
 
-const SHELL_WRAPPERS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish"]);
-
-function bashCommandMatches(command: string, parsed: ParsedDenyRule, depth = 0): boolean {
-  const text = String(command ?? "");
-  if (!text.trim()) return false;
-  for (const segment of parseGuardShellCommands(text)) {
-    const scan = scanBashRedirections(segment.tokens);
-    const words = segment.tokens
-      .filter((_token, index) => !scan.consumed.has(index))
-      .map((token) => token.value);
-    if (matchesBashWords(words, parsed)) return true;
-  }
-  for (const invocation of commandInvocations(text)) {
-    const words = [invocation.name, ...invocation.args];
-    if (matchesBashWords(words, parsed)) return true;
-    if (parsed.kind === "bash-glob") {
-      const rawJoined = [invocation.raw, ...invocation.args].join(" ");
-      if (globToRegExp(parsed.pattern, false).test(rawJoined)) return true;
-    }
-    if (depth < 3 && SHELL_WRAPPERS.has(invocation.name)) {
-      const codeIndex = invocation.args.findIndex((arg) => arg === "-c" || /^-[A-Za-z]*c[A-Za-z]*$/.test(arg));
-      if (codeIndex >= 0 && codeIndex + 1 < invocation.args.length) {
-        if (bashCommandMatches(invocation.args[codeIndex + 1], parsed, depth + 1)) return true;
-      }
-    }
-  }
-  return false;
+function bashCommandMatches(command: string, rule: ValidatedDenyRule): boolean {
+  if (shellCommands(command).some((words) => matchesBashWords(words, rule))) return true;
+  if (commandInvocations(command).some(({ name, args }) => matchesBashWords([name, ...args], rule))) return true;
+  // A pattern can also name what is no word of a command, such as the target of a redirection.
+  return rule.parsed.kind === "bash-glob" && [command, ...parseGuardShellCommands(command)
+    .map(({ tokens }) => tokens.map(({ value }) => value).join(" "))].some((text) => globMatcher(rule.parsed.pattern).test(text.trim()));
 }
 
 function normalizePathPattern(pattern: string): string {
@@ -361,8 +373,8 @@ function normalizePathPattern(pattern: string): string {
 }
 
 /** Tools a path rule covers besides its own: Claude Code applies an Edit rule to every tool that
- * edits files, and a Read rule also to Edit and Write. */
-const PATH_RULE_ALSO: Record<string, string[]> = { edit: ["write"], read: ["edit", "write"] };
+ * edits files, and a Read rule also to Edit, Write and Grep. */
+const PATH_RULE_ALSO: Record<string, string[]> = { edit: ["write"], read: ["edit", "write", "grep"] };
 
 const ODD_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 
@@ -425,13 +437,12 @@ function pathRuleAnchor(project: string, rulePattern: string): { base: string; p
 /** A path rule names files below its own folder only; a folder it names covers what is in it. */
 function pathRuleMatches(project: string, cwd: string, target: string, parsed: ParsedDenyRule): boolean {
   const { base, pattern } = pathRuleAnchor(project, parsed.pattern);
-  const regexp = globToRegExp(pattern, true);
+  const glob = globMatcher(pattern, true);
   for (const root of new Set([base, realPath(base)])) {
     for (const place of targetPlaces(cwd, target)) {
       const rel = relative(plainName(root), place);
       if (!rel || rel === ".." || rel.startsWith("../") || isAbsolute(rel)) continue;
-      const parts = rel.split("/");
-      if (parts.some((_part, index) => regexp.test(parts.slice(0, index + 1).join("/")))) return true;
+      if (glob.test(rel, true)) return true;
     }
   }
   return false;
@@ -488,7 +499,7 @@ function evaluateRule(rule: ValidatedDenyRule, context: DenyEvaluationContext): 
     const command = typeof input.command === "string" ? input.command
       : typeof input.cmd === "string" ? input.cmd : undefined;
     if (command === undefined) return failClosed("bash tool input has no command string");
-    return bashCommandMatches(command, parsed) ? denied() : undefined;
+    return bashCommandMatches(command, rule) ? denied() : undefined;
   }
   if (parsed.kind === "path-glob") {
     if (piTool !== parsed.tool && !PATH_RULE_ALSO[parsed.tool]?.includes(piTool)) return undefined;
@@ -513,11 +524,37 @@ export function evaluateClaudeDenyRules(
       reason: `Claude deny rules fail-closed: ${message}; run pwf convert again to repair the manifest.`,
     };
   }
+  const started = Date.now();
   for (const rule of rules) {
+    if (Date.now() - started > RULE_BUDGET_MS) {
+      return { denied: true, failClosed: true, reason: "The Claude deny rules of this project take too long to check." };
+    }
     const result = evaluateRule(rule, context);
     if (result?.denied) return result;
   }
   return undefined;
+}
+
+/** The result of a grep over a folder without the lines of files that a Read rule denies. */
+export function withoutDeniedLines(
+  rules: ValidatedDenyRule[], context: DenyEvaluationContext, text: string,
+): { text: string; removed: number } {
+  const reads = rules.filter((rule) => rule.parsed.kind === "path-glob" && rule.parsed.tool === "read");
+  const input = isPlainObject(context.input) ? context.input : {};
+  const folder = toolTargetPath(context.cwd, typeof input.path === "string" && input.path ? input.path : ".");
+  const known = new Map<string, boolean>();
+  const denied = (name: string): boolean => {
+    const before = known.get(name);
+    if (before !== undefined) return before;
+    const result = reads.some((rule) => pathRuleMatches(context.project ?? context.cwd, context.cwd, join(folder, name), rule.parsed));
+    known.set(name, result);
+    return result;
+  };
+  const lines = text.split("\n");
+  // `name:12: text`, or `name-12- text` for a line of context. The name can hold such a part itself.
+  const kept = !reads.length ? lines : lines.filter((line) =>
+    ![...line.matchAll(/([:-])\d+\1 /g)].slice(0, 20).some((part) => denied(line.slice(0, part.index))));
+  return { text: kept.join("\n"), removed: lines.length - kept.length };
 }
 
 export const evaluateDenyRules = evaluateClaudeDenyRules;

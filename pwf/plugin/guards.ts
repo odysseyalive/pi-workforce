@@ -254,7 +254,12 @@ export function parseGuardShellCommands(command: string): GuardShellSegment[] {
       else index++;
       continue;
     }
-    if (ch === "<" && command[index + 1] === "<" && command[index + 2] !== "<") {
+    if (ch === "<" && command.startsWith("<<<", index)) {
+      // A here string, not a here document whose second `<` starts it.
+      for (let count = 0; count < 3; count++) appendUnquoted(command[index++]);
+      continue;
+    }
+    if (ch === "<" && command[index + 1] === "<") {
       flushToken();
       index += 2;
       let stripTabs = false;

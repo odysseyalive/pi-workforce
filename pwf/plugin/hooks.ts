@@ -12,7 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "./config.ts";
 import { approveCommand, hookDecision } from "./hook-approval.ts";
-import { evaluateClaudeDenyRules, normalizePiToolName, sameMcpToolName, toolTargetPath, validateManifestDenyRules, type ValidatedDenyRule } from "./deny-rules.ts";
+import { evaluateClaudeDenyRules, normalizePiToolName, sameMcpToolName, toolTargetPath, validateManifestDenyRules, withoutDeniedLines, type ValidatedDenyRule } from "./deny-rules.ts";
 import { MAX_REGEX_TEXT, regexRefusal } from "./regex-cost.ts";
 import { reportDegrade, reportNotice } from "./report.ts";
 import { readBytesNoFollow, sha256 } from "./state.ts";
@@ -1288,10 +1288,9 @@ async function askUserForHook(pi: any, ctx: any, question: string, toolName: str
 async function handlePostToolUse(pi: any, event: any, ctx: any, options: ClaudeHooksOptions): Promise<any> {
   const loaded = loadClaudeHooksManifest(projectDir(ctx));
   if (loaded.state !== "ok") return undefined;
+  const readable = withoutDenied(event, ctx, loaded);
+  const outputs = await postToolOutputs(readable ? { ...event, ...readable } : event, ctx, loaded, options);
   const toolName = String(event?.toolName ?? "");
-  const tasks = toolHookTasks("PostToolUse", event, ctx, loaded.hooks, options);
-  if (!tasks.length || hookAccess(ctx, loaded) !== "run") return undefined;
-  const outputs = await runHookTasks(ctx, "PostToolUse", tasks, ctx?.signal);
   const additions: Array<{ type: "text"; text: string }> = [];
   for (const output of outputs) {
     if (output.failClosed) continue;
@@ -1303,9 +1302,32 @@ async function handlePostToolUse(pi: any, event: any, ctx: any, options: ClaudeH
     }
     for (const context of output.additionalContext) additions.push({ type: "text", text: context });
   }
-  if (!additions.length) return undefined;
-  const current = Array.isArray(event?.content) ? event.content : [];
+  if (!additions.length) return readable;
+  const current = readable?.content ?? (Array.isArray(event?.content) ? event.content : []);
   return { content: [...current, ...additions] };
+}
+
+async function postToolOutputs(
+  event: any, ctx: any, loaded: ManifestLoadResult, options: ClaudeHooksOptions,
+): Promise<InterpretedHookOutput[]> {
+  const tasks = toolHookTasks("PostToolUse", event, ctx, loaded.hooks, options);
+  if (!tasks.length || hookAccess(ctx, loaded) !== "run") return [];
+  return runHookTasks(ctx, "PostToolUse", tasks, ctx?.signal);
+}
+
+/** A grep result without what a Read deny rule keeps from the model, when there is such a part. */
+function withoutDenied(event: any, ctx: any, loaded: ManifestLoadResult): { content: any[] } | undefined {
+  if (normalizePiToolName(event?.toolName) !== "grep" || !Array.isArray(event.content)) return undefined;
+  const context = { toolName: "grep", input: event.input, cwd: sessionDir(ctx), project: projectDir(ctx) };
+  let removed = 0;
+  const content = event.content.map((part: any) => {
+    if (part?.type !== "text") return part;
+    const result = withoutDeniedLines(loaded.validDenyRules, context, String(part.text ?? ""));
+    removed += result.removed;
+    return { ...part, text: result.text };
+  });
+  return removed ? { content: [...content, { type: "text",
+    text: `[${removed} line${removed === 1 ? "" : "s"} left out: a Claude deny rule covers the file]` }] } : undefined;
 }
 
 /** The skill a prompt starts or a tool call reads, if any: from then on its own hooks are active. */
@@ -1335,6 +1357,13 @@ export function registerClaudeHooks(pi: ExtensionAPI, given: ClaudeHooksOptions 
     if (!result && normalizePiToolName(event?.toolName) === "read") start(event.input?.path ?? event.input?.file_path);
     return result;
   });
-  api.on("tool_result", async (event: any, ctx: any) => handlePostToolUse(api, event, ctx, options));
+  api.on("tool_result", async (event: any, ctx: any) => {
+    try { return await handlePostToolUse(api, event, ctx, options); }
+    catch (error) {
+      reportHookFault(ctx, `The Claude hooks and rules for a result could not run: ${oneLineOf(error instanceof Error ? error.message : error)}`);
+      return normalizePiToolName(event?.toolName) === "grep"
+        ? { content: [{ type: "text", text: "[left out: the deny rules for this result could not be checked]" }] } : undefined;
+    }
+  });
   return options;
 }

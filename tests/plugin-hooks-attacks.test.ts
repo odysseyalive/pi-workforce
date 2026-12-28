@@ -204,3 +204,63 @@ test("4: the ways the reviewer approved hooks from the shell are refused", async
     assert.equal(await h.call("bash", { command }), undefined, command);
   }
 });
+
+test("8: grep does not show what a Read rule keeps from the model", async (t) => {
+  const project = isolated(t);
+  mkdirSync(join(project, "secrets"));
+  mkdirSync(join(project, "src"));
+  writeFileSync(join(project, ".env"), "KEY=1\n");
+  symlinkSync(join(project, ".env"), join(project, "src", "plain.txt"));
+  write(project, [], [deny("Read(./.env)"), deny("Read(secrets/**)")]);
+  const h = host(project);
+  for (const path of [".env", "src/../.env", "src/plain.txt", "secrets/a.txt"]) {
+    assert.equal((await h.call("grep", { pattern: "KEY", path }))?.block, true, path);
+  }
+  assert.equal(await h.call("grep", { pattern: "KEY" }), undefined);
+  const search = async (cwd: string, input: any, lines: string[]) => (await host(cwd).emit("tool_result", {
+    type: "tool_result", toolName: "grep", toolCallId: "g", input, isError: false,
+    content: [{ type: "text", text: lines.join("\n") }],
+  }))?.content.map((part: any) => part.text).join("\n");
+  const text = await search(project, { pattern: "KEY" }, [".env:1: KEY=1", ".env-2- OTHER=2", "src/a.ts:3: KEY", "src/a.ts-4- .env:1: said",
+    "src/plain.txt:1: KEY=1", "secrets/a-1- b:2: KEY=2", "secrets/x:9: KEY=3", "src/secrets/y:9: KEY=4", "sub/.env:7: KEY=5"]);
+  assert.equal(text, "src/a.ts:3: KEY\nsrc/a.ts-4- .env:1: said\n[7 lines left out: a Claude deny rule covers the file]");
+  assert.equal(await search(project, { pattern: "x", path: "secrets" }, ["x:1: KEY"]), "\n[1 line left out: a Claude deny rule covers the file]");
+  assert.equal(await search(join(project, "src"), { pattern: "x", path: ".." }, [".env:1: KEY"]), "\n[1 line left out: a Claude deny rule covers the file]");
+  assert.equal(await search(project, { pattern: "x", path: "src" }, ["a.ts:1: KEY"]), undefined);
+});
+
+test("9: a shell deny rule sees through the usual ways to wrap a command", async (t) => {
+  const project = isolated(t);
+  write(project, [], [deny("Bash(rm:*)"), deny("Bash(git push *)"), deny("Bash(*TOPSECRET*)"), deny("Bash(npm run *:*)")]);
+  const h = host(project);
+  const blocked = [
+    "ls | xargs rm", "ls | xargs -I {} rm -rf {}", "find . -name x -exec rm {} \\;", "find . -execdir rm {} +", "find build -delete",
+    "echo $(rm x)", 'echo "a $(echo "$(rm x)") b"', "echo `rm x`", "eval rm x", "eval 'r''m x'", "exec rm x", "stdbuf -oL rm x",
+    "f() { rm x; }; f", "function f { rm x; }", "bash <<EOF\nrm x\nEOF", "bash <<'EOF'\nrm x\nEOF", "bash <<< 'rm x'", "echo 'rm x' | sh",
+    "sh -c 'rm x'", "bash -lc \"rm x\"", "/bin/rm x", "(cd a && (rm x))", "case a in a) rm x;; esac", "X=rm; $X y", "$'\\x72m' x", "r$@m x",
+    "timeout -k 5 10 rm x", "sudo -u root rm x", "env -S 'rm x'", "nohup setsid rm x &", "trap 'rm x' EXIT", "cat <<< x\nrm y",
+    "git -C . push", "git -c a=b push origin", "git --no-pager push", "git push", "git push\\\n origin", "git push 'a\nb'",
+    "echo 'a\nTOPSECRET\nb'", "echo x > TOPSECRET.txt", "npm run build --prod",
+  ];
+  for (const command of blocked) assert.equal((await h.call("bash", { command }))?.block, true, command);
+  for (const command of ["echo rm x", "git commit -m 'rm x'", "grep rm file", "timeout 10 grep rm file", "ls | xargs grep -l rm",
+    "cat > a.md <<'EOF'\nuse `rm x`\n$(rm y)\nEOF", "# rm x\nls", "git log --grep push", "find . -name rm", "npm install"]) {
+    assert.equal(await h.call("bash", { command }), undefined, command);
+  }
+});
+
+test("note: hostile rules and commands are checked in time", async (t) => {
+  const project = isolated(t);
+  write(project, [], [deny(`Bash(${"*a".repeat(400)}b)`), deny(`Read(${"**/a*".repeat(150)}b)`)]);
+  const h = host(project);
+  for (const [tool, input] of [["bash", { command: "echo " + "a".repeat(20000) }], ["read", { path: "a/".repeat(500) + "a" }],
+    ["bash", { command: "sudo ".repeat(3000) }], ["bash", { command: "$(".repeat(3000) }], ["bash", { command: "X=$X$X;".repeat(300) + "$X" }]] as const) {
+    const before = Date.now();
+    await h.call(tool, input);
+    assert.ok(Date.now() - before < 3000, `${tool} took ${Date.now() - before} ms`);
+  }
+  for (const raw of [`Bash(${"x".repeat(1001)})`, "Read([z-a])"]) {
+    write(project, [], [deny(raw)]);
+    assert.match((await host(project).call("bash", { command: "ls" }))?.reason ?? "", /unusable/);
+  }
+});
