@@ -1,18 +1,22 @@
-/** Model modes: single inherited session model (default) or the opt-in Anthropic agent map.
+/** Model modes: single inherited session model (default), the opt-in Anthropic agent map, or multi:
+ * one model each for coding, for design and web UI, and for general work, picked by the user.
  *
  * A project can bring choices of its own (.pi/workforce/model-modes.json), and a cloned one can
  * bring anybody's. They count only when the user agreed to exactly these on this computer
  * (approved-hooks.json, hook-approval.ts); until then they are in `ignored` and change nothing.
+ * The picks of multi mode come only from the user's own file: a project can choose the mode, and
+ * nothing else in its file counts then.
  */
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
+import { WORK_KINDS, type AgentDefinition, type WorkKind } from "./agents.ts";
 import { agentDir, ownPath } from "./config.ts";
 import { modelDecision, storeModelDecision } from "./hook-approval.ts";
 import { visible } from "./hooks.ts";
 import { sha256 } from "./state.ts";
 
-export type ModelMode = "single" | "anthropic";
+export type ModelMode = "single" | "anthropic" | "multi";
 export type ModelModeSource = "default" | "user" | "project";
 export type ModelProviderSource = "data" | "user" | "project";
 export type ModelModeScope = "all" | "project";
@@ -32,11 +36,23 @@ export interface AgentModelRow {
   thinking?: string;
 }
 
+export interface ModelPick {
+  provider: string;
+  model: string;
+}
+export type ModelPicks = Record<WorkKind, ModelPick>;
+/** An agent as its handbook names it. */
+export type AgentRef = Pick<AgentDefinition, "name" | "work">;
+
+export const WORK_LABELS: Record<WorkKind, string> = { coding: "Coding", design: "Design and web UI", general: "General work" };
+
 export interface ModelModesOverride {
   version?: number;
   mode?: ModelMode;
   provider?: string;
   agents?: Record<string, AgentModelRow>;
+  /** Set but undefined when the file has picks that are not complete: they count as none. */
+  picks?: ModelPicks;
 }
 
 export interface AgentModelBase {
@@ -45,6 +61,7 @@ export interface AgentModelBase {
   provider: string;
   defaultAgent: { model: string; thinking: string };
   agents: Record<string, { model: string; thinking: string }>;
+  work: Record<string, WorkKind | "session">;
 }
 
 export interface ModelModesResolution {
@@ -55,13 +72,17 @@ export interface ModelModesResolution {
   agents: Record<string, { model: string; thinking: string }>;
   defaultAgent: { model: string; thinking: string };
   agentRowPaths: Record<string, string>;
+  /** Multi mode: which pick the default agents run on, and the user's picks. */
+  work: Record<string, WorkKind | "session">;
+  picks?: ModelPicks;
   dataPath: string;
   userPath: string;
   projectPath: string;
   userOverride: ModelModesOverride;
   projectOverride: ModelModesOverride;
-  /** The project's choices that are not in effect, because the user has not agreed to them. */
-  ignored?: { sha256: string; refused: boolean; wanted: ModelModesResolution };
+  /** The project's choices that are not in effect, because the user has not agreed to them, or
+   * because it says multi mode and the user has no picks (`unpicked`: nothing to agree to yet). */
+  ignored?: { sha256: string; refused: boolean; unpicked?: boolean; wanted: ModelModesResolution };
 }
 
 export interface ResolvedModelChoice {
@@ -75,10 +96,12 @@ export interface ResolvedModelChoice {
   usesSessionThinking: boolean;
   usesSession: boolean;
   mapped: boolean;
+  /** Multi mode: the pick this is. */
+  work?: WorkKind;
 }
 
 export interface ModelValidationProblem {
-  kind: "provider" | "login" | "model" | "models";
+  kind: "provider" | "login" | "model" | "models" | "pick" | "picks";
   provider: string;
   model?: string;
   agents: string[];
@@ -111,8 +134,8 @@ function validThinking(value: string): boolean {
 }
 
 function parseMode(value: unknown, where: string): ModelMode {
-  if (value === "single" || value === "anthropic") return value;
-  throw new Error(`${where}: mode must be "single" or "anthropic"`);
+  if (value === "single" || value === "anthropic" || value === "multi") return value;
+  throw new Error(`${where}: mode must be "single", "anthropic" or "multi"`);
 }
 
 function parseProvider(value: unknown, where: string): string {
@@ -151,6 +174,25 @@ function parseAgentsMap(value: unknown, where: string, requireBoth: boolean): Re
   return rows;
 }
 
+function parseWork(value: unknown, where: string): Record<string, WorkKind | "session"> {
+  if (!isRecord(value)) throw new Error(`${where}: work must be an object`);
+  const work: Record<string, WorkKind | "session"> = {};
+  for (const kind of [...WORK_KINDS, SESSION_CHOICE] as const) {
+    for (const name of Array.isArray(value[kind]) ? value[kind] : []) work[String(name)] = kind;
+  }
+  return work;
+}
+
+/** The three picks, or undefined when one is missing or broken: /model-mode multi then asks again. */
+function parsePicks(value: unknown): ModelPicks | undefined {
+  const text = (word: unknown): string => typeof word === "string" ? word.trim() : "";
+  const picks = WORK_KINDS.map((kind) => {
+    const pick = isRecord(value) && isRecord(value[kind]) ? value[kind] : {};
+    return [kind, { provider: text(pick.provider), model: text(pick.model) }] as const;
+  });
+  return picks.every(([, pick]) => pick.provider && pick.model) ? Object.fromEntries(picks) as ModelPicks : undefined;
+}
+
 function parseBase(value: unknown, path: string): AgentModelBase {
   if (!isRecord(value)) throw new Error(`agent model map ${path}: expected a JSON object`);
   const version = value.version === undefined ? 1 : Number(value.version);
@@ -160,7 +202,8 @@ function parseBase(value: unknown, path: string): AgentModelBase {
   const defaultAgent = parseAgentRow(value.defaultAgent ?? { model: SESSION_CHOICE, thinking: SESSION_CHOICE },
     `agent model map ${path}: defaultAgent`, true) as { model: string; thinking: string };
   const agents = parseAgentsMap(value.agents ?? {}, `agent model map ${path}`, true) as Record<string, { model: string; thinking: string }>;
-  return { version, defaultMode, provider, defaultAgent, agents };
+  const work = parseWork(value.work ?? {}, `agent model map ${path}`);
+  return { version, defaultMode, provider, defaultAgent, agents, work };
 }
 
 function parseOverrideObject(value: unknown, path: string): ModelModesOverride {
@@ -176,6 +219,7 @@ function parseOverrideObject(value: unknown, path: string): ModelModesOverride {
   if (value.agents !== undefined) {
     out.agents = parseAgentsMap(value.agents, `model modes override ${path}`, false) as Record<string, AgentModelRow>;
   }
+  if (value.picks !== undefined) out.picks = parsePicks(value.picks);
   return out;
 }
 
@@ -239,7 +283,9 @@ export function agentModelsDataPath(env: NodeJS.ProcessEnv = process.env): strin
 
 function mergeOverrides(base: AgentModelBase, user: ModelModesOverride, project: ModelModesOverride,
   paths: { user: string; project: string }, dataPath: string): Pick<ModelModesResolution,
-  "mode" | "modeSource" | "provider" | "providerSource" | "agents" | "defaultAgent" | "agentRowPaths"> {
+  "mode" | "modeSource" | "provider" | "providerSource" | "agents" | "defaultAgent" | "agentRowPaths" | "work" | "picks"> {
+  // In multi mode only the mode of a project counts, never a login, model or thinking level it names.
+  if ((project.mode ?? user.mode ?? base.defaultMode) === "multi") project = { mode: project.mode };
   let mode = base.defaultMode;
   let modeSource: ModelModeSource = "default";
   let provider = base.provider;
@@ -263,7 +309,8 @@ function mergeOverrides(base: AgentModelBase, user: ModelModesOverride, project:
       if (row.model !== undefined || !agentRowPaths[name]) agentRowPaths[name] = overridePath;
     }
   }
-  return { mode, modeSource, provider, providerSource, agents, defaultAgent: { ...base.defaultAgent }, agentRowPaths };
+  return { mode, modeSource, provider, providerSource, agents, defaultAgent: { ...base.defaultAgent }, agentRowPaths,
+    work: base.work, picks: user.picks };
 }
 
 function loadBase(env: NodeJS.ProcessEnv): { base: AgentModelBase; dataPath: string } {
@@ -288,15 +335,20 @@ function buildResolution(cwd: string, agentRoot: string, env: NodeJS.ProcessEnv,
 /** `wanted` with the project's choices when they count, else `own`, the user's settings alone. */
 function agreedResolution(cwd: string, agentRoot: string, wanted: ModelModesResolution,
   own: ModelModesResolution): ModelModesResolution {
-  if (!changedAgents(wanted, own).length) return wanted;
   const key = projectChoiceKey(wanted.projectOverride);
+  if (wanted.mode === "multi" && own.mode !== "multi" && !wanted.picks) {
+    return { ...own, ignored: { sha256: key, refused: false, unpicked: true, wanted } };
+  }
+  if (!changedAgents(wanted, own).length) return wanted;
   const decision = modelDecision(cwd, key, agentRoot);
   return decision === "yes" ? wanted : { ...own, ignored: { sha256: key, refused: decision === "no", wanted } };
 }
 
-/** What the user agrees to: mode, provider and the rows as the project writes them. The rest of the
- * file, and what the shipped map or the user's own settings make of it, is not part of it. */
+/** What the user agrees to: mode, provider and the rows as the project writes them, and for multi
+ * the mode alone, as nothing else counts. The rest of the file, and what the shipped map or the
+ * user's own settings make of it, is not part of it. */
 function projectChoiceKey(project: ModelModesOverride): string {
+  if (project.mode === "multi") project = { mode: "multi" };
   const rows = Object.entries(project.agents ?? {}).sort(([a], [b]) => a < b ? -1 : 1)
     .map(([name, row]) => [name, row.model ?? null, row.thinking ?? null]);
   return sha256(JSON.stringify([project.mode ?? null, project.provider ?? null, rows]));
@@ -311,18 +363,61 @@ function changedAgents(a: ModelModesResolution, b: ModelModesResolution): string
   return [...new Set([...Object.keys(a.agents), ...Object.keys(b.agents), "*"])].filter((name) => start(a, name) !== start(b, name));
 }
 
-/** The one line for a project whose choices are not in effect. */
-export function ignoredChoiceLine({ refused, wanted }: NonNullable<ModelModesResolution["ignored"]>): string {
+/** The one line for a project whose choices are not in effect, or not all of them. */
+export function projectChoiceLine({ mode, ignored, projectOverride }: ModelModesResolution): string | undefined {
+  if (ignored) return ignoredChoiceLine(ignored);
+  return mode === "multi" && (projectOverride.provider || projectOverride.agents || "picks" in projectOverride)
+    ? "This project's file names models. In multi mode they are not used: only your own picks count." : undefined;
+}
+
+function ignoredChoiceLine({ refused, unpicked, wanted }: NonNullable<ModelModesResolution["ignored"]>): string {
+  if (unpicked) {
+    return "This project uses multi mode, and you have not picked your models for it: your agents run as your own settings say. " +
+      "To pick them, type /model-mode multi --project in Pi's window.";
+  }
+  if (wanted.mode === "multi") {
+    return `This project uses multi mode for your agents. It is not used, because you ${refused ? "said not now" : "have not agreed to it"}: ` +
+      "your agents run as your own settings say. To agree, type /model-mode multi --project in Pi's window.";
+  }
   return `This project chooses models for your agents. They are not used, because you ${refused ? "said not now" : "have not agreed to them"}: ` +
     `your agents run as your own settings say. To agree, type ${scopedModeCommand(wanted.mode, "project")} in Pi's window.`;
+}
+
+/** Whatever stands out as no plain name is quoted, so that a name cannot pass for a line of ours. */
+function shown(word: string, plain = /^[\w./:@+-]+$/): string {
+  return plain.test(word) ? word : visible(JSON.stringify(word));
+}
+
+/** The names of the agents that run on each pick: the default ones and those with a handbook here. */
+export function agentsByWork(resolution: ModelModesResolution, agents: AgentRef[]): Record<WorkKind | "session", string[]> {
+  const names: Record<WorkKind | "session", string[]> = { coding: [], design: [], general: [], session: [] };
+  for (const [name, kind] of Object.entries(resolution.work)) names[kind].push(name);
+  for (const { name, work } of agents) if (!resolution.work[name]) names[work ?? "general"].push(shown(name, /^[\w.-]+$/));
+  return names;
+}
+
+export function pickText(pick: ModelPick): string {
+  return `${shown(pick.model)} through your ${shown(pick.provider)} login`;
+}
+
+/** The picks, one line each, with the agents that run on them. */
+function pickLines(resolution: ModelModesResolution, agents: AgentRef[]): string[] {
+  const names = agentsByWork(resolution, agents);
+  return [
+    ...WORK_KINDS.map((kind) => `${WORK_LABELS[kind]}: ${pickText(resolution.picks![kind])}, for ${names[kind].join(", ") || "no agent"}`),
+    ...(names.session.length ? [`Your session's model: ${names.session.join(", ")}`] : []),
+  ];
+}
+
+function pickBilling({ picks }: ModelModesResolution): string[] {
+  return billingLinesForProviders(WORK_KINDS.map((kind) => shown(picks![kind].provider)));
 }
 
 /** What the project's choices make of the agents, for the question and for status: one line for
  * the agents with the same model, thinking level and login, and who bills it. */
 export async function describeProjectChoice(wanted: ModelModesResolution, own: ModelModesResolution, sessionModel: string,
-  registry?: ModelRegistryLike): Promise<{ lines: string[]; billing: string[] }> {
-  // Whatever stands out as no plain name is quoted, so that a name cannot pass for a line of ours.
-  const shown = (word: string, plain = /^[\w./:@+-]+$/): string => plain.test(word) ? word : visible(JSON.stringify(word));
+  registry?: ModelRegistryLike, agents: AgentRef[] = []): Promise<{ lines: string[]; billing: string[] }> {
+  if (wanted.mode === "multi") return { lines: pickLines(wanted, agents), billing: pickBilling(wanted) };
   const names = wanted.mode === "single" ? ["*"]
     : [...new Set([...changedAgents(wanted, own), ...Object.keys(wanted.projectOverride.agents ?? {})])];
   const plan = await buildProviderModelPlan(wanted, wanted.provider, await createRegistryContext(registry), { allowNoRegistry: true });
@@ -356,9 +451,10 @@ function plainChoice(provider: string, modelId: string): { provider: string; mod
   return { provider, modelId, full: `${provider}/${modelId}` };
 }
 
-/** Sync resolver: row models are plain ids under resolution.provider, even when the id contains a slash. */
+/** Sync resolver: row models are plain ids under resolution.provider, even when the id contains a slash.
+ * `work` is what the agent's handbook says; the table of the default agents wins over it. */
 export function resolveAgentModelChoice(resolution: ModelModesResolution, agentName: string,
-  sessionModel: string, sessionThinking: string): ResolvedModelChoice {
+  sessionModel: string, sessionThinking: string, work?: WorkKind): ResolvedModelChoice {
   const session = String(sessionModel ?? "");
   const thinkingSession = String(sessionThinking ?? "");
   if (resolution.mode === "single") {
@@ -369,11 +465,23 @@ export function resolveAgentModelChoice(resolution: ModelModesResolution, agentN
     };
   }
   const row = resolution.agents[agentName] ?? resolution.defaultAgent;
-  const usesSessionModel = row.model === SESSION_CHOICE;
+  const multi = resolution.mode === "multi";
+  const kind = resolution.work[agentName] ?? work ?? "general";
+  const usesSessionModel = multi ? kind === SESSION_CHOICE : row.model === SESSION_CHOICE;
   const usesSessionThinking = row.thinking === SESSION_CHOICE;
+  if (multi && kind !== SESSION_CHOICE) {
+    const pick = resolution.picks?.[kind];
+    return {
+      mode: "multi", agent: agentName, work: kind,
+      model: pick ? `${pick.provider}/${pick.model}` : "",
+      thinking: usesSessionThinking ? thinkingSession : row.thinking,
+      provider: pick?.provider, providerModelId: pick?.model,
+      usesSessionModel, usesSessionThinking, usesSession: false, mapped: true,
+    };
+  }
   if (usesSessionModel) {
     return {
-      mode: "anthropic", agent: agentName,
+      mode: resolution.mode, agent: agentName,
       model: session,
       thinking: usesSessionThinking ? thinkingSession : row.thinking,
       provider: providerFromSession(session),
@@ -943,14 +1051,61 @@ export async function validateMappedModels(registry: ModelRegistryLike | undefin
   return { ok: plan.problems.length === 0, problems: plan.problems, models: plan.models };
 }
 
+/** The models that the user's logins offer now, as Pi has them; no network request. */
+export async function offeredModels(registry: ModelRegistryLike | undefined): Promise<RegistryModelEntry[]> {
+  const list = registry ? await callRegistryList(registry, "getAvailable") : undefined;
+  return (list ?? []).flatMap((value) => normalizeRegistryModel(value) ?? []);
+}
+
+/** What keeps agents from their picks; `kinds` are the picks to look at. */
+async function pickProblems(registry: ModelRegistryLike | undefined, picks: ModelPicks,
+  kinds: readonly WorkKind[] = WORK_KINDS): Promise<ModelValidationProblem[]> {
+  const offered = await offeredModels(registry);
+  const problems: ModelValidationProblem[] = [];
+  for (const kind of kinds) {
+    const { provider, model } = picks[kind];
+    if (offered.some((entry) => entry.provider === provider && entry.id === model)) continue;
+    const login = await providerLoggedIn(await createRegistryContext(registry), provider);
+    problems.push({
+      kind: "pick", provider, model, agents: [],
+      message: `Your pick for ${WORK_LABELS[kind].replace(/^./, (first) => first.toLowerCase())}, ${pickText(picks[kind])}, is not available: ` +
+        (login ? "the login does not offer this model now." : `there is no ${shown(provider)} login now.`),
+      ...(login ? {} : { loginMissing: provider }),
+    });
+  }
+  return problems;
+}
+
+function noPicksProblem(scope?: ModelModeScope): ModelValidationProblem {
+  return { kind: "picks", provider: "", agents: [],
+    message: `Multi mode needs the models you pick: type /model-mode multi${scope === "project" ? " --project" : ""} in Pi's window.` };
+}
+
+/** The command that asks the three questions again, for the place the mode is chosen in. */
+export function choosePicksCommand(scope?: ModelModeScope | ModelModeSource): string {
+  return `/model-mode multi choose${scope === "project" ? " --project" : ""}`;
+}
+
+/** A problem with a pick, and the ways out of it. */
+function pickProblemLine(problem: ModelValidationProblem, scope?: ModelModeScope | ModelModeSource): string {
+  if (problem.kind === "picks") return problem.message;
+  const choose = `${choosePicksCommand(scope)} to pick another model.`;
+  return `${problem.message} ${problem.loginMissing ? `Run /login ${shown(problem.loginMissing)}, or type ${choose}` : `Type ${choose}`}`;
+}
+
 export async function validateAgentModelChoice(registry: ModelRegistryLike | undefined,
   choice: ResolvedModelChoice): Promise<ModelValidationProblem[]> {
+  if (choice.work) {
+    if (!choice.provider || !choice.providerModelId) return [noPicksProblem()];
+    const pick = { provider: choice.provider, model: choice.providerModelId };
+    return pickProblems(registry, { [choice.work]: pick } as ModelPicks, [choice.work]);
+  }
   if (choice.mode !== "anthropic" || choice.usesSessionModel || !choice.provider || !choice.providerModelId) return [];
   const modelId = choice.providerModelId;
   const minimal: ModelModesResolution = {
     mode: "anthropic", modeSource: "user", provider: choice.provider, providerSource: "data",
     agents: { [choice.agent]: { model: modelId, thinking: choice.thinking } },
-    defaultAgent: { model: SESSION_CHOICE, thinking: SESSION_CHOICE }, agentRowPaths: {},
+    defaultAgent: { model: SESSION_CHOICE, thinking: SESSION_CHOICE }, agentRowPaths: {}, work: {},
     dataPath: "", userPath: "", projectPath: "", userOverride: {}, projectOverride: {},
   };
   const result = await validateMappedModels(registry, minimal);
@@ -960,12 +1115,22 @@ export async function validateAgentModelChoice(registry: ModelRegistryLike | und
 /** Registry-aware async resolver used by status, switch, and runtime so fallback is known before starting. */
 export async function resolveAgentModelChoiceWithRegistry(resolution: ModelModesResolution,
   agentName: string, sessionModel: string, sessionThinking: string,
-  registry: ModelRegistryLike | undefined): Promise<ResolvedModelChoice> {
-  const sync = resolveAgentModelChoice(resolution, agentName, sessionModel, sessionThinking);
+  registry: ModelRegistryLike | undefined, work?: WorkKind): Promise<ResolvedModelChoice> {
+  const sync = resolveAgentModelChoice(resolution, agentName, sessionModel, sessionThinking, work);
+  if (sync.work) return withOfferedThinking(sync, await offeredModels(registry));
   if (sync.mode !== "anthropic" || sync.usesSessionModel || !registry) return sync;
   const context = await createRegistryContext(registry);
   const plan = await buildProviderModelPlan(resolution, resolution.provider, context, { allowNoRegistry: true });
   return withPlan(sync, plan);
+}
+
+/** The choice with a thinking level that its model has: the same one, else the next lower one. */
+async function withOfferedThinking(choice: ResolvedModelChoice, offered: RegistryModelEntry[]): Promise<ResolvedModelChoice> {
+  const model = offered.find((entry) => entry.provider === choice.provider && entry.id === choice.providerModelId)?.raw;
+  const levels: string[] = model ? (await import("@earendil-works/pi-ai") as any).getSupportedThinkingLevels(model) : [];
+  if (!levels.length || levels.includes(choice.thinking)) return choice;
+  const rank = (level: string): number => (THINKING_LEVELS as readonly string[]).indexOf(level);
+  return { ...choice, thinking: levels.filter((level) => rank(level) < rank(choice.thinking)).at(-1) ?? levels[0] };
 }
 
 /** The choice with the login and model id that the registry has for it. */
@@ -994,6 +1159,7 @@ function scopedProviderCommand(provider: string, scope?: ModelModeScope | ModelM
 
 function modelModeHeaderLine(mode: ModelMode, provider: string, sessionModel?: string): string {
   if (mode === "anthropic") return `Agents use Anthropic models through your ${provider} login`;
+  if (mode === "multi") return "Agents use the models you picked for their kind of work";
   const session = String(sessionModel ?? "").trim();
   return session
     ? `Agents use the session's model (${session})`
@@ -1041,6 +1207,9 @@ export function singleModeCommand(modeSource?: ModelModeSource): string {
 
 export function formatAgentStartFailure(agentName: string, choice: ResolvedModelChoice,
   problems: ModelValidationProblem[], modeSource?: ModelModeSource): string {
+  if (choice.mode === "multi") {
+    return `Agent ${agentName} cannot start. ${problems.map((problem) => pickProblemLine(problem, modeSource)).join(" ")} No other model was used.`;
+  }
   const why = problems.length
     ? problems.map((problem) => problem.message).join("; ")
     : `model ${choice.model} was refused`;
@@ -1057,9 +1226,11 @@ export function formatAgentRunFailure(agentName: string, choice: ResolvedModelCh
   reason: string, modeSource?: ModelModeSource): string {
   const provider = choice.provider || providerFromSession(choice.model) || "anthropic";
   const detail = String(reason ?? "").trim() || "the model was refused";
-  if (detail.includes("/login") && detail.includes("/model-mode single")) return detail;
+  const other = choice.mode === "multi" ? `type ${choosePicksCommand(modeSource)} to pick another model`
+    : `run ${singleModeCommand(modeSource)} to use the session model`;
+  if (detail.includes("/login") && detail.includes(choice.mode === "multi" ? "/model-mode multi choose" : "/model-mode single")) return detail;
   return `Agent ${agentName} failed on model ${choice.model}: ${detail}. ` +
-    `Two ways out: run /login ${provider} and retry, or run ${singleModeCommand(modeSource)} to use the session model. ` +
+    `Two ways out: run /login ${provider} and retry, or ${other}. ` +
     "No fallback model was used.";
 }
 
@@ -1069,6 +1240,11 @@ export interface SetModelModeOptions {
   scope?: ModelModeScope;
   mode?: ModelMode;
   provider?: string;
+  /** Mode multi: what the user just picked in the window, for all projects from now on. That is
+   * their yes for this project too. Without it the saved picks count. */
+  picks?: ModelPicks;
+  /** Mode multi: the agents with a handbook here, for the summary. */
+  agents?: AgentRef[];
   sessionModel?: string;
   registry?: ModelRegistryLike;
   env?: NodeJS.ProcessEnv;
@@ -1125,6 +1301,8 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   const { base, dataPath } = loadBase(env);
   const userRead = readOverrideRaw(paths.user);
   const projectRead = readOverrideRaw(paths.project);
+  const user = options.picks ? { ...userRead.override, picks: options.picks } : userRead.override;
+  const confirm = options.picks ? undefined : options.confirm;
   const targetPath = scope === "project" ? paths.project : paths.user;
   const raw = scope === "project" ? projectRead.raw : userRead.raw;
   const requestedMode = options.mode;
@@ -1144,7 +1322,7 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   }
   if (requestedMode === undefined && requestedProvider === undefined) {
     const current = buildResolution(cwd, agentRoot, env, userRead.override, projectRead.override);
-    const reason = "nothing to change: choose single, anthropic, or a provider";
+    const reason = "nothing to change: choose single, anthropic, multi, or a provider";
     return {
       ok: false, changed: false, mode: current.mode, scope, path: targetPath,
       effectiveMode: current.mode, effectiveModeSource: current.modeSource,
@@ -1155,11 +1333,12 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   const prospectiveRaw: Record<string, any> = { ...raw };
   if (requestedMode !== undefined) prospectiveRaw.mode = requestedMode;
   if (requestedProvider !== undefined) prospectiveRaw.provider = requestedProvider;
+  if (options.picks && scope === "all") prospectiveRaw.picks = options.picks;
   const prospectiveOverride = parseOverrideObject(prospectiveRaw, targetPath);
   const provisionalUser = scope === "all" ? prospectiveOverride : userRead.override;
   // The user's own file never takes over a provider of a project they have not agreed to.
-  // A yes to going back to one model is none to the provider and the rows that lie in the same file.
-  const agreedBefore = projectRead.override.mode !== "single"
+  // A yes to one model or to multi mode is none to the provider and the rows that lie in the same file.
+  const agreedBefore = !["single", "multi"].includes(projectRead.override.mode ?? "")
     && modelDecision(cwd, projectChoiceKey(projectRead.override), agentRoot) === "yes";
   const provisionalProject = scope === "project" ? prospectiveOverride : agreedBefore ? projectRead.override : {};
   const provisional = assembleResolution(base, provisionalUser, provisionalProject, paths, dataPath);
@@ -1180,9 +1359,13 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
         providerPlace, providerModeFlag));
     }
   }
+  if (requestedMode === "multi") {
+    const problems = user.picks ? await pickProblems(options.registry, user.picks) : [noPicksProblem(scope)];
+    errors.push(...problems.map((problem) => pickProblemLine(problem, scope)));
+  }
   const nextOverride = parseOverrideObject(prospectiveRaw, targetPath);
-  const next = scope === "project" ? buildResolution(cwd, agentRoot, env, userRead.override, nextOverride) : undefined;
-  if (!errors.length && next?.ignored && options.confirm && !await options.confirm(next)) {
+  const next = scope === "project" ? buildResolution(cwd, agentRoot, env, user, nextOverride) : undefined;
+  if (!errors.length && next?.ignored && confirm && !await confirm(next)) {
     const command = requestedProvider !== undefined ? scopedProviderCommand(requestedProvider, scope, requestedMode)
       : scopedModeCommand(requestedMode!, scope);
     errors.push(`Only the user can agree to models for the agents of a project, and has not: they can type ${command} in Pi's window.`);
@@ -1197,10 +1380,11 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
     };
   }
   const changed = !existsSync(targetPath) || !deepEqualJson(raw, prospectiveRaw);
+  if (options.picks && scope === "project") updateModelModesOverride(paths.user, { picks: options.picks });
   if (changed) {
     writeOverrideRaw(targetPath, prospectiveRaw);
   }
-  if (next && (next.ignored || !options.confirm)) storeModelDecision(cwd, projectChoiceKey(nextOverride), "yes", agentRoot);
+  if (next && (next.ignored || !confirm)) storeModelDecision(cwd, projectChoiceKey(nextOverride), "yes", agentRoot);
   const final = buildResolution(cwd, agentRoot, env);
   const effectiveScope: "project" | "all" = final.modeSource === "project" ? "project" : "all";
   const where = scope === "project"
@@ -1209,13 +1393,21 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   const lines: string[] = [modelModeHeaderLine(final.mode, final.provider, options.sessionModel)];
   if (requestedMode === "anthropic") {
     lines.push(`Model mode set to anthropic ${where}. Agents started after this use the Anthropic model map; the main session keeps its /model.`);
+  } else if (requestedMode === "multi") {
+    lines.push(`Model mode set to multi ${where}. Agents started after this use these models; the main session keeps its /model.`);
   } else if (requestedMode === "single") {
     lines.push(`Model mode set to single ${where}. Every agent uses the session model and thinking level.`);
   } else {
     lines.push(`Provider set to ${requestedProvider ?? final.provider} ${where}. The mode is unchanged (${final.mode}).`);
-    if (final.mode === "single" && requestedProvider !== undefined) {
-      lines.push(`Anthropic mode is off (single). Run ${scopedModeCommand("anthropic", scope)} to turn it on.`);
+    if (final.mode !== "anthropic" && requestedProvider !== undefined) {
+      lines.push(`Anthropic mode is off (${final.mode}). Run ${scopedModeCommand("anthropic", scope)} to turn it on.`);
     }
+  }
+  const multi = requestedMode === "multi" || final.mode === "multi";
+  if (multi && final.picks) lines.push(...pickLines(final, options.agents ?? []).map((line) => `- ${line}`));
+  if (requestedMode === "multi") {
+    lines.push(options.picks ? `Your three models are saved for all projects (${paths.user}).`
+      : `These are the models you saved for all projects (${paths.user}).`);
   }
   if (final.modeSource === "project") {
     let effect = `Choice in effect: ${final.mode} for this project (project choice wins; ${paths.project}).`;
@@ -1228,7 +1420,9 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   } else {
     lines.push(`Choice in effect: ${final.mode} for all projects (default; no mode override file yet).`);
   }
-  lines.push(`Anthropic-mode provider: ${final.provider}${final.providerSource === "data" ? " (map default)" : ` (${final.providerSource} override)`}`);
+  if (requestedMode !== "multi") {
+    lines.push(`Anthropic-mode provider: ${final.provider}${final.providerSource === "data" ? " (map default)" : ` (${final.providerSource} override)`}`);
+  }
   if (plan) {
     if (registryContext) {
       const otherLines = await describeOtherProviders(registryContext, targetProvider, plan.requirements);
@@ -1236,19 +1430,21 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
     }
     lines.push(...formatFallbackLines(plan));
   }
-  if (final.ignored) lines.push(ignoredChoiceLine(final.ignored));
-  if (next && !options.confirm && !agreedBefore && nextOverride.agents && nextOverride.mode !== "single") {
+  const projectLine = projectChoiceLine(final);
+  if (projectLine) lines.push(projectLine);
+  if (next && !confirm && !agreedBefore && nextOverride.agents && !["single", "multi"].includes(nextOverride.mode ?? "")) {
     // The user's yes covers rows the project already had: name them, also when single mode uses none yet.
     const own = assembleResolution(base, userRead.override, {}, paths, dataPath);
-    const wanted: ModelModesResolution = { ...assembleResolution(base, userRead.override, nextOverride, paths, dataPath), mode: "anthropic" };
+    const wanted = assembleResolution(base, userRead.override, { ...nextOverride, mode: "anthropic" }, paths, dataPath);
     lines.push("In anthropic mode the agents of this project start on:",
       ...(await describeProjectChoice(wanted, own, options.sessionModel ?? "", options.registry)).lines.map((line) => `- ${line}`));
   }
   const billingLines = final.mode === "anthropic"
     ? billingLinesForProviders(plan?.providersInUse ?? [final.provider])
-    : [];
+    : final.mode === "multi" && final.picks ? pickBilling(final) : [];
   const billingLine = billingLines.length ? billingLines.join("\n") : undefined;
   if (billingLines.length) lines.push(...billingLines);
+  if (multi) lines.push(`To pick other models: ${choosePicksCommand(scope)}`);
   const message = lines.join("\n");
   return {
     ok: true, changed, mode: requestedMode ?? final.mode, provider: final.provider, scope, path: targetPath,
@@ -1267,9 +1463,19 @@ export function updateModelModesOverride(path: string, patch: ModelModesOverride
     const current = isRecord(existing.raw.agents) ? existing.raw.agents : {};
     mergedRaw.agents = { ...current, ...patch.agents };
   }
+  if (patch.picks !== undefined) mergedRaw.picks = patch.picks;
   const parsed = parseOverrideObject(mergedRaw, path);
   writeOverrideRaw(path, mergedRaw);
   return parsed;
+}
+
+/** The picks, who bills them, and what is wrong with them. */
+async function multiStatus(resolution: ModelModesResolution, agents: AgentRef[], registry?: ModelRegistryLike): Promise<string[]> {
+  if (!resolution.picks) return [noPicksProblem().message];
+  const problems = await pickProblems(registry, resolution.picks);
+  return [...pickLines(resolution, agents).map((line) => `- ${line}`), ...pickBilling(resolution),
+    ...(problems.length ? [] : [`To pick other models: ${choosePicksCommand(resolution.modeSource)}`]),
+    ...problems.map((problem) => pickProblemLine(problem, resolution.modeSource))];
 }
 
 export async function renderModelModeStatus(options: {
@@ -1277,7 +1483,7 @@ export async function renderModelModeStatus(options: {
   agentDir?: string;
   sessionModel: string;
   sessionThinking: string;
-  agentNames?: string[];
+  agents?: AgentRef[];
   registry?: ModelRegistryLike;
   env?: NodeJS.ProcessEnv;
 }): Promise<string> {
@@ -1289,6 +1495,8 @@ export async function renderModelModeStatus(options: {
     : resolution.modeSource === "user"
       ? `user file ${resolution.userPath}`
       : `default single; user file ${resolution.userPath}; project file ${resolution.projectPath}`;
+  const agents = options.agents ?? [];
+  const multi = resolution.mode === "multi";
   const anthropicResolution: ModelModesResolution = resolution.mode === "anthropic"
     ? resolution
     : { ...resolution, mode: "anthropic" as ModelMode };
@@ -1298,16 +1506,21 @@ export async function renderModelModeStatus(options: {
     modelModeHeaderLine(resolution.mode, resolution.provider, options.sessionModel),
     `Mode: ${resolution.mode}`,
     `Choice: ${scopeLabel} — ${scopeDetail}`,
-    `Anthropic-mode provider: ${resolution.provider}${resolution.providerSource === "data" ? " (map default)" : ` (${resolution.providerSource} override)`}`,
+    ...(multi ? await multiStatus(resolution, agents, options.registry) : [`Anthropic-mode provider: ${resolution.provider}${resolution.providerSource === "data" ? " (map default)" : ` (${resolution.providerSource} override)`}`,
     ...(await describeOtherProviders(context, resolution.provider, plan.requirements)),
-    ...formatFallbackLines(plan),
+    ...formatFallbackLines(plan)]),
   ];
   if (resolution.mode === "anthropic") {
     lines.push(...billingLinesForProviders(plan.providersInUse));
   }
-  if (resolution.ignored) {
-    const project = await describeProjectChoice(resolution.ignored.wanted, resolution, options.sessionModel, options.registry);
-    lines.push(ignoredChoiceLine(resolution.ignored), "The project would use:", ...[...project.lines, ...project.billing].map((line) => `- ${line}`));
+  if (!multi && resolution.picks) {
+    lines.push(`Saved for multi mode: ${WORK_KINDS.map((kind) => `${kind} ${pickText(resolution.picks![kind])}`).join("; ")}`);
+  }
+  const projectLine = projectChoiceLine(resolution);
+  if (projectLine) lines.push(projectLine);
+  if (resolution.ignored && !resolution.ignored.unpicked) {
+    const project = await describeProjectChoice(resolution.ignored.wanted, resolution, options.sessionModel, options.registry, agents);
+    lines.push("The project would use:", ...[...project.lines, ...project.billing].map((line) => `- ${line}`));
   }
   lines.push(
     "Running and resumed agents keep the model they started with; changes apply to agents started after the switch.",
@@ -1316,9 +1529,12 @@ export async function renderModelModeStatus(options: {
   const names: string[] = [];
   const addName = (name: string) => { if (name && !names.includes(name)) names.push(name); };
   for (const name of Object.keys(resolution.agents)) addName(name);
-  for (const name of options.agentNames ?? []) addName(name);
+  for (const { name } of agents) addName(name);
+  const offered = multi ? await offeredModels(options.registry) : [];
   for (const name of names) {
-    const choice = resolveAgentModelChoice(resolution, name, options.sessionModel, options.sessionThinking);
+    const work = agents.find((agent) => agent.name === name)?.work;
+    let choice = resolveAgentModelChoice(resolution, name, options.sessionModel, options.sessionThinking, work);
+    if (choice.work) choice = await withOfferedThinking(choice, offered);
     const planned = plan.choices.get(name);
     const effective = resolution.mode === "anthropic" && planned
       ? { ...choice, model: planned.model, provider: planned.provider, providerModelId: planned.modelId }
@@ -1326,7 +1542,7 @@ export async function renderModelModeStatus(options: {
     const fallbackNote = resolution.mode === "anthropic" && planned?.fallback ? " (fallback via anthropic login)" : "";
     const modelNote = effective.usesSessionModel ? " (session model)" : "";
     const thinkingNote = effective.usesSessionThinking ? " (session)" : "";
-    let line = `- ${name}: ${effective.model}${modelNote}, thinking ${effective.thinking}${thinkingNote}${fallbackNote}`;
+    let line = `- ${name}: ${effective.model || "no model picked"}${modelNote}, thinking ${effective.thinking}${thinkingNote}${fallbackNote}`;
     if (resolution.mode === "single") {
       const preview = resolveAgentModelChoice(anthropicResolution, name, options.sessionModel, options.sessionThinking);
       const previewPlanned = plan.choices.get(name);

@@ -18,7 +18,8 @@ import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
 import { AGENT_DIR_VARIABLE, agentDir, ownProgram, ownPrompt } from "./config.ts";
 import { confirmModelChoice } from "./model-consent.ts";
-import { renderModelModeStatus, setModelMode, type ModelMode, type ModelModeScope, type ModelModesResolution } from "./model-modes.ts";
+import { askModelPicks } from "./model-picker.ts";
+import { loadModelModes, renderModelModeStatus, setModelMode, type ModelMode, type ModelModeScope, type ModelModesResolution, type ModelPicks } from "./model-modes.ts";
 import { delegationReminder, file_change, inChildSession, isCountedTool, isSubagentTool, INLINE_REASON, REMINDER_EVERY, workItemIdentity, type WorkItemGuardState } from "./dispatch-guard.ts";
 import { blockerScope, blockingSenses, claimWidenFire, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck, reasonFor, widenFireKey } from "./gate.ts";
 import { listInstruments, unusedInstruments, usedSources } from "./instruments.ts";
@@ -3049,11 +3050,11 @@ function start(pi: ExtensionAPI): void {
   }
 
   const MODEL_MODE_USAGE =
-    'Usage: /model-mode [single|anthropic [--provider <name>]|provider <name>|status] [--project|--all], or ' +
-    'model_mode { action: "status"|"single"|"anthropic"|"provider", provider?: "<name>", scope?: "all"|"project" }';
+    'Usage: /model-mode [single|anthropic [--provider <name>]|multi [choose]|provider <name>|status] [--project|--all], or ' +
+    'model_mode { action: "status"|"single"|"anthropic"|"multi"|"provider", provider?: "<name>", scope?: "all"|"project" }';
 
   async function executeModelMode(actionInput: unknown, scopeInput: unknown,
-    providerInput: unknown, ctx: ExtensionContext, byModel: boolean): Promise<ModelModeOutcome> {
+    providerInput: unknown, ctx: ExtensionContext, byModel: boolean, choose = false): Promise<ModelModeOutcome> {
     const action = String(actionInput ?? "status").trim().toLowerCase() || "status";
     const rawScope = scopeInput === undefined || scopeInput === null ? "" : String(scopeInput).trim().toLowerCase();
     const rawProvider = providerInput === undefined || providerInput === null ? "" : String(providerInput).trim();
@@ -3065,11 +3066,10 @@ function start(pi: ExtensionAPI): void {
       };
     }
     if (action === "status") {
-      const agents = discoverAgents(ctx.cwd).map((agent) => agent.name);
       const text = await renderModelModeStatus({
         cwd: ctx.cwd, agentDir: agentDir(),
         sessionModel, sessionThinking: String(ctx.thinkingLevel ?? "off"),
-        agentNames: agents, registry: ctx.modelRegistry,
+        agents: discoverAgents(ctx.cwd), registry: ctx.modelRegistry,
       });
       return { ok: true, kind: "info", text, details: { status: "ok", action } };
     }
@@ -3093,21 +3093,35 @@ function start(pi: ExtensionAPI): void {
         details: { status: result.ok ? "ok" : "error", action, provider: rawProvider, ...result },
       };
     }
-    if (action !== "single" && action !== "anthropic") {
+    if (action !== "single" && action !== "anthropic" && action !== "multi") {
       return {
         ok: false, kind: "warning", text: MODEL_MODE_USAGE,
         details: { status: "error", action },
       };
     }
-    if (action === "single" && rawProvider) {
+    if (action !== "anthropic" && rawProvider) {
       return {
         ok: false, kind: "warning", text: `--provider is only for anthropic or provider mode. ${MODEL_MODE_USAGE}`,
         details: { status: "error", action, provider: rawProvider },
       };
     }
+    const agents = action === "multi" ? discoverAgents(ctx.cwd) : undefined;
+    let picks: ModelPicks | undefined;
+    if (agents) {
+      // Only the user picks, also when the model asks for the mode. Without a window setModelMode says so.
+      const current = loadModelModes(ctx.cwd);
+      if (choose || (!current.picks && ctx.mode === "tui")) {
+        const answer = await askModelPicks(ctx, agents, scope);
+        if (typeof answer === "string") {
+          return { ok: false, kind: "warning", text: `${answer}Nothing changed; the mode is still ${current.mode}.`,
+            details: { status: "error", action } };
+        }
+        picks = answer;
+      }
+    }
     const result = await setModelMode({
       cwd: ctx.cwd, agentDir: agentDir(), scope, mode: action as ModelMode,
-      ...(rawProvider ? { provider: rawProvider } : {}),
+      ...(rawProvider ? { provider: rawProvider } : {}), picks, agents,
       sessionModel,
       registry: ctx.modelRegistry, confirm,
     });
@@ -3121,19 +3135,21 @@ function start(pi: ExtensionAPI): void {
     name: "model_mode",
     label: "Model Mode",
     description: "Show or switch the Workforce agent model mode: single inherits the session model, " +
-      "anthropic uses the shared Anthropic agent map. provider chooses the login used for Anthropic models, " +
+      "anthropic uses the shared Anthropic agent map, multi uses the three models the user picked for coding, " +
+      "for design and web UI, and for general work (only the user picks them, in Pi's window). provider chooses the login used for Anthropic models, " +
       "and action provider changes only the provider. Runs the same code as /model-mode without a model turn.",
     promptSnippet: "Use model_mode to check or switch agent model modes or the Anthropic-mode provider; never edit the mode field by hand",
     promptGuidelines: [
-      'Use model_mode { action: "status"|"single"|"anthropic"|"provider", provider?: "<provider>", scope?: "all"|"project" } for every ' +
+      'Use model_mode { action: "status"|"single"|"anthropic"|"multi"|"provider", provider?: "<provider>", scope?: "all"|"project" } for every ' +
       'model-mode status, switch, or provider request, including "Use radius for the Anthropic models" ' +
       '(action "provider" or action "anthropic" with provider "radius") and "which login do my agents use?" (action "status"); ' +
-      "do not edit the mode field in the model modes file by hand.",
+      'action "multi" uses the models the user picked before, or asks them in the window; to pick others the user types /model-mode multi choose; ' +
+      "do not edit the mode or picks in the model modes file by hand.",
     ],
     parameters: Type.Object({
       action: Type.Union([
-        Type.Literal("status"), Type.Literal("single"), Type.Literal("anthropic"), Type.Literal("provider"),
-      ], { description: "status, single, anthropic, or provider" }),
+        Type.Literal("status"), Type.Literal("single"), Type.Literal("anthropic"), Type.Literal("multi"), Type.Literal("provider"),
+      ], { description: "status, single, anthropic, multi, or provider" }),
       provider: Type.Optional(Type.String({ description: "provider login for Anthropic models, e.g. radius or anthropic" })),
       scope: Type.Optional(Type.Union([
         Type.Literal("all"), Type.Literal("project"),
@@ -3160,7 +3176,7 @@ function start(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("model-mode", {
-    description: "Switch agents between the one inherited model (single) and the Anthropic model map, choose the Anthropic-mode provider, or show status",
+    description: "Switch agents between the one inherited model (single), the Anthropic model map and your own three models (multi), choose the Anthropic-mode provider, or show status",
     handler: async (args, ctx) => {
       try {
         const tokens = String(args ?? "").trim().split(/\s+/).filter(Boolean);
@@ -3170,18 +3186,20 @@ function start(pi: ExtensionAPI): void {
           notify(ctx, outcome.text, outcome.kind);
           return;
         }
-        if (first !== "single" && first !== "anthropic" && first !== "provider") {
+        if (first !== "single" && first !== "anthropic" && first !== "multi" && first !== "provider") {
           notify(ctx, MODEL_MODE_USAGE, "warning");
           return;
         }
         let scope: ModelModeScope = "all";
         let provider: string | undefined;
+        let choose = false;
         const rest = tokens.slice(1);
         for (let i = 0; i < rest.length; i++) {
           const token = rest[i];
           const lower = token.toLowerCase();
           if (lower === "--project" || lower === "project") scope = "project";
           else if (lower === "--all" || lower === "all" || lower === "--user" || lower === "user") scope = "all";
+          else if (first === "multi" && lower === "choose") choose = true;
           else if (lower === "--provider" || lower === "provider") {
             const value = rest[i + 1];
             if (!value || value.startsWith("-")) {
@@ -3208,11 +3226,11 @@ function start(pi: ExtensionAPI): void {
           notify(ctx, `Provider name is required. ${MODEL_MODE_USAGE}`, "warning");
           return;
         }
-        if (first === "single" && provider) {
+        if ((first === "single" || first === "multi") && provider) {
           notify(ctx, `--provider is only for anthropic or provider mode. ${MODEL_MODE_USAGE}`, "warning");
           return;
         }
-        const outcome = await executeModelMode(first, scope, provider, ctx, false);
+        const outcome = await executeModelMode(first, scope, provider, ctx, false, choose);
         notify(ctx, outcome.text, outcome.kind);
       } catch (error) { degrade(ctx, "model_mode_command", error); }
     },

@@ -226,11 +226,14 @@ function transcriptState(transcript: AgentTranscript | undefined): string {
   }
 }
 
+/** Modes in which an agent can run on another model than the session. */
+const namesModel = (mode: unknown): boolean => mode === "anthropic" || mode === "multi";
+
 export function agentDisplayInfo(id: string, agents: any[] | null | undefined,
   transcript: AgentTranscript | undefined): AgentDisplayInfo {
   const live = Array.isArray(agents)
     ? agents.find((agent: any) => oneLine(agent?.spawnId) === id) : undefined;
-  const liveModel = live && live.modelMode === "anthropic" ? oneLine(live.model) : "";
+  const liveModel = live && namesModel(live.modelMode) ? oneLine(live.model) : "";
   if (live) {
     return {
       name: oneLine(live.agent) || oneLine(transcript?.agent) || "agent",
@@ -244,7 +247,7 @@ export function agentDisplayInfo(id: string, agents: any[] | null | undefined,
     const name = oneLine(transcript.agent) || "agent";
     let state = transcriptState(transcript);
     if (transcript.complete && state === "finished" && transcript.error) state = "failed";
-    const model = transcript.modelMode === "anthropic" ? oneLine(transcript.model) : "";
+    const model = namesModel(transcript.modelMode) ? oneLine(transcript.model) : "";
     return {
       name,
       task: shortAgentDescription(transcript.description, transcript.task),

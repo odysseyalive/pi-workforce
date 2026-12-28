@@ -1971,9 +1971,9 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         result = { status: "failed", spawnId: entry.spawnId, finalText: "", exitCode: null,
           error: "background child produced no result" };
       }
-      if (result.status === "failed" && entry.modelMode === "anthropic" && entry.modelMapped !== false) {
+      if (result.status === "failed" && entry.modelMode && entry.modelMode !== "single" && entry.modelMapped !== false) {
         const modeChoice: ResolvedModelChoice = {
-          mode: "anthropic", agent: entry.agent, model: entry.model, thinking: entry.thinking,
+          mode: entry.modelMode, agent: entry.agent, model: entry.model, thinking: entry.thinking,
           provider: entry.model.includes("/") ? entry.model.slice(0, entry.model.indexOf("/")) : undefined,
           providerModelId: entry.model.includes("/") ? entry.model.slice(entry.model.indexOf("/") + 1) : undefined,
           usesSessionModel: false, usesSessionThinking: false, usesSession: false, mapped: true,
@@ -2276,8 +2276,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           details: { status: "failed", agent: agent.name, error: reason }, isError: true };
       }
       reportIgnoredChoice({ ctx }, modelModeResolution);
-      const modelChoice = await resolveAgentModelChoiceWithRegistry(modelModeResolution, agent.name, sessionModel, sessionThinking, ctx.modelRegistry);
-      if (modelChoice.mode === "anthropic" && !modelChoice.usesSessionModel) {
+      const modelChoice = await resolveAgentModelChoiceWithRegistry(modelModeResolution, agent.name, sessionModel, sessionThinking, ctx.modelRegistry, agent.work);
+      if (modelChoice.mode !== "single" && !modelChoice.usesSessionModel) {
         const problems = await validateAgentModelChoice(ctx.modelRegistry, modelChoice);
         if (problems.length) {
           const text = formatAgentStartFailure(agent.name, modelChoice, problems, modelModeResolution.modeSource);
@@ -2355,7 +2355,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         const task = description;
         const transcript = createAgentTranscript({
           spawnId, agent: agent.name, task, description, startedAt,
-          ...(modelChoice.mode === "anthropic" ? { model: modelChoice.model, modelMode: modelChoice.mode } : {}),
+          ...(modelChoice.mode !== "single" ? { model: modelChoice.model, modelMode: modelChoice.mode } : {}),
         });
         const entry: BackgroundAgentEntry = {
           spawnId, agent: agent.name, agentDef: agent,
@@ -2425,7 +2425,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         syncTranscript = createAgentTranscript({
           spawnId, agent: agent.name, task: syncEntry.task, description,
           startedAt: syncEntry.startedAt,
-          ...(modelChoice.mode === "anthropic" ? { model: modelChoice.model, modelMode: modelChoice.mode } : {}),
+          ...(modelChoice.mode !== "single" ? { model: modelChoice.model, modelMode: modelChoice.mode } : {}),
         });
         retainTranscript(syncTranscript);
         syncAgents.set(spawnId, syncEntry);
@@ -2452,7 +2452,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
               notifyAgents(ctx, ownerSession, transcriptChanged ? "transcript" : toolChanged ? "tool" : "tokens");
             }
           } });
-        if (result.status === "failed" && modelChoice.mode === "anthropic" && !modelChoice.usesSessionModel) {
+        if (result.status === "failed" && modelChoice.mode !== "single" && !modelChoice.usesSessionModel) {
           result = { ...result, error: formatAgentRunFailure(agent.name, modelChoice, result.error || result.status, modelModeResolution.modeSource) };
         }
         syncResult = result;

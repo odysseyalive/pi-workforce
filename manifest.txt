@@ -123,6 +123,7 @@ pwf/plugin/limits.ts	0644
 pwf/plugin/memory.ts	0644
 pwf/plugin/model-consent.ts	0644
 pwf/plugin/model-modes.ts	0644
+pwf/plugin/model-picker.ts	0644
 pwf/plugin/one-copy.ts	0644
 pwf/plugin/peer.ts	0644
 pwf/plugin/question.ts	0644

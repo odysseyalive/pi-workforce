@@ -60,6 +60,11 @@ class OrgCliTests(unittest.TestCase):
         self.assertIn("Demo handbook", agent_file.read_text(encoding="utf-8"))
         bad = self.run_pwf("hire", "--name", "Bad Name", "--description", "x")
         self.assertNotEqual(bad.returncode, 0)
+        self.assertNotIn("\nwork:", agent_file.read_text(encoding="utf-8"))
+        painter = self.run_pwf("hire", "--name", "painter", "--description", "Pages", "--work", "design")
+        self.assertEqual(painter.returncode, 0, painter.stderr.decode())
+        self.assertIn("\nwork: design\n---\n", (self.project / ".pi" / "agents" / "painter.md").read_text(encoding="utf-8"))
+        self.assertNotEqual(self.run_pwf("hire", "--name", "poet", "--description", "x", "--work", "poetry").returncode, 0)
         skills = list((self.project / ".pi" / "skills").glob("*/SKILL.md"))
         self.assertEqual(len(skills), 30)
         for path in skills:

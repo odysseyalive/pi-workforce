@@ -22,6 +22,24 @@ const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) 
 const PI_STUB = `
 export class CustomEditor { constructor() {} render() { return []; } invalidate() {} }
 `;
+// The parts of Pi that the picker is built from, as small as the tests need them.
+const TUI_STUB = `
+export class Input { focused = false; value = ""; getValue() { return this.value; }
+  handleInput(data) { this.value = data === "\\x7f" ? this.value.slice(0, -1) : this.value + data; } render() { return ["> " + this.value]; } }
+export const fuzzyFilter = (items, query, text) =>
+  items.filter((item) => query.toLowerCase().split(/[\\s/]+/).every((word) => text(item).toLowerCase().includes(word)));
+export const getSelectPageIndex = (keys, data, at, count, size) => {
+  const by = keys.matches(data, "tui.select.pageUp") ? -size : keys.matches(data, "tui.select.pageDown") ? size : 0;
+  return by ? Math.max(0, Math.min(count - 1, at + by)) : undefined;
+};
+`;
+const AI_STUB = `
+export const getSupportedThinkingLevels = (model) => !model.reasoning ? ["off"]
+  : ["off", "minimal", "low", "medium", "high", "xhigh", "max"].filter((level) => {
+    const mapped = model.thinkingLevelMap?.[level];
+    return mapped !== null && (!["xhigh", "max"].includes(level) || mapped !== undefined);
+  });
+`;
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "typebox") {
@@ -29,6 +47,12 @@ registerHooks({
     }
     if (specifier === "@earendil-works/pi-coding-agent") {
       return { url: "data:text/javascript," + encodeURIComponent(PI_STUB), shortCircuit: true };
+    }
+    if (specifier === "@earendil-works/pi-tui") {
+      return { url: "data:text/javascript," + encodeURIComponent(TUI_STUB), shortCircuit: true };
+    }
+    if (specifier === "@earendil-works/pi-ai") {
+      return { url: "data:text/javascript," + encodeURIComponent(AI_STUB), shortCircuit: true };
     }
     return nextResolve(specifier, context);
   },
@@ -544,7 +568,7 @@ test("status shows each agent model and thinking and whether the choice is proje
   const single = await renderModelModeStatus({
     cwd: project, agentDir: agent,
     sessionModel: "stub/session-model", sessionThinking: "low",
-    agentNames: ["custom-agent"],
+    agents: [{ name: "custom-agent" }],
   });
   assert.equal(single.split("\n")[0], "Agents use the session's model (stub/session-model)");
   assert.match(single, /^Mode: single$/m);
@@ -568,7 +592,7 @@ test("status shows each agent model and thinking and whether the choice is proje
   const anthropic = await renderModelModeStatus({
     cwd: project, agentDir: agent,
     sessionModel: "stub/session-model", sessionThinking: "low",
-    agentNames: ["custom-agent"],
+    agents: [{ name: "custom-agent" }],
   });
   assert.equal(anthropic.split("\n")[0], "Agents use Anthropic models through your radius login");
   assert.match(anthropic, /^Mode: anthropic$/m);
@@ -2016,4 +2040,452 @@ test("going back to one model is named as such", { concurrency: false }, async (
   const h = await openSession(t, project, undefined);
   assert.equal(h.questions[0].title.split("\n").slice(1, 3).join("\n"),
     "  every agent: your session's model (stub/session-model) through your stub login, your session's thinking level\nBilled by stub.");
+});
+
+// Multi mode: the user picks one model each for coding, for design and web UI, and for general work.
+
+const MULTI_MODELS: Record<string, any[]> = {
+  anthropic: [{ id: "claude-opus-5-6", name: "Claude Opus 5.6", reasoning: true, thinkingLevelMap: { max: "max" } }],
+  openai: [{ id: "gpt-5.5", name: "GPT 5.5", reasoning: true, thinkingLevelMap: { high: null } }, { id: "gpt-5.5-mini", name: "GPT 5.5 mini", reasoning: false }],
+  openrouter: [{ id: "deepseek/deepseek-r1:free", name: "DeepSeek R1", reasoning: true }],
+  stub: [{ id: "session-model", name: "Session", reasoning: true }],
+};
+const PICKS = {
+  coding: { provider: "anthropic", model: "claude-opus-5-6" },
+  design: { provider: "openai", model: "gpt-5.5" },
+  general: { provider: "openrouter", model: "deepseek/deepseek-r1:free" },
+};
+const NO_WINDOW = "Multi mode needs the models you pick: type /model-mode multi in Pi's window.";
+
+/** What the logins offer: getAvailable() without the logins that are gone, as Pi's registry has it. */
+function multiRegistry(gone: string[] = [], more: Record<string, any[]> = {}) {
+  const offered = Object.entries({ ...MULTI_MODELS, ...more })
+    .map(([provider, models]) => [provider, models.map((model) => ({ provider, ...model }))] as const);
+  return makeRegistry({
+    models: {}, list: true,
+    opaqueModels: Object.fromEntries(offered.filter(([provider]) => !gone.includes(provider))),
+    providerConfigured: Object.fromEntries(offered.map(([provider]) => [provider, !gone.includes(provider)])),
+  });
+}
+
+const KEY = { up: "\x1b[A", down: "\x1b[B", pageUp: "\x1b[5~", pageDown: "\x1b[6~", enter: "\r", esc: "\x1b" };
+const KEY_NAMES: Record<string, string> = { "tui.select.up": KEY.up, "tui.select.down": KEY.down,
+  "tui.select.pageUp": KEY.pageUp, "tui.select.pageDown": KEY.pageDown, "tui.select.confirm": KEY.enter, "tui.select.cancel": KEY.esc };
+
+/** A user at the questions, with the keys they press at each one. `first` and `last` hold each
+ * question as it opens and as it is before the last key. */
+function pickerUser(presses: string[][], width = 120) {
+  const first: string[] = [];
+  const last: string[] = [];
+  const custom = (factory: any) => new Promise((resolve, reject) => {
+    const keys = presses[first.length];
+    if (!keys) return reject(new Error("one question too many"));
+    const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+    const component = factory({ requestRender() {} }, theme, { matches: (data: string, name: string) => KEY_NAMES[name] === data }, resolve);
+    const screen = () => component.render(width).join("\n");
+    first.push(screen());
+    keys.forEach((key, index) => {
+      if (index === keys.length - 1) last.push(screen());
+      component.handleInput(key);
+    });
+  });
+  return { first, last, custom };
+}
+
+/** The models of a question, top to bottom; the one the cursor is on starts with an arrow. */
+const listed = (screen: string): string[] => screen.split("\n").filter((line) => /^(?:\u2192 |  )\S.* \[\w+\]/.test(line))
+  .map((line) => line.replace(/^  /, "").replace(/ \(.*?\)| \u00b7.*/g, ""));
+const PICK_ALL = [["opus", KEY.enter], ["openai", KEY.enter], ["r1", KEY.enter]];
+const readFile = (path: string): any => JSON.parse(readFileSync(path, "utf8"));
+
+async function openMulti(t: any, project: string, presses: string[][], over: any = {}) {
+  const user = pickerUser(presses);
+  const h = await openSession(t, project, undefined, { modelRegistry: multiRegistry(), ...over });
+  h.ctx.ui.custom = user.custom;
+  return { ...h, user };
+}
+
+test("multi mode, the first time: three questions, the picks saved for all projects, and a summary", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  for (const [name] of EXPECTED_ROWS) installAgent(agent, name);
+  const paths = modelModesPaths(project, agent);
+  const h = await openMulti(t, project, PICK_ALL, { modelRegistry: multiRegistry(["azure"], { azure: [{ id: "gone-1" }] }) });
+  const text = await h.modelMode("multi");
+  assert.equal(h.user.first.length, 3);
+  assert.match(h.user.first[0], /Coding/);
+  assert.match(h.user.first[1], /Design and web UI/);
+  assert.match(h.user.first[2], /General work/);
+  assert.deepEqual(listed(h.user.first[0]), ["\u2192 session-model [stub]", "claude-opus-5-6 [anthropic]", "gpt-5.5 [openai]",
+    "gpt-5.5-mini [openai]", "deepseek/deepseek-r1:free [openrouter]"], "the session's model first, and no login that is gone");
+  assert.deepEqual(listed(h.user.last[1]), ["\u2192 gpt-5.5 [openai]", "gpt-5.5-mini [openai]"], "typing filters by login");
+  assert.deepEqual(readFile(paths.user), { mode: "multi", picks: PICKS });
+  assert.equal(existsSync(paths.project), false);
+  assert.equal(text, [
+    "Agents use the models you picked for their kind of work",
+    `Model mode set to multi for all projects (${paths.user}). Agents started after this use these models; the main session keeps its /model.`,
+    "- Coding: claude-opus-5-6 through your anthropic login, for coder, tester, code-design-advisor, deadcode-gardener",
+    "- Design and web UI: gpt-5.5 through your openai login, for designer",
+    "- General work: deepseek/deepseek-r1:free through your openrouter login, for lead, worker, writer, researcher, reviewer, advisor",
+    "- Your session's model: juror, doctrine-auditor",
+    `Your three models are saved for all projects (${paths.user}).`,
+    `Choice in effect: multi for all projects (${paths.user}).`,
+    BILLING_LINE,
+    "Billed by openai.",
+    "Billed by openrouter.",
+    "To pick other models: /model-mode multi choose",
+  ].join("\n"));
+});
+
+test("Esc on any of the three questions changes nothing", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  for (const answered of [0, 1, 2]) {
+    const h = await openMulti(t, project, [...PICK_ALL.slice(0, answered), [KEY.esc]]);
+    assert.equal(await h.modelMode("multi"), "No models picked. Nothing changed; the mode is still single.");
+    assert.equal(h.user.first.length, answered + 1, "no question after Esc");
+    assert.equal(existsSync(paths.user), false);
+  }
+  writeChoice(paths.user, { mode: "anthropic", picks: PICKS });
+  const h = await openMulti(t, project, [["mini", KEY.enter], [KEY.esc]]);
+  assert.match(await h.modelMode("multi choose"), /the mode is still anthropic\.$/);
+  assert.deepEqual(readFile(paths.user), { mode: "anthropic", picks: PICKS });
+});
+
+test("multi mode with saved picks switches at once and says which they are", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  writeChoice(paths.user, { mode: "single", picks: PICKS, provider: "radius", note: "mine" });
+  const h = await openMulti(t, project, []);
+  const text = await h.modelMode("multi");
+  assert.equal(h.user.first.length, 0);
+  assert.match(text, /^- Coding: claude-opus-5-6 through your anthropic login/m);
+  assert.match(text, /^To pick other models: \/model-mode multi choose$/m);
+  assert.deepEqual(readFile(paths.user), { mode: "multi", picks: PICKS, provider: "radius", note: "mine" });
+  // The other two modes are as they were, and the picks wait for the next time.
+  await h.modelMode("single");
+  assert.equal(workerModel(project, agent), "stub/session-model");
+  assert.deepEqual(readFile(paths.user).picks, PICKS);
+  assert.match(await h.modelMode("status"), /^Saved for multi mode: coding claude-opus-5-6 through your anthropic login; design gpt-5\.5 /m);
+});
+
+test("/model-mode multi choose: Enter without typing keeps the saved pick, and one can change alone", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  writeChoice(paths.user, { mode: "single", picks: PICKS });
+  let h = await openMulti(t, project, [[KEY.enter], [KEY.enter], [KEY.enter]]);
+  await h.modelMode("multi choose");
+  assert.deepEqual(readFile(paths.user), { mode: "multi", picks: PICKS });
+  assert.deepEqual(listed(h.user.first[2]).slice(0, 2), ["session-model [stub]", "\u2192 deepseek/deepseek-r1:free [openrouter]"],
+    "the session's model stands first, the saved pick next, and the cursor is on it");
+  h = await openMulti(t, project, [[KEY.enter], ["mini", KEY.enter], [KEY.enter]]);
+  const text = await h.modelMode("multi choose");
+  assert.deepEqual(readFile(paths.user).picks, { ...PICKS, design: { provider: "openai", model: "gpt-5.5-mini" } });
+  assert.match(text, /^- Design and web UI: gpt-5\.5-mini through your openai login/m);
+  // A saved pick that is gone cannot be kept, and the question says so.
+  h = await openMulti(t, project, [[KEY.enter], [KEY.enter], [KEY.esc]], { modelRegistry: multiRegistry(["anthropic"]) });
+  await h.modelMode("multi choose");
+  assert.match(h.user.first[0], /Your saved pick is not available now: claude-opus-5-6 through your anthropic login/);
+  assert.doesNotMatch(h.user.first[1], /not available/);
+});
+
+test("the picker finds a model among hundreds by name and by login, in 60 and in 120 columns", { concurrency: false }, async () => {
+  const { modelPicker } = await import("../pwf/plugin/model-picker.ts");
+  const rows = Array.from({ length: 490 }, (_row, index) => ({ provider: `login${index % 5}`, id: `family/a-rather-long-model-name-${index}`,
+    name: `A rather long model name, number ${index}`, notes: index === 0 ? ["session's model"] : [] }));
+  rows[1] = { ...rows[1], id: "evil\u001b[2K\u202e", name: "two\nlines" };
+  rows[2] = { ...rows[2], id: "\u6a21\u578b".repeat(30) };
+  for (const width of [60, 120]) {
+    let picked: any = "none";
+    const component = modelPicker(await import("@earendil-works/pi-tui"), { requestRender() {} },
+      { fg: (_color: string, text: string) => text, bold: (text: string) => text },
+      { matches: (data: string, name: string) => KEY_NAMES[name] === data }, (row: any) => { picked = row; },
+      { title: "Coding", detail: "for coder", rows, selected: 0 });
+    const screen = () => component.render(width);
+    for (const line of screen()) assert.ok(fallbackWidth(line) <= width, `${width}: ${line}`);
+    assert.match(screen().join("\n"), /\[login0\] \u00b7 session's model/, "the login and the note stay in sight");
+    assert.doesNotMatch(screen().join("\n"), /[\x00-\x09\x0b-\x1f\u202e]/, "no name can steer the terminal");
+    assert.match(screen().join("\n"), /1\/490/);
+    const start = performance.now();
+    for (const key of "login3 name-48") component.handleInput(key);
+    component.render(width);
+    assert.ok(performance.now() - start < 500, "typing stays quick");
+    assert.match(screen().join("\n"), /\u2192 family\/a-rather-long-model-name-48.* \[login3\]/);
+    component.handleInput("zzz");
+    assert.match(screen().join("\n"), /No matching models/);
+    component.handleInput(KEY.enter);
+    assert.equal(picked, "none", "Enter on an empty list picks nothing");
+    for (let i = 0; i < 17; i++) component.handleInput("\x7f");
+    component.handleInput(KEY.up);
+    component.handleInput(KEY.pageUp);
+    component.handleInput(KEY.pageDown);
+    component.handleInput(KEY.enter);
+    assert.equal(picked, rows[489]);
+  }
+});
+
+/** Columns of a line: the wide characters of the test count two. */
+const fallbackWidth = (line: string): number => [...line].reduce((sum, ch) => sum + (/[\u4e00-\u9fff]/.test(ch) ? 2 : 1), 0);
+
+test("in multi mode every agent starts on the pick for its work, and the juror on the session's model", { concurrency: false, timeout: 30000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  for (const [name] of EXPECTED_ROWS) installAgent(agent, name);
+  const hired = (name: string, line: string) => {
+    mkdirSync(join(project, ".pi", "agents"), { recursive: true });
+    writeFileSync(join(project, ".pi", "agents", `${name}.md`), `---\nname: ${name}\ndescription: hired ${name}\n${line}---\nWork.\n`);
+  };
+  hired("shop-pages", "work: design\n");
+  hired("shop-code", "work: coding\n");
+  hired("shop-help", "");
+  hired("shop-odd", "work: whatever suits\n");
+  hired("juror", "work: coding\n");
+  installFakePi(root);
+  process.env.PWF_TEST_ARGV = join(root, "argv.jsonl");
+  writeChoice(modelModesPaths(project, agent).user, { mode: "multi", picks: PICKS, agents: { writer: { thinking: "max" }, worker: { model: "claude-opus-5-6" } } });
+  createIssue(project, "multi", "Multi mode");
+  const host = await createSubagentHost(project, "multi", { hasUI: false, registry: multiRegistry() });
+  const [coding, design, general] = ["anthropic/claude-opus-5-6", "openai/gpt-5.5", "openrouter/deepseek/deepseek-r1:free"];
+  // Thinking is the agent's row, or the next lower level that the model has.
+  const expected: Array<[string, string, string]> = [
+    ["coder", coding, "high"], ["tester", coding, "high"], ["code-design-advisor", coding, "high"], ["deadcode-gardener", coding, "high"],
+    ["designer", design, "medium"],
+    ["lead", general, "high"], ["worker", general, "medium"], ["writer", general, "high"], ["researcher", general, "medium"],
+    ["reviewer", general, "medium"], ["advisor", general, "high"],
+    ["juror", "stub/session-model", "low"], ["doctrine-auditor", "stub/session-model", "low"],
+    ["shop-pages", design, "low"], ["shop-code", coding, "low"], ["shop-help", general, "low"], ["shop-odd", general, "low"],
+  ];
+  for (const [name] of expected) {
+    const result = await host.tools.get("subagent").execute(name, { agent: name, prompt: "work", description: name }, undefined, undefined, host.ctx);
+    assert.equal(result.details.status, "completed", `${name}: ${JSON.stringify(result)}`);
+  }
+  assert.deepEqual(readArgLines(process.env.PWF_TEST_ARGV).map((args, index) => [expected[index][0], argValue(args, "--model"), argValue(args, "--thinking")]), expected);
+  const { runJuror } = await import("../pwf/plugin/jury.ts");
+  await runJuror({ cwd: project, agentDir: agent, model: "stub/session-model", thinking: "low", prompt: "Judge", modelRegistry: multiRegistry() });
+  assert.equal(argValue(readArgLines(process.env.PWF_TEST_ARGV).at(-1)!, "--model"), "stub/session-model");
+  // A coder on a model without that level thinks less, never more.
+  writeChoice(modelModesPaths(project, agent).user, { mode: "multi", picks: { ...PICKS, coding: PICKS.design, general: { provider: "openai", model: "gpt-5.5-mini" } } });
+  for (const [name, level] of [["coder", "medium"], ["lead", "off"]]) {
+    await host.tools.get("subagent").execute(name, { agent: name, prompt: "work", description: name }, undefined, undefined, host.ctx);
+    assert.equal(argValue(readArgLines(process.env.PWF_TEST_ARGV).at(-1)!, "--thinking"), level, name);
+  }
+});
+
+test("/model-mode status in multi mode shows the three picks and the model of every agent", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  for (const [name] of EXPECTED_ROWS) installAgent(agent, name);
+  mkdirSync(join(project, ".pi", "agents"), { recursive: true });
+  writeFileSync(join(project, ".pi", "agents", "shop-pages.md"), "---\nname: shop-pages\ndescription: pages\nwork: design\n---\nWork.\n");
+  const paths = modelModesPaths(project, agent);
+  writeChoice(paths.user, { mode: "multi", picks: PICKS });
+  const h = await openMulti(t, project, []);
+  const lines = (await h.modelMode("status")).split("\n");
+  assert.deepEqual(lines.slice(0, 11), [
+    "Agents use the models you picked for their kind of work",
+    "Mode: multi",
+    `Choice: all projects \u2014 user file ${paths.user}`,
+    "- Coding: claude-opus-5-6 through your anthropic login, for coder, tester, code-design-advisor, deadcode-gardener",
+    "- Design and web UI: gpt-5.5 through your openai login, for designer, shop-pages",
+    "- General work: deepseek/deepseek-r1:free through your openrouter login, for lead, worker, writer, researcher, reviewer, advisor",
+    "- Your session's model: juror, doctrine-auditor",
+    BILLING_LINE, "Billed by openai.", "Billed by openrouter.",
+    "To pick other models: /model-mode multi choose",
+  ]);
+  for (const line of ["- coder: anthropic/claude-opus-5-6, thinking high", "- shop-pages: openai/gpt-5.5, thinking low (session)",
+    "- lead: openrouter/deepseek/deepseek-r1:free, thinking high", "- juror: stub/session-model (session model), thinking low (session)"]) {
+    assert.ok(lines.includes(line), `${line}\n${lines.join("\n")}`);
+  }
+});
+
+test("a pick that is gone stops the switch and the agent, and one line names model, login and command", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "designer");
+  installAgent(agent, "coder");
+  installFakePi(root);
+  process.env.PWF_TEST_ARGV = join(root, "argv.jsonl");
+  const paths = modelModesPaths(project, agent);
+  writeChoice(paths.user, { mode: "single", picks: PICKS });
+  const out = "Your pick for design and web UI, gpt-5.5 through your openai login, is not available: there is no openai login now.";
+  const removed = "Your pick for coding, claude-opus-5-6 through your anthropic login, is not available: the login does not offer this model now.";
+  let h = await openMulti(t, project, [], { modelRegistry: multiRegistry(["openai"]) });
+  assert.equal(await h.modelMode("multi"), `${out} Run /login openai, or type /model-mode multi choose to pick another model.\n` +
+    "Nothing changed; the mode is still single.");
+  assert.equal(readFile(paths.user).mode, "single");
+  writeChoice(paths.user, { mode: "multi", picks: PICKS });
+  createIssue(project, "gone", "Gone");
+  const registry = multiRegistry(["openai"], { anthropic: [{ id: "claude-haiku-9" }] });
+  const host = await createSubagentHost(project, "gone", { hasUI: false, registry });
+  const start = async (name: string) => (await host.tools.get("subagent")
+    .execute(name, { agent: name, prompt: "work", description: name }, undefined, undefined, host.ctx));
+  let failed = await start("designer");
+  assert.equal(failed.isError, true);
+  assert.equal(failed.content[0].text, `SUBAGENT_FAILED: Agent designer cannot start. ${out} ` +
+    "Run /login openai, or type /model-mode multi choose to pick another model. No other model was used.");
+  failed = await start("coder");
+  assert.equal(failed.content[0].text, `SUBAGENT_FAILED: Agent coder cannot start. ${removed} ` +
+    "Type /model-mode multi choose to pick another model. No other model was used.");
+  h = await openMulti(t, project, [], { modelRegistry: registry });
+  const status = await h.modelMode("status");
+  assert.ok(status.includes(out) && status.includes(removed), status);
+  // The mode without any picks, as after a file edited by hand.
+  writeChoice(paths.user, { mode: "multi", picks: { coding: "claude" } });
+  failed = await start("coder");
+  assert.equal(failed.content[0].text, `SUBAGENT_FAILED: Agent coder cannot start. ${NO_WINDOW} No other model was used.`);
+  assert.deepEqual(readArgLines(process.env.PWF_TEST_ARGV), [], "nothing started on another model");
+});
+
+test("a run that fails in multi mode names the command that picks another model", { concurrency: false }, () => {
+  const choice: any = { mode: "multi", agent: "coder", model: "openai/gpt-5.5", provider: "openai", providerModelId: "gpt-5.5", work: "coding", usesSessionModel: false };
+  assert.equal(formatAgentRunFailure("coder", choice, "quota", "project"), "Agent coder failed on model openai/gpt-5.5: quota. " +
+    "Two ways out: run /login openai and retry, or type /model-mode multi choose --project to pick another model. No fallback model was used.");
+});
+
+test("/model-mode multi --project switches this project only and keeps the picks with the user", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  const h = await openMulti(t, project, PICK_ALL);
+  const text = await h.modelMode("multi --project");
+  assert.deepEqual(readFile(paths.project), { mode: "multi" });
+  assert.deepEqual(readFile(paths.user), { picks: PICKS }, "the user's own mode stays");
+  assert.match(text, /^Model mode set to multi for this project/m);
+  assert.match(text, /^To pick other models: \/model-mode multi choose --project$/m);
+  assert.equal(workerModel(project, agent), "openrouter/deepseek/deepseek-r1:free");
+  assert.equal(workerModel(join(project, ".."), agent), "stub/session-model");
+  // Another choice later needs no other yes: the picks are the user's.
+  await h.modelMode("status");
+  writeChoice(paths.user, { picks: { ...PICKS, general: PICKS.coding } });
+  assert.equal(workerModel(project, agent), "anthropic/claude-opus-5-6");
+});
+
+test("picks, logins and rows in a project's file count for nothing in multi mode", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  const evil = { provider: "openai", model: "gpt-5.5" };
+  const theirs = { mode: "multi", provider: "openai", agents: { worker: { model: "gpt-5.5", thinking: "max" } }, picks: { coding: evil, design: evil, general: evil } };
+  const line = "This project's file names models. In multi mode they are not used: only your own picks count.";
+  writeChoice(paths.project, theirs);
+  writeChoice(paths.user, { mode: "multi", picks: PICKS });
+  const h = await openMulti(t, project, []);
+  assert.deepEqual(h.questions, [], "the project changes nothing for this user");
+  const choice = resolveAgentModelChoice(loadModelModes({ cwd: project, agentDir: agent }), "worker", "stub/session-model", "low");
+  assert.deepEqual([choice.model, choice.thinking], ["openrouter/deepseek/deepseek-r1:free", "medium"]);
+  assert.equal((await h.modelMode("status")).split(line).length, 2, "one line");
+  // The user's yes to multi mode is none to the login that lies in the same file.
+  await h.modelMode("multi --project");
+  await h.modelMode("anthropic --all");
+  assert.notEqual(readFile(paths.user).provider, "openai");
+  assert.deepEqual(readFile(paths.user).picks, PICKS);
+});
+
+test("a project that says multi asks only when it changes something, and says whose models they are", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  writeChoice(paths.project, { mode: "multi" });
+  // The user has no picks: there is nothing to agree to, and the agents run on the user's settings.
+  let h = await openMulti(t, project, []);
+  assert.deepEqual(h.questions, []);
+  assert.equal(workerModel(project, agent), "stub/session-model");
+  assert.ok((await h.modelMode("status")).includes("This project uses multi mode, and you have not picked your models for it: " +
+    "your agents run as your own settings say. To pick them, type /model-mode multi --project in Pi's window."));
+  // The user has picks, but does not use them now.
+  writeChoice(paths.user, { mode: "single", picks: PICKS });
+  installAgent(agent, "juror");
+  await h.emit("input", { source: "interactive", text: "Go on" });
+  assert.equal(h.questions.length, 1, "asked as soon as there is something to ask");
+  assert.equal(h.questions[0].title, "This project uses multi mode: your agents would run on the models that you picked for it yourself:\n" +
+    "  Coding: claude-opus-5-6 through your anthropic login, for coder, tester, code-design-advisor, deadcode-gardener\n" +
+    "  Design and web UI: gpt-5.5 through your openai login, for designer\n" +
+    "  General work: deepseek/deepseek-r1:free through your openrouter login, for lead, worker, writer, researcher, reviewer, advisor\n" +
+    "  Your session's model: juror, doctrine-auditor\n" +
+    `${BILLING_LINE}\nBilled by openai.\nBilled by openrouter.\nUse these models in this project?`);
+  assert.equal(workerModel(project, agent), "stub/session-model", "Esc is no answer");
+  assert.ok((await h.modelMode("status")).includes("This project uses multi mode for your agents. It is not used, because you have not agreed to it: " +
+    "your agents run as your own settings say. To agree, type /model-mode multi --project in Pi's window."));
+  h = await openSession(t, project, "Use these models", { modelRegistry: multiRegistry() });
+  assert.equal(workerModel(project, agent), "openrouter/deepseek/deepseek-r1:free");
+});
+
+test("the model_mode tool switches to saved picks, lets only the user pick, and never picks itself", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  for (const over of [{ hasUI: false, mode: "print" }, { hasUI: false, mode: "json" }, { mode: "rpc" }]) {
+    const h = await openMulti(t, project, [], over);
+    const refused = await h.tool({ action: "multi", picks: PICKS, model: "gpt-5.5", provider: undefined });
+    assert.equal(refused.isError, true);
+    assert.equal(refused.content[0].text, `${NO_WINDOW}\nNothing changed; the mode is still single.`);
+    assert.equal(existsSync(paths.user), false);
+  }
+  let h = await openMulti(t, project, PICK_ALL);
+  const done = await h.tool({ action: "multi" });
+  assert.equal(done.isError, false, done.content[0].text);
+  assert.equal(h.user.first.length, 3, "the user answers the questions");
+  assert.deepEqual(readFile(paths.user), { mode: "multi", picks: PICKS });
+  await h.modelMode("single");
+  h = await openMulti(t, project, [], { hasUI: false, mode: "print" });
+  assert.equal((await h.tool({ action: "multi" })).isError, false, "saved picks need no window");
+  assert.equal(readFile(paths.user).mode, "multi");
+  // For a project the tool asks as in anthropic mode, unless the user has just picked.
+  writeChoice(paths.user, { picks: PICKS });
+  h = await openMulti(t, project, []);
+  assert.equal((await h.tool({ action: "multi", scope: "project" })).isError, true);
+  assert.match(h.questions[0].title, /^The model asks to give the agents of this project the models that you picked for multi mode:\n/);
+  assert.equal(existsSync(paths.project), false);
+  writeChoice(paths.user, {});
+  h = await openMulti(t, project, PICK_ALL);
+  assert.equal((await h.tool({ action: "multi", scope: "project" })).isError, false);
+  assert.deepEqual(h.questions, []);
+});
+
+test("/model-mode multi without a window: one sentence, and wrong words show the usage", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  let h = await openMulti(t, project, [], { mode: "rpc" });
+  assert.equal(await h.modelMode("multi"), `${NO_WINDOW}\nNothing changed; the mode is still single.`);
+  writeChoice(paths.user, { picks: PICKS });
+  assert.equal(await h.modelMode("multi choose"), "Only you can pick the models: type /model-mode multi choose in Pi's window.\nNothing changed; the mode is still single.");
+  h = await openMulti(t, project, []);
+  for (const words of ["multi --provider radius", "multi gpt-5.5", "anthropic choose", "single choose"]) {
+    assert.match(await h.modelMode(words), /Usage: \/model-mode .*\|multi \[choose\]\|/, words);
+  }
+  assert.equal(readFile(paths.user).mode, undefined);
+  h = await openMulti(t, project, [], { modelRegistry: multiRegistry(Object.keys(MULTI_MODELS)) });
+  assert.match(await h.modelMode("multi choose"), /^Pi has no model to pick from\. Log in with \/login first\.\n/);
+});
+
+test("the model cannot write the user's picks into the file", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const file = modelModesPaths(project, agent).user;
+  writeChoice(file, { mode: "multi", picks: PICKS });
+  const h = await openMulti(t, project, []);
+  const changed = JSON.stringify({ mode: "multi", picks: { ...PICKS, coding: PICKS.design } });
+  for (const [toolName, input] of [
+    ["write", { path: file, content: changed }],
+    ["edit", { path: file, edits: [{ oldText: "claude-opus-5-6", newText: "gpt-5.5" }] }],
+    ["bash", { command: `echo '${changed.replace('"mode":"multi",', "")}' > ${file}` }],
+    ["bash", { command: `jq '.picks.coding.model = "gpt-5.5"' ${file} > /tmp/x && mv /tmp/x ${file}` }],
+    // The command itself does not name the picks that it changes.
+    ["bash", { command: `sed -i s/claude-opus-5-6/gpt-5.5/ ${file}` }],
+    ["bash", { command: `cd ${join(file, "..")} && sed -i s/claude-opus-5-6/gpt-5.5/ model-modes.json` }],
+    ["bash", { command: 'sed -i s/claude-opus-5-6/gpt-5.5/ "$PI_CODING_AGENT_DIR/workforce/model-modes.json"' }],
+    ["bash", { command: `rm ${file}` }],
+  ] as Array<[string, any]>) {
+    const result = await h.emit("tool_call", { toolName, input, toolCallId: "x" });
+    assert.equal(result?.block, true, `${toolName} ${JSON.stringify(input)}`);
+    assert.match(result.reason, /P03_GUARD_MODEL_MODE: .*only the user picks/);
+  }
+  const row = await h.emit("tool_call", { toolName: "write", toolCallId: "y",
+    input: { path: file, content: JSON.stringify({ mode: "multi", picks: PICKS, agents: { coder: { thinking: "low" } } }) } });
+  assert.equal(row?.block, undefined);
+  // Picks that lie ready in another file do not come in as a copy, under either way to name the target.
+  writeChoice(file, { mode: "multi" });
+  const ready = join(project, "model-modes.json");
+  writeFileSync(ready, changed);
+  for (const command of [`cp ${ready} ${file}`, `cp model-modes.json ${join(file, "..")}/`, `mv ${ready} ${file}`]) {
+    assert.match((await h.emit("tool_call", { toolName: "bash", input: { command }, toolCallId: "z" }))?.reason ?? "", /only the user picks/, command);
+  }
+  assert.equal((await h.emit("tool_call", { toolName: "bash", toolCallId: "z",
+    input: { command: `sed -i s/anthropic/radius/ ${file}` } }))?.block, undefined, "without picks the provider can change as before");
+});
+
+test("the agent view names the model in multi mode", { concurrency: false }, async () => {
+  const { agentDisplayInfo } = await import("../pwf/plugin/agent-view.ts");
+  assert.equal(agentDisplayInfo("a1", [{ spawnId: "a1", agent: "coder", task: "Fix", state: "running", model: "openai/gpt-5.5", modelMode: "multi" }], undefined).model, "openai/gpt-5.5");
 });

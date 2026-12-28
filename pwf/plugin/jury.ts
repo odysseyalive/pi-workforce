@@ -551,7 +551,7 @@ export async function runJuror(request: {
     const reason = error instanceof Error ? error.message : String(error);
     return { verdict: null, diagnostic: `model mode configuration failed: ${reason}`, exit: null, status: "failed" };
   }
-  if (choice.mode === "anthropic" && !choice.usesSessionModel) {
+  if (choice.mode !== "single" && !choice.usesSessionModel) {
     const problems = await validateAgentModelChoice(request.modelRegistry, choice);
     if (problems.length) {
       return { verdict: null, diagnostic: formatAgentStartFailure(agent.name, choice, problems, modeSource), exit: null, status: "failed" };
@@ -565,7 +565,7 @@ export async function runJuror(request: {
     });
     const verdict = child.finalText ? parseVerdict(child.finalText) ?? null : null;
     let diagnostic = verdict ? "" : (child.error ?? (child.finalText ? "out-of-contract verdict" : "no verdict"));
-    if (!verdict && child.status === "failed" && choice.mode === "anthropic" && !choice.usesSessionModel) {
+    if (!verdict && child.status === "failed" && choice.mode !== "single" && !choice.usesSessionModel) {
       diagnostic = formatAgentRunFailure(agent.name, choice, diagnostic, modeSource);
     }
     return {

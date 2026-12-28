@@ -956,12 +956,17 @@ function commandsOfFind(commands: string[][], args: string[]): boolean {
     rest.slice(0, rest.findIndex((word) => word.startsWith("-"))).join("\0") === paths);
 }
 
-// ── model-modes.json mode guard (M1: mode changes go through the model_mode tool) ───────
+// ── model-modes.json guard (M1: mode changes go through the model_mode tool, and picks are the user's) ──
 const MODEL_MODES_FILENAME = "model-modes.json";
 const MODEL_MODE_TOOL_REASON =
   'Refusing to change the "mode" field in model-modes.json directly; use the model_mode tool ' +
   '(actions: "status", "single", or "anthropic", optional scope "all" or "project") so login and ' +
   "model validation run. Provider and agents rows may still be edited when the user asks, leaving mode unchanged.";
+const MODEL_PICKS_REASON =
+  "Refusing to change the picks of multi mode in model-modes.json: only the user picks these models, by typing " +
+  "/model-mode multi choose in Pi's window.";
+const MODEL_PICKS_BASH_REASON = `${MODEL_PICKS_REASON} The file holds picks, so change its provider or agents rows with ` +
+  "the edit tool, which shows that the picks stay.";
 
 export function isModelModesPath(target: string): boolean {
   const normalized = String(target || "").replace(/\\/g, "/").replace(/\/+$/, "");
@@ -972,44 +977,50 @@ function readTextIfFile(path: string): string | undefined {
   try { return readFileSync(path, "utf8"); } catch { return undefined; }
 }
 
+type GuardedField = "mode" | "picks";
+
 interface ParsedModeField {
   ok: boolean;
   has: boolean;
   value: unknown;
 }
 
-function parseModeField(text: string | undefined): ParsedModeField {
+function parseModeField(text: string | undefined, field: GuardedField): ParsedModeField {
   if (text === undefined) return { ok: true, has: false, value: undefined };
   try {
     const parsed = JSON.parse(text);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return { ok: false, has: false, value: undefined };
     }
-    const has = Object.prototype.hasOwnProperty.call(parsed, "mode");
-    return { ok: true, has, value: (parsed as any).mode };
+    const has = Object.prototype.hasOwnProperty.call(parsed, field);
+    return { ok: true, has, value: (parsed as any)[field] };
   } catch {
     return { ok: false, has: false, value: undefined };
   }
 }
 
-function modelModeTextMentionsMode(text: string): boolean {
-  return /(?:["']mode["']\s*[:=]|["']mode["']\s*\]|\.mode\b|\bmode\b\s*[:=])/.test(text);
+function mentions(text: string, field: GuardedField): boolean {
+  return new RegExp(`(?:["']${field}["']\\s*[:=]|["']${field}["']\\s*\\]|\\.${field}\\b|\\b${field}\\b\\s*[:=])`).test(text);
+}
+
+/** Why a text that names a guarded field may not go into the file. */
+function mentionReason(text: string): string | undefined {
+  return mentions(text, "picks") ? MODEL_PICKS_REASON : mentions(text, "mode") ? MODEL_MODE_TOOL_REASON : undefined;
+}
+
+function fieldChanged(beforeText: string | undefined, afterText: string | undefined, field: GuardedField): boolean {
+  const before = parseModeField(beforeText, field);
+  const after = parseModeField(afterText, field);
+  if (before.ok && after.ok) {
+    return before.has !== after.has || (before.has && JSON.stringify(before.value) !== JSON.stringify(after.value));
+  }
+  const afterMentions = mentions(afterText ?? "", field);
+  return mentions(beforeText ?? "", field) !== afterMentions || (!after.ok && afterMentions);
 }
 
 function modelModeChangeReason(beforeText: string | undefined, afterText: string | undefined): string | undefined {
-  const before = parseModeField(beforeText);
-  const after = parseModeField(afterText);
-  if (before.ok && after.ok) {
-    if (before.has === after.has && (!before.has || JSON.stringify(before.value) === JSON.stringify(after.value))) {
-      return undefined;
-    }
-    return MODEL_MODE_TOOL_REASON;
-  }
-  const beforeMentions = modelModeTextMentionsMode(beforeText ?? "");
-  const afterMentions = modelModeTextMentionsMode(afterText ?? "");
-  if (beforeMentions !== afterMentions) return MODEL_MODE_TOOL_REASON;
-  if (!after.ok && afterMentions) return MODEL_MODE_TOOL_REASON;
-  return undefined;
+  if (fieldChanged(beforeText, afterText, "picks")) return MODEL_PICKS_REASON;
+  return fieldChanged(beforeText, afterText, "mode") ? MODEL_MODE_TOOL_REASON : undefined;
 }
 
 function applyEditText(existing: string, input: any): string | undefined {
@@ -1051,15 +1062,24 @@ export function modelModeToolWriteReason(cwd: string, toolName: string, input: u
     const edits = Array.isArray(data.edits) ? data.edits : [];
     const candidate = [data.newText, data.patch, ...edits.map((edit: any) => edit?.newText)]
       .filter((value: unknown): value is string => typeof value === "string").join("\n");
-    return modelModeTextMentionsMode(candidate) ? MODEL_MODE_TOOL_REASON : undefined;
+    return mentionReason(candidate);
   }
   const patch = typeof data.patch === "string" ? data.patch : JSON.stringify(data ?? {});
   const changedLines = patch.split(/\r?\n/).filter((line) => /^[+-]/.test(line) && !/^\+\+\+|^---/.test(line));
-  return changedLines.some((line) => modelModeTextMentionsMode(line)) ? MODEL_MODE_TOOL_REASON : undefined;
+  return mentionReason(changedLines.join("\n"));
 }
 
-function collectModelModeBashWrites(command: string, depth: number, initialCwd: string,
-  hits: Array<{ target: string; text: string }>): void {
+/** A bash command that writes a model modes file: the file, what the command shows of the new text,
+ * and the files it copies there. */
+interface ModelModesWrite { target: string; text: string; cwd: string; sources?: string[] }
+
+/** The text of a file that a bash command names. A path with a variable is taken for the user's own file. */
+function bashFileText(target: string, cwd: string): string {
+  const path = resolveBashTarget(target, cwd).replace(/^~(?=\/)/, process.env.HOME || "~");
+  return readTextIfFile(path.includes("$") ? join(agentDir(), "workforce", MODEL_MODES_FILENAME) : resolve(path)) ?? "";
+}
+
+function collectModelModeBashWrites(command: string, depth: number, initialCwd: string, hits: ModelModesWrite[]): void {
   let cwd = initialCwd;
   for (const segment of parseGuardShellCommands(command)) {
     const tokens = segment.tokens;
@@ -1067,7 +1087,7 @@ function collectModelModeBashWrites(command: string, depth: number, initialCwd: 
     const heredocText = segment.heredocs.join("\n");
     const segmentText = [tokens.map((token) => token.value).join(" "), heredocText].filter(Boolean).join("\n");
     for (const target of scan.targets) {
-      if (isModelModesPath(target)) hits.push({ target, text: segmentText });
+      if (isModelModesPath(target)) hits.push({ target, text: segmentText, cwd });
     }
     const words = tokens.filter((_token, index) => !scan.consumed.has(index)).map((token) => token.value);
     const start = bashCommandStart(words);
@@ -1097,12 +1117,12 @@ function collectModelModeBashWrites(command: string, depth: number, initialCwd: 
       const code = pythonInlineCodeArgument(args);
       if (code !== undefined) {
         for (const target of pythonWriteTargets(code)) {
-          if (isModelModesPath(target)) hits.push({ target, text: code });
+          if (isModelModesPath(target)) hits.push({ target, text: code, cwd });
         }
       }
       for (const body of segment.heredocs) {
         for (const target of pythonWriteTargets(body)) {
-          if (isModelModesPath(target)) hits.push({ target, text: body });
+          if (isModelModesPath(target)) hits.push({ target, text: body, cwd });
         }
       }
       continue;
@@ -1111,12 +1131,12 @@ function collectModelModeBashWrites(command: string, depth: number, initialCwd: 
       const code = nodeInlineCodeArgument(args);
       if (code !== undefined) {
         for (const target of nodeWriteTargets(code)) {
-          if (isModelModesPath(target)) hits.push({ target, text: code });
+          if (isModelModesPath(target)) hits.push({ target, text: code, cwd });
         }
       }
       for (const body of segment.heredocs) {
         for (const target of nodeWriteTargets(body)) {
-          if (isModelModesPath(target)) hits.push({ target, text: body });
+          if (isModelModesPath(target)) hits.push({ target, text: body, cwd });
         }
       }
       continue;
@@ -1125,16 +1145,20 @@ function collectModelModeBashWrites(command: string, depth: number, initialCwd: 
       const targets = inPlaceEditTargets(name, args);
       if (targets) {
         for (const target of targets) {
-          if (isModelModesPath(target)) hits.push({ target, text: segmentText });
+          if (isModelModesPath(target)) hits.push({ target, text: segmentText, cwd });
         }
       }
       continue;
     }
     if (!BASH_WRITE_COMMANDS.has(name)) continue;
-    for (const target of bashWriteTargets(name, args)) {
+    const copies = ["cp", "mv", "install", "ln"].includes(name);
+    const sources = copies ? args.filter((arg) => !arg.startsWith("-")) : [];
+    for (let target of bashWriteTargets(name, args)) {
+      // A copy into the folder keeps its name.
+      if (copies && /(?:^|\/)workforce\/*$/.test(target) && sources.some(isModelModesPath)) target = join(target, MODEL_MODES_FILENAME);
       if (isModelModesPath(target)) {
         const text = name === "tee" || name === "mv" || name === "cp" ? command : segmentText;
-        hits.push({ target, text });
+        hits.push({ target, text, cwd, sources });
       }
     }
   }
@@ -1142,14 +1166,19 @@ function collectModelModeBashWrites(command: string, depth: number, initialCwd: 
 
 export function modelModeBashWriteReason(cwd: string, command: string): string | undefined {
   const text = String(command || "");
-  const hits: Array<{ target: string; text: string }> = [];
+  const hits: ModelModesWrite[] = [];
   collectModelModeBashWrites(text, 0, cwd, hits);
   for (const hit of hits) {
-    if (modelModeTextMentionsMode(hit.text)) return MODEL_MODE_TOOL_REASON;
+    const reason = mentionReason(hit.text);
+    if (reason) return reason;
+    // What a command makes of picks that are there, or copies there, does not show in its text.
+    if (mentions(bashFileText(hit.target, hit.cwd), "picks")) return MODEL_PICKS_BASH_REASON;
+    if (hit.sources?.some((source) => mentions(bashFileText(source, hit.cwd), "picks"))) return MODEL_PICKS_REASON;
   }
-  if (!hits.length && /model-modes\.json/.test(text) && modelModeTextMentionsMode(text)
+  const reason = mentionReason(text);
+  if (!hits.length && reason && /model-modes\.json/.test(text)
     && /(?:>|>>|\btee\b|\bsed\b[^\n]*\s-i|\bperl\b[^\n]*\s-i|write_text|write_bytes|writeFile|json\.dump|\bopen\s*\([^)]*['"][wax])/.test(text)) {
-    return MODEL_MODE_TOOL_REASON;
+    return reason;
   }
   return undefined;
 }

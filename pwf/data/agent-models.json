@@ -6,6 +6,12 @@
     "model": "session",
     "thinking": "session"
   },
+  "work": {
+    "coding": ["coder", "tester", "code-design-advisor", "deadcode-gardener"],
+    "design": ["designer"],
+    "general": ["lead", "worker", "writer", "researcher", "reviewer", "advisor"],
+    "session": ["juror", "doctrine-auditor"]
+  },
   "agents": {
     "coder": {
       "model": "claude-opus-5-6",
