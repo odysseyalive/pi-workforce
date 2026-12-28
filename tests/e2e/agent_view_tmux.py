@@ -27,6 +27,7 @@ PROVIDER = ROOT / "tests" / "e2e" / "fixtures" / "agent-view-provider.ts"
 BANANA_MESSAGE = "also write the word BANANA in your report"
 COMMAND_HINT = "Commands work in main only. esc, then main, to go back."
 USER_NOTE = "The user opened this agent's view and typed these messages to it."
+USER_CHANGE_NOTE = "They are newer than the request you are working on and change it: where they differ, follow these. What they asked for belongs in your answer to the user."
 TOKEN_ROW_RE = re.compile(
     r"^(?P<prefix>.*?)\s+(?P<elapsed>\d+[smh](?: \d+[smh])?) · ↓ (?P<tokens>[0-9.]+[kM]?|—) tokens$")
 
@@ -310,8 +311,9 @@ class LiveTUI:
         self.wait_until(lambda capture: re.search(r"^> [●○] %s\b" % re.escape(agent), capture, re.M) is not None,
                         timeout, "selection on %s" % agent)
         self.send_key("Enter")
-        overlay = self.wait_text("Agent view · @%s" % agent, timeout=timeout, label="agent view overlay")
-        return overlay
+        self.wait_text("Agent view · @%s" % agent, timeout=timeout, label="agent view overlay")
+        return self.wait_until(lambda capture: not stale_rows_below_hint(capture), timeout,
+                               "STALE-ROW check after opening %s view" % agent)
 
     def close_overlay_to_main_editor(self, agent="coder", timeout=8):
         self.send_key("Escape")
@@ -399,8 +401,31 @@ def assert_agent_rows(capture, width, label, expected_tasks=(), focused=False):
     return rows
 
 
+def stale_rows_below_hint(capture):
+    """List-row markers left below the overlay hint line (the mounted list widget must render blanks)."""
+    lines = capture.splitlines()
+    hint_indexes = [index for index, line in enumerate(lines) if "esc back" in line]
+    if not hint_indexes:
+        return []
+    violations = []
+    for line in lines[hint_indexes[-1] + 1:]:
+        stripped = line.strip()
+        if "○" in line or "●" in line or re.match(r"^>\s", stripped) or ("↓" in line and "tokens" in line):
+            violations.append(line)
+    return violations
+
+
+def assert_no_stale_rows_below_hint(capture, label):
+    violations = stale_rows_below_hint(capture)
+    if violations:
+        raise AssertionError(
+            "%s: STALE-ROW check failed: list row(s) below the esc back hint: %r\n%s" %
+            (label, violations, capture))
+
+
 def assert_overlay_screen(capture, width, label, agent="coder", task="Write the agent view report"):
     assert_screen_width(capture, width, label)
+    assert_no_stale_rows_below_hint(capture, label)
     header = "Agent view · @%s · %s · " % (agent, task)
     if header not in capture:
         raise AssertionError("%s: overlay title missing %r\n%s" % (label, header, capture))
@@ -488,9 +513,11 @@ def scenario_flow():
             8, "child received BANANA steer")
         tui.wait_trace(
             lambda records: any((not record.get("child"))
-                                and str(record.get("latestUser", "")).startswith("Subagent ")
+                                and (str(record.get("latestUser", "")).startswith("Subagent ")
+                                     or str(record.get("latestUser", "")).startswith("User messages to the agent:"))
                                 and "Included the word BANANA in the report." in str(record.get("allText", ""))
                                 and USER_NOTE in str(record.get("allText", ""))
+                                and USER_CHANGE_NOTE in str(record.get("allText", ""))
                                 for record in records),
             12, "main received BANANA result with user-message note")
 
@@ -544,7 +571,7 @@ def scenario_flow():
         main_check = [record for record in final_records
                       if (not record.get("child")) and "AV_MAIN_CHECK" in record.get("latestUser", "")][-1]
         main_context = str(main_check.get("allText", ""))
-        for required in ["Included the word BANANA in the report.", USER_NOTE,
+        for required in ["Included the word BANANA in the report.", USER_NOTE, USER_CHANGE_NOTE,
                          "CHILD_RESUMED_ANSWER: SECOND_QUESTION acknowledged."]:
             if required not in main_context:
                 raise AssertionError("main context missing %r: %r" % (required, main_check))
@@ -686,7 +713,8 @@ def main():
     scenario_sentinel(80, 24, resize_to=(130, 45))
     scenario_sentinel(130, 45)
     scenario_fullscreen()
-    say("ALL LIVE AGENT-VIEW CHECKS PASSED in %.1fs" % (time.monotonic() - started))
+    say("ALL LIVE AGENT-VIEW CHECKS PASSED (including STALE-ROW check) in %.1fs" %
+        (time.monotonic() - started))
 
 
 if __name__ == "__main__":

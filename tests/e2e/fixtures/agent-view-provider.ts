@@ -239,13 +239,17 @@ function scriptedStream(model: Model<any>, context: TranscriptContext, options?:
       }
 
       // Main session scripting.
-      if (lastRole === "user" && latestUser.startsWith("Subagent ")) {
+      const isSubagentResult = (text: string): boolean =>
+        text.startsWith("Subagent ") ||
+        (text.startsWith("User messages to the agent:") && text.includes("Subagent "));
+      if (lastRole === "user" && isSubagentResult(latestUser)) {
         const banana = allText.includes("also write the word BANANA in your report") || allText.includes("Included the word BANANA in the report.");
         const note = allText.includes("The user opened this agent's view and typed these messages to it.");
         await emitText(`MAIN_RESULT_NOTED: BANANA=${banana ? "yes" : "no"} USER_NOTE=${note ? "yes" : "no"}`, 800);
         return;
       }
-      if ((lastRole === "custom" || lastRole === "custom_message") && lastText.includes("Subagent ")) {
+      if ((lastRole === "custom" || lastRole === "custom_message") &&
+        (lastText.includes("Subagent ") || isSubagentResult(latestUser))) {
         const banana = allText.includes("also write the word BANANA in your report") || allText.includes("Included the word BANANA in the report.");
         const note = allText.includes("The user opened this agent's view and typed these messages to it.");
         await emitText(`MAIN_RESULT_NOTED: BANANA=${banana ? "yes" : "no"} USER_NOTE=${note ? "yes" : "no"}`, 800);

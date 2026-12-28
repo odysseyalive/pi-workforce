@@ -739,19 +739,21 @@ function makeUiHarness(initialFactory?: any) {
       return customPromise;
     },
   };
-  const text = (name: string, width = 80) => {
+  const renderWidget = (name: string, width = 80): string[] | undefined => {
     let value: any;
     for (let index = widgets.length - 1; index >= 0; index--) {
       if (widgets[index].name === name) { value = widgets[index].value; break; }
     }
     if (typeof value === "function") {
       const component = value({ terminal: { rows: 24, columns: width }, requestRender() {} }, themeStub());
-      return component?.render?.(width)?.join("\n") ?? "";
+      return component?.render?.(width) ?? [];
     }
-    return Array.isArray(value) ? value.join("\n") : String(value ?? "");
+    if (Array.isArray(value)) return value;
+    return undefined;
   };
+  const text = (name: string, width = 80) => renderWidget(name, width)?.join("\n") ?? "";
   return {
-    ui, widgets, statuses, notifications, customCalls, text,
+    ui, widgets, statuses, notifications, customCalls, text, renderWidget,
     getFactory: () => factory,
     getCustom: () => ({ component: customComponent, tui: customTui, promise: customPromise, done: customDone }),
     getRendered: () => rendered,
@@ -879,6 +881,9 @@ test("index opens overlay from list, shares list/drafts, announces main question
       const list = uiHarness.text("workforce-agents");
       return /read src\/view\.ts/.test(list);
     }, 4000, "agent activity in list");
+    const normalWidgetLines = uiHarness.renderWidget("workforce-agents", 80)!;
+    assert.ok(normalWidgetLines?.some((line) => line.includes("worker")),
+      "normal below-editor list renders rows before the overlay opens");
 
     // Down enters main list, down selects worker, Enter opens the overlay.
     mainEditor.handleInput("\x1b[B");
@@ -895,6 +900,18 @@ test("index opens overlay from list, shares list/drafts, announces main question
       .find((entry) => entry.name === "workforce-agents");
     assert.notEqual(hiddenWidget?.value, undefined,
       "below-editor agent list stays mounted under the overlay so regular scrollback is not cleared");
+    assert.equal(typeof hiddenWidget?.value, "function",
+      "overlay keeps the dynamic below-editor widget mounted instead of unsetting it");
+    for (const width of [80, 110]) {
+      const hiddenLines = uiHarness.renderWidget("workforce-agents", width)!;
+      assert.equal(hiddenLines.length, normalWidgetLines.length,
+        `mounted widget keeps the same line height while overlay is open at ${width}`);
+      assert.ok(hiddenLines.every((line) => line.trim() === ""),
+        `hidden list renders only blank lines at ${width}: ${JSON.stringify(hiddenLines)}`);
+      assert.equal(hiddenLines.join("\n").includes("○"), false, "hidden list has no ○ markers");
+      assert.equal(hiddenLines.join("\n").includes("●"), false, "hidden list has no ● markers");
+      assert.equal(hiddenLines.join("\n").includes(">"), false, "hidden list has no selection marker");
+    }
     let lines = component.render(80);
     assertLinesFit(lines, 80, "opened overlay");
     assert.ok(lines.length <= 23);
@@ -945,6 +962,11 @@ test("index opens overlay from list, shares list/drafts, announces main question
       .find((entry) => entry.name === "workforce-agents");
     assert.notEqual(hiddenUnderOverlay?.value, undefined,
       "below-editor agent list stays mounted while overlay is open");
+    const hiddenRefreshLines = uiHarness.renderWidget("workforce-agents", 80)!;
+    assert.equal(hiddenRefreshLines.length, normalWidgetLines.length,
+      "widget refresh under overlay still keeps the list height");
+    assert.ok(hiddenRefreshLines.every((line) => line.trim() === ""),
+      "widget refresh under overlay still renders blank lines only");
 
     // Main question/dialog while overlay open is announced in the title line.
     await emit("ui_prompt_start", { kind: "select", title: "Pick a target" });
@@ -988,6 +1010,13 @@ test("index opens overlay from list, shares list/drafts, announces main question
     const restoredWidget = [...uiHarness.widgets].reverse()
       .find((entry) => entry.name === "workforce-agents");
     assert.notEqual(restoredWidget?.value, undefined, "closing the overlay restores the below-editor list widget");
+    const restoredLines = uiHarness.renderWidget("workforce-agents", 80)!;
+    assert.ok(restoredLines.some((line) => /> ● main/.test(line)),
+      "closing the overlay resumes normal list rendering with markers");
+    assert.ok(restoredLines.some((line) => line.includes("worker")),
+      "closing the overlay resumes normal list rendering with agent rows");
+    assert.equal(restoredLines.join("\n").includes("○"), true,
+      "non-open rows show their normal ○ marker after close");
     assert.equal(mainEditor.getText(), "main draft text", "main draft preserved after close");
     // Up from main row returns to main editor with draft intact.
     mainEditor.handleInput("\x1b[A");

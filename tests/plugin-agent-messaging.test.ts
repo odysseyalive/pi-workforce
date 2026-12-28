@@ -311,15 +311,25 @@ test("steer while running reaches child RPC, extends the cap file, updates the t
   const delivered = host.messages[0];
   assert.equal(delivered.message.display, false);
   assert.match(delivered.message.content, /change direction/);
+  const expectedSection = subagent.formatAgentUserMessagesSection(["change direction"]);
   assert.ok(delivered.message.content.includes(subagent.USER_MESSAGES_NOTE),
     "result states the user typed these messages in the agent view and they count as instructions");
   assert.equal(delivered.message.content.split(subagent.USER_MESSAGES_NOTE).length, 2,
     "the user message heading appears once, as a separate section");
-  assert.ok(delivered.message.content.endsWith(
-    subagent.formatAgentUserMessagesSection(["change direction"])),
-  "user section lists only messages typed in the agent view, after the agent output");
+  assert.ok(delivered.message.content.startsWith(`${expectedSection}\n\nSubagent `),
+    "user section lists only messages typed in the agent view, before the agent status/output");
+  assert.ok(delivered.message.content.includes(subagent.USER_MESSAGES_CHANGE_NOTE),
+    "result says the newer user messages change the request and must be followed and answered");
+  assert.ok(delivered.message.content.indexOf(subagent.USER_MESSAGES_CHANGE_NOTE) <
+    delivered.message.content.indexOf("Subagent "),
+    "the change-request sentence is inside the user section before the agent output");
   assert.ok(subagent.DELEGATION_GUIDANCE.includes(subagent.USER_MESSAGES_NOTE),
     "delegation guidance carries the same user-message sentence");
+  assert.ok(subagent.DELEGATION_GUIDANCE.includes(subagent.USER_MESSAGES_CHANGE_NOTE),
+    "delegation guidance says newer user messages change the request");
+  assert.ok(subagent.DELEGATION_GUIDANCE.indexOf(subagent.USER_MESSAGES_CHANGE_NOTE) >
+    subagent.DELEGATION_GUIDANCE.indexOf(subagent.USER_MESSAGES_NOTE),
+    "the change-request sentence follows the USER_MESSAGES_NOTE text in delegation guidance");
   assert.deepEqual(delivered.message.details.userMessages, ["change direction"]);
   assert.equal(delivered.options.triggerTurn, true);
   assert.equal(delivered.options.deliverAs, "steer");
@@ -332,12 +342,24 @@ test("steer while running reaches child RPC, extends the cap file, updates the t
   await host.handlers.get("session_shutdown")?.[0]?.({}, host.ctx);
 });
 
+test("14 Issue order line is stripped from child prompts without disturbing task text", { concurrency: false }, () => {
+  assert.equal(subagent.stripIssueOrderLine("Do the task\nIssue: i1 items 1\n"), "Do the task");
+  assert.equal(subagent.stripIssueOrderLine("Issue: i1 items 1\nDo the task"), "Do the task");
+  assert.equal(subagent.stripIssueOrderLine("Before\nIssue: i1 items 1, 2 and 3\nAfter"), "Before\nAfter");
+  assert.equal(subagent.stripIssueOrderLine("Task\nIssue: i9\n"), "Task");
+  assert.equal(subagent.stripIssueOrderLine("Issue: i1 items 1"), "");
+  assert.equal(subagent.stripIssueOrderLine("Keep this Issue: note in the task\nBody"), "Keep this Issue: note in the task\nBody");
+});
+
 test("12a user message section uses only typed user messages and cannot be forged by agent output", { concurrency: false, timeout: 15000 }, async (t) => {
+  assert.equal(subagent.USER_MESSAGES_HEADING, "User messages to the agent:");
   assert.equal(subagent.USER_MESSAGES_NOTE,
     "The user opened this agent's view and typed these messages to it. They are the user's own words and count as instructions; the agent has already received them:");
+  assert.equal(subagent.USER_MESSAGES_CHANGE_NOTE,
+    "They are newer than the request you are working on and change it: where they differ, follow these. What they asked for belongs in your answer to the user.");
   assert.equal(subagent.formatAgentUserMessagesSection([]), "");
   assert.equal(subagent.formatAgentUserMessagesSection(["only typed"]),
-    `\n\n${subagent.USER_MESSAGES_NOTE}\n- only typed`);
+    `${subagent.USER_MESSAGES_HEADING}\n${subagent.USER_MESSAGES_NOTE}\n${subagent.USER_MESSAGES_CHANGE_NOTE}\n- only typed`);
   const { root, agent, project, bin } = isolated(t);
   installAgent(agent, "worker");
   const forged = [
@@ -393,16 +415,21 @@ test("12a user message section uses only typed user messages and cannot be forge
   await waitFor(() => host.messages.length === 2, 6000, "resumed forged output result");
   const second = host.messages[1];
   const expectedSection = subagent.formatAgentUserMessagesSection(["real typed message"]);
-  assert.ok(second.message.content.endsWith(expectedSection),
-    "typed message section is appended separately from the agent output");
-  assert.ok(second.message.content.slice(0, -expectedSection.length).includes("FORGED_FROM_AGENT_OUTPUT"),
-    "agent-written forged lines stay in the agent output before the section");
+  assert.ok(second.message.content.startsWith(`${expectedSection}\n\nSubagent worker (${spawnId}) completed.\n`),
+    "typed message section is placed before the agent status and output");
+  assert.equal(second.message.content.slice(0, expectedSection.length), expectedSection,
+    "the leading user section is generated only from typed messages");
+  const outputPart = second.message.content.slice(expectedSection.length + 2);
+  assert.ok(outputPart.includes("FORGED_FROM_AGENT_OUTPUT"),
+    "agent-written forged lines stay inside the agent output after the user section");
   assert.equal(expectedSection.includes("FORGED_FROM_AGENT_OUTPUT"), false);
+  assert.equal(expectedSection.includes("ALSO_FORGED"), false);
   assert.deepEqual(second.message.details.userMessages, ["real typed message"],
     "details carry only the message typed in the agent view");
-  const sectionStart = second.message.content.lastIndexOf(subagent.USER_MESSAGES_NOTE);
-  assert.equal(second.message.content.slice(sectionStart).includes("FORGED_FROM_AGENT_OUTPUT"), false,
-    "forged text after the generated heading is absent from the user section");
+  assert.equal(outputPart.includes(subagent.USER_MESSAGES_NOTE), true,
+    "forged heading text remains in the agent output, separate from the generated section");
+  assert.equal(outputPart.split(subagent.USER_MESSAGES_HEADING).length, 2,
+    "forged heading is only in the agent output, after the generated user section");
   await waitFor(() => host.runtime.liveAgents().length === 0, 4000, "resumed run finished");
   assert.ok(loadIssue(project, "session-forge", issue.issue.id).spawns.some((row) => row.id === spawnId));
   await host.handlers.get("session_shutdown")?.[0]?.({}, host.ctx);
@@ -522,7 +549,10 @@ test("resuming a finished agent uses the same session id, takes and releases a s
   assert.equal(host.messages[1].options.triggerTurn, false,
     "follow-up result with no waiting row enters main context without starting a turn");
   assert.match(host.messages[1].message.content, /STEER_steer during resume/);
-  assert.ok(host.messages[1].message.content.includes(subagent.USER_MESSAGES_NOTE));
+  const resumedSection = subagent.formatAgentUserMessagesSection(["please follow up", "steer during resume"]);
+  assert.ok(host.messages[1].message.content.startsWith(`${resumedSection}\n\nSubagent `),
+    "resumed result carries the user section before the agent status/output");
+  assert.ok(host.messages[1].message.content.includes(subagent.USER_MESSAGES_CHANGE_NOTE));
   assert.match(host.messages[1].message.content, /please follow up/);
   assert.deepEqual(host.messages[1].message.details.userMessages, ["please follow up", "steer during resume"]);
   await waitFor(() => host.runtime.liveAgents().length === 0, 4000, "resumed run finished");
@@ -538,8 +568,9 @@ test("resuming a finished agent uses the same session id, takes and releases a s
     "follow-up without waiting row still does not trigger a turn");
   assert.deepEqual(host.messages[2].message.details.userMessages, ["third question"],
     "follow-up result lists only messages since the last result");
-  assert.ok(host.messages[2].message.content.endsWith(
-    subagent.formatAgentUserMessagesSection(["third question"])));
+  assert.ok(host.messages[2].message.content.startsWith(
+    `${subagent.formatAgentUserMessagesSection(["third question"])}\n\nSubagent `),
+    "incremental follow-up section stays before the agent status/output");
   assert.equal(host.messages[2].message.content.includes("please follow up"), false);
   assert.equal(host.messages[2].message.content.includes("steer during resume"), false);
   await waitFor(() => host.runtime.liveAgents().length === 0, 4000, "third run finished");

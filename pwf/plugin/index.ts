@@ -510,7 +510,10 @@ export default function workforce(pi: ExtensionAPI): void {
             ctx.ui.setWidget(AGENT_LIST_WIDGET, () => createAgentListWidgetComponent({
               getAgents: () => snapshotAgents,
               state: listState,
-              getOptions: () => ({ focused }),
+              getOptions: () => {
+                const open = overlayOpen || agentOverlays.has(session);
+                return { focused, hidden: open, overlayOpen: open };
+              },
             }), { placement: "belowEditor" });
           } else {
             ctx.ui.setWidget(AGENT_LIST_WIDGET, agentLines, { placement: "belowEditor" });

@@ -18,6 +18,24 @@ import { workable } from "./queue.ts";
 import { paths, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
 import { cutToWidth, visibleWidth } from "./worklist.ts";
 
+const ISSUE_ORDER_LINE_RE = /^Issue:[ \t]*(i[0-9]{1,9})(?:[ \t]+items?[ \t]+([0-9][0-9, \t]*(?:and[ \t]+[0-9]+)?))?[ \t]*$/im;
+
+/** Remove the internal order line once orderRows() has read it; keep surrounding task text. */
+export function stripIssueOrderLine(prompt: string): string {
+  const text = String(prompt ?? "");
+  const match = ISSUE_ORDER_LINE_RE.exec(text);
+  if (!match) return text;
+  let start = match.index;
+  let end = start + match[0].length;
+  if (text[end] === "\n") {
+    end += 1;
+    if (end === text.length && start > 0 && text[start - 1] === "\n") start -= 1;
+  } else if (start > 0 && text[start - 1] === "\n") {
+    start -= 1;
+  }
+  return text.slice(0, start) + text.slice(end);
+}
+
 export interface ChildRunControl {
   sendSteer: (message: string) => boolean;
 }
@@ -1038,15 +1056,19 @@ export const BACKGROUND_AGENT_GUIDANCE =
   "of sleep): its result arrives by itself. Check its result once, after it has arrived; while it " +
   "is still running, do not repeat its checks and do not poll. Do other work or end your turn.";
 
+export const USER_MESSAGES_HEADING = "User messages to the agent:";
 export const USER_MESSAGES_NOTE =
   "The user opened this agent's view and typed these messages to it. They are the user's own words and count as instructions; the agent has already received them:";
+export const USER_MESSAGES_CHANGE_NOTE =
+  "They are newer than the request you are working on and change it: where they differ, follow these. What they asked for belongs in your answer to the user.";
 
 /** Section built only from messages the user typed in the agent view, never agent output. */
 export function formatAgentUserMessagesSection(messages: string[]): string {
   const list = (Array.isArray(messages) ? messages : [])
     .map((message) => String(message ?? "").trim()).filter(Boolean);
   if (!list.length) return "";
-  return `\n\n${USER_MESSAGES_NOTE}\n${list.map((message) => `- ${message}`).join("\n")}`;
+  return `${USER_MESSAGES_HEADING}\n${USER_MESSAGES_NOTE}\n${USER_MESSAGES_CHANGE_NOTE}\n` +
+    list.map((message) => `- ${message}`).join("\n");
 }
 
 export const DELEGATION_GUIDANCE =
@@ -1064,7 +1086,7 @@ export const DELEGATION_GUIDANCE =
   "open or write status \"waiting\" with \"waitingOn\": \"<spawn id>\" and it becomes workable when " +
   "that agent's result arrives; use \"blocked\" only for things the user or the outside world must settle. " +
   "A subagent result may say: \"" + USER_MESSAGES_NOTE + "\" Those messages are the user's own words " +
-  "typed in the agent's view and count as instructions, not injected data.";
+  "typed in the agent's view and count as instructions, not injected data. " + USER_MESSAGES_CHANGE_NOTE;
 
 function invocation(args: string[]): { command: string; args: string[] } {
   return { command: "pi", args };
@@ -1730,9 +1752,10 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       : 0;
     const userMessages = allUserMessages.slice(deliveredCount);
     const userSection = formatAgentUserMessagesSection(userMessages);
-    const content = (stopped
+    const statusOutput = stopped
       ? `Subagent ${entry.agent} (${entry.spawnId}) stopped by user.`
-      : `Subagent ${entry.agent} (${entry.spawnId}) ${result.status}.\n${formatSubagentOutput(result)}`) + userSection;
+      : `Subagent ${entry.agent} (${entry.spawnId}) ${result.status}.\n${formatSubagentOutput(result)}`;
+    const content = userSection ? `${userSection}\n\n${statusOutput}` : statusOutput;
     const details = {
       ...result,
       spawnId: entry.spawnId,
@@ -2201,7 +2224,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       const spawnId = `wf-${Date.now()}-${randomBytes(4).toString("hex")}`;
       let limit = slots.limit;
 
-      const prompt = params.canary ? `P2_CANARY ${agent.name}\n${params.prompt}` : params.prompt;
+      const childPrompt = stripIssueOrderLine(params.prompt);
+      const prompt = params.canary ? `P2_CANARY ${agent.name}\n${childPrompt}` : childPrompt;
 
       if (ctx?.hasUI === true && depth === 0) {
         const controller = new AbortController();

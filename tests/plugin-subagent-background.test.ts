@@ -550,6 +550,10 @@ test("a held row is skipped while its agent runs, another row is worked, and the
     const spawnId = started.details.spawnId;
     assert.equal(started.details.status, "running");
     await waitFor(() => existsSync(starts) && readFileSync(starts, "utf8").includes("hold\n"), 4000, "held child started");
+    assert.equal(readFileSync(starts, "utf8").trim(), "hold",
+      "child RPC prompt drops the internal Issue order line and keeps the rest of the task text");
+    assert.equal(readFileSync(starts, "utf8").includes("Issue:"), false,
+      "child prompt has no Issue: i1 items 1 line");
     const spawnRow = loadIssue(project, session, issueId).spawns.find((row) => row.id === spawnId);
     assert.deepEqual(spawnRow?.items, ["First held row"], "agent holds only the ordered row");
 
@@ -692,8 +696,11 @@ test("Issue order on an earlier issue binds the exact item and does not hold unr
       undefined, undefined, host.ctx);
     const spawnId = started.details.spawnId;
     assert.equal(started.details.status, "running");
-    await waitFor(() => existsSync(starts) && readFileSync(starts, "utf8").includes("Issue: i1 items 2"),
+    await waitFor(() => existsSync(starts) && readFileSync(starts, "utf8").includes("hold\n"),
       4000, "ordered child started");
+    assert.equal(readFileSync(starts, "utf8").trim(), "hold",
+      "child prompt strips Issue: i1 items 2 while keeping the task text");
+    assert.equal(readFileSync(starts, "utf8").includes("Issue:"), false);
     assert.deepEqual(loadIssue(project, session, "i1").spawns.find((row) => row.id === spawnId)?.items,
       ["Earlier two"], "spawn lives on the named earlier issue with the exact ordered row");
     assert.equal(loadIssue(project, session, current).spawns.length, 0,
@@ -813,10 +820,13 @@ test("sync dispatch holds its row while running and releases it on finish", { co
     const issueId = loadLatestWork(project, session)!.issue.id;
     setRows(project, session, issueId, ["Sync held row"]);
     const pending = host.tools.get("subagent").execute("call-sync-hold",
-      { agent: "worker", prompt: "hold", description: "sync child" },
+      { agent: "worker", prompt: "hold\nIssue: i1 items 1\n", description: "sync child" },
       undefined, undefined, host.ctx);
     await waitFor(() => existsSync(starts) && readFileSync(starts, "utf8").includes("hold\n"),
       4000, "sync child started");
+    assert.equal(readFileSync(starts, "utf8").trim(), "hold",
+      "sync child prompt strips the Issue order line and keeps the task text");
+    assert.equal(readFileSync(starts, "utf8").includes("Issue:"), false);
     const spawn = loadIssue(project, session, issueId).spawns[0];
     assert.equal(spawn.state, "running");
     assert.deepEqual(spawn.items, ["Sync held row"]);

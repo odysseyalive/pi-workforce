@@ -164,6 +164,9 @@ export function syncAgentListState(state: AgentListState, agents?: Array<LiveAge
 export interface AgentListRenderOptions {
   focused?: boolean;
   focus?: "editor" | "list";
+  /** The agent view overlay is open: keep the widget mounted but render blank lines for height only. */
+  hidden?: boolean;
+  overlayOpen?: boolean;
 }
 
 export type AgentListRenderOptionInput = boolean | "editor" | "list" | AgentListRenderOptions | null | undefined;
@@ -181,6 +184,11 @@ function resolveRenderFocused(options?: AgentListRenderOptionInput): boolean {
     if (options.focus === "editor") return false;
   }
   return false;
+}
+
+function resolveRenderHidden(options?: AgentListRenderOptionInput): boolean {
+  if (!options || typeof options !== "object") return false;
+  return options.hidden === true || options.overlayOpen === true;
 }
 
 export function agentListHintText(focused?: AgentListRenderOptionInput): string {
@@ -348,6 +356,7 @@ export function createAgentListWidgetComponent(source: AgentListWidgetSource): A
       const options = source.getOptions?.();
       const now = source.now?.() ?? Date.now();
       const lines = renderAgentListLines(agents, state, maxWidth, now, options);
+      if (resolveRenderHidden(options)) return lines.map(() => " ".repeat(maxWidth));
       return lines.map((line) => visibleWidth(line) <= maxWidth ? line : cutToWidth(line, maxWidth, "..."));
     },
     invalidate() { /* derived from live source on each render */ },
