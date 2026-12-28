@@ -121,10 +121,10 @@ function splitTopLevelArgs(raw: string): string[] {
       if (ch === quote) quote = null;
       continue;
     }
-    if (ch === "'" || ch === '"') {
+    if (ch === "'" || ch === '"' || ch === "`") {
       quote = ch;
       current += ch;
-      if (raw.slice(index, index + 3) === ch.repeat(3)) {
+      if (ch !== "`" && raw.slice(index, index + 3) === ch.repeat(3)) {
         current += raw.slice(index + 1, index + 3);
         index += 2;
         triple = true;
@@ -161,9 +161,9 @@ function callParenContent(text: string, openIndex: number): { raw: string; end: 
       if (ch === quote) quote = null;
       continue;
     }
-    if (ch === "'" || ch === '"') {
+    if (ch === "'" || ch === '"' || ch === "`") {
       quote = ch;
-      if (text.slice(index, index + 3) === ch.repeat(3)) { triple = true; index += 2; }
+      if (ch !== "`" && text.slice(index, index + 3) === ch.repeat(3)) { triple = true; index += 2; }
       continue;
     }
     if (ch === "(" || ch === "[" || ch === "{") { depth++; continue; }
@@ -341,6 +341,219 @@ export function pythonWriteTargets(code: string): string[] {
     if (path && /\bO_(?:WRONLY|RDWR|CREAT|TRUNC|APPEND)\b/.test(flags)) add(path);
   }
 
+  return targets;
+}
+
+function maskJsCode(text: string): string {
+  const chars = text.split("");
+  let index = 0;
+  while (index < text.length) {
+    const ch = text[index];
+    const next = text[index + 1];
+    if (ch === "/" && next === "/") {
+      while (index < text.length && text[index] !== "\n") {
+        chars[index] = " ";
+        index++;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      chars[index] = " ";
+      chars[index + 1] = " ";
+      index += 2;
+      while (index < text.length) {
+        if (text[index] === "*" && text[index + 1] === "/") {
+          chars[index] = " ";
+          chars[index + 1] = " ";
+          index += 2;
+          break;
+        }
+        if (text[index] !== "\n") chars[index] = " ";
+        index++;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      chars[index] = " ";
+      index++;
+      let escaped = false;
+      while (index < text.length) {
+        const current = text[index];
+        if (escaped) {
+          chars[index] = current === "\n" ? "\n" : " ";
+          escaped = false;
+          index++;
+          continue;
+        }
+        if (current === "\\") {
+          chars[index] = " ";
+          escaped = true;
+          index++;
+          continue;
+        }
+        if (current === quote) {
+          chars[index] = " ";
+          index++;
+          break;
+        }
+        if (current === "\n" && quote !== "`") break;
+        chars[index] = current === "\n" ? "\n" : " ";
+        index++;
+      }
+      continue;
+    }
+    index++;
+  }
+  return chars.join("");
+}
+
+function jsQuotedValue(expr: string): string | undefined {
+  const text = expr.trim();
+  const quote = text[0];
+  if (quote !== "'" && quote !== '"' && quote !== "`") return undefined;
+  let value = "";
+  let index = 1;
+  while (index < text.length) {
+    const ch = text[index];
+    if (ch === "\\") {
+      const next = text[index + 1];
+      if (next === undefined) return undefined;
+      const escapes: Record<string, string> = {
+        n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", "0": "\0",
+      };
+      value += escapes[next] ?? next;
+      index += 2;
+      continue;
+    }
+    if (ch === quote) {
+      if (index !== text.length - 1) return undefined;
+      return value;
+    }
+    if (quote === "`" && ch === "$" && text[index + 1] === "{") {
+      let depth = 1;
+      index += 2;
+      let innerQuote: string | null = null;
+      let innerEscaped = false;
+      while (index < text.length && depth > 0) {
+        const current = text[index];
+        if (innerQuote) {
+          if (innerEscaped) { innerEscaped = false; index++; continue; }
+          if (current === "\\") { innerEscaped = true; index++; continue; }
+          if (current === innerQuote) innerQuote = null;
+          index++;
+          continue;
+        }
+        if (current === "'" || current === '"' || current === "`") {
+          innerQuote = current;
+          index++;
+          continue;
+        }
+        if (current === "{") depth++;
+        else if (current === "}") depth--;
+        index++;
+      }
+      continue;
+    }
+    value += ch;
+    index++;
+  }
+  return undefined;
+}
+
+function splitTopLevelOperator(text: string, operator: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let depth = 0;
+  let quote: string | null = null;
+  let escape = false;
+  for (let index = 0; index < text.length; index++) {
+    const ch = text[index];
+    if (quote) {
+      current += ch;
+      if (escape) { escape = false; continue; }
+      if (ch === "\\") { escape = true; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") { quote = ch; current += ch; continue; }
+    if (ch === "(" || ch === "[" || ch === "{") { depth++; current += ch; continue; }
+    if (ch === ")" || ch === "]" || ch === "}") { depth--; current += ch; continue; }
+    if (ch === operator && depth === 0) {
+      if (operator === "+" && (text[index - 1] === "+" || text[index + 1] === "+")) {
+        current += ch;
+        continue;
+      }
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim() || parts.length) parts.push(current);
+  return parts;
+}
+
+function unwrapJsParens(expr: string): string {
+  let text = expr.trim();
+  for (;;) {
+    if (!text.startsWith("(")) return text;
+    const call = callParenContent(text, 0);
+    if (!call || call.end !== text.length - 1) return text;
+    text = text.slice(1, call.end).trim();
+  }
+}
+
+function jsPathExpression(expr: string, depth = 0): string | undefined {
+  if (depth > 8) return undefined;
+  const trimmed = unwrapJsParens(String(expr || ""));
+  if (!trimmed) return undefined;
+  const literal = jsQuotedValue(trimmed);
+  if (literal !== undefined) return literal;
+  const sum = splitTopLevelOperator(trimmed, "+");
+  if (sum.length > 1) {
+    const values = sum
+      .map((part) => jsPathExpression(part, depth + 1))
+      .filter((part): part is string => part !== undefined);
+    return values.length ? values.join("") : undefined;
+  }
+  const callPattern = /^(?:(?:[A-Za-z_$][\w$]*\s*\.\s*)*(?:join|resolve)|require\s*\(\s*['"](?:node:)?path['"]\s*\)\s*\.\s*(?:join|resolve))\s*\(/;
+  if (!callPattern.test(trimmed)) return undefined;
+  const match = callPattern.exec(trimmed)!;
+  const openIndex = match[0].lastIndexOf("(");
+  const call = callParenContent(trimmed, openIndex);
+  if (!call || call.end !== trimmed.length - 1) return undefined;
+  const parts = splitTopLevelArgs(call.raw)
+    .map((part) => jsPathExpression(part, depth + 1))
+    .filter((part): part is string => part !== undefined);
+  return parts.length ? parts.join("/") : undefined;
+}
+
+/** Statically named paths a Node snippet writes through fs write helpers. */
+export function nodeWriteTargets(code: string): string[] {
+  const source = String(code || "");
+  const text = maskJsCode(source);
+  const targets: string[] = [];
+  const add = (path: string | undefined) => { if (path) targets.push(path); };
+  const writeCall = /(?<![\w$])(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream)\s*\(/g;
+  for (let match = writeCall.exec(text); match; match = writeCall.exec(text)) {
+    const openIndex = match.index + match[0].lastIndexOf("(");
+    const call = callParenContent(source, openIndex);
+    if (!call) continue;
+    writeCall.lastIndex = Math.max(writeCall.lastIndex, call.end + 1);
+    const args = splitTopLevelArgs(call.raw);
+    add(jsPathExpression(args[0] ?? ""));
+  }
+  const openCall = /(?<![\w$])open(?:Sync)?\s*\(/g;
+  for (let match = openCall.exec(text); match; match = openCall.exec(text)) {
+    const openIndex = match.index + match[0].lastIndexOf("(");
+    const call = callParenContent(source, openIndex);
+    if (!call) continue;
+    openCall.lastIndex = Math.max(openCall.lastIndex, call.end + 1);
+    const args = splitTopLevelArgs(call.raw);
+    const mode = jsQuotedValue(args[1] ?? "");
+    if (mode !== undefined && /[wax+]/i.test(mode)) add(jsPathExpression(args[0] ?? ""));
+  }
   return targets;
 }
 

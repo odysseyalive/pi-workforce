@@ -624,6 +624,84 @@ test("protected bash writes resolve cd-relative targets and cover extra write me
   }
 });
 
+test("read-only node commands pass the protected write guard while node writes to protected paths block", { concurrency: false }, async (t) => {
+  const allowed = [
+    "node -e \"console.log(require('fs').readFileSync('CLAUDE.md','utf8'))\"",
+    "node -e \"console.log(require('fs').readFileSync('.claude/settings.json','utf8'))\"",
+    "node -e \"console.log(require('fs').readFileSync('.pi/workforce/issues/index.json','utf8'))\"",
+    "node -e \"console.log('writeFileSync(\\\"CLAUDE.md\\\",\\\"x\\\")')\"",
+    "node -e \"// fs.writeFileSync('CLAUDE.md','x')\nconsole.log('ok')\"",
+    "node -e \"/* writeFileSync('CLAUDE.md','x') */ console.log('ok')\"",
+    "node --eval \"console.log('ok')\"",
+    "node script.js --config .claude/settings.json",
+    "node -e \"require('fs').writeFileSync('out.txt','x')\"",
+    "node -e \"require('fs').writeFileSync('.pi/workforce/issues/session.i1.json','x')\"",
+    "node -e \"require('fs').writeFileSync('CLAUDE.md.bak','x')\"",
+    "node -e \"require('fs').writeFileSync('.claude2/settings.json','x')\"",
+    "node -e \"require('fs').openSync('.claude/x','r')\"",
+    "node -e \"const fs=require('fs'); console.log(fs.existsSync('.opencode/plugin.ts'))\"",
+    "node - <<'JS'\nconsole.log('writeFileSync(\"CLAUDE.md\",\"x\")')\nJS",
+  ];
+  const blocked = [
+    "node -e \"require('fs').writeFileSync('CLAUDE.md','x')\"",
+    "node -e \"require('fs').writeFileSync('./CLAUDE.md','x')\"",
+    "node --eval \"require('fs').writeFileSync('.claude/settings.json','x')\"",
+    "node --eval=\"require('fs').writeFileSync('.opencode/plugin.ts','x')\"",
+    "node -e \"require('fs').writeFileSync('.pi/workforce/issues/index.json','{}')\"",
+    "node -e \"require('fs').writeFileSync('.pi/workforce/owners/asks__s1.i1.json.json','{}')\"",
+    "node -e \"require('fs').writeFileSync('.pi/workforce/installed.tsv','x')\"",
+    "node -e \"require('fs').writeFileSync('.pi/workforce/directives.md','x')\"",
+    "node -e \"const fs=require('fs'); fs.appendFileSync('CLAUDE.md','x')\"",
+    "node -e \"require('fs').writeFile('CLAUDE.md','x',()=>{})\"",
+    "node -e \"require('fs').createWriteStream('CLAUDE.md')\"",
+    "node -e \"const { writeFileSync } = require('fs'); writeFileSync('CLAUDE.md','x')\"",
+    "node -e \"const path=require('path'); require('fs').writeFileSync(path.join('.claude','settings.json'),'x')\"",
+    "node -e \"require('fs').writeFileSync(require('path').resolve('CLAUDE.md'),'x')\"",
+    "node -e 'require(\"fs\").writeFileSync(\"CLAUDE.md\",\"x\")'",
+    "node -e 'require(\"fs\").writeFileSync(`CLAUDE.md`, `x`)'",
+    "node -e 'require(\"fs\").writeFileSync(`.claude/${name}`, `x`)'",
+    "node -pe \"require('fs').writeFileSync('CLAUDE.md','x')\"",
+    "node -e \"require('fs').openSync('CLAUDE.md','w')\"",
+    "cd .claude && node -e \"require('fs').writeFileSync('settings.json','x')\"",
+    "FOO=1 node --eval \"require('fs').writeFileSync('CLAUDE.md','x')\"",
+    "sudo node -e \"require('fs').writeFileSync('CLAUDE.md','x')\"",
+    "node - <<'JS'\nrequire('fs').writeFileSync('.claude/x','a')\nJS",
+  ];
+  for (const command of allowed) {
+    assert.equal(isProtectedBashWrite(command), undefined, command);
+  }
+  for (const command of blocked) {
+    assert.match(isProtectedBashWrite(command) ?? "", /protected|CLAUDE/, command);
+  }
+  const root = isolated(t);
+  const main = guardHarness(root, "session-protected-node-main");
+  const child = guardHarness(root, "session-protected-node-child", true);
+  for (const [label, harness] of [["main", main], ["child", child]] as const) {
+    if (label === "child") process.env.PI_WORKFORCE_CHILD = "coder";
+    try {
+      for (const [index, command] of blocked.entries()) {
+        const input = { command };
+        const result = await harness.handlers.get("tool_call")!({
+          toolName: "bash", toolCallId: `call-node-blocked-${label}-${index}`, input,
+        }, harness.ctx);
+        assert.equal(result?.block, true, `${label}: ${command}`);
+        assert.match(result?.reason ?? "", /P03_GUARD_PROTECTED_WRITE/, command);
+        assert.equal(input.command, command, "blocked command must not be rewritten");
+      }
+      for (const [index, command] of allowed.entries()) {
+        const input = { command };
+        const result = await harness.handlers.get("tool_call")!({
+          toolName: "bash", toolCallId: `call-node-allowed-${label}-${index}`, input,
+        }, harness.ctx);
+        assert.equal(result, undefined, `${label}: ${command}`);
+        assert.equal(input.command, command, `${label}: ${command}`);
+      }
+    } finally {
+      if (label === "child") delete process.env.PI_WORKFORCE_CHILD;
+    }
+  }
+});
+
 test("heavy prefilter only handles candidate commands and records advisory tickets", { concurrency: false }, (t) => {
   const root = isolated(t);
   assert.equal(isHeavyCommand("ffmpeg -i in.mp4 out.mp4"), true);

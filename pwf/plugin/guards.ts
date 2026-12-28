@@ -4,7 +4,7 @@ import { basename, posix, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { backgroundGraceMs, backgroundNotifyMs, createBackgroundLogPath, extractBackgroundLog, extractBackgroundPid, formatBackgroundNotice, isBackgroundCommand, isLongScriptCommand, registerBackgroundJob, sampleBackgroundState, stripBackgroundSuffix, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand, wrapHeavyDetachedQueueCommand, wrapHeavyForegroundCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
-import { inPlaceEditTargets, pythonWriteTargets } from "./dispatch-guard.ts";
+import { inPlaceEditTargets, nodeWriteTargets, pythonWriteTargets } from "./dispatch-guard.ts";
 import { commandDigest, commandInvocations, heavyLane, heavyRequestId, isHeavyBypassCommand, isHeavyCommand, isHeavyReleaseCommand, isManualChildPiCommand, isTestCommand, shellScriptTargets, sidecarPath } from "./heavy.ts";
 import { applyZoneCommand } from "./timezone.ts";
 
@@ -37,6 +37,7 @@ export function isFetchCommand(command: string): boolean {
 
 const BASH_WRITE_COMMANDS = new Set(["tee", "touch", "mkdir", "rm", "cp", "mv", "truncate", "dd", "install", "ln"]);
 const PYTHON_INTERPRETER = /^python(?:\d+(?:\.\d+)*)?$/;
+const NODE_INTERPRETER = /^node(?:js)?$/;
 const BASH_REDIRECTION = /^(\d*)(<<<|<<-|<<|<&|<>|&>>|&>|>>|>\||>&|>|<)(.*)$/;
 const BASH_SHELL_PREFIXES = new Set(["sudo", "env", "time", "nice", "command", "nohup"]);
 const BASH_PREFIX_VALUE_OPTIONS: Record<string, Set<string>> = {
@@ -463,6 +464,26 @@ function pythonInlineCodeArgument(args: string[]): string | undefined {
   return undefined;
 }
 
+const NODE_VALUE_OPTIONS = new Set([
+  "-r", "--require", "--import", "--loader", "--experimental-loader",
+  "-C", "--conditions", "--input-type", "--env-file", "--env-file-if-exists", "--title",
+]);
+
+function nodeInlineCodeArgument(args: string[]): string | undefined {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!arg || arg === "--") return undefined;
+    if (arg === "--eval" || arg === "--print") return args[index + 1];
+    if (arg.startsWith("--eval=")) return arg.slice("--eval=".length);
+    if (arg.startsWith("--print=")) return arg.slice("--print=".length);
+    if (/^-[ep]+$/.test(arg)) return args[index + 1];
+    if (NODE_VALUE_OPTIONS.has(arg)) { index++; continue; }
+    if (arg.startsWith("-")) continue;
+    return undefined;
+  }
+  return undefined;
+}
+
 function isProtectedBashWriteDepth(command: string, depth: number, initialCwd = ""): string | undefined {
   let cwd = initialCwd;
   for (const segment of parseGuardShellCommands(command)) {
@@ -509,6 +530,22 @@ function isProtectedBashWriteDepth(command: string, depth: number, initialCwd = 
       }
       for (const body of segment.heredocs) {
         for (const target of pythonWriteTargets(body)) {
+          const reason = bashProtectedTargetReason(resolveBashTarget(target, cwd));
+          if (reason) return reason;
+        }
+      }
+      continue;
+    }
+    if (NODE_INTERPRETER.test(name)) {
+      const code = nodeInlineCodeArgument(args);
+      if (code !== undefined) {
+        for (const target of nodeWriteTargets(code)) {
+          const reason = bashProtectedTargetReason(resolveBashTarget(target, cwd));
+          if (reason) return reason;
+        }
+      }
+      for (const body of segment.heredocs) {
+        for (const target of nodeWriteTargets(body)) {
           const reason = bashProtectedTargetReason(resolveBashTarget(target, cwd));
           if (reason) return reason;
         }
