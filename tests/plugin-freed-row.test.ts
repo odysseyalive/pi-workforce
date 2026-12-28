@@ -267,7 +267,7 @@ function heavyJob(session: string, on: boolean): void {
 }
 
 const BUILD_NOTE = "<task-notification>The build ended.</task-notification>";
-/** The notices that a row's check ended because its turn was interrupted. */
+/** The notices that a row's check could not be made. */
 const interrupted = (drive: any): string[] => drive.host.notifications
   .map((notice: any) => notice.message).filter((message: string) => /could not be checked/.test(message));
 const demands = (stops: any[]): string[] => stops.flatMap((stop) => stop.types)
@@ -360,7 +360,7 @@ test("only typed and rpc messages release; a row that was never held is not chec
   assert.equal(next.jurors.length, 0);
 });
 
-test("a message that clears the evidence ends the check of a done row with one notice", SLOW, async (t) => {
+test("a message that clears the evidence does not end the check of a done row: one juror, on all its work", SLOW, async (t) => {
   const messages: Record<string, string> = {
     typed: "acknowledged",
     peer: "[agent-msg from=peer-a re=x] Thanks for the note.",
@@ -374,20 +374,25 @@ test("a message that clears the evidence ends the check of a done row with one n
       await held.say("yes");
       await held.run();
       await held.mark(row, "done");
-      assert.deepEqual(interrupted(held), []);
+      const mark = held.row(row).freed;
       await held.say(text);
-      assert.equal(held.row(row).freed, "unchecked", name);
-      assert.equal(interrupted(held).length, 1, name);
-      assert.ok(interrupted(held)[0].includes(TOUCH_ROW), interrupted(held)[0]);
+      // A second message before the turn ends, and work that belongs to neither.
+      await held.run("git status");
+      await held.say(text);
+      assert.equal(held.row(row).freed, mark, name);
       const { stops, jurors } = await held.finish("Noted.");
       assert.equal(stops[0].line, EMPTY_LINE, name);
+      const own = jurors.filter((prompt) => askOf(prompt).trim() === "## ask\n" + row);
+      assert.equal(own.length, 1, name);
+      assert.match(own[0], /tests\/test_gateway\.py/, "the work from before the message");
+      assert.doesNotMatch(own[0], /unopened channels: .*touch/, name);
       // A peer's message has its own juror.
-      assert.deepEqual(jurors.map((prompt) => askOf(prompt).trim()),
-        name === "peer" ? ["## ask\nFrom peer-a: Thanks for the note."] : [], name);
+      assert.equal(jurors.length, name === "peer" ? 2 : 1, name);
       assert.deepEqual(demands(stops), [], name);
+      assert.equal(held.row(row).freed, "checked", name);
       await held.say("acknowledged");
       assert.equal((await held.finish("Noted.")).jurors.length, 0, name);
-      assert.equal(interrupted(held).length, 1, "said once");
+      assert.deepEqual(interrupted(held), [], name);
     }
   }
 });
@@ -434,7 +439,7 @@ test("an input that does not clear the evidence ends no check", SLOW, async (t) 
   }
 });
 
-test("while our own agent or script runs a done row waits; a message in that time ends its check", SLOW, async (t) => {
+test("while our own agent or script runs a done row waits, also over a message in that time", SLOW, async (t) => {
   for (const kind of ["agent", "script"]) {
     for (const message of [false, true]) {
       const held = await heldSession(t, `freed-running-${kind}-${message}`);
@@ -465,10 +470,10 @@ test("while our own agent or script runs a done row waits; a message in that tim
       await held.notice(kind === "script" ? "workforce-background" : "workforce-subagent-result", "It completed.");
       const { jurors } = await held.finish();
       const own = jurors.filter(judges(TOUCH_ROW));
-      assert.equal(own.length, message ? 0 : 1, kind);
-      if (!message) assert.match(own[0], /tests\/test_gateway\.py/, kind);
-      assert.equal(held.row(TOUCH_ROW).freed, message ? "unchecked" : "checked", kind);
-      assert.equal(interrupted(held).length, message ? 1 : 0, kind);
+      assert.equal(own.length, 1, kind);
+      assert.match(own[0], /tests\/test_gateway\.py/, kind);
+      assert.equal(held.row(TOUCH_ROW).freed, "checked", kind);
+      assert.deepEqual(interrupted(held), [], kind);
     }
   }
 });
@@ -505,7 +510,7 @@ test("after a restart the first finished turn or message ends the check of a don
   }
 });
 
-test("nothing is demanded for an unchecked row while its message stays the current one", SLOW, async (t) => {
+test("only its own juror asks for a done row after a message, while its request stays the current one", SLOW, async (t) => {
   // The other row of the message was never held: it alone is still asked for and judged.
   const third = "Say hello to the team";
   const mixed = await heldSession(t, "freed-current-mixed", `Three jobs: 1. ${TOUCH_ROW}. 2. ${WHY_ROW}. 3. ${third}.`, [], false);
@@ -522,17 +527,20 @@ test("nothing is demanded for an unchecked row while its message stays the curre
   assert.ok([first, ...stops].every((stop) => !/closed by touch|3 request/.test(stop.text)));
   const whole = jurors.filter((prompt) => askOf(prompt).includes(WHY_ROW));
   assert.ok(whole.length > 0);
-  assert.ok(jurors.every((prompt) => !askOf(prompt).includes(TOUCH_ROW)));
+  assert.equal([...first.jurors, ...jurors].filter(judges(TOUCH_ROW)).length, 1);
+  assert.ok(jurors.every((prompt) => judges(TOUCH_ROW)(prompt) || !askOf(prompt).includes(TOUCH_ROW)));
 
   // A question about a cause outside the project asks for a web source, during the turn and at its end.
   const cause = "Why does example.org return 403";
   const asked = await heldSession(t, "freed-current-cause", `Two jobs: 1. ${cause}. 2. ${third}.`, [], false);
   await asked.rewrite([cause, third].map((ask) => ({ ask, status: "waiting: user" })));
   // A web source was opened in the first turn, so the question has not been asked for one yet.
-  await asked.host.emit("tool_execution_end", { toolCallId: "c-web", toolName: "web_search", isError: false,
+  const search = () => asked.host.emit("tool_execution_end", { toolCallId: "c-web", toolName: "web_search", isError: false,
     args: { query: "example.org 403" }, result: { content: [{ type: "text", text: "https://example.org/status" }] } });
+  await search();
   await asked.stop("## Held\nHeld until you write.\n## Both\nNothing started.");
   await asked.say("go on");
+  await search();
   await asked.mark(cause, "done");
   await asked.say(BUILD_NOTE);
   for (let count = 0; count < 26; count += 1) {
@@ -546,17 +554,18 @@ test("nothing is demanded for an unchecked row while its message stays the curre
   const side = await heldSession(t, "freed-current-side", HELD_TWO, [TOUCH_ROW, WHY_ROW]);
   await side.say("go on");
   for (let count = 0; count < 4; count += 1) await side.stop("Plan: " + TOUCH_ROW + ".");
+  await side.run();
   await side.mark(TOUCH_ROW, "done");
   await side.mark(WHY_ROW, "open");
   await side.say("What is 17 times 23?");
-  assert.equal(side.row(TOUCH_ROW).freed, "unchecked");
-  process.env.PWF_TEST_VERDICT = "no";
-  const after = [await side.stop("391."), await side.stop("391."), await side.stop("391.")];
-  assert.ok(after.every((stop) => !/touch/.test(stop.line)), JSON.stringify(after.map((stop) => stop.line)));
-  assert.ok(after.flatMap((stop) => stop.jurors).every((prompt) => !askOf(prompt).includes(TOUCH_ROW)));
+  const { stops: after, jurors: asides } = await side.finish("391.");
+  // Later the loop works the whole message, which is still open, and that asks for touch itself.
+  assert.ok(after.slice(0, 3).every((stop) => !/touch/.test(stop.line)), JSON.stringify(after.map((stop) => stop.line)));
+  assert.equal(asides.filter(judges(TOUCH_ROW)).length, 1);
+  assert.ok(asides.every((prompt) => judges(TOUCH_ROW)(prompt) || !askOf(prompt).includes(TOUCH_ROW)));
 });
 
-test("a message that arrives while the juror reads ends the check: its no asks for nothing", SLOW, async (t) => {
+test("a message that arrives while the juror reads starts no second juror and keeps the count of its no", SLOW, async (t) => {
   const held = await heldSession(t, "freed-reading", "acknowledged", [TOUCH_ROW, WHY_ROW]);
   await held.say("yes");
   await held.run();
@@ -571,10 +580,43 @@ test("a message that arrives while the juror reads ends the check: its no asks f
   await held.say("acknowledged");
   process.env.PWF_TEST_DELAY = "0";
   const stop = await judging;
-  assert.deepEqual(demands([stop]), []);
-  assert.equal(stop.jurors.length, 1, "the other row gets no juror any more");
-  for (const row of [TOUCH_ROW, WHY_ROW]) assert.equal(held.row(row).freed, "unchecked");
-  assert.equal((await held.finish("Noted.")).jurors.length, 0);
+  assert.deepEqual(demands([stop]), ["workforce-jury-no"]);
+  assert.equal(stop.jurors.length, 1);
+  // Two more rounds for the first row, not three; then the other row gets its own.
+  const { jurors } = await held.finish("Noted.");
+  assert.deepEqual([TOUCH_ROW, WHY_ROW].map((row) => jurors.filter(judges(row)).length), [2, 3]);
+  for (const row of [TOUCH_ROW, WHY_ROW]) assert.equal(held.row(row).freed, "capped");
+  assert.deepEqual(interrupted(held), []);
+});
+
+test("messages do not give a juror that keeps failing more than its 3 tries", SLOW, async (t) => {
+  const held = await heldSession(t, "freed-failing");
+  await held.say("yes");
+  await held.run();
+  await held.mark(TOUCH_ROW, "done");
+  process.env.PWF_TEST_VERDICT = "crash";
+  let starts = 0;
+  for (let count = 0; count < 5; count += 1) {
+    await held.say("acknowledged");
+    starts += (await held.stop("Noted.")).jurors.length;
+  }
+  assert.equal(starts, 6, "3 tries of 2 starts each");
+  assert.equal(held.row(TOUCH_ROW).freed, "unchecked");
+  assert.equal(interrupted(held).length, 1);
+});
+
+test("a row finished without evidence is still sent back after a message", SLOW, async (t) => {
+  const held = await heldSession(t, "freed-late-gate", "acknowledged", [WHY_ROW]);
+  await held.say("yes");
+  await held.mark(WHY_ROW, "done");
+  await held.say("acknowledged");
+  const first = await held.stop("Noted.");
+  assert.ok(first.line.includes("NOT opened: ") && first.line.includes("hearing"), first.line);
+  assert.deepEqual(first.types, ["workforce-gate-correction"]);
+  await held.run("git log --oneline");
+  const own = (await held.finish("The log names the reason.")).jurors.filter(judges(WHY_ROW));
+  assert.equal(own.length, 1);
+  assert.match(own[0], /git log --oneline/);
 });
 
 test("fix 1: a message typed in the middle of the first turn lifts no hold", SLOW, async (t) => {
@@ -1049,16 +1091,15 @@ test("every rebuild of the issue's rows keeps the mark", SLOW, async (t) => {
   assert.ok(shown.freed);
 });
 
-test("a saved juror leaves out the rows that became unchecked while it waited", SLOW, async (t) => {
+test("a saved juror leaves out the rows that a message left to their own juror", SLOW, async (t) => {
   const file = (held: any) => join(held.project, ".pi", "workforce", "jury", held.session + ".pending.json");
   const saved = (held: any): any[] => JSON.parse(readFileSync(file(held), "utf8")).entries;
-  /** The script ends after a message ended the row's check: the prompts of the saved jurors. */
+  /** The script ends after a message: the prompts of the saved jurors. */
   const drain = async (held: any) => {
     assert.equal(saved(held).length, 1);
     const seen = held.calls().length;
     process.env.PWF_TEST_VERDICT = "no";
     await held.say(BUILD_NOTE);
-    assert.equal(held.row(TOUCH_ROW).freed, "unchecked");
     heavyJob(held.session, false);
     await held.notice("workforce-background", "It completed.");
     while (saved(held).length) await new Promise((resolve) => setTimeout(resolve, 5));
@@ -1093,9 +1134,15 @@ test("a saved juror leaves out the rows that became unchecked while it waited", 
   await alone.mark(TOUCH_ROW, "done");
   assert.deepEqual(await drain(alone), []);
   assert.deepEqual(alone.host.sent, []);
+  process.env.PWF_TEST_VERDICT = "yes";
+  for (const held of [mixed, alone]) {
+    const own = (await held.finish("Noted.")).jurors.filter(judges(TOUCH_ROW));
+    assert.equal(own.length, 1);
+    assert.match(own[0], /tests\/test_gateway\.py/);
+  }
 });
 
-test("an unchecked row does not take a longer row with the same words along", SLOW, async (t) => {
+test("a row left to its own juror does not take a longer row with the same words along", SLOW, async (t) => {
   const cause = "Why does example.org return 403";
   for (const short of [TOUCH_ROW, cause]) {
     const long = short + " on Windows too";
@@ -1117,7 +1164,6 @@ test("an unchecked row does not take a longer row with the same words along", SL
     await held.mark(short, "done");
     // A side question leaves the row in hand.
     await held.say(short === cause ? "What is 17 times 23?" : BUILD_NOTE);
-    assert.equal(held.row(short).freed, "unchecked");
     if (short === cause) {
       let asked = "";
       for (let count = 0; count < 26; count += 1) {
@@ -1133,13 +1179,14 @@ test("an unchecked row does not take a longer row with the same words along", SL
   }
 });
 
-test("a row without own tags keeps those of its message when another row is unchecked", SLOW, async (t) => {
+test("a row without own tags keeps those of its message when another row is left to its own juror", SLOW, async (t) => {
   const plain = "Say hello to the team";
   const held = await heldSession(t, "freed-plain-tags", `Investigate why the gateway crashed. Two jobs: 1. ${TOUCH_ROW}. 2. ${plain}.`, [], false);
   await held.rewrite([{ ask: TOUCH_ROW, status: "waiting: user" }, { ask: plain, status: "open" }]);
   await held.finish("Held.");
   assert.deepEqual(held.row(plain).senses, []);
   await held.say("go on");
+  await held.run();
   await held.mark(TOUCH_ROW, "done");
   await held.say(BUILD_NOTE);
   assert.equal((await held.stop("Noted.")).line, "Stop says: WIDEN incident claim · needed hearing · NOT opened: hearing");
