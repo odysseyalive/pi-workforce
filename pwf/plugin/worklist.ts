@@ -13,6 +13,7 @@ import {
   resolveTerminalWidth,
   shortAgentDescription,
   shortRowText,
+  screenText,
   SHORT_ROW_MAX,
   visibleWidth,
 } from "./short-text.ts";
@@ -147,7 +148,7 @@ function renderModelQueueList(work: WorkView): string {
   return [queueHeader(work), ...(head.length ? head : ["  open  (no rows yet)"])].join("\n");
 }
 
-export function renderWidget(work: WorkView, width?: number): string[] {
+function widgetLines(work: WorkView, width?: number): string[] {
   // Live agents render in the shared below-editor list (agents-ui.ts), not this widget.
   if (Array.isArray(work.queueRows)) {
     const lines = renderVisibleList(work).split("\n");
@@ -170,6 +171,10 @@ export function renderWidget(work: WorkView, width?: number): string[] {
   const activityLine = work.activity ? renderActivityLine(work.activity) : "";
   if (activityLine) lines.splice(1, 0, activityLine);
   return lines;
+}
+
+export function renderWidget(work: WorkView, width?: number): string[] {
+  return widgetLines(work, width).map(screenText);
 }
 
 export function renderSystemSection(work: WorkView, width?: number): string {
@@ -210,7 +215,7 @@ export function renderSystemSection(work: WorkView, width?: number): string {
 export function renderCommand(work: WorkView | undefined): string[] {
   if (!work) return ["Workforce: no tracked asks for this session."];
   return [
-    `Issue ${work.issue.id}: ${work.issue.title}`,
+    screenText(`Issue ${work.issue.id}: ${work.issue.title}`),
     `Prompt sha256 ${work.issue.sha256}; chars ${work.issue.chars}`,
     ...renderWidget(work),
   ];
@@ -220,12 +225,12 @@ export function renderVisibleList(work: WorkView): string {
   const header = queueHeader(work);
   if (Array.isArray(work.queueRows)) {
     const lines = headLines(work.queueRows).map((line) => "  " + line);
-    return [header, ...(lines.length ? lines : ["  open  (no rows yet)"])].join("\n");
+    return [header, ...(lines.length ? lines : ["  open  (no rows yet)"])].map(screenText).join("\n");
   }
   const rows = shownRows(work).map((item) => `  ${item.status}  ${shortRowText(item.short, item.ask)}`);
   const carried = dedupeRows(work.carried ?? []).filter((row) =>
     !["done", "answered", "dropped", "standing", "superseded"].includes(row.status))
     .map((row) => `  ${row.status}  ${row.issue ? `${row.issue}: ` : ""}${shortRowText(row.short, row.ask)}`);
   if (carried.length) rows.push("STILL OPEN FROM EARLIER MESSAGES", ...carried);
-  return [header, ...(rows.length ? rows : ["  open  (no rows yet)"])].join("\n");
+  return [header, ...(rows.length ? rows : ["  open  (no rows yet)"])].map(screenText).join("\n");
 }

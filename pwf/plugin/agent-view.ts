@@ -13,6 +13,7 @@ import {
 } from "./agents-ui.ts";
 import type { AgentTranscript, LiveAgentSnapshot } from "./subagent.ts";
 import { cutToWidth, normalizeAgentDescription, shortAgentDescription, visibleWidth } from "./worklist.ts";
+import { screenText } from "./short-text.ts";
 
 export interface MainPromptNotice {
   kind: string;
@@ -72,7 +73,7 @@ export interface AgentDisplayInfo {
 }
 
 function oneLine(value: unknown): string {
-  return String(value ?? "").replace(/\s+/g, " ").trim();
+  return screenText(value).replace(/\s+/g, " ").trim();
 }
 
 function style(theme: any, color: string, text: string): string {
@@ -100,7 +101,7 @@ function wrapPlain(text: string, width: number): string[] {
   const max = Math.max(1, Math.floor(Number(width) || 1));
   const source = String(text ?? "").replace(/\r\n?/g, "\n").replace(/\t/g, "  ");
   const out: string[] = [];
-  for (const rawLine of source.split("\n")) {
+  for (const rawLine of source.split("\n").map(screenText)) {
     if (rawLine === "") {
       out.push("");
       continue;

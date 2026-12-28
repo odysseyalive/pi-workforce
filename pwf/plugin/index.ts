@@ -22,7 +22,7 @@ import { delegationReminder, file_change, inChildSession, isCountedTool, isSubag
 import { blockerScope, blockingSenses, claimWidenFire, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck, reasonFor, widenFireKey } from "./gate.ts";
 import { listInstruments, unusedInstruments, usedSources } from "./instruments.ts";
 import { registerBashToolOverride } from "./bash-tool.ts";
-import { splitQuoted } from "./short-text.ts";
+import { screenText, splitQuoted } from "./short-text.ts";
 import { registerGuards } from "./guards.ts";
 import { registerClaudeHooks } from "./hooks.ts";
 import { registerClaudeSessionHooks, registerClaudeStopHooks } from "./session-hooks.ts";
@@ -129,7 +129,7 @@ export default function workforce(pi: ExtensionAPI): void {
   };
   const setJudgeStatus = (ctx: ExtensionContext, message: string | undefined): void => {
     if (!ctx?.hasUI) return;
-    try { (ctx.ui as any)?.setStatus?.(JUDGE_STATUS_KEY, message); } catch { /* status advisory */ }
+    try { (ctx.ui as any)?.setStatus?.(JUDGE_STATUS_KEY, message === undefined ? undefined : screenText(message)); } catch { /* status advisory */ }
   };
   const judgeReadingStatus = (seats: unknown, fallback: unknown): string => {
     const list = Array.isArray(seats) ? seats.filter(Boolean).map((seat) => String(seat)) : [];
@@ -971,7 +971,7 @@ export default function workforce(pi: ExtensionAPI): void {
           ctx.ui.setWidget("workforce", undefined);
         } else {
           const lines = renderWidget(view);
-          if (notice) lines.push(notice);
+          if (notice) lines.push(screenText(notice));
           ctx.ui.setWidget("workforce", lines);
         }
         agentOverlays.get(session)?.requestRender();

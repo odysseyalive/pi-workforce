@@ -1,6 +1,7 @@
 /** Shared agent list state, model, below-editor rendering, and key handling for live agents. */
 import type { LiveAgentSnapshot } from "./subagent.ts";
 import { cutToWidth, normalizeAgentDescription, resolveTerminalWidth, visibleWidth } from "./worklist.ts";
+import { screenText } from "./short-text.ts";
 
 export const AGENT_LIST_WIDGET = "workforce-agents";
 export const MAIN_AGENT_ID = "main";
@@ -53,7 +54,7 @@ export function createAgentListState(initial: Partial<AgentListState> = {}): Age
 }
 
 function oneLine(value: unknown): string {
-  return String(value ?? "").replace(/\s+/g, " ").trim();
+  return screenText(value).replace(/\s+/g, " ").trim();
 }
 
 function normalizedState(value: unknown): "queued" | "waiting-heavy" | "running" | "finished" | "stopped" | undefined {

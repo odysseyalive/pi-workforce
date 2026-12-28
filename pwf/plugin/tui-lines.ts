@@ -1,6 +1,6 @@
 /** Dimmed TUI-only transcript entries for Stop lines, jury verdicts, and continuation reasons.
  * These are stored with pi.appendEntry() and never enter LLM context. */
-import { cutToWidth, visibleWidth } from "./short-text.ts";
+import { cutToWidth, screenText, visibleWidth } from "./short-text.ts";
 
 export const STOP_ENTRY_TYPE = "workforce-stop";
 export const JURY_ENTRY_TYPE = "workforce-jury";
@@ -67,6 +67,10 @@ export function whyEntryData(kind: string, reason: unknown): Record<string, unkn
 }
 
 export function lineSpecsFor(data: any): DimLineSpec[] {
+  return entrySpecs(data).map(({ label, rest }) => ({ label: screenText(label), rest: screenText(rest) }));
+}
+
+function entrySpecs(data: any): DimLineSpec[] {
   if (!data || typeof data !== "object") return [];
   if (Array.isArray(data.lines) && data.lines.length) {
     return data.lines.map((line: unknown) => stopLineSpec(String(line ?? "")));

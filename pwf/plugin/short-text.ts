@@ -9,10 +9,21 @@ interface WidthHelpers {
   truncateToWidth(text: string, maxWidth: number, ellipsis?: string): string;
 }
 
-const ANSI_SEQUENCE_SOURCE = String.raw`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[@-_]`;
+const ANSI_SEQUENCE_SOURCE = String.raw`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]`;
 
 function stripTerminalSequences(text: string): string {
   return text.replace(new RegExp(ANSI_SEQUENCE_SOURCE, "g"), "");
+}
+
+/** One line of text from a file, a message or a model as the terminal may get it: without escape
+ * sequences and control characters. A line break or tab becomes a space, other text stays. */
+export function screenText(value: unknown): string {
+  return stripTerminalSequences(String(value ?? "")).replace(/\r\n|[\t\n\v\f\r]/g, " ").replace(/[\x00-\x1f\x7f-\x9f]/g, "");
+}
+
+/** The same for text of several lines, which stay lines. */
+export function screenLines(value: unknown): string {
+  return String(value ?? "").split(/\r?\n/).map(screenText).join("\n");
 }
 
 let graphemeSegmenter: any;
@@ -195,7 +206,7 @@ function cutDescriptionAtWord(text: string, max: number): string {
 /** Guard one short plain agent description: first line, no leading item code, word cut. */
 export function normalizeAgentDescription(value: unknown, max = AGENT_DESCRIPTION_MAX): string {
   const raw = String(value ?? "").replace(/\r\n?/g, "\n").split("\n")[0] ?? "";
-  const cleaned = stripLeadingItemCode(raw.replace(/\s+/g, " ").trim());
+  const cleaned = stripLeadingItemCode(screenText(raw).replace(/\s+/g, " ").trim());
   if (!cleaned) return "";
   return cutDescriptionAtWord(cleaned, Math.max(4, Math.floor(Number(max) || AGENT_DESCRIPTION_MAX)));
 }
@@ -203,7 +214,7 @@ export function normalizeAgentDescription(value: unknown, max = AGENT_DESCRIPTIO
 /** First sentence of a prompt, without a leading item code. */
 export function firstPromptSentence(value: unknown): string {
   const text = String(value ?? "").replace(/\r\n?/g, "\n");
-  const line = text.split("\n").map((part) => part.trim()).find(Boolean) ?? "";
+  const line = text.split("\n").map((part) => screenText(part).trim()).find(Boolean) ?? "";
   if (!line) return "";
   const cleaned = stripLeadingItemCode(line);
   const match = cleaned.match(/^(.+?[.!?])(?=\s|$)/);

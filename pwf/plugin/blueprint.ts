@@ -1,5 +1,6 @@
 /** Living blueprint tracker parsing with a hard stop before human gates. */
 import type { AskItem } from "./asks.ts";
+import { screenText } from "./short-text.ts";
 
 export interface BlueprintStep {
   section: string;
@@ -35,8 +36,8 @@ export function currentBlueprintSteps(markdown: string): BlueprintStep[] {
 
 export function blueprintAskItems(steps: BlueprintStep[], source: string): AskItem[] {
   return steps.map((step, index) => ({
-    ask: step.text,
+    ask: screenText(step.text),
     status: "open",
-    from: `${source}#${step.section}:${index + 1}`,
+    from: screenText(`${source}#${step.section}:${index + 1}`),
   }));
 }

@@ -7,6 +7,7 @@
  * in pwf/plugin that writes to process.stderr or the console.
  */
 import { ledgerDegraded } from "./ledger.ts";
+import { screenLines } from "./short-text.ts";
 
 export type ReportKind = "info" | "warning";
 
@@ -140,7 +141,7 @@ function hasUi(ctx: any): boolean {
 
 function writeStderr(line: string): void {
   try {
-    process.stderr.write(String(line).replace(/\n+$/, "") + "\n");
+    process.stderr.write(screenLines(line).replace(/\n+$/, "") + "\n");
   } catch {
     /* a closed stderr must never throw into the session */
   }
@@ -171,7 +172,7 @@ function deliver(ctx: any, item: PendingItem): void {
   }
   if (hasUi(ctx)) {
     try {
-      ctx.ui.notify(item.text, item.kind);
+      ctx.ui.notify(screenLines(item.text), item.kind);
     } catch {
       /* a failing notify must not fall back to raw terminal output */
     }

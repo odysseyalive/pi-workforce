@@ -1,0 +1,84 @@
+// Text from a handoff, a peer message or another file reaches the terminal without escape or
+// control characters: the work list, the transcript lines, the notices, the status and the agents.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { renderAgentListLines } from "../pwf/plugin/agents-ui.ts";
+import { renderTranscriptLines } from "../pwf/plugin/agent-view.ts";
+import { blueprintAskItems, currentBlueprintSteps } from "../pwf/plugin/blueprint.ts";
+import { reportNotice, resetReportState } from "../pwf/plugin/report.ts";
+import { screenText } from "../pwf/plugin/short-text.ts";
+import { lineSpecsFor, verdictEntryData } from "../pwf/plugin/tui-lines.ts";
+import { renderCommand, renderVisibleList, renderWidget } from "../pwf/plugin/worklist.ts";
+
+const UNSAFE = /[\x00-\x1f\x7f-\x9f]/;
+/** Colour, window title, clear screen, 8-bit CSI, bell, backspace, carriage return, an unfinished sequence. */
+const BAD = "\x1b[31mRepair\x1b[0m \x1b]0;owned\x07the \x1b[2Jpump\x9b1m\x07\b\r of\x1bc the well \x1b[";
+const clean = (lines: string[]) => {
+  for (const line of lines) assert.doesNotMatch(line, UNSAFE, JSON.stringify(line));
+  return lines.join("\n");
+};
+
+test("screenText drops sequences and controls, makes whitespace a space and keeps ordinary text", () => {
+  assert.equal(screenText("\x1b[1;31mred\x1b[0m \x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\ \x1b]0;title\x07end"), "red link end");
+  assert.equal(screenText("a\tb\nc\r\nd\x00\x07\x7f\x85e"), "a b c de");
+  assert.equal(screenText("  two  spaces stay  "), "  two  spaces stay  ");
+  const plain = "Zażółć größe 日本語 עברית \u{1F468}\u200D\u{1F469}\u200D\u{1F467} \u2764\uFE0F e\u0301 — “ok”";
+  assert.equal(screenText(plain), plain);
+  assert.equal(screenText(undefined), "");
+  assert.doesNotMatch(screenText(BAD), UNSAFE);
+});
+
+test("the work list and its command show rows, titles and reasons without them", () => {
+  const issue: any = { id: "i1", title: BAD, sha256: "x", chars: 1, state: "open", items: [] };
+  const item = { ask: BAD, status: "blocked", reason: BAD };
+  const queued: any = { issue, asks: { items: [], carried: [] }, queueRows: [
+    { issue: "i1", ask: BAD, short: BAD, status: "open", item, label: "open", rank: 0, at: "", order: 0 },
+    { issue: "i1", ask: BAD, short: "", status: "open", item, label: "open", rank: 0, at: "", order: 1 }] };
+  const plain: any = { issue, asks: { items: [item], carried: [] }, carried: [{ issue: "i2", ask: BAD + " again", status: "open" }] };
+  for (const view of [queued, plain]) {
+    assert.match(clean(renderWidget(view)), /Repair the pump/);
+    assert.match(clean(renderCommand(view)), /Repair the pump/);
+    assert.match(clean(renderVisibleList(view).split("\n")), /Repair the pump/);
+  }
+});
+
+test("a long title is cut by what is seen, not in the middle of a sequence", () => {
+  const ask = "\x1b[38;5;196m".repeat(10) + "Repair the pump";
+  const view: any = { issue: { id: "i1", title: "", items: [] }, asks: { items: [{ ask, status: "open" }] } };
+  assert.match(renderWidget(view).join("\n"), /\[ \] open  Repair the pump$/m);
+});
+
+test("transcript lines, stored ones too, and agent lines are clean", () => {
+  assert.match(clean(lineSpecsFor({ kind: "handoff", text: `handoff: 1 row(s) added\n  open  ${BAD}` })
+    .flatMap((spec) => [spec.label, spec.rest])), /1 row\(s\) added[^]*  open  Repair the pump/);
+  clean(lineSpecsFor({ lines: [BAD] }).flatMap((spec) => [spec.label, spec.rest]));
+  clean(lineSpecsFor(verdictEntryData({ verdict: { ok: "no", reason: BAD } })).flatMap((spec) => [spec.label, spec.rest]));
+  const agent = { spawnId: "wf-1", agent: BAD, description: BAD, state: "running", startedAt: Date.now() };
+  assert.match(clean(renderAgentListLines([agent], { tab: "agents" } as any, 120)), /Repair the pump/);
+  const transcript: any = { spawnId: "wf-1", agent: BAD, task: BAD, state: "running",
+    entries: [{ kind: "user", text: BAD }, { kind: "assistant", text: `one\n${BAD}` }], error: BAD };
+  clean(renderTranscriptLines(transcript, { width: 100, name: BAD } as any));
+});
+
+test("notices keep their lines and lose the rest, with and without a screen", (t) => {
+  t.after(resetReportState);
+  const shown: string[] = [];
+  const ctx = { cwd: "/p", hasUI: true, sessionManager: { getSessionId: () => "s" }, ui: { notify: (text: string) => shown.push(text) } };
+  reportNotice({ ctx, message: `handoff: 1 row(s) added\n  open  ${BAD}` });
+  assert.equal(shown.length, 1);
+  const [first, second, ...rest] = shown[0].split("\n");
+  assert.equal(first, "handoff: 1 row(s) added");
+  assert.match(clean([second]), /^  open  Repair the pump/);
+  assert.deepEqual(rest, []);
+  const written: string[] = [];
+  t.mock.method(process.stderr, "write", (text: any) => { written.push(String(text)); return true; });
+  reportNotice({ ctx: { ...ctx, hasUI: false }, message: BAD });
+  t.mock.restoreAll();
+  assert.equal(written.length, 1);
+  clean([written[0].replace(/\n$/, "")]);
+});
+
+test("the steps of a blueprint are loaded clean", () => {
+  const steps = currentBlueprintSteps(`## Now ${BAD}\n- [ ] ${BAD}\n`);
+  for (const row of blueprintAskItems(steps, "plan/x.md")) clean([row.ask, String(row.from)]);
+});
