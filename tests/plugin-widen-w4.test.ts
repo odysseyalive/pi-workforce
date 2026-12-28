@@ -7,13 +7,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   JURY_ONLY_TRIPS, TRIP_SENSE, asksForCause, causeAskBlocker, claimTrips, evidenceHearing,
-  evidenceHearingForScope, failedAttempt, gateTrips, hasLimitText, hasOwnRefusal,
-  hasWebSearchTool, researcherUsedWeb, scopeFromAsk, seat, stuckBlocker,
+  evidenceHearingForScope, failedAttempt, failedWebSearch, gateTrips, hasLimitText,
+  hasOwnRefusal, hasWebSearchTool, researcherUsedWeb, scopeFromAsk, seat, stuckBlocker,
+  webSearchFailureOfRow,
 } from "../pwf/plugin/seating.ts";
 import {
   blockerScope, blockerSourceNames, claimWidenFire, reasonFor, widenFireKey,
 } from "../pwf/plugin/gate.ts";
 import { absorbSessionChecklist, loadIssue, resolvePeerShow } from "../pwf/plugin/issues.ts";
+import { listInstruments, unusedInstruments } from "../pwf/plugin/instruments.ts";
 import { assertOwnedWritable, paths } from "../pwf/plugin/state.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
@@ -263,10 +265,17 @@ test("outside blocker order names search then page reader, falls back to researc
     agents: ["researcher"], skills: [], skillsInstalled: 0,
     sources: ["researcher", "web_fetch"],
   };
-  const fallbackText = reasonFor(["hearing"], outsideAsk, noSearch, { hearing: 0 });
+  const noToolsText = reasonFor(["hearing"], outsideAsk, noSearch, { hearing: 0 });
+  assert.doesNotMatch(noToolsText, /researcher/,
+    "the researcher is never named without its own handbook web tool");
+  const fallbackText = reasonFor(["hearing"], outsideAsk,
+    { ...noSearch, webAgents: ["researcher"] }, { hearing: 0 });
   assert.match(fallbackText, /researcher/);
   assert.doesNotMatch(fallbackText, /code-design-advisor|advisor/);
   assert.doesNotMatch(fallbackText, /On this machine, unused:/);
+  const toolsText = reasonFor(["hearing"], outsideAsk,
+    { ...noSearch, agentTools: { researcher: ["read", "web_fetch"] } }, { hearing: 0 });
+  assert.match(toolsText, /researcher/, "agentTools metadata with a web tool allows the researcher");
 
   const searchAndResearcher = {
     agents: ["researcher"], skills: [], skillsInstalled: 0,
@@ -289,6 +298,119 @@ test("outside blocker order names search then page reader, falls back to researc
   }, { agents: ["researcher"], skills: ["evidence"], sources: ["web_search"], skillsInstalled: 1 }, { hearing: 0 });
   assert.match(nonBlocker, /On this machine, unused:/);
   assert.match(nonBlocker, /web search — unused/);
+});
+
+test("blockerSourceNames and reasonFor honor the resolved blocker scope", () => {
+  const unused = {
+    agents: ["researcher"], webAgents: ["researcher"], skills: [],
+    sources: ["web_search", "git_log"],
+  };
+  const blocker = "Why test_calc fails is unknown";
+  assert.ok(blockerSourceNames(blocker, unused).some((name) => /web_search/.test(name)),
+    "direct callers without a scope still fall back to blockerScope(blocker)");
+  const projectNames = blockerSourceNames(blocker, unused, "project");
+  assert.ok(projectNames.some((name) => /git log/.test(name)));
+  assert.equal(projectNames.some((name) => /web_search/.test(name)), false);
+
+  const text = reasonFor(["hearing"], {
+    blocker, blockerScope: "project",
+    kinds: [{ kind: "stuck", sense: "hearing", juryOnly: false }],
+  }, unused, { hearing: 0 });
+  assert.match(text, /git log/);
+  assert.match(text, /project notes/);
+  assert.doesNotMatch(text, /web_search|web search/,
+    "a project-scoped blocker does not name web search even when the words alone scan outside");
+});
+
+test("failed web searches are excluded from hearing counts and shape the widen order", () => {
+  const failed = {
+    name: "web_search", status: "completed", input: { query: "test_calc" },
+    output: { content: [{ type: "text",
+      text: "rate limit of the search service\nsecond line detail" }] },
+  };
+  const errored = {
+    name: "mcp__any__web_search", status: "error", isError: true,
+    input: { query: "test_calc" }, output: "service unavailable tomorrow\nmore detail",
+  };
+  assert.equal(webSearchFailureOfRow(failed), "rate limit of the search service");
+  assert.equal(webSearchFailureOfRow(errored), "service unavailable tomorrow");
+  assert.equal(failedWebSearch([failed, errored]), "rate limit of the search service");
+  assert.equal(webSearchFailureOfRow({
+    name: "web_search", status: "completed", input: { query: "x" },
+    output: "Gateway 403 caused by an expired upstream token.",
+  }), null, "a successful result that merely explains a 403 is not a failed search");
+  assert.equal(evidenceHearingForScope([failed], "outside"), 0);
+  assert.equal(evidenceHearingForScope([failed], "project"), 0);
+  assert.equal(evidenceHearing([failed]), 0);
+
+  const ask = {
+    blocker: "The site error text cannot be explained", blockerScope: "outside",
+    kinds: [{ kind: "stuck", sense: "hearing", juryOnly: false }],
+  };
+  const retry = reasonFor(["hearing"], ask, {
+    agents: ["researcher"], webAgents: ["researcher"], skills: [],
+    sources: ["web_search", "git_log"], failedSearchError: "rate limit of the search service\nsecond line detail",
+  }, { hearing: 0 });
+  assert.match(retry, /The web search failed with "rate limit of the search service"/);
+  assert.match(retry, /Try once more with other words; if it fails again, say so in the answer and stop/);
+  assert.doesNotMatch(retry, /second line detail/, "only the first line of the error is shown");
+  assert.doesNotMatch(retry, /researcher|web_search/);
+
+  const pageReader = reasonFor(["hearing"], ask, {
+    agents: ["researcher"], webAgents: ["researcher"], skills: [],
+    sources: ["web_fetch", "researcher"], failedSearchError: "rate limit of the search service",
+  }, { hearing: 0 });
+  assert.match(pageReader, /web_fetch \(the web page reader\)/);
+  assert.match(pageReader, /The web search failed with "rate limit of the search service"/);
+  assert.doesNotMatch(pageReader, /researcher/);
+});
+
+test("ask-triggered widening uses the job wording and reply stuck claims keep the blocker quote", () => {
+  const unused = { agents: [], skills: [], sources: ["web_search"] };
+  const askText = reasonFor(["hearing"], {
+    blocker: "Investigate the intermittent 403 on the gateway. Explain the cause.",
+    blockerScope: "outside", trigger: "ask",
+    kinds: [{ kind: "stuck", sense: "hearing", juryOnly: false }],
+  }, unused, { hearing: 0 });
+  assert.match(askText,
+    /This job asks for the cause of something outside the project, and no web source was opened for it\./);
+  assert.doesNotMatch(askText, /You reported a blocker|Investigate the intermittent 403/);
+  assert.match(askText, /web_search/);
+
+  const replyText = reasonFor(["hearing"], {
+    blocker: "The site error text cannot be explained", blockerScope: "outside",
+    kinds: [{ kind: "stuck", sense: "hearing", juryOnly: false }],
+  }, unused, { hearing: 0 });
+  assert.match(replyText,
+    /You reported a blocker: "The site error text cannot be explained"/);
+  assert.doesNotMatch(replyText, /This job asks for the cause/);
+});
+
+test("researcher handbook tools decide whether the widen order can name it", { concurrency: false }, (t) => {
+  const { agent, project } = isolated(t, "w4-researcher-tools");
+  const dir = join(agent, "workforce", "agents");
+  mkdirSync(dir, { recursive: true });
+  const handbook = (tools: string) => `---\nname: researcher\ndescription: test researcher\n` +
+    `tools: [${tools}]\nspawn: false\nreadonly: true\n---\nRead only.\n`;
+  writeFileSync(join(dir, "researcher.md"), handbook("read"));
+  const noWeb = unusedInstruments(listInstruments({ cwd: project }),
+    { sources: [], agents: [], skills: [] },
+    { ask: "Explain the cause.", cwd: project, activeTools: ["read", "bash"] });
+  assert.equal((noWeb.webAgents || []).includes("researcher"), false);
+  const ask = {
+    blocker: "The site error text cannot be explained", blockerScope: "outside",
+    kinds: [{ kind: "stuck", sense: "hearing", juryOnly: false }],
+  };
+  assert.doesNotMatch(reasonFor(["hearing"], ask, noWeb, { hearing: 0 }), /researcher/,
+    "a handbook without a web tool never names the researcher");
+
+  writeFileSync(join(dir, "researcher.md"), handbook("read, web_fetch"));
+  const withWeb = unusedInstruments(listInstruments({ cwd: project }),
+    { sources: [], agents: [], skills: [] },
+    { ask: "Explain the cause.", cwd: project, activeTools: ["read", "bash"] });
+  assert.equal((withWeb.webAgents || []).includes("researcher"), true);
+  assert.match(reasonFor(["hearing"], ask, withWeb, { hearing: 0 }), /researcher/,
+    "a handbook with a web tool allows the researcher fallback");
 });
 
 test("stuck fire key persists once per issue+row hash+normalized blocker under owned lock", { concurrency: false }, (t) => {
@@ -395,8 +517,11 @@ test("live-like peer pointer intermittent 403: git log only does not satisfy, we
   const stuck = stuckEntries(result, event);
   assert.equal(stuck.length, 1, "stuck fires even though git log opened hearing");
   const content = String(stuck[0].content);
-  assert.match(content, /Investigate the intermittent 403/i,
-    "the instruction quotes the outside ask blocker");
+  assert.match(content,
+    /This job asks for the cause of something outside the project, and no web source was opened for it\./,
+    "ask-triggered widening states the job asks for an outside cause");
+  assert.doesNotMatch(content, /You reported a blocker/,
+    "the peer request is not framed as a blocker someone reported");
   assert.match(content, /web_search|web search/i, "it names web search for the outside blocker");
 
   await host.emit("tool_execution_end", {
@@ -705,6 +830,9 @@ test("made-up long order with conditional stop fires ask widening at call 25 onc
   });
   const text = added(twentyFifth);
   assert.match(text, /Stop hook reported a problem/);
+  assert.match(text,
+    /This job asks for the cause of something outside the project, and no web source was opened for it\./);
+  assert.doesNotMatch(text, /You reported a blocker/);
   assert.match(text, /web_search|web search/i);
   assert.match(text, /what you searched and what it showed/i);
   const twentySixth = await host.emit("tool_result", {
@@ -736,11 +864,41 @@ test("end-of-turn ask widening fires despite log 403 and rate-limiting reply, on
   assert.equal(one?.continue, true);
   const stuck = stuckEntries(one, first);
   assert.equal(stuck.length, 1);
+  assert.match(String(stuck[0].content),
+    /This job asks for the cause of something outside the project, and no web source was opened for it\./);
+  assert.doesNotMatch(String(stuck[0].content), /You reported a blocker/);
   assert.match(String(stuck[0].content), /web_search|web search/i);
   assert.match(String(stuck[0].content), /what you searched and what it showed/i);
   const second = turnEnd("The likely cause is rate limiting.");
   const two = await host.emit("turn_end", second);
   assert.equal(stuckEntries(two, second).length, 0, "once per row");
+  await host.shutdown();
+});
+
+test("ask widening after a failed web search names the failure and retries once", { concurrency: false, timeout: 20000 }, async (t) => {
+  const { project } = isolated(t, "w4-ask-failed-search");
+  const session = "ses-w4-ask-failed-search";
+  const host = await createHost(project, session, ["read", "bash", "web_search"]);
+  await host.emit("input", { source: "user",
+    text: "Investigate the intermittent HTTP 403 on the vendor site. The cause is still unknown." });
+  await host.emit("tool_execution_end", {
+    toolCallId: "call-search-fail", toolName: "mcp__proof__web_search", isError: false,
+    args: { query: "vendor intermittent 403" },
+    result: { content: [{ type: "text",
+      text: "rate limit of the search service\nplease retry later" }] },
+  });
+  const event = turnEnd("The cause is unknown.");
+  const result = await host.emit("turn_end", event);
+  assert.equal(result?.continue, true, "a failed search does not satisfy hearing");
+  const stuck = stuckEntries(result, event);
+  assert.equal(stuck.length, 1);
+  const content = String(stuck[0].content);
+  assert.match(content,
+    /This job asks for the cause of something outside the project, and no web source was opened for it\./);
+  assert.match(content, /The web search failed with "rate limit of the search service"/);
+  assert.match(content, /Try once more with other words; if it fails again, say so in the answer and stop/);
+  assert.doesNotMatch(content, /please retry later/);
+  assert.doesNotMatch(content, /You reported a blocker/);
   await host.shutdown();
 });
 

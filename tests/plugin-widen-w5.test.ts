@@ -33,7 +33,7 @@ function isolated(t: any) {
   }
   for (const key of ["HOME", "PI_CODING_AGENT_DIR", "PATH"]) saved.set(key, process.env[key]);
   for (const key of Object.keys(process.env)) {
-    if (key.startsWith("PI_WORKFORCE_") || key === "PWF_WORKFORCE_EXTENSION") delete process.env[key];
+    if (key.startsWith("PI_WORKFORCE_") || key.startsWith("PWF_")) delete process.env[key];
   }
   const root = mkdtempSync(join(tmpdir(), "pwf-w5-"));
   const home = join(root, "home");

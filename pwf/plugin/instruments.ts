@@ -7,7 +7,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { agentDir } from "./config.ts";
-import { discoverAgents } from "./agents.ts";
+import { discoverAgents, parseAgent } from "./agents.ts";
 import { isCodemodeToolName, toolSources } from "./classify.ts";
 
 export const NAME_LIMIT = 8;
@@ -33,6 +33,7 @@ export interface InstrumentList {
   agents: string[];
   skills: string[];
   skillEntries: SkillEntry[];
+  webAgents?: string[];
 }
 
 export interface ListInstrumentsOptions {
@@ -56,6 +57,8 @@ export interface UnusedInstruments {
   sources: string[];
   skillsInstalled?: number;
   skillsFitting?: number;
+  webAgents?: string[];
+  failedSearchError?: string;
 }
 
 export interface UnusedNoteOptions {
@@ -67,6 +70,7 @@ export interface UnusedOptions {
   cwd?: string;
   activeTools?: string[];
   gitRepo?: boolean;
+  failedSearchError?: string;
 }
 
 const FM_RX = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/;
@@ -246,7 +250,8 @@ export function listInstruments(options?: ListInstrumentsOptions | string[],
         skills.push(entry);
       }
     }
-    return { agents: agents.sort(), skills: skills.map((entry) => entry.name), skillEntries: skills };
+    return { agents: agents.sort(), skills: skills.map((entry) => entry.name),
+      skillEntries: skills, webAgents: [] };
   }
   const opts = (options || {}) as ListInstrumentsOptions;
   const cwd = opts.cwd || process.cwd();
@@ -258,17 +263,38 @@ export function listInstruments(options?: ListInstrumentsOptions | string[],
     join(homedir(), ".agents"),
   ];
   const agents: string[] = [];
+  const webAgents: string[] = [];
+  const markWebAgent = (name: unknown, tools: unknown) => {
+    const clean = String(name ?? "").trim();
+    if (!clean) return;
+    const list = Array.isArray(tools) ? tools : [];
+    if (toolsIncludeWeb(list)) uniquePush(webAgents, clean);
+  };
   if (Array.isArray(opts.agents)) {
     for (const name of opts.agents) uniquePush(agents, String(name));
   } else {
     try {
-      for (const agent of discoverAgents(cwd)) uniquePush(agents, agent.name);
+      for (const agent of discoverAgents(cwd)) {
+        uniquePush(agents, agent.name);
+        markWebAgent(agent.name, agent.tools);
+      }
     } catch { /* missing handbook roots are not a missing instrument */ }
   }
   for (const root of roots) {
     if (!root) continue;
     if (!Array.isArray(opts.agents)) {
       for (const name of agentNamesFromRoot(root, read)) uniquePush(agents, name);
+      for (const dir of [join(root, "agents"), join(root, "workforce", "agents")]) {
+        let names: string[];
+        try { names = read(dir).slice().sort(); } catch { continue; }
+        for (const file of names) {
+          if (!file.endsWith(".md") || file.startsWith(".")) continue;
+          try {
+            const agent = parseAgent(join(dir, file));
+            markWebAgent(agent.name, agent.tools);
+          } catch { /* malformed or unreadable handbooks are not instruments */ }
+        }
+      }
     }
   }
   let skillEntries: SkillEntry[];
@@ -287,10 +313,12 @@ export function listInstruments(options?: ListInstrumentsOptions | string[],
     }
   }
   agents.sort();
+  webAgents.sort();
   return {
     agents,
     skills: skillEntries.map((entry) => entry.name),
     skillEntries,
+    webAgents,
   };
 }
 
@@ -329,6 +357,11 @@ function isInsideGitRepo(dir: string | undefined): boolean {
     if (!parent || parent === current) return false;
     current = parent;
   }
+}
+
+function toolsIncludeWeb(tools: unknown[]): boolean {
+  return tools.some((tool) => toolSources(String(tool ?? ""), {}).some((source) =>
+    source.source === "web_search" || source.source === "web_fetch"));
 }
 
 function hasWebToolSource(activeTools: string[], kind: "web_search" | "web_fetch"): boolean {
@@ -466,6 +499,12 @@ export function unusedInstruments(instruments: InstrumentList, used: UsedSourceS
   const sources = availableSources(found, options)
     .filter((source) => spentSources.indexOf(source) === -1);
   const hasAsk = options && Object.prototype.hasOwnProperty.call(options, "ask");
+  const extra: { webAgents?: string[]; failedSearchError?: string } = {};
+  const webAgents = Array.isArray(found.webAgents) ? found.webAgents : [];
+  if (webAgents.length) extra.webAgents = webAgents.slice();
+  const failedSearchError = typeof options.failedSearchError === "string" && options.failedSearchError.trim()
+    ? options.failedSearchError : "";
+  if (failedSearchError) extra.failedSearchError = failedSearchError;
   if (hasAsk) {
     const fitting = fittingSkills(found, String(options.ask || ""));
     const skills = fitting.filter((name) => spentSkills.indexOf(name) === -1);
@@ -475,10 +514,11 @@ export function unusedInstruments(instruments: InstrumentList, used: UsedSourceS
       sources,
       skillsInstalled: (found.skills || []).length,
       skillsFitting: fitting.length,
+      ...extra,
     };
   }
   const skills = (found.skills || []).filter((name) => spentSkills.indexOf(name) === -1);
-  return { agents, skills, sources, skillsInstalled: (found.skills || []).length };
+  return { agents, skills, sources, skillsInstalled: (found.skills || []).length, ...extra };
 }
 
 function countValue(counts: any, sense: string): number {

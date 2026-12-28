@@ -314,6 +314,54 @@ function resultTextOf(result: any): string {
   return "";
 }
 
+// A web search result that reports a failure, refusal or rate limit is not a hearing
+// source. Status error/isError always counts; a completed call counts only when its
+// output reports failure, never merely because the content mentions a status code.
+const WEB_SEARCH_FAILURE = new RegExp(
+  "\\b(?:fail(?:ed|ure|s)?|refus(?:ed|es|al|e)|blocked|forbidden|unauthorized" +
+  "|permission denied|access denied|denied|not permitted|not allowed|no access" +
+  "|unavailable|rate[- ]?limit(?:ed|ing)?|too many requests|quota(?: exceeded)?" +
+  "|timed out|connection refused|ECONNREFUSED|ENOTFOUND|EACCES|EPERM)\\b" +
+  "|\\bHTTP\\s+[45]\\d\\d\\b" +
+  "|^\\s*(?:HTTP\\s+)?(?:401|403|429)\\b" +
+  "|\\b(?:429|5\\d\\d)\\b" +
+  "|\\b(?:search|query|service|request|tool|api|returned|returning|got|status|code)\\b" +
+    "[^.\\n]{0,30}\\b(?:401|403|429)\\b" +
+  "|\\b(?:search|query|service|request|tool|api)\\b[^.\\n]{0,30}\\berror\\b" +
+  "|^\\s*error\\b|\\berror\\s*:", "i");
+
+function firstLineOf(text: unknown): string {
+  const line = String(text || "").split(/\r?\n/).map((part) => part.trim()).find(Boolean) || "";
+  return line.slice(0, 200);
+}
+
+export function webSearchFailureOfRow(row: any): string | null {
+  if (!row || typeof row !== "object") return null;
+  const name = String(row.name ?? row.toolName ?? "");
+  if (!name) return null;
+  const input = row.input ?? row.args ?? row.arguments ?? {};
+  if (!toolSources(name, input).some((source) => source.source === "web_search")) return null;
+  const output = row.output !== undefined ? row.output : row.result;
+  const text = resultTextOf(output) + "\n" +
+    String(row.error ?? row.output?.error ?? row.result?.error ?? "");
+  const status = String(row.status || "").toLowerCase();
+  const detailsStatus = String(row.output?.details?.status ?? row.result?.details?.status ?? "").toLowerCase();
+  const isError = row.isError === true || status === "error" || status === "failed" ||
+    row.output?.isError === true || row.result?.isError === true ||
+    detailsStatus === "error" || detailsStatus === "failed";
+  if (isError) return firstLineOf(text) || "web search failed";
+  if (WEB_SEARCH_FAILURE.test(text)) return firstLineOf(text) || "web search failed";
+  return null;
+}
+
+export function failedWebSearch(rows: any[]): string | null {
+  for (const row of rows || []) {
+    const error = webSearchFailureOfRow(row);
+    if (error) return error;
+  }
+  return null;
+}
+
 function detailsOfRow(row: any): any[] {
   if (!row || typeof row !== "object") return [];
   const out: any[] = [];
@@ -521,6 +569,7 @@ export function evidenceHearingForScope(rows: any[], scope: "outside" | "project
   for (const row of rows || []) {
     if (!row || typeof row !== "object") continue;
     if (String(row.status || "").toLowerCase() === "error" || row.isError === true) continue;
+    if (webSearchFailureOfRow(row)) continue;
     const name = String(row.name ?? row.toolName ?? "");
     if (!name) continue;
     const input = row.input ?? row.args ?? row.arguments ?? {};
@@ -545,6 +594,7 @@ export function evidenceHearing(rows: any[]): number {
   for (const row of rows || []) {
     if (!row || typeof row !== "object") continue;
     if (String(row.status || "").toLowerCase() === "error" || row.isError === true) continue;
+    if (webSearchFailureOfRow(row)) continue;
     const name = String(row.name ?? row.toolName ?? "");
     if (!name) continue;
     const input = row.input ?? row.args ?? row.arguments ?? {};

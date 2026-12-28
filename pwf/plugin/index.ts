@@ -32,7 +32,7 @@ import { registerQuestionTool } from "./question.ts";
 import { bindReportContext, currentReportContext, reportDegrade, reportNotice } from "./report.ts";
 import { DELEGATION_GUIDANCE, registerNestedStepCap, registerSubagentTool, type LiveAgentSnapshot } from "./subagent.ts";
 import { appendOwnedJsonl, paths, readBytesNoFollow, readJsonFile, safeId, sha256, withStateLock, writeOwnedJson } from "./state.ts";
-import { causeAskBlocker, claimTrips, evidenceHearing, failedAttempt, gateTrips, hasLimitText, hasWebSearchTool, loadThresholds, seat, sampleRate } from "./seating.ts";
+import { causeAskBlocker, claimTrips, evidenceHearing, failedAttempt, failedWebSearch, gateTrips, hasLimitText, hasWebSearchTool, loadThresholds, seat, sampleRate } from "./seating.ts";
 import { declaredHold, unfinished } from "./stop.ts";
 import { initialLoopState, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
 import { HEAD, WAITING, fileRows, heldByAgent, rowKey, signature, workable } from "./queue.ts";
@@ -407,23 +407,28 @@ export default function workforce(pi: ExtensionAPI): void {
   }
 
   function askWidenInstruction(ctx: ExtensionContext, session: string, rowAsk: string,
-    blocker: string, counts: Record<string, number>): string {
-    const unused = unusedForRow(ctx.cwd, session, rowAsk || "row cause ask");
+    blocker: string, counts: Record<string, number>, extraRows: any[] = []): string {
+    const unused = unusedForRow(ctx.cwd, session, rowAsk || "row cause ask", extraRows);
     return reasonFor(["hearing"], {
       injected: false, senses: [], kinds: [{ kind: "stuck", sense: "hearing", juryOnly: false }],
-      blocker, blockerScope: "outside",
+      blocker, blockerScope: "outside", trigger: "ask",
     }, unused, counts);
   }
 
-  function unusedForRow(cwd: string, session: string, askText: string): any {
+  function unusedForRow(cwd: string, session: string, askText: string, extraRows: any[] = []): any {
     let found: any;
     try { found = listInstruments({ cwd, loadedSkills: loadedSkills.get(session) }); }
     catch (error) {
       reportDegrade({ ctx: currentReportContext(), where: "instruments", error });
       found = { agents: [], skills: [], skillEntries: [] };
     }
-    const used = usedSources(evidence.get(session) ?? [], skillUseMessages.get(session) ?? []);
-    return unusedInstruments(found, used, { ask: askText, cwd, activeTools: activeToolNames() });
+    const rows = [...(evidence.get(session) ?? []), ...(Array.isArray(extraRows) ? extraRows : [])];
+    const used = usedSources(rows, skillUseMessages.get(session) ?? []);
+    const failedSearchError = failedWebSearch(rows);
+    return unusedInstruments(found, used, {
+      ask: askText, cwd, activeTools: activeToolNames(),
+      ...(failedSearchError ? { failedSearchError } : {}),
+    });
   }
 
   function currentGuardState(session: string): WorkItemGuardState {
@@ -652,10 +657,8 @@ export default function workforce(pi: ExtensionAPI): void {
             }
           } catch (error) { degrade(ctx, "answer_reply", error); }
         }
-        if (closedNow && closed) {
-          closed.delete(issue.id);
-          if (!closed.size) closedThisTurn.delete(session);
-        }
+        // Keep the closed mark for this user turn: our own continuation keeps the same
+        // logical turn, and the last reply of it must replace the earlier digest.
         seen.set(issue.id, issue.answerDigest ?? null);
       } else if (issue.state === "open") {
         seen.delete(issue.id);
@@ -1495,7 +1498,7 @@ export default function workforce(pi: ExtensionAPI): void {
                   [sense, current[sense]?.successes ?? 0]));
                 additions.push({ type: "text",
                   text: "Stop hook reported a problem:\n" +
-                    askWidenInstruction(ctx, session, row.rowAsk, blocker, counts) });
+                    askWidenInstruction(ctx, session, row.rowAsk, blocker, counts, state.rows) });
               }
             }
           }
@@ -1623,6 +1626,7 @@ export default function workforce(pi: ExtensionAPI): void {
     // Pi print mode prints only when the final message is the assistant's; drop trailing
     // custom messages this handler added when the turn really ends, keeping their text.
     const finishEntries = (): any[] => {
+      closedThisTurn.delete(session);
       if (!printMode) return event.entries;
       const added = Array.isArray(event.entries) ? event.entries.slice(incomingCount) : [];
       const dropped = added.filter((entry: any) => entry?.type === "custom_message");
@@ -1645,7 +1649,10 @@ export default function workforce(pi: ExtensionAPI): void {
         }
       }
       ledgerTurnEnd(ctx.cwd, session, issueId, reply, toolCounts.get(session) ?? 0, sessionChannels);
-      if (!issueId) return;
+      if (!issueId) {
+        closedThisTurn.delete(session);
+        return;
+      }
       let closedBefore = new Set<string>();
       try { closedBefore = new Set(loadSessionIssues(ctx.cwd, session).filter((row: any) => row?.state === "closed").map((row: any) => row.id)); } catch { closedBefore = new Set(); }
       if (!checklistSynced.has(session)) absorbAllSessionChecklists(ctx.cwd, session);
@@ -1656,7 +1663,10 @@ export default function workforce(pi: ExtensionAPI): void {
         }
       } catch { /* closure bookkeeping is advisory */ }
       const active = resolveCurrentWork(ctx.cwd, session, issueId);
-      if (!active) return;
+      if (!active) {
+        closedThisTurn.delete(session);
+        return;
+      }
       issueId = active.issue.id;
       currentIssue.set(session, issueId);
       let work = active;
@@ -1763,13 +1773,15 @@ export default function workforce(pi: ExtensionAPI): void {
       })();
       const usedAtStop = usedSources(evidenceRows, skillUseMessages.get(session) ?? []);
       const activeToolsNow = activeToolNames();
+      const failedSearchError = failedWebSearch(evidenceRows);
       const unusedForAsk = (preferred?: string): any => {
         const workedRow = workedRowFor(loop);
         const askText = fullAskFor(issue, work.asks,
           preferred ?? workedRow?.rowAsk ?? loop?.planned ??
             (fullIssueAskNow || work.asks?.prompt || issue.ask || ""));
         return unusedInstruments(foundInstruments, usedAtStop,
-          { ask: askText, cwd: ctx.cwd, activeTools: activeToolsNow });
+          { ask: askText, cwd: ctx.cwd, activeTools: activeToolsNow,
+            ...(failedSearchError ? { failedSearchError } : {}) });
       };
       const tryJury = async (targetWork: { issue: any; asks: any }, targetId: string,
         rowOptions: { rowAsk?: string; rowStatus?: string; rowKinds?: any[]; rowSenses?: any[] } = {},
@@ -2027,7 +2039,8 @@ export default function workforce(pi: ExtensionAPI): void {
           if (causeBlocker && claimWidenOnce(ctx, session, issueId, rowAskNow, causeBlocker, "ask")) {
             markAskFired(session, issueId, rowAskNow);
             const countsForAsk = { ...numericCounts, hearing: rowHearingNow };
-            const reason = askWidenInstruction(ctx, session, rowAskNow, causeBlocker, countsForAsk);
+            const reason = askWidenInstruction(ctx, session, rowAskNow, causeBlocker,
+              countsForAsk, askEvidence);
             skipGateTurn.add(session);
             refreshWorkforceUi(ctx, session, issueId);
             return {
@@ -2296,6 +2309,9 @@ export default function workforce(pi: ExtensionAPI): void {
       };
     } catch (error) {
       degrade(ctx, "turn_end", error);
+      if (!(Array.isArray((event as any).toolResults) && (event as any).toolResults.length > 0)) {
+        closedThisTurn.delete(session);
+      }
       if (printMode && Array.isArray(event.entries) && event.entries.length > incomingCount) {
         return { entries: finishEntries() };
       }

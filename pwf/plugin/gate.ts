@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { Sense } from "./classify.ts";
+import { type Sense, toolSources } from "./classify.ts";
 import { appendUnused } from "./instruments.ts";
 import { type ChannelSnapshot, ledgerGate } from "./ledger.ts";
 import { blockerScope, normalizeBlocker } from "./seating.ts";
@@ -32,6 +32,7 @@ export interface GateAsk {
   senses?: string[];
   blocker?: string;
   blockerScope?: "outside" | "project";
+  trigger?: "ask" | "reply" | "stuck" | string;
 }
 
 export function blockingSenses(ask: GateAsk | null | undefined): string[] {
@@ -49,6 +50,9 @@ export interface GateUnused {
   sources?: string[];
   skillsInstalled?: number;
   skillsFitting?: number;
+  webAgents?: string[];
+  agentTools?: Record<string, string[] | boolean>;
+  failedSearchError?: string;
 }
 
 // W4/W5e: order unused sources by the blocker's scope. Never name a source the turn already
@@ -66,16 +70,36 @@ const SOURCE_ACTION: Record<string, string> = {
   record: "the project notes (changes, decisions)",
 };
 const PROJECT_NOTES = "the project notes (changes, decisions)";
-export function blockerSourceNames(blocker: string, unused?: GateUnused): string[] {
+function agentHasWebTool(unused: GateUnused, agent: string): boolean {
+  if (Array.isArray(unused.webAgents) && unused.webAgents.indexOf(agent) !== -1) return true;
+  const raw = unused.agentTools && typeof unused.agentTools === "object"
+    ? (unused.agentTools as any)[agent] : undefined;
+  if (raw === true) return true;
+  const tools = Array.isArray(raw) ? raw : [];
+  return tools.some((tool) => toolSources(String(tool), {}).some((source) =>
+    source.source === "web_search" || source.source === "web_fetch"));
+}
+export function blockerSourceNames(blocker: string, unused?: GateUnused,
+  scope?: "outside" | "project"): string[] {
   if (!unused || !Array.isArray(unused.sources)) return [];
   const available = new Set(unused.sources);
   const agents = new Set(Array.isArray(unused.agents) ? unused.agents : []);
-  const outside = blockerScope(blocker) !== "project";
-  const order = outside ? SOURCE_ORDER_OUTSIDE : SOURCE_ORDER_PROJECT;
+  const outside = (scope || blockerScope(blocker)) !== "project";
+  const failed = typeof unused.failedSearchError === "string" && Boolean(unused.failedSearchError.trim());
   const out: string[] = [];
+  if (outside && failed) {
+    // A failed search is already spent; prefer the page reader when present. Never fall
+    // back to the researcher here: it has the same search tool or none.
+    if (available.has("web_fetch")) out.push(SOURCE_ACTION.web_fetch);
+    return out;
+  }
+  const order = outside ? SOURCE_ORDER_OUTSIDE : SOURCE_ORDER_PROJECT;
   for (const source of order) {
     if (!available.has(source)) continue;
-    if (outside && source === "researcher" && available.has("web_search")) continue;
+    if (outside && source === "researcher") {
+      if (available.has("web_search")) continue;
+      if (!agentHasWebTool(unused, source)) continue;
+    }
     if (AGENT_SOURCES.has(source) && !agents.has(source)) continue;
     const label = SOURCE_ACTION[source];
     if (label) out.push(label);
@@ -91,26 +115,46 @@ export function reasonFor(missing: string[], ask: GateAsk, unused?: GateUnused, 
     const blocker = String(ask.blocker).replace(/\s+/g, " ").trim();
     const quoted = JSON.stringify(blocker.length > 240 ? blocker.slice(0, 237) + "..." : blocker);
     const scope = ask.blockerScope || blockerScope(blocker);
-    const named = blockerSourceNames(blocker, unused);
+    const named = blockerSourceNames(blocker, unused, scope);
+    const failedError = typeof unused?.failedSearchError === "string"
+      ? String(unused.failedSearchError).split(/\r?\n/).map((line) => line.trim()).find(Boolean) || ""
+      : "";
+    const askTriggered = ask.trigger === "ask";
     let targets = named.join(", then ");
     if (scope === "project" && named.length &&
         !named.some((name) => name.indexOf("project notes") !== -1) &&
         named.some((name) => name.indexOf("git log") !== -1)) {
       targets = targets + ", and " + PROJECT_NOTES;
     }
-    const action = named.length
-      ? "Open " + targets + " now. "
-      : "Open an unused source for this row now. ";
-    const hasWebSearch = named.some((name) => name.indexOf("web_search") !== -1);
-    const hasWebFetch = named.some((name) => name.indexOf("web_fetch") !== -1);
-    const searchNote = scope === "outside" && hasWebSearch
-      ? (hasWebFetch
-        ? "Search the web first, then open the page reader for what it finds. "
-        : "Search the web first. ")
-      : "";
-    text = "A widen check, not a new request. You reported a blocker: " + quoted + ". " +
-      "It says something cannot be done, tested, found or explained, or the cause is unknown, " +
-      "and no hearing source was opened for this row. " + action + searchNote +
+    let action: string;
+    let searchNote = "";
+    if (scope === "outside" && failedError) {
+      const failed = "The web search failed with " + JSON.stringify(failedError) + ". ";
+      if (named.length) {
+        action = failed + "Open " + targets + " now. ";
+      } else {
+        action = failed + "Try once more with other words; if it fails again, " +
+          "say so in the answer and stop. ";
+      }
+    } else {
+      action = named.length
+        ? "Open " + targets + " now. "
+        : "Open an unused source for this row now. ";
+      const hasWebSearch = named.some((name) => name.indexOf("web_search") !== -1);
+      const hasWebFetch = named.some((name) => name.indexOf("web_fetch") !== -1);
+      searchNote = scope === "outside" && hasWebSearch
+        ? (hasWebFetch
+          ? "Search the web first, then open the page reader for what it finds. "
+          : "Search the web first. ")
+        : "";
+    }
+    const opening = askTriggered
+      ? "This job asks for the cause of something outside the project, and no web source " +
+        "was opened for it. "
+      : "You reported a blocker: " + quoted + ". It says something cannot be done, " +
+        "tested, found or explained, or the cause is unknown, and no hearing source was " +
+        "opened for this row. ";
+    text = "A widen check, not a new request. " + opening + action + searchNote +
       "After you check, say what you searched and what it showed, then answer. " +
       "This is the only continuation for this turn.";
     return text;
