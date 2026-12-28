@@ -802,6 +802,46 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
     if (ctx?.hasUI && typeof ctx.ui?.notify === "function") ctx.ui.notify(line, "warning");
     else process.stderr.write(line + "\n");
   };
+  const backgroundStartLine = (label: string | undefined, pid: number | undefined): string => {
+    const what = label ? ` ${label} command` : "";
+    const pidPart = pid !== undefined ? ` (pid ${pid})` : "";
+    return `Running${what} in background${pidPart}.`;
+  };
+  const sendHiddenModelDetail = (customType: string, content: string, details: any) => {
+    const sendMessage = (pi as any).sendMessage;
+    if (typeof sendMessage !== "function") {
+      process.stderr.write(`Workforce ${customType} delivery degraded: pi.sendMessage unavailable\n`);
+      return;
+    }
+    const fail = (error: unknown) => {
+      process.stderr.write(`Workforce ${customType} delivery failed: ${error instanceof Error ? error.message : String(error)}\n`);
+    };
+    try {
+      const pending = sendMessage.call(pi, {
+        customType,
+        content,
+        display: false,
+        details,
+      }, { deliverAs: "steer" });
+      if (pending && typeof pending.catch === "function") pending.catch(fail);
+    } catch (error) {
+      fail(error);
+    }
+  };
+  const stripInternalResultContent = (content: any[]): any[] => {
+    const cleaned: any[] = [];
+    for (const block of content) {
+      if (!block || block.type !== "text" || typeof block.text !== "string") {
+        cleaned.push(block);
+        continue;
+      }
+      const lines = block.text.split(/\r?\n/).filter((line) =>
+        !/^\s*(?:PWF_BG_PID=\d+|PWF_BG_LOG=.*|\[workforce background\].*|\[workforce heavy advisory\].*)\s*$/.test(line));
+      const text = lines.join("\n").trim();
+      if (text) cleaned.push({ ...block, text });
+    }
+    return cleaned;
+  };
   const deliverBackgroundNotice = (ctx: any, notice: any) => {
     const content = `Workforce background: ${formatBackgroundNotice(notice)}`;
     notifyBackgroundUser(ctx, notice);
@@ -1027,12 +1067,17 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
   });
 
   pi.on("tool_result", async (event, ctx) => {
+    const originalContent = Array.isArray(event.content) ? event.content : [];
     const additions: any[] = [];
     if (stdinWarnings.delete(event.toolCallId)) {
       additions.push({ type: "text", text: "[workforce] This bash command reads stdin; pass a heredoc or file instead." });
     }
+    const resultText = JSON.stringify(originalContent);
+    const rawBackgroundMarkers = /PWF_BG_(?:PID|LOG)=|\[workforce background\]/.test(resultText);
+    let backgroundShort: string | undefined;
+    let backgroundDetail: string | undefined;
+    let backgroundMeta: Record<string, any> | undefined;
     if (backgroundCalls.delete(event.toolCallId)) {
-      const resultText = JSON.stringify(event.content ?? []);
       const pid = extractBackgroundPid(resultText);
       const autoLog = autoBackgroundLogs.get(event.toolCallId);
       const logPath = autoLog ?? extractBackgroundLog(resultText);
@@ -1048,15 +1093,56 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
         const detail = autoLabel
           ? `${autoLabel} command running in background as pid ${pid}${logPath ? `; log: ${logPath}` : ""}; ${message}`
           : logPath ? `tracked background pid ${pid}; log: ${logPath}; ${message}` : message;
-        additions.push({ type: "text", text: `[workforce background] ${detail}` });
+        backgroundDetail = `[workforce background] ${detail}`;
+        backgroundMeta = { pid, logPath, label: autoLabel, tracked: message };
+        backgroundShort = backgroundStartLine(autoLabel, pid);
+      } else if (rawBackgroundMarkers) {
+        const logPath = autoLog ?? extractBackgroundLog(resultText);
+        const detail = `${autoLabel ? `${autoLabel} command running in background` : "background command running"}${logPath ? `; log: ${logPath}` : ""}`;
+        backgroundDetail = `[workforce background] ${detail}`;
+        backgroundMeta = { logPath, label: autoLabel };
+        backgroundShort = backgroundStartLine(autoLabel, undefined);
       }
+    } else if (rawBackgroundMarkers) {
+      const detailPid = /(?:as pid|background pid) (\d+)/.exec(resultText);
+      const detailLog = /log: ([^;\\"\s]+)/.exec(resultText);
+      const pid = extractBackgroundPid(resultText) ?? (detailPid ? Number(detailPid[1]) : undefined);
+      const logPath = extractBackgroundLog(resultText) ?? (detailLog ? detailLog[1] : undefined);
+      const detail = pid
+        ? `background command running as pid ${pid}${logPath ? `; log: ${logPath}` : ""}`
+        : `background command running${logPath ? `; log: ${logPath}` : ""}`;
+      backgroundDetail = `[workforce background] ${detail}`;
+      backgroundMeta = { pid, logPath };
+      backgroundShort = backgroundStartLine(undefined, pid);
     }
     const heavyNotice = heavyNotices.get(event.toolCallId);
-    if (heavyNotice !== undefined) {
-      heavyNotices.delete(event.toolCallId);
-      additions.push({ type: "text", text: `[workforce heavy advisory] ${heavyNotice}` });
+    if (heavyNotice !== undefined) heavyNotices.delete(event.toolCallId);
+    const modelLines: string[] = [];
+    if (backgroundDetail) modelLines.push(backgroundDetail);
+    if (heavyNotice !== undefined) modelLines.push(`[workforce heavy advisory] ${heavyNotice}`);
+    if (modelLines.length) {
+      const customType = backgroundDetail ? "workforce-background-start" : "workforce-heavy-advisory";
+      sendHiddenModelDetail(customType, modelLines.join("\n"), {
+        ...(backgroundMeta ?? {}),
+        backgroundDetail,
+        heavyAdvisory: heavyNotice,
+        visible: backgroundShort,
+      });
     }
-    if (additions.length) return { content: [...(event.content ?? []), ...additions] };
+    let content = originalContent;
+    let changed = false;
+    if (backgroundShort) {
+      content = [{ type: "text", text: backgroundShort }];
+      changed = true;
+    } else if (heavyNotice !== undefined) {
+      content = [...stripInternalResultContent(originalContent), { type: "text", text: heavyNotice }];
+      changed = true;
+    }
+    if (additions.length) {
+      content = [...content, ...additions];
+      changed = true;
+    }
+    if (changed) return { content };
   });
 
 }

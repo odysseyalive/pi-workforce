@@ -101,6 +101,12 @@ function guardHarness(root: string, session: string, hasUI = false,
   return { handlers, ctx, notifications, messages, pi };
 }
 
+function resultText(toolResult: any): string {
+  return (toolResult?.content ?? [])
+    .map((block: any) => block?.type === "text" ? String(block.text ?? "") : "")
+    .join("\n");
+}
+
 function installSidecars(root: string): string {
   const bin = join(root, ".pi", "workforce", "bin");
   mkdirSync(bin, { recursive: true });
@@ -807,7 +813,7 @@ test("heavy test commands wrap wf-heavy run inside the grace wrapper without wai
   chmodSync(join(bin, "wf-bg-watch"), 0o755);
   const held = heavyAdvisory(root, "holder", "ffmpeg -i held", process.pid);
   assert.equal(held.acquired, true);
-  const { handlers, ctx } = guardHarness(root, "session-auto-heavy-test", true);
+  const { handlers, ctx, messages } = guardHarness(root, "session-auto-heavy-test", true);
   const input = { command: "pytest -q" };
   const started = Date.now();
   const result = await handlers.get("tool_call")!({
@@ -836,11 +842,17 @@ test("heavy test commands wrap wf-heavy run inside the grace wrapper without wai
     toolCallId: "call-auto-heavy-test", input,
     content: [{ type: "text", text: `\nPWF_BG_PID=${process.pid}\nPWF_BG_LOG=${logPath}\n` }],
   }, ctx);
-  const notice = JSON.stringify(toolResult ?? {});
-  assert.match(notice, /\[workforce background\]/);
-  assert.match(notice, /test command running in background/i);
-  assert.ok(notice.includes(`pid ${process.pid}`));
-  assert.ok(notice.includes(logPath));
+  const visible = resultText(toolResult);
+  assert.equal(visible, `Running test command in background (pid ${process.pid}).`);
+  assert.doesNotMatch(visible, /PWF_BG_|\[workforce background\]/);
+  assert.ok(!visible.includes(logPath));
+  const modelMessage = messages.find((entry) => entry.message.customType === "workforce-background-start")?.message;
+  assert.ok(modelMessage, "full background start detail goes to the model as a hidden custom message");
+  assert.equal(modelMessage.display, false);
+  assert.match(modelMessage.content, /\[workforce background\]/);
+  assert.match(modelMessage.content, /test command running in background/i);
+  assert.ok(modelMessage.content.includes(`pid ${process.pid}`));
+  assert.ok(modelMessage.content.includes(logPath));
   const bgState = JSON.parse(readFileSync(join(process.env.WORKFORCE_BG_DIR!, "state.json"), "utf8"));
   assert.equal(bgState.jobs.length, 1);
   assert.equal(bgState.jobs[0].log, logPath);
@@ -851,7 +863,7 @@ test("heavy test commands wrap wf-heavy run inside the grace wrapper without wai
 test("non-heavy test commands use the grace wrapper with a log and no wf-heavy run", { concurrency: false }, async (t) => {
   const root = isolated(t);
   installSidecars(root);
-  const { handlers, ctx } = guardHarness(root, "session-auto-light-test", true);
+  const { handlers, ctx, messages } = guardHarness(root, "session-auto-light-test", true);
   const input = { command: "jest -q" };
   const result = await handlers.get("tool_call")!({
     toolName: "bash", toolCallId: "call-auto-jest", input,
@@ -871,10 +883,16 @@ test("non-heavy test commands use the grace wrapper with a log and no wf-heavy r
     toolCallId: "call-auto-jest", input,
     content: [{ type: "text", text: `\nPWF_BG_PID=${process.pid}\nPWF_BG_LOG=${logPath}\n` }],
   }, ctx);
-  const notice = JSON.stringify(toolResult ?? {});
-  assert.match(notice, /\[workforce background\]/);
-  assert.match(notice, /test command running in background/i);
-  assert.ok(notice.includes(logPath));
+  const visible = resultText(toolResult);
+  assert.equal(visible, `Running test command in background (pid ${process.pid}).`);
+  assert.doesNotMatch(visible, /PWF_BG_|\[workforce background\]/);
+  assert.ok(!visible.includes(logPath));
+  const modelMessage = messages.find((entry) => entry.message.customType === "workforce-background-start")?.message;
+  assert.ok(modelMessage);
+  assert.equal(modelMessage.display, false);
+  assert.match(modelMessage.content, /\[workforce background\]/);
+  assert.match(modelMessage.content, /test command running in background/i);
+  assert.ok(modelMessage.content.includes(logPath));
   const bgState = JSON.parse(readFileSync(join(process.env.WORKFORCE_BG_DIR!, "state.json"), "utf8"));
   assert.equal(bgState.jobs[0].exitFile, `${logPath}.status`);
 });
@@ -955,7 +973,7 @@ test("long non-test script commands auto-background detached with a log, quick s
   const marker = join(root, "slow-marker");
   writeFileSync(join(root, "slow.sh"), '#!/bin/sh\nsleep 1\nprintf SLOW_DONE > "$SLOW_MARKER"\n');
   writeFileSync(join(root, "quick.sh"), '#!/bin/sh\necho QUICK_OK\n');
-  const { handlers, ctx } = guardHarness(root, "session-long-script", true);
+  const { handlers, ctx, messages } = guardHarness(root, "session-long-script", true);
   const input = { command: "sh slow.sh" };
   const started = Date.now();
   const result = await handlers.get("tool_call")!({
@@ -983,10 +1001,16 @@ test("long non-test script commands auto-background detached with a log, quick s
     toolCallId: "call-long-script", input,
     content: [{ type: "text", text: run.stdout }],
   }, ctx);
-  const notice = JSON.stringify(toolResult ?? {});
-  assert.match(notice, /\[workforce background\]/);
-  assert.match(notice, /script command running in background/i);
-  assert.ok(notice.includes(logPath!));
+  const visible = resultText(toolResult);
+  assert.equal(visible, `Running script command in background (pid ${pid}).`);
+  assert.doesNotMatch(visible, /PWF_BG_|\[workforce background\]/);
+  assert.ok(!visible.includes(logPath!));
+  const modelMessage = messages.find((entry) => entry.message.customType === "workforce-background-start")?.message;
+  assert.ok(modelMessage);
+  assert.equal(modelMessage.display, false);
+  assert.match(modelMessage.content, /\[workforce background\]/);
+  assert.match(modelMessage.content, /script command running in background/i);
+  assert.ok(modelMessage.content.includes(logPath!));
   await waitFor(() => existsSync(marker) && readFileSync(marker, "utf8") === "SLOW_DONE", 3000);
 
   const quickInput = { command: "sh quick.sh" };
@@ -1017,7 +1041,7 @@ test("heavy long scripts wait in the heavy queue without blocking the main sessi
   writeFileSync(join(root, "heavy.sh"), '#!/bin/sh\nprintf START > "$HEAVY_MARKER"\nffmpeg -version >/dev/null 2>&1 || true\nprintf DONE >> "$HEAVY_MARKER"\n');
   const held = heavyAdvisory(root, "holder", "ffmpeg -i held", process.pid);
   assert.equal(held.acquired, true);
-  const { handlers, ctx } = guardHarness(root, "session-heavy-script", true);
+  const { handlers, ctx, messages } = guardHarness(root, "session-heavy-script", true);
   const input = { command: "sh heavy.sh" };
   const started = Date.now();
   const result = await handlers.get("tool_call")!({
@@ -1053,9 +1077,16 @@ test("heavy long scripts wait in the heavy queue without blocking the main sessi
     toolCallId: "call-heavy-script", input,
     content: [{ type: "text", text: run.stdout }],
   }, ctx);
-  const notice = JSON.stringify(toolResult ?? {});
-  assert.match(notice, /\[workforce background\]/);
-  assert.match(notice, /heavy command running in background/i);
+  const visible = resultText(toolResult);
+  assert.equal(visible, `Running heavy command in background (pid ${pid}).`);
+  assert.doesNotMatch(visible, /PWF_BG_|\[workforce background\]/);
+  assert.ok(!visible.includes(logPath!));
+  const modelMessage = messages.find((entry) => entry.message.customType === "workforce-background-start")?.message;
+  assert.ok(modelMessage);
+  assert.equal(modelMessage.display, false);
+  assert.match(modelMessage.content, /\[workforce background\]/);
+  assert.match(modelMessage.content, /heavy command running in background/i);
+  assert.ok(modelMessage.content.includes(logPath!));
   releaseAdvisory(root, held.ticketId!);
   await waitFor(() => existsSync(marker) && readFileSync(marker, "utf8") === "STARTDONE", 4000);
   await waitFor(() => state().active.length === 0 && state().queue.length === 0, 3000);
@@ -1625,10 +1656,17 @@ test("background job completion wakes the session with exit code and log tail, t
       toolCallId: "call-bg-wake", input,
       content: [{ type: "text", text: `\nPWF_BG_PID=${child.pid}\nPWF_BG_LOG=${logPath}\n` }],
     }, ctx);
-    assert.match(JSON.stringify(toolResult ?? {}), /tracked background pid/);
+    const visible = resultText(toolResult);
+    assert.equal(visible, `Running in background (pid ${child.pid}).`);
+    assert.doesNotMatch(visible, /PWF_BG_|\[workforce background\]/);
+    const startMessage = messages.find((entry) => entry.message.customType === "workforce-background-start")?.message;
+    assert.ok(startMessage, "start detail is delivered to the model");
+    assert.equal(startMessage.display, false);
+    assert.match(startMessage.content, /tracked background pid/);
+    assert.ok(startMessage.content.includes(logPath));
     await exited;
-    await waitFor(() => messages.length === 1, 4000);
-    const delivered = messages[0];
+    await waitFor(() => messages.some((entry) => entry.message.customType === "workforce-background"), 4000);
+    const delivered = messages.find((entry) => entry.message.customType === "workforce-background")!;
     assert.equal(delivered.message.customType, "workforce-background");
     assert.equal(delivered.message.display, false, "full background notice stays model-only");
     assert.match(delivered.message.content, /exit code: 7/);
@@ -1651,10 +1689,57 @@ test("background job completion wakes the session with exit code and log tail, t
     });
     assert.equal(added.status, 0, added.stderr);
     await new Promise((resolve) => setTimeout(resolve, 200));
-    assert.equal(messages.length, 1, "stopped wake timer must not poll new jobs");
+    assert.equal(messages.filter((entry) => entry.message.customType === "workforce-background").length, 1,
+      "stopped wake timer must not poll new jobs");
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill();
   }
+});
+
+test("raw background markers are reduced to one short user line and full pid/log detail stays model-only", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  const { handlers, ctx, messages } = guardHarness(root, "session-bg-display", true);
+  const result = await handlers.get("tool_result")!({
+    toolCallId: "call-raw-markers",
+    content: [{ type: "text", text: "\nPWF_BG_PID=4242\nPWF_BG_LOG=/tmp/raw-bg.log\n" }],
+  }, ctx);
+  const visible = resultText(result);
+  assert.equal(visible, "Running in background (pid 4242).");
+  assert.doesNotMatch(visible, /PWF_BG_|\[workforce background\]|\/tmp\/raw-bg\.log/);
+  const hidden = messages.find((entry) => entry.message.customType === "workforce-background-start");
+  assert.ok(hidden, "raw marker result still gives the model a hidden detail message");
+  assert.equal(hidden!.message.display, false);
+  assert.match(hidden!.message.content, /\[workforce background\]/);
+  assert.match(hidden!.message.content, /pid 4242/);
+  assert.match(hidden!.message.content, /\/tmp\/raw-bg\.log/);
+  assert.equal(hidden!.message.details.pid, 4242);
+  assert.equal(hidden!.message.details.logPath, "/tmp/raw-bg.log");
+  assert.notEqual(hidden!.options?.triggerTurn, true, "start detail must not trigger a new turn");
+  assert.equal(hidden!.options?.deliverAs, "steer");
+});
+
+test("heavy advisory keeps real command output visible as one short line and raw detail model-only", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  const { handlers, ctx, messages } = guardHarness(root, "session-heavy-display");
+  const input = { command: "npm test" };
+  const toolCallResult = await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-heavy-display", input,
+  }, ctx);
+  assert.equal(toolCallResult, undefined);
+  assert.equal(input.command, "npm test", "missing sidecar degrades loudly without replacing the command");
+  const result = await handlers.get("tool_result")!({
+    toolCallId: "call-heavy-display",
+    content: [{ type: "text", text: "real command output\n" }],
+  }, ctx);
+  const visible = resultText(result);
+  assert.match(visible, /real command output/);
+  assert.match(visible, /Workforce heavy sidecar unavailable; continuing without heavy queue\./);
+  assert.doesNotMatch(visible, /\[workforce heavy advisory\]/);
+  const hidden = messages.find((entry) => entry.message.customType === "workforce-heavy-advisory");
+  assert.ok(hidden, "heavy advisory raw line goes to the model as a hidden custom message");
+  assert.equal(hidden!.message.display, false);
+  assert.match(hidden!.message.content, /\[workforce heavy advisory\] Workforce heavy sidecar unavailable/);
+  assert.equal(hidden!.message.details.heavyAdvisory, "Workforce heavy sidecar unavailable; continuing without heavy queue.");
 });
 
 test("before_agent_start keeps full background notices in model context but notifies only a short nonzero line", { concurrency: false, timeout: 10000 }, async (t) => {
@@ -1717,7 +1802,8 @@ test("session_shutdown clears the background wake timer", { concurrency: false, 
     await handlers.get("session_shutdown")!({}, ctx);
     await exited;
     await new Promise((resolve) => setTimeout(resolve, 180));
-    assert.equal(messages.length, 0, "shutdown timer must not deliver a wake message");
+    assert.equal(messages.filter((entry) => entry.message.customType === "workforce-background").length, 0,
+      "shutdown timer must not deliver a wake message");
     const state = JSON.parse(readFileSync(join(process.env.WORKFORCE_BG_DIR!, "state.json"), "utf8"));
     assert.equal(state.jobs[0].state, "running", "timer must stop sampling after session_shutdown");
   } finally {
