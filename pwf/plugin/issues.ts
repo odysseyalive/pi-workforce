@@ -697,18 +697,36 @@ export function resumeSpawn(cwd: string, sessionId: string, issueId: string, spa
   });
 }
 
+function waitsOnSpawn(issue: any, item: any, spawnId: string): boolean {
+  return Boolean(item && !itemDone(item) &&
+    (item.waitingOn === spawnId ||
+      (["waiting", "blocked", "open"].includes(String(item.status || "").toLowerCase()) &&
+        agentSpawnIdFor(issue, item, item.status) === spawnId)));
+}
+
+/** True while an open issue or asks row is waiting on this spawn. */
+export function spawnHasWaitingRow(cwd: string, sessionId: string, issueId: string, spawnId: string): boolean {
+  const issue = loadIssue(cwd, sessionId, issueId);
+  if ((issue.items ?? []).some((item: any) => waitsOnSpawn(issue, item, spawnId))) return true;
+  const asksPath = join(paths(cwd).asks, `${safeId(sessionId)}.${safeId(issueId)}.json`);
+  try {
+    if (!existsSync(asksPath)) return false;
+    const asksData = readJsonFile<any>(asksPath);
+    return (Array.isArray(asksData?.items) ? asksData.items : [])
+      .some((item: any) => waitsOnSpawn(issue, item, spawnId));
+  } catch {
+    return false;
+  }
+}
+
 export function finishSpawn(cwd: string, sessionId: string, issueId: string, spawnId: string,
   state: "returned" | "handoff", error?: string): void {
   withStateLock(cwd, () => {
     const issue = loadIssue(cwd, sessionId, issueId);
     const row = issue.spawns.find((spawn) => spawn.id === spawnId);
     if (!row) throw new Error(`spawn row missing: ${spawnId}`);
-    const waitingForSpawn = (item: any): boolean => Boolean(item && !itemDone(item) &&
-      (item.waitingOn === spawnId ||
-        (["waiting", "blocked", "open"].includes(String(item.status || "").toLowerCase()) &&
-          agentSpawnIdFor(issue, item, item.status) === spawnId)));
     for (const item of issue.items ?? []) {
-      if (!waitingForSpawn(item)) continue;
+      if (!waitsOnSpawn(issue, item, spawnId)) continue;
       if (item.status !== "open") item.status = "open";
       if (item.waitingOn) delete item.waitingOn;
     }
@@ -719,7 +737,7 @@ export function finishSpawn(cwd: string, sessionId: string, issueId: string, spa
       if (existsSync(asksPath)) {
         asksData = readJsonFile<any>(asksPath);
         for (const item of Array.isArray(asksData?.items) ? asksData.items : []) {
-          if (!waitingForSpawn(item)) continue;
+          if (!waitsOnSpawn(issue, item, spawnId)) continue;
           if (item.status !== "open") { item.status = "open"; asksReleased = true; }
           if (item.waitingOn) { delete item.waitingOn; asksReleased = true; }
         }

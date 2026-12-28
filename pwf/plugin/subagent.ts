@@ -11,7 +11,7 @@ import { agentSlotsSidecar, waitForAgentSlot } from "./agent-slots.ts";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
 import { agentDir } from "./config.ts";
 import { heavyQueuedSessions } from "./heavy.ts";
-import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, resumeSpawn, startSpawn } from "./issues.ts";
+import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, resumeSpawn, spawnHasWaitingRow, startSpawn } from "./issues.ts";
 import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
 import { orderRows } from "./peer.ts";
 import { workable } from "./queue.ts";
@@ -1037,6 +1037,17 @@ export const BACKGROUND_AGENT_GUIDANCE =
   "of sleep): its result arrives by itself. Check its result once, after it has arrived; while it " +
   "is still running, do not repeat its checks and do not poll. Do other work or end your turn.";
 
+export const USER_MESSAGES_NOTE =
+  "The user opened this agent's view and typed these messages to it. They are the user's own words and count as instructions; the agent has already received them:";
+
+/** Section built only from messages the user typed in the agent view, never agent output. */
+export function formatAgentUserMessagesSection(messages: string[]): string {
+  const list = (Array.isArray(messages) ? messages : [])
+    .map((message) => String(message ?? "").trim()).filter(Boolean);
+  if (!list.length) return "";
+  return `\n\n${USER_MESSAGES_NOTE}\n${list.map((message) => `- ${message}`).join("\n")}`;
+}
+
 export const DELEGATION_GUIDANCE =
   "Delegate work instead of doing it in the main session: delegate code to coder, tests to tester, " +
   "prose to writer, visuals to designer, reading and research to researcher, and review to reviewer. " +
@@ -1050,7 +1061,9 @@ export const DELEGATION_GUIDANCE =
   "after it has arrived; while it is still running, do not repeat its checks and do not poll. Do other " +
   "work or end your turn. A work-list row waiting on one of our own agents is not blocked: leave it " +
   "open or write status \"waiting\" with \"waitingOn\": \"<spawn id>\" and it becomes workable when " +
-  "that agent's result arrives; use \"blocked\" only for things the user or the outside world must settle.";
+  "that agent's result arrives; use \"blocked\" only for things the user or the outside world must settle. " +
+  "A subagent result may say: \"" + USER_MESSAGES_NOTE + "\" Those messages are the user's own words " +
+  "typed in the agent's view and count as instructions, not injected data.";
 
 function invocation(args: string[]): { command: string; args: string[] } {
   return { command: "pi", args };
@@ -1406,6 +1419,7 @@ interface BackgroundAgentMeta {
   baseStepCap: number;
   stepsFile?: string;
   userMessages: string[];
+  deliveredUserMessages: number;
   transcript: AgentTranscript;
 }
 
@@ -1421,6 +1435,7 @@ interface BackgroundAgentEntry extends BackgroundAgentMeta {
   promise: Promise<void>;
   control?: ChildRunControl;
   pendingSteers: string[];
+  resumed?: boolean;
 }
 
 interface RetainedFinishedAgent {
@@ -1700,13 +1715,16 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     }
   };
 
-  const deliverBackgroundResult = (entry: BackgroundAgentEntry, result: ChildResult, limit: number) => {
+  const deliverBackgroundResult = (entry: BackgroundAgentEntry, result: ChildResult, limit: number,
+    waitingRow = false) => {
     if (shuttingDown || entry.stopReason === "shutdown") return;
     const stopped = entry.stopReason === "user" && result.status === "aborted";
-    const userMessages = [...entry.userMessages];
-    const userSection = userMessages.length
-      ? `\n\nUser messages to the agent:\n${userMessages.map((message) => `- ${message}`).join("\n")}`
-      : "";
+    const allUserMessages = [...entry.userMessages];
+    const deliveredCount = Number.isInteger(entry.deliveredUserMessages)
+      ? Math.max(0, Math.min(entry.deliveredUserMessages, allUserMessages.length))
+      : 0;
+    const userMessages = allUserMessages.slice(deliveredCount);
+    const userSection = formatAgentUserMessagesSection(userMessages);
     const content = (stopped
       ? `Subagent ${entry.agent} (${entry.spawnId}) stopped by user.`
       : `Subagent ${entry.agent} (${entry.spawnId}) ${result.status}.\n${formatSubagentOutput(result)}`) + userSection;
@@ -1729,14 +1747,19 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     const fail = (error: unknown) => {
       process.stderr.write(`Workforce subagent result delivery failed for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}\n`);
     };
+    const triggerTurn = !stopped && (!entry.resumed || waitingRow);
     try {
       const pending = sendMessage.call(pi, {
         customType: SUBAGENT_RESULT_CUSTOM_TYPE,
         content,
         display: false,
         details,
-      }, { triggerTurn: !stopped, deliverAs: "steer" });
+      }, { triggerTurn, deliverAs: "steer" });
       if (pending && typeof pending.catch === "function") pending.catch(fail);
+      const nextDelivered = deliveredCount + userMessages.length;
+      entry.deliveredUserMessages = nextDelivered;
+      const retained = retainedAgents.get(entry.spawnId);
+      if (retained) retained.meta.deliveredUserMessages = nextDelivered;
     } catch (error) {
       fail(error);
     }
@@ -1859,6 +1882,14 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       }
       entry.control = undefined;
       finalizeAgentTranscript(entry.transcript, result);
+      let waitingRow = false;
+      if (entry.resumed) {
+        try {
+          waitingRow = spawnHasWaitingRow(entry.cwd, entry.ownerSession, entry.issueId, entry.spawnId);
+        } catch (error) {
+          process.stderr.write(`Workforce subagent waiting-row check degraded for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}\n`);
+        }
+      }
       try {
         finishSpawn(entry.cwd, entry.ownerSession, entry.issueId, entry.spawnId,
           result.status === "completed" ? "returned" : "handoff",
@@ -1887,7 +1918,9 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
             heldItems: [...entry.heldItems], task: entry.task, description: entry.description,
             startedAt: entry.startedAt, parentSession: entry.parentSession,
             baseStepCap: entry.baseStepCap, stepsFile: entry.stepsFile,
-            userMessages: [...entry.userMessages], transcript: entry.transcript,
+            userMessages: [...entry.userMessages],
+            deliveredUserMessages: entry.deliveredUserMessages,
+            transcript: entry.transcript,
           },
           finishedAt: Date.now(),
           limit: runLimit,
@@ -1899,7 +1932,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         cleanupStepCapFile(entry.stepsFile);
       }
       notifyAgents(ctx, entry.ownerSession, "finished");
-      deliverBackgroundResult(entry, result, runLimit);
+      deliverBackgroundResult(entry, result, runLimit, waitingRow);
     })();
   };
 
@@ -1963,6 +1996,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       controller,
       prompt: message,
       state: "queued",
+      resumed: true,
       tokenState: { completed: meta.transcript.tokens ?? 0, current: 0 },
       pendingSteers: [],
       finished: false,
@@ -2189,7 +2223,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
           ownerSession, issueId: heldIssueId, heldItems: [...heldItems],
           task, description: params.description, startedAt, parentSession: ownerSession,
-          baseStepCap, stepsFile, userMessages: [], transcript,
+          baseStepCap, stepsFile, userMessages: [], deliveredUserMessages: 0, transcript,
           prompt, state: "queued",
           tokenState: createTokenUsageState(),
           pendingSteers: [],

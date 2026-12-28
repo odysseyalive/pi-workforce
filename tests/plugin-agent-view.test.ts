@@ -12,10 +12,13 @@ import {
   renderAgentListLines,
 } from "../pwf/plugin/agents-ui.ts";
 import {
+  AGENT_VIEW_COMMAND_HINT,
+  AGENT_VIEW_KNOWN_COMMANDS,
   AgentViewComponent,
   agentDisplayInfo,
   agentOverlayMaxRows,
   agentOverlayOptions,
+  agentViewSlashCommandName,
   formatAgentViewTitle,
   mainPromptNote,
   renderAgentViewHintLine,
@@ -1010,4 +1013,74 @@ test("index opens overlay from list, shares list/drafts, announces main question
       try { await emit("session_shutdown", { reason: "test-cleanup" }); } catch { /* best effort */ }
     }
   }
+});
+
+test("12b slash commands in an agent view are refused and kept in the draft while paths are sent", { concurrency: false }, async () => {
+  assert.equal(AGENT_VIEW_COMMAND_HINT,
+    "Commands work in main only. esc, then main, to go back.");
+  assert.ok(AGENT_VIEW_KNOWN_COMMANDS.has("help"));
+  assert.ok(AGENT_VIEW_KNOWN_COMMANDS.has("new"));
+  assert.ok(AGENT_VIEW_KNOWN_COMMANDS.has("workforce"));
+  assert.ok(AGENT_VIEW_KNOWN_COMMANDS.has("subagent-stop"));
+  assert.ok(AGENT_VIEW_KNOWN_COMMANDS.has("handoff"));
+  assert.equal(agentViewSlashCommandName("/help"), "help");
+  assert.equal(agentViewSlashCommandName("/new"), "new");
+  assert.equal(agentViewSlashCommandName("/skill:handoff"), "skill:handoff");
+  assert.equal(agentViewSlashCommandName("/home/user/file"), undefined,
+    "a path first word is not a known command");
+  assert.equal(agentViewSlashCommandName("/tmp/notes.txt"), undefined);
+  assert.equal(agentViewSlashCommandName("/unknown"), undefined);
+  assert.equal(agentViewSlashCommandName("check /help"), undefined,
+    "only the first word can be a command");
+
+  const state = createAgentListState({ selectedId: "a1", openId: "a1" });
+  const agents = [{ spawnId: "a1", agent: "coder", task: "Implement", description: "Implement",
+    state: "running", startedAt: Date.now(), tokens: 10 }];
+  const drafts = new Map<string, string>([["a1", ""]]);
+  const transcript = createAgentTranscript({ spawnId: "a1", agent: "coder", task: "Implement" });
+  const calls: Array<{ id: string; text: string }> = [];
+  const component = new AgentViewComponent({
+    tui: { terminal: { rows: 24, columns: 80 }, requestRender() {} },
+    theme: themeStub(), keybindings: { matches: () => false },
+    state, initialAgentId: "a1",
+    getAgents: () => agents,
+    getTranscript: () => transcript,
+    getDraft: (id: string) => drafts.get(id) ?? "",
+    setDraft: (id: string, text: string) => { if (text) drafts.set(id, text); else drafts.delete(id); },
+    onSendMessage: async (id: string, text: string) => {
+      calls.push({ id, text });
+      return { ok: true };
+    },
+    getMainPrompt: () => undefined,
+    onStopAgent: () => {}, onStopAll: () => {}, onChange: () => {}, done: () => {},
+  });
+  const typeSubmit = async (text: string) => {
+    component.handleInput("\x15");
+    for (const char of text) component.handleInput(char);
+    assert.equal(drafts.get("a1"), text);
+    component.handleInput("\r");
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  await typeSubmit("/help");
+  assert.equal(calls.length, 0, "/help is not sent to the child");
+  assert.equal(drafts.get("a1"), "/help", "/help stays in the editor draft");
+  let lines = component.render(80);
+  assert.equal(lines.filter((line) => line.includes(AGENT_VIEW_COMMAND_HINT)).length, 1,
+    "one short hint line");
+  assert.ok(lines.some((line) => line.trim() === AGENT_VIEW_COMMAND_HINT));
+  assert.ok(lines.some((line) => line.includes("/help")), "command text visible in editor");
+
+  await typeSubmit("/new");
+  assert.equal(calls.length, 0, "/new is not sent to the child");
+  assert.equal(drafts.get("a1"), "/new", "/new stays in the editor draft");
+  lines = component.render(80);
+  assert.equal(lines.filter((line) => line.includes(AGENT_VIEW_COMMAND_HINT)).length, 1);
+
+  await typeSubmit("/home/user/file");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(calls, [{ id: "a1", text: "/home/user/file" }],
+    "a path message is still sent");
+  assert.equal(drafts.get("a1"), undefined, "draft cleared after the path message is sent");
+  assert.equal(component.render(80).some((line) => line.includes(AGENT_VIEW_COMMAND_HINT)), false);
 });

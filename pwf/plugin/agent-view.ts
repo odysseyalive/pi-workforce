@@ -20,6 +20,49 @@ export interface MainPromptNotice {
   sequence?: number;
 }
 
+export const AGENT_VIEW_COMMAND_HINT = "Commands work in main only. esc, then main, to go back.";
+
+/** Pi core commands (docs/slash-commands.md) plus /help. */
+const PI_CORE_COMMANDS = [
+  "settings", "model", "thinking", "scoped-models", "login", "logout", "llama",
+  "new", "resume", "name", "session", "tree", "fork", "clone", "compact", "import",
+  "copy", "export", "share", "bug", "trust", "mcp", "reload", "hotkeys", "changelog",
+  "quit", "help",
+];
+/** Workforce extension commands registered in plugin/index.ts and subagent.ts. */
+const WORKFORCE_EXTENSION_COMMANDS = [
+  "workforce", "handoff", "blueprint", "workforce-handoff", "workforce-blueprint",
+  "org", "subagent-stop",
+];
+/** Workforce prompt templates installed from pwf/commands/*.md. */
+const WORKFORCE_PROMPT_COMMANDS = [
+  "app-demo", "blueprint", "build-as-you-go", "code-eval", "decompile", "handoff",
+  "notebooklm-prep", "owf", "reconcile-memory", "records-code-map", "security-evaluator",
+  "shared-artifact", "text-eval", "timezone", "ui-design", "workforce", "working-files", "wrap",
+];
+/** Workforce skill commands installed under pwf/skills/ as /skill:<name>. */
+export const AGENT_VIEW_KNOWN_SKILLS: ReadonlySet<string> = new Set([
+  "app-demo", "audit", "blueprint", "build-as-you-go", "code-evaluator", "decompile",
+  "evidence", "guards", "handoff", "heavy-queue", "jury", "memory", "notebooklm-prep",
+  "org", "peer-message", "provenance", "reconcile-memory", "records-code-map",
+  "security-evaluator", "shared-artifact", "subagent", "text-eval", "timezone",
+  "ui-design", "verify", "workforce", "working-files", "worktree",
+]);
+export const AGENT_VIEW_KNOWN_COMMANDS: ReadonlySet<string> = new Set([
+  ...PI_CORE_COMMANDS, ...WORKFORCE_EXTENSION_COMMANDS, ...WORKFORCE_PROMPT_COMMANDS,
+]);
+
+/** First-word slash command check: paths like /home/user/file are ordinary messages. */
+export function agentViewSlashCommandName(text: string): string | undefined {
+  const first = String(text ?? "").trim().split(/\s+/)[0] ?? "";
+  if (!first.startsWith("/") || first === "/") return undefined;
+  const name = first.slice(1).toLowerCase();
+  if (name.startsWith("skill:")) {
+    return AGENT_VIEW_KNOWN_SKILLS.has(name.slice("skill:".length)) ? name : undefined;
+  }
+  return AGENT_VIEW_KNOWN_COMMANDS.has(name) ? name : undefined;
+}
+
 export interface AgentDisplayInfo {
   name: string;
   task: string;
@@ -677,6 +720,11 @@ export class AgentViewComponent {
       this.sendError = "no agent open";
       return { ok: false, error: this.sendError };
     }
+    if (agentViewSlashCommandName(text)) {
+      this.sendError = AGENT_VIEW_COMMAND_HINT;
+      this.requestRender();
+      return { ok: false, error: AGENT_VIEW_COMMAND_HINT };
+    }
     const handler = this.options.onSendMessage;
     if (!handler) {
       this.sendError = "agent messaging unavailable";
@@ -908,10 +956,12 @@ export class AgentViewComponent {
     while (visibleTranscript.length < transcriptViewport) visibleTranscript.push("");
     const start = transcriptLines.length ? this.scrollOffset + 1 : 0;
     const end = Math.min(transcriptLines.length, this.scrollOffset + transcriptViewport);
-    const hintText = renderAgentViewHintLine({
-      width: safeWidth, start, end, total: transcriptLines.length,
-      ...(this.sendError ? { sendError: this.sendError } : {}),
-    });
+    const commandHint = this.sendError === AGENT_VIEW_COMMAND_HINT;
+    const hintText = commandHint ? AGENT_VIEW_COMMAND_HINT
+      : renderAgentViewHintLine({
+        width: safeWidth, start, end, total: transcriptLines.length,
+        ...(this.sendError ? { sendError: this.sendError } : {}),
+      });
     const titleLine = renderAgentViewTitleLine({
       name: info.name, task: info.task, state: info.state,
       pending: this.options.getMainPrompt?.(), width: safeWidth, theme: this.theme,
