@@ -28,7 +28,7 @@ The installer preflights all targets and removed rows before writing. Existing u
 
 `--user` installs under `PI_CODING_AGENT_DIR` (or `~/.pi/agent` when unset; a `~` or `~/` at the start of the variable is the home folder, as in Pi). It is mutually exclusive with `--project`. The same scope flag works for `verify` and `uninstall`.
 
-With both installs and a trusted project, the plugin of the user install is active and the project's plugin registers nothing; a notice says so, with both versions when they differ. The project's plugin runs when Pi did not load the user's. Skills and prompt files are not the plugin's to choose: Pi takes the project's when both have one of the same name, and lists those names at startup.
+With both installs and a trusted project, the plugin of the user install is active and the project's plugin registers nothing. Pi's window says so when it starts, with both versions when they differ; print and JSON mode say nothing, and `/reload` does not show the line again. The project's plugin runs when Pi did not load the user's. Skills and prompt files are not the plugin's to choose: Pi takes the project's when both have one of the same name, and lists those names at startup.
 
 ## `./install --project DIR --uninstall`
 
@@ -48,7 +48,7 @@ Equivalent to `./install --project DIR --uninstall`.
 
 ## `/workforce update [--user|--project DIR|--all]` inside Pi
 
-Re-run the published installer for the existing install (never creates an install that was not there). Uses `PI_WORKFORCE_REPO_DIR` when set for a local checkout, otherwise fetches the published archive.
+Re-run the published installer for the existing install (never creates an install that was not there). Without a scope it updates the copy that runs. When the other copy, personal or project, is installed too, a line after the update names it, its version and the command that updates it. `--check` and `--dry-run` choose the same copy. `"$PWF" update` in a terminal updates the copy that `pwf` belongs to; from a checkout it updates the project's copy, or the personal one when the project has none. Uses `PI_WORKFORCE_REPO_DIR` when set for a local checkout, otherwise fetches the published archive.
 
 ## `/workforce [COMMAND|TEXT]` inside Pi
 

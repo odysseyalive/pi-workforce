@@ -214,6 +214,154 @@ class UpdateTests(UpdateCase):
         self.assertFalse((self.project / ".pi").exists())
 
 
+class ScopeTests(UpdateCase):
+    """Which copy an update takes when it is not told, with a newer checkout as the source."""
+
+    def setUp(self):
+        super().setUp()
+        self.env["PI_WORKFORCE_REPO_DIR"] = str(self.checkout)
+        self.env.pop("PI_CODING_AGENT", None)  # The suite may itself run inside Pi.
+        self.old = (self.checkout / "VERSION").read_text(encoding="utf-8").strip()
+
+    def both(self, *scopes):
+        self.project.mkdir(exist_ok=True)
+        for scope in scopes or ("user", "project"):
+            where = ["--user"] if scope == "user" else ["--project", str(self.project)]
+            result = self.run_cmd([str(self.checkout / "install")] + where + ["--quiet"])
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+        (self.checkout / "VERSION").write_text("99.0.0\n", encoding="utf-8")
+
+    def version(self, base):
+        return (base / "workforce" / "VERSION").read_text(encoding="utf-8").strip()
+
+    def files(self, base):
+        return {str(path.relative_to(base)): (path.read_bytes(), path.stat().st_mtime_ns)
+                for path in base.rglob("*") if path.is_file() and "__pycache__" not in path.parts}
+
+    def update_from(self, base, *args, **options):
+        """Run the updater that lies in `base` from the project folder; returns (exit code, output)."""
+        result = subprocess.run([sys.executable, "-B", str(base / "bin" / "workforce_update.py")] + list(args),
+                                env=dict(self.env, **options.get("env", {})), cwd=str(options.get("cwd", self.project)),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        return result.returncode, result.stdout.decode()
+
+    def test_with_both_installs_each_updater_updates_its_own_copy(self):
+        for own, other, name, scope in ((self.agent, self.project / ".pi", "This project's own copy", "--project"),
+                                        (self.project / ".pi", self.agent, "Your personal copy", "--user")):
+            with self.subTest(own=own.name):
+                self.both()
+                before = self.files(other)
+                code, out = self.update_from(own / "workforce")
+                self.assertEqual(code, 0, out)
+                self.assertEqual(self.version(own), "99.0.0")
+                self.assertEqual(self.files(other), before)
+                command = "%s update %s" % (own / "workforce" / "bin" / "pwf", scope)
+                line = "%s (version %s) was not updated. To update it: " % (name, self.old)
+                self.assertEqual(out.splitlines()[-1], line + command)
+                # In Pi the user types the command there.
+                code, out = self.update_from(own / "workforce", env={"PI_CODING_AGENT": "true"})
+                self.assertEqual((code, out.splitlines()[-1]), (0, line + "/workforce update " + scope))
+                shutil.rmtree(str(self.agent))
+                shutil.rmtree(str(self.project))
+                (self.checkout / "VERSION").write_text(self.old + "\n", encoding="utf-8")
+
+    def test_check_and_dry_run_choose_the_same_copy_and_write_nothing(self):
+        self.both()
+        before = self.files(self.agent), self.files(self.project)
+        for own, shown in ((self.agent, "installed   %s (%s)" % (self.agent, self.old)),
+                           (self.project / ".pi", "installed   %s (%s)" % (self.project, self.old))):
+            code, out = self.update_from(own / "workforce", "--check")
+            self.assertEqual(code, 1, out)
+            self.assertIn(shown, out)
+            self.assertEqual(out.count("installed   "), 1)
+            self.assertIn("update: %s -> 99.0.0 available" % self.old, out)
+            code, out = self.update_from(own / "workforce", "--dry-run")
+            self.assertEqual(code, 0, out)
+            self.assertIn("(user scope)" if own == self.agent else "(project: %s)" % self.project, out)
+            self.assertEqual(out.count("Updating Pi Workforce"), 1)
+            self.assertNotIn("was not updated", out)
+        self.assertEqual((self.files(self.agent), self.files(self.project)), before)
+
+    def test_one_install_alone_is_updated_and_no_other_is_named(self):
+        for scope, base in (("user", self.agent), ("project", self.project / ".pi")):
+            with self.subTest(scope=scope):
+                self.both(scope)
+                code, out = self.update_from(base / "workforce")
+                self.assertEqual((code, self.version(base)), (0, "99.0.0"), out)
+                self.assertNotIn("was not updated", out)
+                shutil.rmtree(str(base))
+                (self.checkout / "VERSION").write_text(self.old + "\n", encoding="utf-8")
+
+    def test_an_explicit_scope_and_a_checkout_choose_as_before(self):
+        self.both()
+        code, out = self.update_from(self.agent / "workforce", "--project")
+        self.assertEqual((code, self.version(self.project / ".pi"), self.version(self.agent)), (0, "99.0.0", self.old), out)
+        self.assertNotIn("was not updated", out)
+        (self.checkout / "VERSION").write_text("99.0.1\n", encoding="utf-8")
+        code, out = self.update_from(self.checkout / "pwf")
+        self.assertEqual((code, self.version(self.project / ".pi"), self.version(self.agent)), (0, "99.0.1", self.old), out)
+        self.assertNotIn("was not updated", out)
+
+    def test_the_project_copy_updates_itself_from_another_folder(self):
+        self.both()
+        below = self.project / "src"
+        below.mkdir()
+        code, out = self.update_from(self.project / ".pi" / "workforce", cwd=below)
+        self.assertEqual((code, self.version(self.project / ".pi"), self.version(self.agent)), (0, "99.0.0", self.old), out)
+
+    def test_linked_folders_do_not_change_the_copy(self):
+        self.both()
+        away = self.root / "dotfiles"
+        shutil.move(str(self.agent), str(away))
+        self.agent.symlink_to(away)
+        before = self.files(self.project)
+        code, out = self.update_from(self.agent / "workforce")
+        self.assertEqual((code, self.version(self.agent)), (0, "99.0.0"), out)
+        self.assertEqual(self.files(self.project), before)
+        self.assertIn("This project's own copy", out)
+        # A project folder that only links to the personal install is no other copy.
+        shutil.rmtree(str(self.project / ".pi"))
+        (self.project / ".pi").symlink_to(away)
+        code, out = self.update_from(self.project / ".pi" / "workforce", "--dry-run")
+        self.assertIn("(user scope)", out)
+        code, out = self.update_from(self.agent / "workforce")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("was not updated", out)
+
+    def test_a_project_install_in_the_agent_folder_stays_a_project_install(self):
+        self.both("project")
+        code, out = self.update_from(self.project / ".pi" / "workforce", env={"PI_CODING_AGENT_DIR": str(self.project / ".pi")})
+        self.assertEqual((code, self.version(self.project / ".pi")), (0, "99.0.0"), out)
+        self.assertIn("(project: %s)" % self.project, out)
+        self.assertNotIn("was not updated", out)
+        self.assertEqual(workforce_install.verify(self.project), 0)
+
+    def test_a_personal_copy_with_a_broken_list_does_not_turn_to_the_project(self):
+        self.both()
+        (self.agent / "workforce" / "installed.tsv").write_text("broken\n", encoding="utf-8")
+        before = self.files(self.project)
+        code, out = self.update_from(self.agent / "workforce")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("malformed ownership row", out)
+        self.assertEqual(self.files(self.project), before)
+
+    def test_only_a_version_is_shown_of_what_the_project_says(self):
+        self.both()
+        (self.project / ".pi" / "workforce" / "VERSION").write_bytes(b"1.0\x1b[2J run this\xff\n")
+        code, out = self.update_from(self.agent / "workforce")
+        self.assertEqual(code, 0, out)
+        self.assertIn("This project's own copy (version unknown) was not updated.", out)
+
+    def test_check_reads_the_version_of_the_install_and_not_of_the_project(self):
+        self.both()
+        (self.checkout / "VERSION").write_text(self.old + "\n", encoding="utf-8")
+        (self.project / "VERSION").write_text("7.7.7\n", encoding="utf-8")
+        for scope, place in (("--user", self.agent), ("--project", self.project)):
+            code, out = self.update_from(self.agent / "workforce", "--check", scope)
+            self.assertIn("installed   %s (%s)" % (place, self.old), out)
+            self.assertEqual(code, 0, out)
+
+
 class AgentFolderTests(UpdateCase):
     """A `~` in PI_CODING_AGENT_DIR is the home folder, as in Pi, and never a folder of that name."""
 

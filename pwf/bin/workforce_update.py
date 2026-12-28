@@ -6,6 +6,7 @@ import argparse
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -16,20 +17,62 @@ import urllib.request
 PACKAGE_ROOT = str(Path(__file__).resolve().parents[1])
 if PACKAGE_ROOT not in sys.path:
     sys.path.insert(0, PACKAGE_ROOT)
-from audit import agent_dir, pwf_command as pwf_cmd
+from audit import pwf_command as pwf_cmd
+import workforce_install
 
 ROOT = Path(__file__).resolve().parents[2]
+VERSION_RX = re.compile(r"[0-9][0-9A-Za-z_.+-]{0,30}\Z")
 DEFAULT_ARCHIVE = "https://codeload.github.com/odysseyalive/pi-workforce/tar.gz/refs/heads/main"
-
-
-def agent_root():
-    return Path(agent_dir())
 
 
 def has_install(project, user=False):
     if user:
-        return (agent_root() / "workforce" / "installed.tsv").exists()
+        return (workforce_install.user_agent_root() / "workforce" / "installed.tsv").exists()
     return (project / ".pi" / "workforce" / "installed.tsv").exists()
+
+
+def installed_file(scope, project, source):
+    """Where an install keeps a file of the payload."""
+    root = workforce_install.user_agent_root() if scope == "user" else project
+    return root / workforce_install.target_for(root, source, scope == "user")
+
+
+def installed_version(scope, project):
+    """The version of an install, None when there is none. The file of a project can say anything."""
+    try:
+        text = installed_file(scope, project, "VERSION").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return None
+    return text if VERSION_RX.match(text) else None
+
+
+def is_own(scope, project):
+    """Whether this updater is part of that install, also through a linked folder."""
+    updater = installed_file(scope, project, "pwf/bin/workforce_update.py")
+    return has_install(project, scope == "user") and updater.resolve() == Path(__file__).resolve()
+
+
+def own_install(project):
+    """(scope, project) of the install this updater is part of, None in a checkout. It is the copy
+    that runs in Pi. The agent folder can be a project's .pi; the ownership list says which it is."""
+    places = [("user", None)]
+    if workforce_install.payload_user_install_root() is None:
+        places = [("project", project), ("project", ROOT.parent)] + places
+    for place in places:
+        if is_own(*place):
+            return place
+    return None
+
+
+def name_other_install(own, project):
+    """One line about the copy that stays as it was: an old one of a project can stop Pi."""
+    other = ("project", project) if own[0] == "user" else ("user", None)
+    if not has_install(project, other[0] == "user") or is_own(*other):
+        return
+    command = "update --%s" % other[0]
+    print("%s (version %s) was not updated. To update it: %s" % (
+        "Your personal copy" if other[0] == "user" else "This project's own copy", installed_version(*other) or "unknown",
+        "/workforce " + command if os.environ.get("PI_CODING_AGENT") else pwf_cmd(command)))
 
 
 def fetch_checkout():
@@ -79,15 +122,13 @@ def source_manifest(source):
 def check_one(source, project, user=False):
     """Compare source bytes and modes with one existing install, writing nothing."""
     import stat
-    import workforce_install
-    install_root = agent_root() if user else Path(project).resolve()
+    install_root = workforce_install.user_agent_root() if user else Path(project).resolve()
     ownership = install_root / workforce_install.ownership_relative(user)
     if not ownership.exists():
         print("update: not installed at %s" % install_root)
         return 1
     fresh = (source / "VERSION").read_text(encoding="utf-8").strip()
-    installed_version = install_root / "VERSION"
-    have = installed_version.read_text(encoding="utf-8").strip() if installed_version.exists() else None
+    have = installed_version("user" if user else "project", install_root)
     print("source      %s (%s)" % (source, fresh))
     print("installed   %s (%s)" % (install_root, have or "unknown"))
     if have is not None and fresh != have:
@@ -187,6 +228,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     project = Path(args.project or ".").resolve()
     targets = []
+    own = None
     if args.all:
         if has_install(project, False):
             targets.append(("project", project))
@@ -206,7 +248,10 @@ def main(argv=None):
             return 1
         targets = [("project", project)]
     else:
-        if has_install(project, False):
+        own = own_install(project)
+        if own:
+            targets = [own]
+        elif has_install(project, False):
             targets = [("project", project)]
         elif has_install(None, True):
             targets = [("user", None)]
@@ -241,6 +286,8 @@ def main(argv=None):
             code = update_one(source, target, user=(scope == "user"), dry_run=args.dry_run)
             if code != 0:
                 status = code
+        if own and status == 0 and not args.dry_run:
+            name_other_install(own, project)
         return status
     except Exception as error:
         print("Workforce update failed: %s" % error, file=sys.stderr)

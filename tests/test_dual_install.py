@@ -191,6 +191,30 @@ class DualInstallTests(unittest.TestCase):
         self.assertEqual(self.notices(), ["Workforce runs from your personal install, because your own copy goes before a project's. This project's copy is not used."])
         self.assertEqual(sorted(path.name for path in planted.rglob("*")), ["VERSION", "bin"])
 
+    def test_update_in_pi_updates_the_copy_that_runs(self):
+        self.install("--user")
+        self.install("--project", str(self.project))
+        source = self.root / "newer"
+        source.mkdir()
+        for name in ("pwf", "bin"):
+            shutil.copytree(str(ROOT / name), str(source / name))
+        for name in ("install", "manifest.txt"):
+            shutil.copy2(str(ROOT / name), str(source / name))
+        (source / "VERSION").write_text("99.0.0\n", encoding="utf-8")
+        self.env["PI_WORKFORCE_REPO_DIR"] = str(source)
+
+        def files(folder):
+            return {str(path.relative_to(folder)): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+        copy = self.project / ".pi" / "extensions"
+        before, version = files(copy), (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        self.open("--approve")
+        self.call(type="prompt", message="/workforce update")
+        said = [record["message"] for record in self.records if record.get("method") == "notify"][-1]
+        self.assertIn("This project's own copy (version %s) was not updated. To update it: /workforce update --project\n" % version, said)
+        self.assertEqual((self.agent / "workforce" / "VERSION").read_text(encoding="utf-8"), "99.0.0\n")
+        self.assertEqual((self.project / ".pi" / "workforce" / "VERSION").read_text(encoding="utf-8").strip(), version)
+        self.assertEqual(files(copy), before)
+
 
 if __name__ == "__main__":
     unittest.main()
