@@ -305,9 +305,11 @@ test("heavy acquire/release and background register/end refresh immediately and 
   process.env.PI_WORKFORCE_BG = "on";
   const input: any = { command: "sleep 10 &" };
   await host.emit("tool_call", { toolCallId: "call-bg", toolName: "bash", input });
+  const bgToken = /PWF_BG_TOKEN=([A-Za-z0-9_-]+)/.exec(input.command)?.[1];
+  assert.ok(bgToken, "explicit background wrapper carries a marker token");
   await host.emit("tool_result", {
-    toolCallId: "call-bg", input,
-    content: [{ type: "text", text: `\nPWF_BG_PID=${sleeper.pid}\n` }],
+    toolCallId: "call-bg", toolName: "bash", input,
+    content: [{ type: "text", text: `\nPWF_BG_PID=${sleeper.pid} PWF_BG_TOKEN=${bgToken}\n` }],
   });
   assert.match(widgetText(host), /Running: 1 script/);
 

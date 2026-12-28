@@ -50,19 +50,102 @@ export function isBackgroundCommand(command: string): boolean {
   return trimmed.endsWith("&") && !trimmed.endsWith("&&") && !trimmed.includes("PWF_BG_PID=");
 }
 
-export function wrapBackgroundCommand(command: string): string {
-  const base = command.trimEnd().replace(/&\s*$/, "").trimEnd();
-  return `${base} & child=$!; printf '\\nPWF_BG_PID=%s\\n' "$child"`;
+function markerTokenSuffix(token: string): string {
+  return `PWF_BG_TOKEN=${token}`;
 }
 
-export function extractBackgroundPid(text: string): number | undefined {
-  const match = /PWF_BG_PID=(\d+)/.exec(text);
+export function wrapBackgroundCommand(command: string, token: string = createObservationToken()): string {
+  const base = command.trimEnd().replace(/&\s*$/, "").trimEnd();
+  const marker = `PWF_BG_PID=%s ${markerTokenSuffix(token)}`;
+  return `${base} & child=$!; printf '\\n${marker}\\n' "$child"`;
+}
+
+export function extractBackgroundPid(text: string, token?: string): number | undefined {
+  const source = String(text ?? "");
+  if (token !== undefined) {
+    return parseMarkerTail(source, token, { background: true, observed: false })?.pid;
+  }
+  const match = /PWF_BG_PID=(\d+)/.exec(source);
   return match ? Number(match[1]) : undefined;
 }
 
-export function extractBackgroundLog(text: string): string | undefined {
-  const match = /PWF_BG_LOG=([^\r\n]+?)(?:\\n|[\r\n]|$)/.exec(text);
+export function extractBackgroundLog(text: string, token?: string): string | undefined {
+  const source = String(text ?? "");
+  if (token !== undefined) {
+    return parseMarkerTail(source, token, { background: true, observed: false })?.logPath;
+  }
+  const match = /PWF_BG_LOG=([^\r\n]+?)(?: PWF_BG_TOKEN=\S+)?(?:\\n|[\r\n]|$)/.exec(source);
   return match ? match[1].trim() : undefined;
+}
+
+export interface MarkerTail {
+  pid?: number;
+  logPath?: string;
+  observedPids: number[];
+  rest: string;
+}
+
+export interface MarkerTailKinds {
+  background?: boolean;
+  observed?: boolean;
+}
+
+interface ParsedMarkerLine {
+  kind: "pid" | "log" | "obs";
+  pid?: number;
+  logPath?: string;
+}
+
+function parseMarkerLine(line: string, token: string, kinds: MarkerTailKinds): ParsedMarkerLine | undefined {
+  const text = line.replace(/\r$/, "").trim();
+  if (!text) return undefined;
+  if (kinds.background !== false) {
+    const pidMatch = /^PWF_BG_PID=(\d+)\s+PWF_BG_TOKEN=(\S+)$/.exec(text);
+    if (pidMatch) return pidMatch[2] === token ? { kind: "pid", pid: Number(pidMatch[1]) } : undefined;
+    const logMatch = /^PWF_BG_LOG=(.*)\s+PWF_BG_TOKEN=(\S+)$/.exec(text);
+    if (logMatch) return logMatch[2] === token ? { kind: "log", logPath: logMatch[1].trim() } : undefined;
+  }
+  if (kinds.observed !== false) {
+    const obsMatch = /^PWF_OBS_JOB=(\d+)\s+PWF_JOB_TOKEN=(\S+)$/.exec(text);
+    if (obsMatch) return obsMatch[2] === token ? { kind: "obs", pid: Number(obsMatch[1]) } : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Parse marker lines only when they form the tail of one wrapped call's output and
+ * every marker line carries that call's random token. Anything else stays untouched.
+ */
+export function parseMarkerTail(text: string, token: string, kinds: MarkerTailKinds = {}): MarkerTail | undefined {
+  const source = String(text ?? "");
+  if (!token) return undefined;
+  const lines = source.split("\n");
+  let end = lines.length;
+  while (end > 0 && lines[end - 1].trim() === "") end--;
+  if (end === 0) return undefined;
+  const markers: ParsedMarkerLine[] = [];
+  let start = end;
+  let cursor = end;
+  while (cursor > 0) {
+    let candidate = cursor - 1;
+    while (candidate >= 0 && lines[candidate].trim() === "") candidate--;
+    if (candidate < 0) break;
+    const marker = parseMarkerLine(lines[candidate], token, kinds);
+    if (!marker) break;
+    markers.unshift(marker);
+    start = candidate;
+    cursor = candidate;
+  }
+  if (!markers.length) return undefined;
+  const tail: MarkerTail = { observedPids: [], rest: lines.slice(0, start).join("\n") };
+  for (const marker of markers) {
+    if (marker.kind === "pid" && marker.pid !== undefined) tail.pid = marker.pid;
+    else if (marker.kind === "log" && marker.logPath !== undefined) tail.logPath = marker.logPath;
+    else if (marker.kind === "obs" && marker.pid !== undefined && !tail.observedPids.includes(marker.pid)) {
+      tail.observedPids.push(marker.pid);
+    }
+  }
+  return tail;
 }
 
 export const OBSERVATION_TOKEN_ENV = "PWF_JOB_TOKEN";
@@ -82,25 +165,30 @@ export function wrapObservedCommand(command: string, token: string): string {
     `${command}\n` +
     `__pwf_obs_ec=$?\n` +
     `for __pwf_obs_pid in $(jobs -p 2>/dev/null); do\n` +
-    `  if kill -0 "$__pwf_obs_pid" 2>/dev/null; then printf '\\n${OBSERVATION_JOB_MARKER}=%s\\n' "$__pwf_obs_pid"; fi\n` +
+    `  if kill -0 "$__pwf_obs_pid" 2>/dev/null; then printf '\\n${OBSERVATION_JOB_MARKER}=%s PWF_JOB_TOKEN=${token}\\n' "$__pwf_obs_pid"; fi\n` +
     `done\n` +
     `exit "$__pwf_obs_ec"`;
 }
 
-export function extractObservedJobPids(text: string): number[] {
+export function extractObservedJobPids(text: string, token?: string): number[] {
   const pids: number[] = [];
-  const pattern = new RegExp(`^\\s*${OBSERVATION_JOB_MARKER}=(\\d+)\\s*$`, "gm");
+  const pattern = new RegExp(`^\\s*${OBSERVATION_JOB_MARKER}=(\\d+)(?:\\s+PWF_JOB_TOKEN=(\\S+))?\\s*$`, "gm");
   const source = String(text ?? "");
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(source)) !== null) {
+    if (token !== undefined && match[2] !== token) continue;
     const pid = Number(match[1]);
     if (Number.isInteger(pid) && pid > 0 && !pids.includes(pid)) pids.push(pid);
   }
   return pids;
 }
 
-export function stripObservedJobMarkers(text: string): string {
-  return String(text ?? "").replace(new RegExp(`\\n?${OBSERVATION_JOB_MARKER}=\\d+\\n?`, "g"), "");
+export function stripObservedJobMarkers(text: string, token?: string): string {
+  const source = String(text ?? "");
+  if (token !== undefined) {
+    return parseMarkerTail(source, token, { background: false, observed: true })?.rest ?? source;
+  }
+  return source.replace(new RegExp(`\\n?${OBSERVATION_JOB_MARKER}=\\d+(?: PWF_JOB_TOKEN=\\S+)?\\n?`, "g"), "");
 }
 
 interface ProcSnapshot {
@@ -289,31 +377,33 @@ export function createBackgroundLogPath(label = "test"): string {
 }
 
 /** Auto-background a command immediately with output redirected to a log file. */
-export function wrapAutoBackgroundCommand(command: string, logPath: string): string {
+export function wrapAutoBackgroundCommand(command: string, logPath: string, token: string = createObservationToken()): string {
   const base = command.trim();
   const quotedLog = quoteShellArg(logPath);
   const statusPath = `${logPath}.status`;
   const quotedStatus = quoteShellArg(statusPath);
   const quotedTemp = quoteShellArg(`${statusPath}.tmp`);
+  const marker = markerTokenSuffix(token);
   return `( ${base}\nec=$?; printf '%s\\n' "$ec" > ${quotedTemp} && mv ${quotedTemp} ${quotedStatus}; exit "$ec" ) > ${quotedLog} 2>&1 & child=$!; ` +
-    `printf '\\nPWF_BG_PID=%s\\nPWF_BG_LOG=%s\\n' "$child" ${quotedLog}`;
+    `printf '\\nPWF_BG_PID=%s ${marker}\\nPWF_BG_LOG=%s ${marker}\\n' "$child" ${quotedLog}`;
 }
 
 /**
  * Run a command in the foreground for a short grace window, then let it continue detached
  * with a log file if it is still running. Quick commands keep their normal output and status.
  */
-export function wrapGraceBackgroundCommand(command: string, logPath: string, graceMs: number): string {
+export function wrapGraceBackgroundCommand(command: string, logPath: string, graceMs: number, token: string = createObservationToken()): string {
   const base = command.trim();
   const quotedLog = quoteShellArg(logPath);
   const statusPath = `${logPath}.status`;
   const quotedStatus = quoteShellArg(statusPath);
   const quotedTemp = quoteShellArg(`${statusPath}.tmp`);
   const attempts = Math.max(1, Math.ceil(Math.max(0, graceMs) / 50) + 1);
+  const marker = markerTokenSuffix(token);
   return `( ${base}\nec=$?; printf '%s\\n' "$ec" > ${quotedTemp} && mv ${quotedTemp} ${quotedStatus}; exit "$ec" ) > ${quotedLog} 2>&1 & child=$!; ` +
     `i=0; while [ ! -f ${quotedStatus} ] && [ "$i" -lt ${attempts} ]; do sleep 0.05; i=$((i+1)); done; ` +
     `if [ -f ${quotedStatus} ]; then wait "$child" 2>/dev/null; status=$(cat ${quotedStatus} 2>/dev/null || printf 1); rm -f ${quotedStatus}; cat ${quotedLog}; exit "\${status:-0}"; fi; ` +
-    `printf '\\nPWF_BG_PID=%s\\nPWF_BG_LOG=%s\\n' "$child" ${quotedLog}`;
+    `printf '\\nPWF_BG_PID=%s ${marker}\\nPWF_BG_LOG=%s ${marker}\\n' "$child" ${quotedLog}`;
 }
 
 export interface HeavyBackgroundOptions {
@@ -328,6 +418,7 @@ export interface HeavyBackgroundOptions {
   requestId: string;
   graceMs?: number;
   timeoutSeconds?: number;
+  token?: string;
 }
 
 function shellRetryWithoutDescription(withDescription: string[], withoutDescription: string[]): string {
@@ -395,15 +486,17 @@ export function wrapHeavyDetachedQueueCommand(options: HeavyBackgroundOptions): 
  */
 export function wrapHeavyBackgroundCommand(options: HeavyBackgroundOptions): string {
   const run = heavyRunCommand(options);
+  const token = options.token ?? createObservationToken();
   if (options.graceMs !== undefined) {
-    return wrapGraceBackgroundCommand(run, options.logPath, options.graceMs);
+    return wrapGraceBackgroundCommand(run, options.logPath, options.graceMs, token);
   }
   const quotedLog = quoteShellArg(options.logPath);
   const statusPath = `${options.logPath}.status`;
   const quotedStatus = quoteShellArg(statusPath);
   const quotedTemp = quoteShellArg(`${statusPath}.tmp`);
+  const marker = markerTokenSuffix(token);
   return `( ${run}\nec=$?; printf '%s\\n' "$ec" > ${quotedTemp} && mv ${quotedTemp} ${quotedStatus}; exit "$ec" ) >> ${quotedLog} 2>&1 & child=$!; ` +
-    `printf '\\nPWF_BG_PID=%s\\nPWF_BG_LOG=%s\\n' "$child" ${quotedLog}`;
+    `printf '\\nPWF_BG_PID=%s ${marker}\\nPWF_BG_LOG=%s ${marker}\\n' "$child" ${quotedLog}`;
 }
 
 export function backgroundSidecar(cwd: string): string | undefined {

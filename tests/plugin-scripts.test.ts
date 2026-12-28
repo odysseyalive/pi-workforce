@@ -511,9 +511,11 @@ test("guards pass the extracted description into wf-heavy run and wf-bg-watch re
   await handlers.get("tool_call")({ toolName: "bash", toolCallId: "call-desc-bg", input: bgInput }, ctx);
   const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
   try {
+    const bgToken = /PWF_BG_TOKEN=([A-Za-z0-9_-]+)/.exec(bgInput.command)?.[1];
+    assert.ok(bgToken, "explicit background wrapper carries a marker token");
     await handlers.get("tool_result")({
       toolName: "bash", toolCallId: "call-desc-bg", input: bgInput,
-      content: [{ type: "text", text: `\nPWF_BG_PID=${child.pid}\n` }],
+      content: [{ type: "text", text: `\nPWF_BG_PID=${child.pid} PWF_BG_TOKEN=${bgToken}\n` }],
     }, ctx);
     const bgState = JSON.parse(readFileSync(join(process.env.WORKFORCE_BG_DIR!, "state.json"), "utf8"));
     assert.equal(bgState.jobs[0].description, "Run a sleep command");

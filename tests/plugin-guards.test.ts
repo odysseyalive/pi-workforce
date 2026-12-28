@@ -107,6 +107,18 @@ function resultText(toolResult: any): string {
     .join("\n");
 }
 
+function markerTokenFor(command: string): string {
+  const match = /PWF_BG_TOKEN=([A-Za-z0-9_-]+)/.exec(command);
+  assert.ok(match, `expected a marker token in: ${command}`);
+  return match![1];
+}
+
+function backgroundMarkerLines(command: string, pid: number, logPath?: string): string {
+  const token = markerTokenFor(command);
+  return `\nPWF_BG_PID=${pid} PWF_BG_TOKEN=${token}\n` +
+    (logPath === undefined ? "" : `PWF_BG_LOG=${logPath} PWF_BG_TOKEN=${token}\n`);
+}
+
 function installSidecars(root: string): string {
   const bin = join(root, ".pi", "workforce", "bin");
   mkdirSync(bin, { recursive: true });
@@ -896,7 +908,7 @@ test("heavy test commands wrap wf-heavy run inside the grace wrapper without wai
   assert.equal(existsSync(logPath), true);
   const toolResult = await handlers.get("tool_result")!({
     toolCallId: "call-auto-heavy-test", input,
-    content: [{ type: "text", text: `\nPWF_BG_PID=${process.pid}\nPWF_BG_LOG=${logPath}\n` }],
+    content: [{ type: "text", text: backgroundMarkerLines(input.command, process.pid, logPath) }],
   }, ctx);
   const visible = resultText(toolResult);
   assert.match(visible, /Run the tests/);
@@ -941,7 +953,7 @@ test("non-heavy test commands use the grace wrapper with a log and no wf-heavy r
   assert.equal(existsSync(logPath), true);
   const toolResult = await handlers.get("tool_result")!({
     toolCallId: "call-auto-jest", input,
-    content: [{ type: "text", text: `\nPWF_BG_PID=${process.pid}\nPWF_BG_LOG=${logPath}\n` }],
+    content: [{ type: "text", text: backgroundMarkerLines(input.command, process.pid, logPath) }],
   }, ctx);
   const visible = resultText(toolResult);
   assert.match(visible, /Run the tests/);
@@ -1568,7 +1580,7 @@ test("explicit background heavy commands auto-background through wf-heavy run wi
   assert.ok(!input.command.includes("ffmpeg -i in.mp4 out.mp4 &"));
   const toolResult = await handlers.get("tool_result")!({
     toolCallId: "call-bg-heavy", input,
-    content: [{ type: "text", text: `\nPWF_BG_PID=${process.pid}\n` }],
+    content: [{ type: "text", text: backgroundMarkerLines(input.command, process.pid) }],
   }, ctx);
   assert.match(JSON.stringify(toolResult ?? {}), /background/i);
   releaseAdvisory(root, held.ticketId!);
@@ -1726,7 +1738,7 @@ test("background job completion wakes the session with exit code and log tail, t
     assert.equal(result, undefined);
     const toolResult = await handlers.get("tool_result")!({
       toolCallId: "call-bg-wake", input,
-      content: [{ type: "text", text: `\nPWF_BG_PID=${child.pid}\nPWF_BG_LOG=${logPath}\n` }],
+      content: [{ type: "text", text: backgroundMarkerLines(input.command, child.pid, logPath) }],
     }, ctx);
     const visible = resultText(toolResult);
     assert.match(visible, /Run a sleep command/);
@@ -1773,30 +1785,172 @@ test("background job completion wakes the session with exit code and log tail, t
   }
 });
 
-test("raw background markers are reduced to one short user line and full pid/log detail stays model-only", { concurrency: false }, async (t) => {
+test("raw marker-looking text in an unwrapped result is left completely intact", { concurrency: false }, async (t) => {
   const root = isolated(t);
   const { handlers, ctx, messages } = guardHarness(root, "session-bg-display", true);
+  const raw = "\nPWF_BG_PID=4242 PWF_BG_TOKEN=not-this-call\nPWF_BG_LOG=/tmp/raw-bg.log PWF_BG_TOKEN=not-this-call\n";
   const result = await handlers.get("tool_result")!({
+    toolName: "read",
     toolCallId: "call-raw-markers",
-    content: [{ type: "text", text: "\nPWF_BG_PID=4242\nPWF_BG_LOG=/tmp/raw-bg.log\n" }],
+    content: [{ type: "text", text: raw }],
   }, ctx);
-  const visible = resultText(result);
-  assert.match(visible, /pid 4242/);
-  assert.match(visible, /still running/i);
-  assert.match(visible, /MUST NOT be started again/i);
-  assert.match(visible, /result will arrive by itself when it ends/i);
-  assert.ok(visible.includes("/tmp/raw-bg.log"));
-  assert.doesNotMatch(visible, /\[workforce background\]/);
-  const hidden = messages.find((entry) => entry.message.customType === "workforce-background-start");
-  assert.ok(hidden, "raw marker result still gives the model a hidden detail message");
-  assert.equal(hidden!.message.display, false);
-  assert.match(hidden!.message.content, /\[workforce background\]/);
-  assert.match(hidden!.message.content, /pid 4242/);
-  assert.match(hidden!.message.content, /\/tmp\/raw-bg\.log/);
-  assert.equal(hidden!.message.details.pid, 4242);
-  assert.equal(hidden!.message.details.logPath, "/tmp/raw-bg.log");
-  assert.notEqual(hidden!.options?.triggerTurn, true, "start detail must not trigger a new turn");
-  assert.equal(hidden!.options?.deliverAs, "steer");
+  assert.equal(result, undefined, "unwrapped tool result must stay unchanged");
+  assert.equal(messages.length, 0, "raw marker text does not produce a hidden background detail");
+});
+
+test("S2e wrapped bash tail markers preserve command output and append the notice without literal %s", { concurrency: false, timeout: 10000 }, async (t) => {
+  const root = isolated(t);
+  installSidecars(root);
+  const { handlers, ctx, messages } = guardHarness(root, "session-s2e-preserve", true);
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  try {
+    const logPath = join(root, "s2e.log");
+    writeFileSync(logPath, "log line\n");
+    const input = { command: "sleep 10 &" };
+    await handlers.get("tool_call")!({ toolName: "bash", toolCallId: "call-s2e-preserve", input }, ctx);
+    const marker = backgroundMarkerLines(input.command, child.pid!, logPath);
+    const output = "first line\nsecond line\n";
+    const result = await handlers.get("tool_result")!({
+      toolName: "bash", toolCallId: "call-s2e-preserve", input,
+      content: [{ type: "text", text: `${output}${marker}` }],
+    }, ctx);
+    const visible = resultText(result);
+    assert.ok(visible.startsWith(output), `command output must be kept first: ${visible}`);
+    assert.ok(visible.indexOf("first line") < visible.indexOf("still running"), "notice is appended after output");
+    assert.match(visible, new RegExp(`pid ${child.pid}`));
+    assert.match(visible, /still running/i);
+    assert.match(visible, /MUST NOT be started again/i);
+    assert.ok(visible.includes(logPath));
+    assert.doesNotMatch(visible, /PWF_/);
+    assert.equal(visible.includes("%s"), false, "notice must not contain a literal printf placeholder");
+    const hidden = messages.find((entry) => entry.message.customType === "workforce-background-start");
+    assert.ok(hidden, "background start detail still goes to the hidden model message");
+    assert.match(hidden!.message.content, new RegExp(`pid ${child.pid}`));
+  } finally {
+    child.kill("SIGKILL");
+    await exited;
+  }
+});
+
+test("S2e wrapped observed-job tail marker preserves output and appends the notice", { concurrency: false, timeout: 10000 }, async (t) => {
+  const root = isolated(t);
+  installSidecars(root);
+  const { handlers, ctx, messages } = guardHarness(root, "session-s2e-observed", true);
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  try {
+    const input = { command: "tail -f /dev/null & echo ready" };
+    await handlers.get("tool_call")!({ toolName: "bash", toolCallId: "call-s2e-observed", input }, ctx);
+    const token = /PWF_JOB_TOKEN=['"]?([A-Za-z0-9_-]+)['"]?/.exec(input.command)?.[1];
+    assert.ok(token, "observed wrapper carries a job token");
+    const result = await handlers.get("tool_result")!({
+      toolName: "bash", toolCallId: "call-s2e-observed", input,
+      content: [{ type: "text", text: `ready\n\nPWF_OBS_JOB=${child.pid} PWF_JOB_TOKEN=${token}\n` }],
+    }, ctx);
+    const visible = resultText(result);
+    assert.match(visible.trim(), /^ready/, "command output must stay first");
+    assert.match(visible, /still running/i);
+    assert.doesNotMatch(visible, /PWF_/);
+    assert.equal(visible.includes("%s"), false);
+    const hidden = messages.find((entry) => entry.message.customType === "workforce-background-start");
+    assert.ok(hidden, "leftover background detail still goes to the hidden model message");
+  } finally {
+    child.kill("SIGKILL");
+    await exited;
+  }
+});
+
+test("S2e read result containing marker text stays unchanged", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  const { handlers, ctx, messages } = guardHarness(root, "session-s2e-read", true);
+  const raw = "wrapper source: PWF_BG_PID=%s PWF_BG_LOG=%s\\n\nPWF_OBS_JOB=456 PWF_JOB_TOKEN=abc\n";
+  const result = await handlers.get("tool_result")!({
+    toolName: "read", toolCallId: "call-s2e-read",
+    content: [{ type: "text", text: raw }],
+  }, ctx);
+  assert.equal(result, undefined, "read results are never interpreted as markers");
+  assert.equal(messages.length, 0);
+  const wrapped = { command: "sleep 10 &" };
+  await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-s2e-read-same-id", input: wrapped,
+  }, ctx);
+  const marker = backgroundMarkerLines(wrapped.command, 4242);
+  const sameId = await handlers.get("tool_result")!({
+    toolName: "read", toolCallId: "call-s2e-read-same-id",
+    content: [{ type: "text", text: `file with ${marker}` }],
+  }, ctx);
+  assert.equal(sameId, undefined, "a read tool result never matches even with a wrapped call id");
+  assert.equal(messages.length, 0);
+});
+
+test("S2e grep and other tool results containing marker text stay unchanged", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  const { handlers, ctx, messages } = guardHarness(root, "session-s2e-grep", true);
+  const raw = "match: PWF_BG_PID=99 PWF_BG_TOKEN=deadbeef\nPWF_BG_LOG=/tmp/log PWF_BG_TOKEN=deadbeef\n";
+  const grepResult = await handlers.get("tool_result")!({
+    toolName: "grep", toolCallId: "call-s2e-grep",
+    content: [{ type: "text", text: raw }],
+  }, ctx);
+  assert.equal(grepResult, undefined);
+  const input = { command: "grep marker file" };
+  await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-s2e-grep-bash", input,
+  }, ctx);
+  const bashGrep = await handlers.get("tool_result")!({
+    toolName: "bash", toolCallId: "call-s2e-grep-bash", input,
+    content: [{ type: "text", text: raw }],
+  }, ctx);
+  assert.equal(bashGrep, undefined, "a bash grep call ignores marker text with another call's token");
+  assert.equal(messages.length, 0);
+});
+
+test("S2e marker with wrong token or from another bash call stays unchanged", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  const { handlers, ctx, messages } = guardHarness(root, "session-s2e-wrong-token", true);
+  const inputA = { command: "sleep 10 &" };
+  const inputB = { command: "sleep 11 &" };
+  await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-s2e-token-a", input: inputA,
+  }, ctx);
+  await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-s2e-token-b", input: inputB,
+  }, ctx);
+  const markerA = backgroundMarkerLines(inputA.command, 4242);
+  const wrongCall = await handlers.get("tool_result")!({
+    toolName: "bash", toolCallId: "call-s2e-token-b", input: inputB,
+    content: [{ type: "text", text: `output B\n${markerA}` }],
+  }, ctx);
+  assert.equal(wrongCall, undefined, "marker token from call A must not affect call B");
+  const wrongToken = markerA.replace(/PWF_BG_TOKEN=([A-Za-z0-9_-]+)/g, "PWF_BG_TOKEN=wrong");
+  const wrongSameCall = await handlers.get("tool_result")!({
+    toolName: "bash", toolCallId: "call-s2e-token-a", input: inputA,
+    content: [{ type: "text", text: `output A\n${wrongToken}` }],
+  }, ctx);
+  assert.equal(wrongSameCall, undefined, "wrong token on the wrapped call stays unchanged");
+  const unrelated = await handlers.get("tool_result")!({
+    toolName: "bash", toolCallId: "call-s2e-token-c",
+    content: [{ type: "text", text: markerA }],
+  }, ctx);
+  assert.equal(unrelated, undefined, "marker delivered under an unrelated bash call id stays unchanged");
+  assert.equal(messages.length, 0);
+});
+
+test("S2e marker lines in the middle of wrapped output are not treated as a tail marker", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  const { handlers, ctx, messages } = guardHarness(root, "session-s2e-middle", true);
+  const input = { command: "sleep 10 &" };
+  await handlers.get("tool_call")!({
+    toolName: "bash", toolCallId: "call-s2e-middle", input,
+  }, ctx);
+  const marker = backgroundMarkerLines(input.command, 4242);
+  const text = `before\n${marker}after\n`;
+  const result = await handlers.get("tool_result")!({
+    toolName: "bash", toolCallId: "call-s2e-middle", input,
+    content: [{ type: "text", text }],
+  }, ctx);
+  assert.equal(result, undefined, "middle markers must not be stripped or interpreted");
+  assert.equal(messages.length, 0);
 });
 
 test("heavy advisory keeps real command output visible as one short line and raw detail model-only", { concurrency: false }, async (t) => {
@@ -1878,7 +2032,7 @@ test("session_shutdown clears the background wake timer", { concurrency: false, 
     }, ctx);
     await handlers.get("tool_result")!({
       toolCallId: "call-bg-shutdown", input,
-      content: [{ type: "text", text: `\nPWF_BG_PID=${child.pid}\nPWF_BG_LOG=${logPath}\n` }],
+      content: [{ type: "text", text: backgroundMarkerLines(input.command, child.pid, logPath) }],
     }, ctx);
     await handlers.get("session_shutdown")!({}, ctx);
     await exited;

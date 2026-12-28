@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { basename, join, posix, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "./config.ts";
-import { backgroundGraceMs, backgroundNotifyMs, createBackgroundLogPath, createObservationToken, describeObservedJob, describeProcessJob, detectObservedLeftovers, extractBackgroundLog, extractBackgroundPid, extractObservedJobPids, formatBackgroundNotice, formatRunningScriptNotice, isBackgroundCommand, isLongScriptCommand, registerBackgroundJob, sampleBackgroundState, stripBackgroundSuffix, stripObservedJobMarkers, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand, wrapHeavyDetachedQueueCommand, wrapHeavyForegroundCommand, wrapObservedCommand } from "./background.ts";
+import { backgroundGraceMs, backgroundNotifyMs, createBackgroundLogPath, createObservationToken, describeObservedJob, describeProcessJob, detectObservedLeftovers, formatBackgroundNotice, formatRunningScriptNotice, isBackgroundCommand, isLongScriptCommand, parseMarkerTail, registerBackgroundJob, sampleBackgroundState, stripBackgroundSuffix, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand, wrapHeavyDetachedQueueCommand, wrapHeavyForegroundCommand, wrapObservedCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
 import { inPlaceEditTargets, nodeWriteTargets, pythonWriteTargets } from "./dispatch-guard.ts";
 import { findRunningScriptCommand } from "./activity.ts";
@@ -1111,7 +1111,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
   };
   const stdinWarnings = new Set<string>();
   const heavyNotices = new Map<string, string>();
-  const backgroundCalls = new Set<string>();
+  const backgroundCalls = new Map<string, string>();
   const autoBackgroundLabels = new Map<string, string>();
   const autoBackgroundLogs = new Map<string, string>();
   const autoBackgroundDescriptions = new Map<string, string>();
@@ -1176,19 +1176,22 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       fail(error);
     }
   };
-  const stripInternalResultContent = (content: any[]): any[] => {
-    const cleaned: any[] = [];
-    for (const block of content) {
+  const consumeMarkerTail = (content: any[], token: string,
+    kinds: { background?: boolean; observed?: boolean }): { markers?: ReturnType<typeof parseMarkerTail>; content: any[] } => {
+    const blocks = [...content];
+    for (let index = blocks.length - 1; index >= 0; index--) {
+      const block = blocks[index];
       if (!block || block.type !== "text" || typeof block.text !== "string") {
-        cleaned.push(block);
-        continue;
+        return { content };
       }
-      const lines = block.text.split(/\r?\n/).filter((line) =>
-        !/^\s*(?:PWF_BG_PID=\d+|PWF_BG_LOG=.*|PWF_OBS_JOB=\d+|\[workforce background\].*|\[workforce heavy advisory\].*)\s*$/.test(line));
-      const text = lines.join("\n").trim();
-      if (text) cleaned.push({ ...block, text });
+      if (block.text.trim() === "") continue;
+      const tail = parseMarkerTail(block.text, token, kinds);
+      if (!tail) return { content: blocks };
+      if (tail.rest === "") blocks.splice(index, 1);
+      else blocks[index] = { ...block, text: tail.rest };
+      return { markers: tail, content: blocks };
     }
-    return cleaned;
+    return { content: blocks };
   };
   const deliverBackgroundNotice = (ctx: any, notice: any) => {
     const content = `Workforce background: ${formatBackgroundNotice(notice)}`;
@@ -1287,6 +1290,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       stopAllBackgroundWakeTimers();
     }
     observedCalls.clear();
+    backgroundCalls.clear();
   });
 
   pi.on("tool_call", async (event, ctx) => {
@@ -1368,6 +1372,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       if (needsStdinWarning(command)) stdinWarnings.add(event.toolCallId);
       const callCommand = command;
       if (event.toolCallId) originalCommands.set(event.toolCallId, callCommand);
+      const markerToken = createObservationToken();
       const rawExplicitDescription = normalizeAgentDescription((event.input as any)?.description);
       const explicitDescription = rawExplicitDescription && !isGenericBackgroundStartDescription(rawExplicitDescription)
         ? rawExplicitDescription : "";
@@ -1422,6 +1427,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
           description: scriptDescription,
           lane: heavyLane(laneSource),
           requestId: heavyRequestId(session, event.toolCallId, source),
+          token: markerToken,
         };
       };
       const wrapHeavy = (source: string, label: string, logPath: string, graceMs?: number): string | undefined => {
@@ -1439,24 +1445,24 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
         if (testCommand) {
           const graceMs = backgroundGraceMs();
           if (heavy) wrapped = wrapHeavy(command, label, logPath, graceMs);
-          if (!wrapped) wrapped = wrapGraceBackgroundCommand(command, logPath, graceMs);
+          if (!wrapped) wrapped = wrapGraceBackgroundCommand(command, logPath, graceMs, markerToken);
         } else if (heavy) {
           wrapped = wrapHeavy(command, label, logPath);
-          if (!wrapped) wrapped = wrapAutoBackgroundCommand(command, logPath);
+          if (!wrapped) wrapped = wrapAutoBackgroundCommand(command, logPath, markerToken);
         } else {
-          wrapped = wrapGraceBackgroundCommand(command, logPath, backgroundGraceMs());
+          wrapped = wrapGraceBackgroundCommand(command, logPath, backgroundGraceMs(), markerToken);
         }
         command = wrapped;
         (event.input as any).command = command;
-        backgroundCalls.add(event.toolCallId);
+        if (event.toolCallId) backgroundCalls.set(event.toolCallId, markerToken);
         autoBackgroundLabels.set(event.toolCallId, label);
         autoBackgroundLogs.set(event.toolCallId, logPath);
       } else if (autoBackgroundAllowed && event.toolName === "bash" && explicitBackground && heavy) {
         const logPath = createBackgroundLogPath("heavy");
-        const wrapped = wrapHeavy(stripBackgroundSuffix(command), "heavy", logPath) ?? wrapAutoBackgroundCommand(stripBackgroundSuffix(command), logPath);
+        const wrapped = wrapHeavy(stripBackgroundSuffix(command), "heavy", logPath) ?? wrapAutoBackgroundCommand(stripBackgroundSuffix(command), logPath, markerToken);
         (event.input as any).command = wrapped;
         command = wrapped;
-        backgroundCalls.add(event.toolCallId);
+        if (event.toolCallId) backgroundCalls.set(event.toolCallId, markerToken);
         autoBackgroundLabels.set(event.toolCallId, "heavy");
         autoBackgroundLogs.set(event.toolCallId, logPath);
       } else {
@@ -1490,16 +1496,15 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
           }
         }
         if (!skipBackgroundWrap && process.env.PI_WORKFORCE_BG !== "off" && isBackgroundCommand(command)) {
-          const wrapped = wrapBackgroundCommand(command);
+          const wrapped = wrapBackgroundCommand(command, markerToken);
           (event.input as any).command = wrapped;
           command = wrapped;
-          backgroundCalls.add(event.toolCallId);
+          if (event.toolCallId) backgroundCalls.set(event.toolCallId, markerToken);
         }
       }
       if (autoBackgroundAllowed && event.toolName === "bash" && event.toolCallId) {
-        const token = createObservationToken();
-        observedCalls.set(event.toolCallId, { token, command: callCommand });
-        const observed = wrapObservedCommand(command, token);
+        observedCalls.set(event.toolCallId, { token: markerToken, command: callCommand });
+        const observed = wrapObservedCommand(command, markerToken);
         (event.input as any).command = observed;
         command = observed;
       }
@@ -1510,37 +1515,53 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
     bindReportContext(ctx);
     const originalContent = Array.isArray(event.content) ? event.content : [];
     const additions: any[] = [];
+    const toolName = String(event.toolName ?? "").toLowerCase();
+    const isBashTool = !toolName || toolName === "bash" || toolName === "shell" || toolName === "powershell";
     const autoDescription = event.toolCallId ? autoBackgroundDescriptions.get(event.toolCallId) : undefined;
     if (event.toolCallId) autoBackgroundDescriptions.delete(event.toolCallId);
     const explicitDescription = event.toolCallId ? explicitBackgroundDescriptions.get(event.toolCallId) : undefined;
     if (event.toolCallId) explicitBackgroundDescriptions.delete(event.toolCallId);
     const originalCallCommand = event.toolCallId ? originalCommands.get(event.toolCallId) : undefined;
     if (event.toolCallId) originalCommands.delete(event.toolCallId);
-    const observedCall = event.toolCallId ? observedCalls.get(event.toolCallId) : undefined;
-    if (event.toolCallId) observedCalls.delete(event.toolCallId);
+    let backgroundToken: string | undefined;
+    if (isBashTool && event.toolCallId) {
+      backgroundToken = backgroundCalls.get(event.toolCallId);
+      backgroundCalls.delete(event.toolCallId);
+    }
+    const observedCall = isBashTool && event.toolCallId ? observedCalls.get(event.toolCallId) : undefined;
+    if (isBashTool && event.toolCallId) observedCalls.delete(event.toolCallId);
     if (stdinWarnings.delete(event.toolCallId)) {
       additions.push({ type: "text", text: "[workforce] This bash command reads stdin; pass a heredoc or file instead." });
     }
-    const resultText = JSON.stringify(originalContent);
-    const rawBackgroundMarkers = /PWF_BG_(?:PID|LOG)=|\[workforce background\]/.test(resultText);
+    const expectedToken = backgroundToken ?? observedCall?.token;
+    const consumed = expectedToken
+      ? consumeMarkerTail(originalContent, expectedToken, {
+        background: Boolean(backgroundToken),
+        observed: Boolean(observedCall),
+      })
+      : { markers: undefined, content: originalContent };
+    const markerTail = consumed.markers;
+    const strippedContent = consumed.content;
     let backgroundShort: string | undefined;
     let backgroundDetail: string | undefined;
     let backgroundMeta: Record<string, any> | undefined;
-    const observedMarkerPids = observedCall ? extractObservedJobPids(resultText) : [];
-    const explicitMarkerPid = observedCall ? extractBackgroundPid(resultText) : undefined;
+    const observedMarkerPids = markerTail?.observedPids ?? [];
+    const explicitMarkerPid = backgroundToken ? markerTail?.pid : undefined;
     const observedLeftovers = observedCall
       ? detectObservedLeftovers(observedCall.token, {
         excludePids: explicitMarkerPid ? [explicitMarkerPid] : [],
         markerPids: observedMarkerPids,
       })
       : [];
-    if (backgroundCalls.delete(event.toolCallId)) {
-      const pid = extractBackgroundPid(resultText);
-      const autoLog = autoBackgroundLogs.get(event.toolCallId);
-      const logPath = autoLog ?? extractBackgroundLog(resultText);
-      const autoLabel = autoBackgroundLabels.get(event.toolCallId);
-      autoBackgroundLogs.delete(event.toolCallId);
-      autoBackgroundLabels.delete(event.toolCallId);
+    if (backgroundToken) {
+      const pid = markerTail?.pid;
+      const autoLog = event.toolCallId ? autoBackgroundLogs.get(event.toolCallId) : undefined;
+      const logPath = autoLog ?? markerTail?.logPath;
+      const autoLabel = event.toolCallId ? autoBackgroundLabels.get(event.toolCallId) : undefined;
+      if (event.toolCallId) {
+        autoBackgroundLogs.delete(event.toolCallId);
+        autoBackgroundLabels.delete(event.toolCallId);
+      }
       if (pid) {
         const command = originalCallCommand ?? String((event.input as any)?.command ?? "");
         const session = ctx.sessionManager.getSessionId();
@@ -1559,30 +1580,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
         backgroundDetail = `[workforce background] ${detail}`;
         backgroundMeta = { pid, logPath, label: autoLabel, description: scriptDescription, tracked: message };
         backgroundShort = runningNotice;
-      } else if (rawBackgroundMarkers) {
-        const logPath = autoLog ?? extractBackgroundLog(resultText);
-        const scriptDescription = autoDescription ||
-          (originalCallCommand ? describeScriptCommand(originalCallCommand) : "A background script");
-        const runningNotice = formatRunningScriptNotice({ description: scriptDescription, logPath });
-        const detail = `${autoLabel ? `${autoLabel} command running in background` : "background command running"}${logPath ? `; log: ${logPath}` : ""}; ${runningNotice}`;
-        backgroundDetail = `[workforce background] ${detail}`;
-        backgroundMeta = { logPath, label: autoLabel, description: scriptDescription };
-        backgroundShort = runningNotice;
       }
-    } else if (rawBackgroundMarkers) {
-      const detailPid = /(?:as pid|background pid) (\d+)/.exec(resultText);
-      const detailLog = /log: ([^;\\"\s]+)/.exec(resultText);
-      const pid = extractBackgroundPid(resultText) ?? (detailPid ? Number(detailPid[1]) : undefined);
-      const logPath = extractBackgroundLog(resultText) ?? (detailLog ? detailLog[1] : undefined);
-      const scriptDescription = autoDescription ||
-        (originalCallCommand ? describeScriptCommand(originalCallCommand) : "A background script");
-      const runningNotice = formatRunningScriptNotice({ description: scriptDescription, pid, logPath });
-      const detail = pid
-        ? `background command running as pid ${pid}${logPath ? `; log: ${logPath}` : ""}; ${runningNotice}`
-        : `background command running${logPath ? `; log: ${logPath}` : ""}; ${runningNotice}`;
-      backgroundDetail = `[workforce background] ${detail}`;
-      backgroundMeta = { pid, logPath, description: scriptDescription };
-      backgroundShort = runningNotice;
     }
     let leftoverModelLines: string[] = [];
     let leftoverVisibleLines: string[] = [];
@@ -1621,33 +1619,15 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
         visible: backgroundShort,
       }, ctx);
     }
-    let content = originalContent;
-    let changed = false;
+    let content = strippedContent;
+    let changed = markerTail !== undefined;
     if (backgroundShort) {
-      content = [{ type: "text", text: backgroundShort }];
+      content = [...content, { type: "text", text: backgroundShort }];
       changed = true;
-    } else if (heavyNotice !== undefined) {
-      content = [...stripInternalResultContent(originalContent), { type: "text", text: heavyNotice }];
+    }
+    if (heavyNotice !== undefined) {
+      content = [...content, { type: "text", text: heavyNotice }];
       changed = true;
-    } else if (observedCall) {
-      let strippedAny = false;
-      const stripped: any[] = [];
-      for (const block of originalContent) {
-        if (block && block.type === "text" && typeof block.text === "string") {
-          const text = stripObservedJobMarkers(block.text);
-          if (text !== block.text) {
-            strippedAny = true;
-            if (text === "") continue;
-            stripped.push({ ...block, text });
-            continue;
-          }
-        }
-        stripped.push(block);
-      }
-      if (strippedAny) {
-        content = stripped;
-        changed = true;
-      }
     }
     if (leftoverVisibleLines.length) {
       content = [...content, { type: "text", text: leftoverVisibleLines.join("\n") }];
