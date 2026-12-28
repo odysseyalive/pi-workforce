@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { activityCounts } from "./activity.ts";
 import { AGENT_LIST_WIDGET, MAIN_AGENT_ID, createAgentListState, renderAgentListLines, syncAgentListState, type AgentListState } from "./agents-ui.ts";
 import { installAgentListEditor, type AgentListEditorBinding } from "./agent-editor.ts";
+import { AgentViewComponent, agentOverlayOptions, withRetainedAgentSnapshots, type MainPromptNotice } from "./agent-view.ts";
 import { discoverAgents } from "./agents.ts";
 import { openCount } from "./asks.ts";
 import { asksPathFor, captureLastGood, checkAsksFile, recoverAsksFile, resolveAsksTarget, saveLastGood } from "./asks-recovery.ts";
@@ -69,6 +70,14 @@ function toolResultText(result: any): string {
   return "";
 }
 
+interface AgentOverlayController {
+  openId: string;
+  component: AgentViewComponent;
+  requestRender: () => void;
+  close: () => void;
+  listAgents: () => any[];
+}
+
 export default function workforce(pi: ExtensionAPI): void {
   process.env.PWF_WORKFORCE_EXTENSION = fileURLToPath(import.meta.url);
   let activityChanged: ((ctx: ExtensionContext, session: string, reason?: string) => void) | undefined;
@@ -82,6 +91,10 @@ export default function workforce(pi: ExtensionAPI): void {
   const liveAgents = new Map<string, LiveAgentSnapshot[]>();
   const agentListStates = new Map<string, AgentListState>();
   const agentEditorBindings = new Map<string, AgentListEditorBinding>();
+  const agentOverlays = new Map<string, AgentOverlayController>();
+  const agentDrafts = new Map<string, Map<string, string>>();
+  const mainPromptNotices = new Map<string, Map<string, MainPromptNotice>>();
+  let mainPromptSequence = 0;
   const agentListState = (session: string): AgentListState => {
     let state = agentListStates.get(session);
     if (!state) {
@@ -89,6 +102,44 @@ export default function workforce(pi: ExtensionAPI): void {
       agentListStates.set(session, state);
     }
     return state;
+  };
+  const draftsFor = (session: string): Map<string, string> => {
+    let drafts = agentDrafts.get(session);
+    if (!drafts) {
+      drafts = new Map<string, string>();
+      agentDrafts.set(session, drafts);
+    }
+    return drafts;
+  };
+  const pushMainPrompt = (session: string, key: string, notice: Omit<MainPromptNotice, "sequence">): void => {
+    const notices = mainPromptNotices.get(session) ?? new Map<string, MainPromptNotice>();
+    notices.set(key, { ...notice, sequence: ++mainPromptSequence });
+    mainPromptNotices.set(session, notices);
+    agentOverlays.get(session)?.requestRender();
+  };
+  const popMainPrompt = (session: string, key: string): void => {
+    const notices = mainPromptNotices.get(session);
+    if (!notices) return;
+    if (key) notices.delete(key);
+    else notices.clear();
+    if (!notices.size) mainPromptNotices.delete(session);
+    agentOverlays.get(session)?.requestRender();
+  };
+  const currentMainPrompt = (session: string): MainPromptNotice | undefined => {
+    const notices = mainPromptNotices.get(session);
+    if (!notices || !notices.size) return undefined;
+    let active: MainPromptNotice | undefined;
+    for (const notice of notices.values()) {
+      if (!active || (notice.sequence ?? 0) > (active.sequence ?? 0)) active = notice;
+    }
+    return active;
+  };
+  const listAgentsFor = (session: string, live?: LiveAgentSnapshot[]): any[] => {
+    const agents = live ?? liveAgents.get(session) ?? [];
+    if (!agentOverlays.has(session)) return [...agents];
+    const state = agentListState(session);
+    return withRetainedAgentSnapshots(agents, state.openId,
+      (id) => subagentRuntime.agentTranscript(id));
   };
   const currentIssue = new Map<string, string>();
   const asksWrites = new Map<string, { path: string; captured?: string }>();
@@ -387,8 +438,8 @@ export default function workforce(pi: ExtensionAPI): void {
         if (repaired) view = buildWorkView(ctx.cwd, session, issueId);
       }
       if (ctx.hasUI) {
-        const agents = liveAgents.get(session) ?? [];
         const listState = agentListState(session);
+        const agents = listAgentsFor(session);
         syncAgentListState(listState, agents);
         const editorBinding = agentEditorBindings.get(session);
         if (editorBinding && !agents.length && editorBinding.focus === "list") {
@@ -409,12 +460,72 @@ export default function workforce(pi: ExtensionAPI): void {
           ctx.ui.setWidget("workforce", lines);
           ctx.ui.setStatus("workforce", renderStatusLine(view.issue.id, openCountFor(view.issue, view.asks), view.activity));
         }
+        agentOverlays.get(session)?.requestRender();
       }
       return view;
     } catch (error) {
       degrade(ctx, "workforce_ui", error);
       return undefined;
     }
+  }
+
+  function openAgentOverlay(ctx: ExtensionContext, session: string, agentId: string): void {
+    try {
+      if (!agentId || agentId === MAIN_AGENT_ID) return;
+      if (ctx.mode !== "tui" || !ctx.hasUI || typeof ctx.ui?.custom !== "function") return;
+      if (agentOverlays.has(session)) return;
+      const state = agentListState(session);
+      const drafts = draftsFor(session);
+      let component: AgentViewComponent | undefined;
+      const promise = ctx.ui.custom((tui: any, theme: any, keybindings: any, done: any) => {
+        component = new AgentViewComponent({
+          tui, theme, keybindings,
+          state,
+          initialAgentId: agentId,
+          getAgents: () => listAgentsFor(session),
+          getTranscript: (id) => subagentRuntime.agentTranscript(id),
+          getDraft: (id) => drafts.get(id) ?? "",
+          setDraft: (id, text) => {
+            if (text) drafts.set(id, text);
+            else drafts.delete(id);
+          },
+          getMainPrompt: () => currentMainPrompt(session),
+          onStopAgent: (id) => stopAgentFromList(ctx, session, id),
+          onStopAll: () => stopAllAgentsFromList(ctx, session),
+          onChange: () => { try { refreshWorkforceUi(ctx, session, currentIssue.get(session)); } catch { /* advisory */ } },
+          done: (result: any) => { try { done(result); } catch { /* overlay may already be closed */ } },
+        });
+        const controller: AgentOverlayController = {
+          openId: agentId,
+          component,
+          requestRender: () => { try { tui.requestRender(); } catch { /* render advisory */ } },
+          close: () => { try { done({ action: "shutdown" }); } catch { /* overlay may already be closed */ } },
+          listAgents: () => listAgentsFor(session),
+        };
+        agentOverlays.set(session, controller);
+        return component;
+      }, agentOverlayOptions());
+      Promise.resolve(promise).then((result: any) => {
+        const current = agentOverlays.get(session);
+        if (!current || (component && current.component !== component)) return;
+        agentOverlays.delete(session);
+        try { component?.dispose?.(); } catch { /* cleanup advisory */ }
+        if (result?.action === "main") {
+          state.selectedId = MAIN_AGENT_ID;
+          state.openId = MAIN_AGENT_ID;
+          const binding = agentEditorBindings.get(session);
+          if (binding) binding.setFocus("list");
+          refreshWorkforceUi(ctx, session, currentIssue.get(session));
+        } else if (result?.action !== "shutdown") {
+          if (state.openId === agentId) state.openId = MAIN_AGENT_ID;
+          refreshWorkforceUi(ctx, session, currentIssue.get(session));
+        }
+      }).catch((error: unknown) => {
+        const current = agentOverlays.get(session);
+        if (current && component && current.component === component) agentOverlays.delete(session);
+        degrade(ctx, "agent_view", error);
+      });
+    } catch (error) { degrade(ctx, "agent_view_open", error); }
   }
 
   function activityRefreshMs(): number {
@@ -488,9 +599,44 @@ export default function workforce(pi: ExtensionAPI): void {
     syncActivityTimer(session);
   };
 
-  registerQuestionTool(pi, (session) => {
+  registerQuestionTool(pi, (session, activity) => {
     const loop = loops.get(session);
-    if (loop) loop.questionStop = true;
+    if (loop && (!activity || activity.phase === "start")) loop.questionStop = true;
+    if (!activity) return;
+    if (activity.phase === "start") {
+      pushMainPrompt(session, "question", {
+        kind: "question", title: activity.question, question: activity.question,
+      });
+    } else {
+      popMainPrompt(session, "question");
+    }
+  });
+
+  pi.on("ui_prompt_start", async (event: any, ctx) => {
+    const session = sessionId(ctx);
+    const kind = String(event?.kind ?? "dialog");
+    if (kind === "custom") return; // the agent overlay's own custom prompt
+    pushMainPrompt(session, `ui:${kind}`, {
+      kind,
+      ...(typeof event?.title === "string" && event.title ? { title: event.title } : {}),
+    });
+  });
+
+  pi.on("ui_prompt_end", async (event: any, ctx) => {
+    const session = sessionId(ctx);
+    const kind = String(event?.kind ?? "");
+    if (kind === "custom") return;
+    if (kind) popMainPrompt(session, `ui:${kind}`);
+    else {
+      const notices = mainPromptNotices.get(session);
+      if (notices) {
+        for (const key of [...notices.keys()]) {
+          if (key.startsWith("ui:")) notices.delete(key);
+        }
+        if (!notices.size) mainPromptNotices.delete(session);
+        agentOverlays.get(session)?.requestRender();
+      }
+    }
   });
 
   pi.registerTool({
@@ -1398,10 +1544,10 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       const binding = installAgentListEditor(ctx, {
         state: agentListState(session),
-        getAgents: () => liveAgents.get(session) ?? [],
+        getAgents: () => listAgentsFor(session),
         onOpen: (id) => {
           if (id === MAIN_AGENT_ID) agentEditorBindings.get(session)?.setFocus("editor");
-          // Item 11 opens the agent conversation overlay for non-main ids.
+          else openAgentOverlay(ctx, session, id);
         },
         onStopAgent: (id) => stopAgentFromList(ctx, session, id),
         onStopAll: () => stopAllAgentsFromList(ctx, session),
@@ -1413,6 +1559,14 @@ export default function workforce(pi: ExtensionAPI): void {
 
   pi.on("session_shutdown", async (_event, ctx) => {
     const session = sessionId(ctx);
+    const overlay = agentOverlays.get(session);
+    agentOverlays.delete(session);
+    if (overlay) {
+      try { overlay.close(); } catch { /* overlay cleanup must not block shutdown */ }
+      try { overlay.component.dispose(); } catch { /* overlay cleanup must not block shutdown */ }
+    }
+    agentDrafts.delete(session);
+    mainPromptNotices.delete(session);
     const editorBinding = agentEditorBindings.get(session);
     agentEditorBindings.delete(session);
     if (editorBinding) {

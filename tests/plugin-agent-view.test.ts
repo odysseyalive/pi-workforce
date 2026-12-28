@@ -1,0 +1,874 @@
+// Part 2 item 11: agent conversation overlay, shared list state, drafts, transcript, title notes.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  MAIN_AGENT_ID,
+  buildAgentListRows,
+  createAgentListState,
+  renderAgentListLines,
+} from "../pwf/plugin/agents-ui.ts";
+import {
+  AgentViewComponent,
+  agentDisplayInfo,
+  agentOverlayMaxRows,
+  agentOverlayOptions,
+  formatAgentViewTitle,
+  mainPromptNote,
+  renderAgentViewTitleLine,
+  renderTranscriptLines,
+  withRetainedAgentSnapshots,
+} from "../pwf/plugin/agent-view.ts";
+import { visibleWidth } from "../pwf/plugin/worklist.ts";
+
+const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
+const PI_STUB = `
+export class CustomEditor {
+  constructor(tui, theme, keybindings) {
+    this.tui = tui; this.theme = theme; this.keybindings = keybindings;
+    this.text = ""; this.historyIndex = -1; this.autocompleteState = null;
+    this.cursorLine = 0; this.cursorCol = 0; this.inputs = []; this.escapes = 0;
+    this.actionHandlers = new Map(); this.focused = false;
+    globalThis.__pwfCustomEditorStub = CustomEditor;
+  }
+  getText() { return this.text; }
+  getExpandedText() { return this.text; }
+  setText(value) {
+    this.text = String(value ?? "");
+    const lines = this.getLines();
+    this.cursorLine = lines.length - 1;
+    this.cursorCol = (lines[this.cursorLine] ?? "").length;
+  }
+  getLines() { return this.text.split("\\n"); }
+  getCursor() { return { line: this.cursorLine, col: this.cursorCol }; }
+  isOnLastVisualLine() { return this.cursorLine === this.getLines().length - 1; }
+  isShowingAutocomplete() { return this.autocompleteState !== null; }
+  handleInput(data) {
+    this.inputs.push(data);
+    if (data === "\\x1b") { this.escapes += 1; this.onEscape?.(); return; }
+    if (data.length === 1 && data.charCodeAt(0) >= 32) {
+      const lines = this.getLines();
+      const line = lines[this.cursorLine] ?? "";
+      lines[this.cursorLine] = line.slice(0, this.cursorCol) + data + line.slice(this.cursorCol);
+      this.text = lines.join("\\n");
+      this.cursorCol += 1;
+    }
+  }
+  render() { return [this.text]; }
+  invalidate() {}
+}
+`;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "typebox") {
+      return { url: "data:text/javascript," + encodeURIComponent(TYPEBOX_STUB), shortCircuit: true };
+    }
+    if (specifier === "@earendil-works/pi-coding-agent") {
+      return { url: "data:text/javascript," + encodeURIComponent(PI_STUB), shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const {
+  applyAgentTranscriptEvent,
+  createAgentTranscript,
+  finalizeAgentTranscript,
+  registerSubagentTool,
+} = await import("../pwf/plugin/subagent.ts");
+const { createIssue } = await import("../pwf/plugin/issues.ts");
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+function isolated(t: any) {
+  const keys = new Set<string>([
+    "HOME", "PI_CODING_AGENT_DIR", "PATH", "WORKFORCE_SUBAGENTS_DIR",
+    "PWF_TEST_RELEASE", "PWF_TEST_STARTS",
+  ]);
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("PI_WORKFORCE_") || key === "PWF_WORKFORCE_EXTENSION") keys.add(key);
+  }
+  const saved = new Map<string, string | undefined>();
+  for (const key of keys) saved.set(key, process.env[key]);
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("PI_WORKFORCE_") || key === "PWF_WORKFORCE_EXTENSION") delete process.env[key];
+  }
+  const root = mkdtempSync(join(tmpdir(), "pwf-agent-view-"));
+  const home = join(root, "home");
+  const agent = join(root, "agent");
+  const project = join(root, "project");
+  const subagents = join(root, "subagents");
+  for (const directory of [home, agent, project, subagents]) mkdirSync(directory, { recursive: true });
+  process.env.HOME = home;
+  process.env.PI_CODING_AGENT_DIR = agent;
+  process.env.WORKFORCE_SUBAGENTS_DIR = subagents;
+  process.env.PI_WORKFORCE_GATE = "off";
+  process.env.PI_WORKFORCE_JURY = "off";
+  process.env.PI_WORKFORCE_BG = "off";
+  t.after(() => {
+    for (const [key, value] of saved) restoreEnv(key, value);
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { root, home, agent, project, subagents };
+}
+
+async function waitFor(check: () => boolean, timeoutMs = 5000, label = "condition"): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+function themeStub() {
+  return {
+    fg: (_color: string, text: string) => text,
+    bold: (text: string) => text,
+    borderColor: (text: string) => text,
+  };
+}
+
+function makeTui(rows = 24, columns = 80) {
+  return {
+    terminal: { rows, columns },
+    renders: 0,
+    requestRender() { this.renders += 1; },
+  };
+}
+
+function assertLinesFit(lines: string[], width: number, label = "lines") {
+  for (const line of lines) {
+    assert.ok(visibleWidth(line) <= width, `${label} fit ${width}: ${JSON.stringify(line)}`);
+    assert.equal(line.includes("\x1b[3J"), false, `${label} never emits CSI 3J`);
+  }
+}
+
+function makeComponent(overrides: any = {}) {
+  const state = overrides.state ?? createAgentListState({ selectedId: "a1", openId: "a1" });
+  const agents = overrides.agents ?? [
+    { spawnId: "a1", agent: "coder", task: "Implement overlay", description: "Implement overlay",
+      state: "running", startedAt: Date.now() - 13_000, tokens: 1000 },
+    { spawnId: "a2", agent: "tester", task: "Check overlay", description: "Check overlay",
+      state: "queued", startedAt: Date.now() - 4_000, tokens: 0 },
+  ];
+  const transcripts = overrides.transcripts ?? new Map<string, any>();
+  const drafts = overrides.drafts ?? new Map<string, string>([
+    ["a1", ""],
+    ["a2", ""],
+  ]);
+  const calls = { done: [] as any[], stop: [] as string[], stopAll: 0, changes: 0 };
+  const tui = overrides.tui ?? makeTui();
+  const component = new AgentViewComponent({
+    tui,
+    theme: themeStub(),
+    keybindings: { matches: () => false },
+    state,
+    initialAgentId: overrides.initialAgentId ?? state.openId,
+    getAgents: () => (typeof overrides.getAgents === "function" ? overrides.getAgents() : agents),
+    getTranscript: (id: string) => (typeof overrides.getTranscript === "function"
+      ? overrides.getTranscript(id) : transcripts.get(id)),
+    getDraft: (id: string) => drafts.get(id) ?? "",
+    setDraft: (id: string, text: string) => {
+      if (text) drafts.set(id, text);
+      else drafts.delete(id);
+    },
+    getMainPrompt: () => (typeof overrides.getMainPrompt === "function"
+      ? overrides.getMainPrompt() : overrides.pending),
+    onStopAgent: (id: string) => calls.stop.push(id),
+    onStopAll: () => { calls.stopAll += 1; },
+    onChange: () => { calls.changes += 1; },
+    done: (result: any) => calls.done.push(result),
+  });
+  return { component, state, agents, transcripts, drafts, calls, tui };
+}
+
+function transcriptWith(lines: string[]) {
+  const transcript = createAgentTranscript({ spawnId: "a1", agent: "coder", task: "Implement overlay" });
+  for (const line of lines) {
+    applyAgentTranscriptEvent(transcript, {
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: line }] },
+    });
+  }
+  return transcript;
+}
+
+test("overlay options, sizing, resize, and markers never go full height or show a main strip above", { concurrency: false }, () => {
+  const options = agentOverlayOptions();
+  assert.equal(options.overlay, true);
+  assert.equal(options.overlayOptions.anchor, "top-left");
+  assert.equal(options.overlayOptions.width, "100%");
+  assert.equal(options.overlayOptions.maxHeight, "90%");
+  assert.notEqual(options.overlayOptions.maxHeight, "100%");
+  assert.equal(options.overlayOptions.margin.top, 0, "no main transcript strip above the overlay");
+  assert.ok(options.overlayOptions.margin.bottom >= 1, "leaves a viewport margin row");
+  assert.equal(agentOverlayMaxRows(24), 21);
+  assert.ok(agentOverlayMaxRows(24) <= 23);
+  assert.equal(agentOverlayMaxRows(45), 40);
+  assert.ok(agentOverlayMaxRows(45) <= 44);
+  assert.equal(agentDisplayInfo("a1", [{ spawnId: "a1", agent: "coder", task: "T", state: "running" }], undefined).state, "running");
+
+  const transcript = transcriptWith(Array.from({ length: 80 }, (_, i) => `TRANSCRIPT_LINE_${i}`));
+  const drafts = new Map<string, string>([["a1", ""]]);
+  const harness = makeComponent({ transcripts: new Map([["a1", transcript]]), drafts, tui: makeTui(24, 80) });
+  const at24 = harness.component.render(80);
+  assert.ok(at24.length <= 23, "80x24 leaves viewport margin");
+  assert.equal(at24.length, 21);
+  assertLinesFit(at24, 80, "80x24");
+  assert.match(at24[0], /Agent view · @coder · Implement overlay · running/);
+  assert.ok(at24.some((line) => line.includes("main") && line.includes("○")),
+    "main row stays in the shared list");
+  assert.ok(at24.some((line) => /> ● coder/.test(line)), "open agent row has selection and filled dot");
+  assert.ok(at24.some((line) => line.includes("tester") && line.includes("○")), "all agents stay visible");
+  assert.ok(at24.some((line) => line.includes("Message @coder…")), "placeholder shown");
+  assert.ok(at24.some((line) => line.includes("@coder · Implement overlay")), "editor border carries task title");
+
+  harness.tui.terminal.rows = 45;
+  harness.tui.terminal.columns = 130;
+  const at45 = harness.component.render(130);
+  assert.equal(at45.length, 40, "45-row terminal recomputes viewport size");
+  assert.ok(at45.length <= 44);
+  assertLinesFit(at45, 130, "130x45");
+  harness.tui.terminal.rows = 24;
+  const resizedBack = harness.component.render(80);
+  assert.equal(resizedBack.length, 21, "resize back recomputes size");
+  assertLinesFit(resizedBack, 80, "resize back");
+
+  const completedTranscript = transcriptWith(Array.from({ length: 4 }, (_, i) => `DONE_${i}`));
+  finalizeAgentTranscript(completedTranscript, { status: "completed" });
+  const retained = withRetainedAgentSnapshots(
+    [{ spawnId: "a2", agent: "tester", task: "Check", state: "queued" }],
+    "a1",
+    () => completedTranscript,
+    1_700_000_000_000,
+  );
+  assert.equal(retained.length, 2);
+  assert.equal(retained[1].spawnId, "a1");
+  assert.equal(retained[1].state, "finished");
+  const rows = buildAgentListRows(retained, createAgentListState({ selectedId: "a1", openId: "a1" }));
+  assert.deepEqual(rows.map((row) => [row.id, row.open]), [["main", false], ["a2", false], ["a1", true]]);
+  assert.match(renderAgentListLines(retained, createAgentListState({ selectedId: "a1", openId: "a1" }), 80)[2], /finished/);
+
+  assert.match(renderTranscriptLines(undefined, { width: 80, name: "coder", spawnId: "gone" }).join("\n"),
+    /Transcript unavailable.*gone/);
+  assert.match(renderTranscriptLines(createAgentTranscript({ spawnId: "a1", agent: "coder" }),
+    { width: 80, name: "coder", spawnId: "a1" }).join("\n"), /Transcript empty.*waiting/);
+  const completedEmpty = createAgentTranscript({ spawnId: "a1", agent: "coder" });
+  finalizeAgentTranscript(completedEmpty, { status: "completed" });
+  assert.match(renderTranscriptLines(completedEmpty, { width: 80, name: "coder", spawnId: "a1" }).join("\n"),
+    /Transcript empty.*no recorded events/);
+});
+
+test("overlay keys share list state, switch agents, preserve drafts, close on main, and stop only in list", { concurrency: false }, () => {
+  const drafts = new Map<string, string>([["a1", "draft one"], ["a2", "draft two"]]);
+  const harness = makeComponent({ drafts });
+  const { component, state, calls } = harness;
+  let lines = component.render(80);
+  assert.ok(lines.some((line) => line.includes("draft one")));
+  assert.ok(lines.some((line) => /> ● coder/.test(line)));
+
+  // Escape in the overlay editor goes to the list, never closes or stops anything.
+  component.handleInput("\x1b");
+  assert.equal(calls.done.length, 0);
+  assert.equal(calls.stop.length, 0);
+  // Down moves to tester; Enter switches/opens tester and loads its draft.
+  component.handleInput("\x1b[B");
+  assert.equal(state.selectedId, "a2");
+  component.handleInput("\r");
+  assert.equal(state.openId, "a2");
+  assert.equal(state.selectedId, "a2");
+  lines = component.render(80);
+  assert.match(lines[0], /@tester/);
+  assert.ok(lines.some((line) => line.includes("draft two")));
+  // Typing updates the tester draft only.
+  component.handleInput("!");
+  assert.equal(drafts.get("a2"), "draft two!");
+  assert.equal(drafts.get("a1"), "draft one");
+
+  // Escape to list, up to coder, enter switches back and keeps coder's draft.
+  component.handleInput("\x1b");
+  component.handleInput("\x1b[A");
+  assert.equal(state.selectedId, "a1");
+  component.handleInput("\r");
+  assert.equal(state.openId, "a1");
+  lines = component.render(80);
+  assert.ok(lines.some((line) => line.includes("draft one")));
+  // Up from the top row (main) returns to the overlay editor; enter on main closes to main.
+  component.handleInput("\x1b");
+  component.handleInput("\x1b[A"); // coder -> main
+  assert.equal(state.selectedId, MAIN_AGENT_ID);
+  component.handleInput("\x1b[A"); // main -> editor
+  lines = component.render(80);
+  assert.ok(lines.some((line) => line.includes("draft one")), "returned to overlay editor keeping draft");
+  component.handleInput("\x1b");
+  component.handleInput("\r"); // enter on main
+  assert.equal(calls.done.at(-1)?.action, "main");
+  assert.equal(state.selectedId, MAIN_AGENT_ID);
+  assert.equal(state.openId, MAIN_AGENT_ID);
+  assert.equal(calls.stop.length, 0, "escape/close never stops an agent");
+  assert.equal(drafts.get("a1"), "draft one");
+  assert.equal(drafts.get("a2"), "draft two!");
+
+  // Stop keys act only in the list: x stops selected agent, main no-op, chord stops all.
+  const second = makeComponent({ drafts: new Map([["a1", ""], ["a2", ""]]) });
+  second.component.handleInput("\x1b"); // editor -> list on a1
+  second.component.handleInput("x");
+  assert.deepEqual(second.calls.stop, ["a1"]);
+  second.component.handleInput("\x18");
+  second.component.handleInput("\x0b");
+  assert.equal(second.calls.stopAll, 1);
+  second.component.handleInput("\x1b[A"); // a1 -> main
+  assert.equal(second.state.selectedId, MAIN_AGENT_ID);
+  second.component.handleInput("x");
+  assert.deepEqual(second.calls.stop, ["a1"], "x on main does not stop anything");
+  // Typing a printable character from the list returns to editor and keeps the character.
+  second.component.handleInput("\x1b[B"); // main -> a1
+  second.component.handleInput("z");
+  assert.equal(second.drafts.get("a1"), "z");
+  assert.ok(second.component.render(80).some((line) => line.includes("z")));
+});
+
+test("overlay title announces pending main questions/dialogs and keeps agent facts visible", { concurrency: false }, () => {
+  assert.equal(mainPromptNote({ kind: "question", question: "Continue now?" }), "MAIN QUESTION: Continue now?");
+  assert.equal(mainPromptNote({ kind: "select", title: "Pick one" }), "MAIN SELECT: Pick one");
+  assert.equal(formatAgentViewTitle({ name: "coder", task: "Fix", state: "running" }),
+    "Agent view · @coder · Fix · running");
+  const pending = { kind: "question", question: "Continue now?" } as const;
+  const harness = makeComponent({ pending });
+  const lines = harness.component.render(80);
+  assert.match(lines[0], /MAIN QUESTION: Continue now\?/);
+  assert.match(lines[0], /@coder/);
+  assert.match(lines[0], /Implement overlay/);
+  assert.match(lines[0], /running/);
+  assertLinesFit(lines, 80, "pending title");
+  const narrow = renderAgentViewTitleLine({
+    name: "coder", task: "A long task title that would otherwise push the note away",
+    state: "running", pending: { kind: "select", title: "Pick a target from main" },
+    width: 48, theme: themeStub(),
+  });
+  assert.match(narrow, /MAIN SELECT: Pick/);
+  assert.ok(visibleWidth(narrow) <= 48);
+});
+
+test("transcript capture keeps start-to-live events, bounds memory, and renders scrollable lines", { concurrency: false }, () => {
+  const transcript = createAgentTranscript({ spawnId: "a1", agent: "coder", task: "Work" });
+  assert.equal(applyAgentTranscriptEvent(transcript, {
+    type: "tool_execution_start", toolCallId: "t1", toolName: "read", args: { path: "src/a.ts" },
+  }), true);
+  assert.equal(transcript.entries[0].kind, "tool");
+  assert.equal(transcript.entries[0].status, "running");
+  assert.match(transcript.entries[0].text, /read src\/a\.ts/);
+  applyAgentTranscriptEvent(transcript, {
+    type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Hel" },
+  });
+  applyAgentTranscriptEvent(transcript, {
+    type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "lo" },
+  });
+  assert.equal(transcript.entries.find((entry) => entry.kind === "assistant")?.text, "Hello");
+  applyAgentTranscriptEvent(transcript, {
+    type: "tool_execution_end", toolCallId: "t1", toolName: "read",
+    result: { content: [{ type: "text", text: "TOOL_RESULT_ONE" }] }, isError: false,
+  });
+  applyAgentTranscriptEvent(transcript, {
+    type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Hello world" }] },
+  });
+  assert.equal(transcript.entries.filter((entry) => entry.kind === "assistant").length, 1,
+    "streaming text is replaced by the final authoritative message");
+  assert.equal(transcript.entries.find((entry) => entry.kind === "assistant")?.text, "Hello world");
+  applyAgentTranscriptEvent(transcript, {
+    type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Second answer" }] },
+  });
+  applyAgentTranscriptEvent(transcript, {
+    type: "message_end", message: { role: "user", content: "user prompt" },
+  });
+  assert.deepEqual(transcript.entries.map((entry) => entry.kind), ["tool", "assistant", "assistant", "user"]);
+  assert.equal(transcript.entries[0].status, "done");
+  assert.match(transcript.entries[0].result ?? "", /TOOL_RESULT_ONE/);
+
+  const rendered = renderTranscriptLines(transcript, { width: 64, theme: themeStub(), name: "coder", spawnId: "a1" });
+  assertLinesFit(rendered, 64, "transcript");
+  const joined = rendered.join("\n");
+  for (const sentinel of ["read src/a.ts", "TOOL_RESULT_ONE", "Hello world", "Second answer", "user prompt"]) {
+    assert.ok(joined.includes(sentinel), `rendered transcript contains ${sentinel}`);
+  }
+
+  const bounded = createAgentTranscript({ spawnId: "bounded", agent: "coder" });
+  for (let index = 0; index < 10; index += 1) {
+    applyAgentTranscriptEvent(bounded, {
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: `BOUNDED_${index}_` + "x".repeat(80) }] },
+    }, { maxEntries: 3, maxChars: 260, maxEntryChars: 120 });
+  }
+  assert.ok(bounded.entries.length <= 3, "bounded entry count");
+  assert.equal(bounded.truncated, true);
+  assert.ok(bounded.droppedEntries > 0);
+  assert.ok(bounded.entries.at(-1).text.includes("BOUNDED_9"));
+  finalizeAgentTranscript(bounded, { status: "completed", childSessionId: "child-1" });
+  assert.equal(bounded.complete, true);
+  assert.equal(bounded.status, "completed");
+  assert.equal(bounded.childSessionId, "child-1");
+
+  const many = createAgentTranscript({ spawnId: "a1", agent: "coder", task: "Scroll" });
+  for (let index = 0; index < 50; index += 1) {
+    applyAgentTranscriptEvent(many, {
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: `SCROLL_LINE_${String(index).padStart(2, "0")}` }] },
+    });
+  }
+  const drafts = new Map<string, string>([["a1", ""]]);
+  const harness = makeComponent({
+    agents: [{ spawnId: "a1", agent: "coder", task: "Scroll", state: "running", startedAt: Date.now() }],
+    transcripts: new Map([["a1", many]]),
+    drafts,
+    tui: makeTui(24, 80),
+  });
+  let lines = harness.component.render(80);
+  assert.ok(lines.some((line) => line.includes("SCROLL_LINE_49")), "follows live tail by default");
+  assert.ok(lines.some((line) => line.includes("PgUp/PgDn scroll")));
+  harness.component.handleInput("\x1b[5~");
+  harness.component.handleInput("\x1b[5~");
+  harness.component.handleInput("\x1b[5~");
+  lines = harness.component.render(80);
+  assert.ok(lines.some((line) => /SCROLL_LINE_0[4-7]/.test(line)), "PgUp scrolls to earlier events");
+  const beforeType = harness.component.render(80).join("\n");
+  harness.component.handleInput("a");
+  assert.equal(drafts.get("a1"), "a", "typing reaches the editor, not scrolling");
+  assert.ok(beforeType.includes("SCROLL_LINE_0") || beforeType.includes("SCROLL_LINE_1")
+    || beforeType.includes("SCROLL_LINE_2") || beforeType.includes("SCROLL_LINE_3"),
+    "scrolling keeps earlier transcript lines available");
+  harness.component.handleInput("\x1b[6~");
+  harness.component.handleInput("\x1b[6~");
+  harness.component.handleInput("\x1b[6~");
+  harness.component.handleInput("\x1b[6~");
+  lines = harness.component.render(80);
+  assert.ok(lines.some((line) => line.includes("SCROLL_LINE_49")), "PgDn returns to live tail");
+  applyAgentTranscriptEvent(many, {
+    type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "SCROLL_LINE_LIVE" }] },
+  });
+  lines = harness.component.render(80);
+  assert.ok(lines.some((line) => line.includes("SCROLL_LINE_LIVE")), "live transcript update renders");
+  assertLinesFit(lines, 80, "scrolled");
+});
+
+async function createRuntimeHost(project: string, session: string) {
+  const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
+  const tools = new Map<string, any>();
+  const messages: any[] = [];
+  const pi: any = {
+    on(name: string, handler: (event: any, ctx: any) => any) {
+      const list = handlers.get(name) ?? [];
+      list.push(handler);
+      handlers.set(name, list);
+    },
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand() {},
+    sendMessage(message: any) { messages.push(message); },
+  };
+  const runtime = registerSubagentTool(pi);
+  const ctx: any = {
+    cwd: project, hasUI: true, mode: "rpc",
+    model: { provider: "stub", id: "model" }, thinkingLevel: "off",
+    sessionManager: { getSessionId: () => session },
+    ui: { notify() {}, setWidget() {}, setStatus() {}, select: async () => undefined, input: async () => undefined },
+    abort: async () => {},
+  };
+  return { pi, runtime, ctx, tools, messages, handlers };
+}
+
+test("runtime captures agent transcript from start to live, retains it after finish, and keeps slot release", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  const agentsDir = join(agent, "workforce", "agents");
+  mkdirSync(agentsDir, { recursive: true });
+  writeFileSync(join(agentsDir, "worker.md"),
+    "---\nname: worker\ndescription: transcript test\ntools: [read]\nspawn: false\nreadonly: true\n---\nWork.\n");
+  const release = join(root, "release");
+  process.env.PWF_TEST_RELEASE = release;
+  const fakeBin = join(root, "bin");
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(join(fakeBin, "pi"), [
+    "#!/usr/bin/env node",
+    'const fs = require("node:fs");',
+    "const args = process.argv.slice(2);",
+    "const modeAt = args.indexOf('--mode');",
+    "const mode = modeAt >= 0 ? args[modeAt + 1] : 'json';",
+    "const emit = (value) => process.stdout.write(JSON.stringify(value) + '\\n');",
+    "let started = false;",
+    "const start = () => {",
+    "  if (started) return;",
+    "  started = true;",
+    "  emit({ type: 'session', id: 'child-transcript' });",
+    "  emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: { path: 'src/start.ts' } });",
+    "  emit({ type: 'message_update', usage: { totalTokens: 12 }, assistantMessageEvent: { type: 'text_delta', delta: 'Hello ' } });",
+    "  emit({ type: 'message_update', usage: { totalTokens: 20 }, assistantMessageEvent: { type: 'text_delta', delta: 'world' } });",
+    "  const wait = () => {",
+    "    if (fs.existsSync(process.env.PWF_TEST_RELEASE)) {",
+    "      emit({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'read', result: { content: [{ type: 'text', text: 'TOOL_RESULT_OK' }] }, isError: false });",
+    "      emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Hello world' }], usage: { totalTokens: 20 } } });",
+    "      emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'FINAL_TRANSCRIPT_LINE' }] } });",
+    "      emit({ type: 'agent_settled', aborted: false });",
+    "      if (mode === 'rpc') { process.stdin.pause(); process.stdin.destroy(); }",
+    "    } else setTimeout(wait, 20);",
+    "  };",
+    "  wait();",
+    "};",
+    "if (mode === 'rpc') {",
+    "  let buffer = '';",
+    "  let prompted = false;",
+    "  process.stdin.setEncoding('utf8');",
+    "  process.stdin.on('data', (chunk) => {",
+    "    buffer += chunk;",
+    "    let index;",
+    "    while ((index = buffer.indexOf('\\n')) >= 0) {",
+    "      const line = buffer.slice(0, index);",
+    "      buffer = buffer.slice(index + 1);",
+    "      if (!line.trim()) continue;",
+    "      let record; try { record = JSON.parse(line); } catch { continue; }",
+    "      if (record.type === 'prompt' && !prompted) { prompted = true; start(); }",
+    "    }",
+    "  });",
+    "} else { start(); }",
+  ].join("\n") + "\n", { mode: 0o755 });
+  process.env.PATH = fakeBin + ":" + (process.env.PATH || "");
+  createIssue(project, "session-transcript", "Capture transcript");
+  const host = await createRuntimeHost(project, "session-transcript");
+  const started = await host.tools.get("subagent").execute("call-transcript",
+    { agent: "worker", prompt: "hold", description: "transcript child" },
+    undefined, undefined, host.ctx);
+  assert.equal(started.details.status, "running");
+  const spawnId = started.details.spawnId;
+  await waitFor(() => {
+    const transcript = host.runtime.agentTranscript(spawnId);
+    return Boolean(transcript && transcript.entries.length >= 2
+      && transcript.entries.some((entry) => entry.kind === "assistant" && entry.text === "Hello world"));
+  }, 4000, "live transcript from start");
+  const live = host.runtime.agentTranscript(spawnId)!;
+  assert.equal(live.complete, false);
+  assert.equal(live.agent, "worker");
+  assert.match(live.entries[0].text, /read src\/start\.ts/);
+  assert.equal(live.tokens, 20);
+  assert.ok(host.runtime.agentTranscripts().some((entry) => entry.spawnId === spawnId));
+
+  writeFileSync(release, "go\n");
+  await waitFor(() => host.messages.length === 1, 6000, "transcript child result");
+  await waitFor(() => host.runtime.liveAgents().length === 0, 4000, "slot/live agent released");
+  const final = host.runtime.agentTranscript(spawnId)!;
+  assert.equal(final.complete, true);
+  assert.equal(final.status, "completed");
+  assert.equal(final.childSessionId, "child-transcript");
+  const texts = final.entries.map((entry) => `${entry.text}\n${entry.result ?? ""}`).join("\n");
+  for (const sentinel of ["read src/start.ts", "TOOL_RESULT_OK", "Hello world", "FINAL_TRANSCRIPT_LINE"]) {
+    assert.ok(texts.includes(sentinel), `final transcript keeps ${sentinel}`);
+  }
+  // Slot release and spawn cleanup stay intact.
+  const row = JSON.parse(readFileSync(join(project, ".pi", "workforce", "issues",
+    "session-transcript.i1.json"), "utf8")).spawns.find((spawn: any) => spawn.id === spawnId);
+  assert.equal(row?.state, "returned");
+  await host.handlers.get("session_shutdown")?.[0]?.({}, host.ctx);
+});
+
+function makeUiHarness(initialFactory?: any) {
+  let factory = initialFactory;
+  const widgets: Array<{ name: string; value: any; options?: any }> = [];
+  const statuses: Array<{ name: string; value: any }> = [];
+  const notifications: string[] = [];
+  const customCalls: Array<{ factory: any; options: any }> = [];
+  let customComponent: any;
+  let customTui: any;
+  let customDone: ((value: any) => void) | undefined;
+  let customResolve: ((value: any) => void) | undefined;
+  let customPromise: Promise<any> | undefined;
+  let rendered = 0;
+  const ui: any = {
+    notify(message: string) { notifications.push(message); },
+    setWidget(name: string, value: any, options?: any) { widgets.push({ name, value, options }); },
+    setStatus(name: string, value: any) { statuses.push({ name, value }); },
+    setEditorComponent(next: any) { factory = next; },
+    getEditorComponent() { return factory; },
+    select: async () => undefined,
+    input: async () => undefined,
+    custom(componentFactory: any, options: any) {
+      customCalls.push({ factory: componentFactory, options });
+      customPromise = new Promise((resolve, reject) => {
+        customResolve = resolve;
+        try {
+          const tui = { terminal: { rows: 24, columns: 80 }, requestRender() { rendered += 1; } };
+          const done = (value: any) => {
+            const finish = () => resolve(value);
+            if (customResolve === finish) customResolve = undefined;
+            try { resolve(value); } catch { /* settled */ }
+          };
+          customTui = tui;
+          customDone = done;
+          customComponent = componentFactory(tui, themeStub(), { matches: () => false }, done);
+        } catch (error) { reject(error); }
+      });
+      return customPromise;
+    },
+  };
+  const text = (name: string) => {
+    let value: any;
+    for (let index = widgets.length - 1; index >= 0; index--) {
+      if (widgets[index].name === name) { value = widgets[index].value; break; }
+    }
+    return Array.isArray(value) ? value.join("\n") : String(value ?? "");
+  };
+  return {
+    ui, widgets, statuses, notifications, customCalls, text,
+    getFactory: () => factory,
+    getCustom: () => ({ component: customComponent, tui: customTui, promise: customPromise, done: customDone }),
+    getRendered: () => rendered,
+  };
+}
+
+test("index opens overlay from list, shares list/drafts, announces main questions, returns to main list, and preserves main editor draft", { concurrency: false, timeout: 20000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  const agentsDir = join(agent, "workforce", "agents");
+  mkdirSync(agentsDir, { recursive: true });
+  for (const name of ["worker", "coder"]) {
+    writeFileSync(join(agentsDir, `${name}.md`),
+      `---\nname: ${name}\ndescription: agent view test\ntools: [read]\nspawn: false\nreadonly: true\n---\nWork.\n`);
+  }
+  const bin = join(project, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  copyFileSync(join(process.cwd(), "pwf", "bin", "wf-agents"), join(bin, "wf-agents"));
+  chmodSync(join(bin, "wf-agents"), 0o755);
+  process.env.PI_WORKFORCE_SUBAGENTS = "2";
+  const release = join(root, "release");
+  process.env.PWF_TEST_RELEASE = release;
+  const fakeBin = join(root, "bin");
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(join(fakeBin, "pi"), [
+    "#!/usr/bin/env node",
+    'const fs = require("node:fs");',
+    "const args = process.argv.slice(2);",
+    "const modeAt = args.indexOf('--mode');",
+    "const mode = modeAt >= 0 ? args[modeAt + 1] : 'json';",
+    "const emit = (value) => process.stdout.write(JSON.stringify(value) + '\\n');",
+    "let started = false;",
+    "const start = (prompt) => {",
+    "  if (started) return;",
+    "  started = true;",
+    "  emit({ type: 'session', id: 'child-view-' + process.pid });",
+    "  emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: { path: 'src/view.ts' } });",
+    "  emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'LIVE_' + prompt } });",
+    "  const wait = () => {",
+    "    if (fs.existsSync(process.env.PWF_TEST_RELEASE)) {",
+    "      emit({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'read', result: { content: [{ type: 'text', text: 'VIEW_RESULT' }] }, isError: false });",
+    "      emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'LIVE_' + prompt }] } });",
+    "      emit({ type: 'agent_settled', aborted: false });",
+    "      if (mode === 'rpc') { process.stdin.pause(); process.stdin.destroy(); }",
+    "    } else setTimeout(wait, 20);",
+    "  };",
+    "  wait();",
+    "};",
+    "if (mode === 'rpc') {",
+    "  let buffer = '';",
+    "  let prompted = false;",
+    "  process.stdin.setEncoding('utf8');",
+    "  process.stdin.on('data', (chunk) => {",
+    "    buffer += chunk;",
+    "    let index;",
+    "    while ((index = buffer.indexOf('\\n')) >= 0) {",
+    "      const line = buffer.slice(0, index);",
+    "      buffer = buffer.slice(index + 1);",
+    "      if (!line.trim()) continue;",
+    "      let record; try { record = JSON.parse(line); } catch { continue; }",
+    "      if (record.type === 'prompt' && !prompted) { prompted = true; start(String(record.message ?? '')); }",
+    "    }",
+    "  });",
+    "} else { start(args[args.length - 1] || ''); }",
+  ].join("\n") + "\n", { mode: 0o755 });
+  process.env.PATH = fakeBin + ":" + (process.env.PATH || "");
+
+  const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
+  const tools = new Map<string, any>();
+  const commands = new Map<string, any>();
+  const uiHarness = makeUiHarness(undefined);
+  const session = "ses-agent-view-index";
+  const ctx: any = {
+    cwd: project, hasUI: true, mode: "tui",
+    model: { provider: "stub", id: "stub" }, thinkingLevel: "off",
+    sessionManager: { getSessionId: () => session },
+    ui: uiHarness.ui,
+    abort: async () => {},
+  };
+  const pi: any = {
+    on(name: string, handler: (event: any, ctx: any) => any) {
+      const list = handlers.get(name) ?? [];
+      list.push(handler);
+      handlers.set(name, list);
+    },
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand(name: string, command: any) { commands.set(name, command); },
+    sendUserMessage: async () => {},
+    sendMessage() {},
+  };
+  const { default: workforce } = await import("../pwf/plugin/index.ts");
+  workforce(pi);
+  const emit = async (name: string, event: any) => {
+    let result: any;
+    for (const handler of handlers.get(name) ?? []) {
+      const value = await handler(event, ctx);
+      if (value !== undefined) result = value;
+    }
+    return result;
+  };
+  let shutdown = false;
+  try {
+    await emit("session_start", { reason: "startup" });
+    const mainEditor: any = uiHarness.getFactory()(
+      { terminal: { rows: 24, columns: 80 }, requestRender() {} },
+      themeStub(), { matches: () => false });
+    assert.ok(mainEditor instanceof (globalThis as any).__pwfCustomEditorStub);
+    mainEditor.setText("main draft text");
+
+    await emit("input", { source: "user", text: "Please implement agent view" });
+    const first = await tools.get("subagent").execute("call-view-1",
+      { agent: "worker", prompt: "one", description: "worker task" }, undefined, undefined, ctx);
+    const second = await tools.get("subagent").execute("call-view-2",
+      { agent: "coder", prompt: "two", description: "coder task" }, undefined, undefined, ctx);
+    assert.equal(first.details.status, "running");
+    assert.equal(second.details.status, "running");
+    const firstId = first.details.spawnId;
+    const secondId = second.details.spawnId;
+    await waitFor(() => {
+      const text = uiHarness.text("workforce-agents");
+      return text.includes("worker") && text.includes("coder");
+    }, 5000, "live agents visible in main list");
+    await waitFor(() => {
+      const list = uiHarness.text("workforce-agents");
+      return /read src\/view\.ts/.test(list);
+    }, 4000, "agent activity in list");
+
+    // Down enters main list, down selects worker, Enter opens the overlay.
+    mainEditor.handleInput("\x1b[B");
+    mainEditor.handleInput("\x1b[B");
+    mainEditor.handleInput("\r");
+    assert.equal(uiHarness.customCalls.length, 1, "overlay opened");
+    assert.equal(uiHarness.customCalls[0].options.overlay, true);
+    assert.equal(uiHarness.customCalls[0].options.overlayOptions.maxHeight, "90%");
+    assert.equal(uiHarness.customCalls[0].options.overlayOptions.margin.top, 0);
+    const custom = uiHarness.getCustom();
+    const component: AgentViewComponent = custom.component;
+    assert.ok(component instanceof AgentViewComponent);
+    let lines = component.render(80);
+    assertLinesFit(lines, 80, "opened overlay");
+    assert.ok(lines.length <= 23);
+    assert.match(lines[0], /@worker/);
+    assert.ok(lines.some((line) => line.includes("worker task")));
+    assert.ok(lines.some((line) => /> ● worker/.test(line)), "shared state marks open agent");
+    assert.ok(lines.some((line) => line.includes("coder")), "other agent stays in shared list");
+    assert.ok(lines.some((line) => line.includes("Message @worker…")));
+    assert.ok(lines.some((line) => line.includes("read src/view.ts") || line.includes("LIVE_one")),
+      "transcript from agent start/live is rendered");
+    assert.equal(mainEditor.getText(), "main draft text", "main draft untouched while overlay open");
+
+    // Type a per-agent draft, Escape goes to list, switch to coder and type its draft.
+    component.handleInput("o");
+    component.handleInput("v");
+    component.handleInput("\x1b");
+    assert.equal(uiHarness.customCalls.length, 1, "escape does not close overlay");
+    component.handleInput("\x1b[B"); // worker -> coder
+    component.handleInput("\r"); // switch/open coder
+    lines = component.render(80);
+    assert.match(lines[0], /@coder/);
+    assert.ok(lines.some((line) => line.includes("Message @coder…")));
+    component.handleInput("c");
+    // Live transcript update for the open agent appears while overlay is open.
+    await waitFor(() => component.render(80).some((line) => line.includes("LIVE_two")),
+      4000, "live transcript lines for open agent");
+    lines = component.render(80);
+    assert.ok(lines.some((line) => line.includes("LIVE_two")), "live transcript lines visible");
+    // Main widgets still update underneath.
+    const widgetsBefore = uiHarness.widgets.length;
+    await emit("tool_execution_end", {
+      toolCallId: "main-output", toolName: "read", isError: false, result: "ok", durationMs: 1,
+    });
+    assert.ok(uiHarness.widgets.length >= widgetsBefore, "main UI refresh continues under overlay");
+
+    // Main question/dialog while overlay open is announced in the title line.
+    await emit("ui_prompt_start", { kind: "select", title: "Pick a target" });
+    lines = component.render(80);
+    assert.match(lines[0], /MAIN SELECT: Pick a target/);
+    assert.match(lines[0], /@coder/);
+    await emit("ui_prompt_end", { kind: "select" });
+    lines = component.render(80);
+    assert.equal(lines[0].includes("MAIN SELECT"), false);
+
+    let resolveSelect: ((value: any) => void) | undefined;
+    const originalSelect = ctx.ui.select;
+    ctx.ui.select = () => new Promise((resolve) => { resolveSelect = resolve; });
+    const pendingQuestion = tools.get("question").execute("call-question",
+      { question: "Proceed now?", options: ["Yes", "No"] }, undefined, undefined, ctx);
+    await waitFor(() => Boolean(resolveSelect), 2000, "question dialog pending");
+    lines = component.render(80);
+    assert.match(lines[0], /MAIN QUESTION: Proceed now\?/);
+    resolveSelect!("Yes");
+    const questionResult = await pendingQuestion;
+    assert.equal(questionResult.details.status, "OK");
+    lines = component.render(80);
+    assert.equal(lines[0].includes("MAIN QUESTION"), false);
+    ctx.ui.select = originalSelect;
+    assert.equal(uiHarness.customCalls.length, 1, "question dialog keeps overlay open");
+
+    // Switch back to worker: its draft survived.
+    component.handleInput("\x1b"); // editor -> list
+    component.handleInput("\x1b[A"); // coder -> worker
+    component.handleInput("\r");
+    assert.match(component.render(80)[0], /@worker/);
+    assert.ok(component.render(80).some((line) => line.includes("ov")), "worker draft preserved through switch");
+
+    // Select main and Enter closes the overlay, leaves focus in list on main.
+    component.handleInput("\x1b"); // editor -> list
+    component.handleInput("\x1b[A"); // worker -> main
+    component.handleInput("\r");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(uiHarness.customCalls.length, 1);
+    assert.match(uiHarness.text("workforce-agents"), /^> ● main$/m, "focus in list on main after close");
+    assert.equal(mainEditor.getText(), "main draft text", "main draft preserved after close");
+    // Up from main row returns to main editor with draft intact.
+    mainEditor.handleInput("\x1b[A");
+    mainEditor.handleInput("!");
+    assert.equal(mainEditor.getText(), "main draft text!");
+    // Reopen worker from the main list: its draft still there.
+    mainEditor.handleInput("\x1b[B"); // editor -> list on main
+    mainEditor.handleInput("\x1b[B"); // main -> worker
+    mainEditor.handleInput("\r");
+    assert.equal(uiHarness.customCalls.length, 2, "overlay reopens");
+    const reopened = uiHarness.getCustom().component;
+    assert.ok(reopened.render(80).some((line) => line.includes("ov")), "agent draft preserved through close/reopen");
+    assert.equal(reopened.render(80)[0].includes("@worker"), true);
+
+    // Escape in overlay view never stops an agent.
+    reopened.handleInput("\x1b");
+    reopened.handleInput("\x1b");
+    const spawns = JSON.parse(readFileSync(join(project, ".pi", "workforce", "issues",
+      `${session}.i1.json`), "utf8")).spawns;
+    assert.equal(spawns.find((row: any) => row.id === firstId)?.state, "running");
+    assert.equal(spawns.find((row: any) => row.id === secondId)?.state, "running");
+
+    // Finished agent view remains open with its final transcript.
+    writeFileSync(release, "go\n");
+    await waitFor(() => reopened.render(80).some((line) => line.includes("VIEW_RESULT"))
+      && /finished/.test(reopened.render(80)[0]), 6000, "finished overlay keeps final transcript");
+    reopened.handleInput("\x1b"); // editor -> list
+    reopened.handleInput("\x1b[A"); // worker -> main
+    reopened.handleInput("\r"); // close to main
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await waitFor(() => uiHarness.text("workforce-agents") === "", 3000,
+      "main list clears after closing finished overlay without live agents");
+    await emit("session_shutdown", { reason: "tests-done" });
+    shutdown = true;
+  } finally {
+    if (!existsSync(release)) writeFileSync(release, "go\n");
+    if (!shutdown) {
+      try { await emit("session_shutdown", { reason: "test-cleanup" }); } catch { /* best effort */ }
+    }
+  }
+});

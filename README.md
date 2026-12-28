@@ -215,7 +215,14 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   with `pi.sendMessage` (steer + triggerTurn), and turns end quietly while a child runs. Use
   `/subagent-stop [spawnId]` to list or stop one running agent. Each live agent gets a widget
   row with name, task, queued/running state, elapsed time, and its latest tool call, and the
-  `subagent` tool renders its call and result. No-UI (JSON/print) sessions and
+  `subagent` tool renders its call and result. In TUI sessions the list sits below the editor;
+  down from the editor enters it, and Enter opens the selected agent's conversation in an overlay
+  (own editor and transcript viewport, live from the agent's first event, PgUp/PgDn scroll,
+  Escape back to the list, main selected + Enter returns to main with focus on main in the list).
+  The overlay never takes full height and draws the shared list state inside it. Per-agent drafts
+  survive switching and closing; main's editor and transcript are untouched. When main opens a
+  question/select/confirm/input/editor dialog while an agent view is open, the overlay title line
+  announces it (custom extension dialogs are not intercepted). No-UI (JSON/print) sessions and
   nested children keep blocking calls; `session_shutdown` stops background children.
 - Heavy shell commands wait in a machine-wide queue (`wf-heavy`) until a slot is acquired, then
   run; by default they auto-background through `wf-heavy run` so waiting for a slot never blocks

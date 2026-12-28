@@ -383,7 +383,7 @@ export function normalizeBashDisplay(command: string): string {
 }
 
 /** Short preview of a child tool call, e.g. "read src/app.ts" or "bash npm test". */
-export function formatToolActivity(toolName: unknown, rawArgs: unknown): string {
+export function formatToolActivity(toolName: unknown, rawArgs: unknown, maxDetail = 60): string {
   const tool = oneLine(toolName) || "tool";
   const args = parseArgs(rawArgs);
   const lower = tool.toLowerCase();
@@ -404,7 +404,8 @@ export function formatToolActivity(toolName: unknown, rawArgs: unknown): string 
   else target = Object.values(args).find((value) => typeof value === "string");
   const detail = oneLine(target);
   if (!detail) return tool;
-  const preview = detail.length > 60 ? detail.slice(0, 57) + "..." : detail;
+  const limit = Number.isFinite(maxDetail) && maxDetail > 3 ? Math.floor(maxDetail) : 60;
+  const preview = detail.length > limit ? detail.slice(0, limit - 3) + "..." : detail;
   return `${tool} ${preview}`;
 }
 
@@ -484,6 +485,358 @@ export function applyTokenUsageEvent(state: TokenUsageState, event: any): boolea
     }
   }
   return totalTokenUsage(state) !== before;
+}
+
+export type AgentTranscriptEntryKind = "user" | "assistant" | "tool" | "tool-result" | "status";
+export type AgentTranscriptEntryStatus = "running" | "done" | "error";
+
+export interface AgentTranscriptEntry {
+  id: string;
+  kind: AgentTranscriptEntryKind;
+  text: string;
+  toolCallId?: string;
+  toolName?: string;
+  status?: AgentTranscriptEntryStatus;
+  result?: string;
+  timestamp?: number;
+}
+
+export interface AgentTranscript {
+  spawnId: string;
+  agent?: string;
+  task?: string;
+  description?: string;
+  startedAt?: number;
+  endedAt?: number;
+  complete: boolean;
+  status?: string;
+  error?: string;
+  childSessionId?: string;
+  tokens?: number;
+  entries: AgentTranscriptEntry[];
+  truncated: boolean;
+  droppedEntries: number;
+  streamingAssistantId?: string;
+  nextEntryId?: number;
+}
+
+export interface TranscriptLimits {
+  maxEntries: number;
+  maxChars: number;
+  maxEntryChars: number;
+}
+
+export const DEFAULT_TRANSCRIPT_LIMITS: TranscriptLimits = {
+  maxEntries: 400,
+  maxChars: 120_000,
+  maxEntryChars: 8_000,
+};
+
+function messageTextContent(message: any): string {
+  if (typeof message?.content === "string") return message.content;
+  if (!Array.isArray(message?.content)) return "";
+  return message.content
+    .filter((part: any) => part?.type === "text" && typeof part.text === "string")
+    .map((part: any) => part.text)
+    .join("\n");
+}
+
+function resultTextContent(value: any): string {
+  if (typeof value === "string") return value;
+  if (!value || typeof value !== "object") return value == null ? "" : String(value);
+  if (typeof value.text === "string") return value.text;
+  if (typeof value.output === "string") return value.output;
+  if (Array.isArray(value.content)) {
+    const text = value.content
+      .filter((part: any) => part?.type === "text" && typeof part.text === "string")
+      .map((part: any) => part.text)
+      .join("\n");
+    if (text) return text;
+  }
+  if (value.details && typeof value.details === "object") {
+    if (typeof value.details.output === "string") return value.details.output;
+    if (typeof value.details.text === "string") return value.details.text;
+    if (Array.isArray(value.details.content)) {
+      return value.details.content
+        .filter((part: any) => part?.type === "text" && typeof part.text === "string")
+        .map((part: any) => part.text)
+        .join("\n");
+    }
+  }
+  return "";
+}
+
+function clipTranscriptEntry(text: string, maxChars: number): string {
+  const value = String(text ?? "").replace(/\r\n?/g, "\n");
+  if (value.length <= maxChars) return value;
+  const removed = value.length - maxChars;
+  return value.slice(0, maxChars) + `\n… [truncated ${removed} chars]`;
+}
+
+function transcriptSize(transcript: AgentTranscript): number {
+  let chars = 0;
+  for (const entry of transcript.entries) {
+    chars += entry.text.length + (entry.result?.length ?? 0);
+  }
+  return chars;
+}
+
+function trimTranscript(transcript: AgentTranscript, limits: TranscriptLimits): void {
+  const maxEntries = Math.max(1, Math.floor(limits.maxEntries));
+  const maxChars = Math.max(1, Math.floor(limits.maxChars));
+  while (transcript.entries.length > maxEntries) {
+    const dropped = transcript.entries.shift();
+    if (dropped && dropped.id === transcript.streamingAssistantId) transcript.streamingAssistantId = undefined;
+    transcript.droppedEntries += 1;
+    transcript.truncated = true;
+  }
+  while (transcript.entries.length > 1 && transcriptSize(transcript) > maxChars) {
+    const dropped = transcript.entries.shift();
+    if (dropped && dropped.id === transcript.streamingAssistantId) transcript.streamingAssistantId = undefined;
+    transcript.droppedEntries += 1;
+    transcript.truncated = true;
+  }
+  if (transcript.entries.length === 1 && transcriptSize(transcript) > maxChars) {
+    const only = transcript.entries[0];
+    const textBudget = Math.max(1, maxChars - (only.result?.length ?? 0));
+    only.text = clipTranscriptEntry(only.text, textBudget);
+    if (only.result && only.text.length + only.result.length > maxChars) {
+      only.result = clipTranscriptEntry(only.result, Math.max(1, maxChars - only.text.length));
+    }
+    transcript.truncated = true;
+  }
+}
+
+export function createAgentTranscript(meta: {
+  spawnId: string;
+  agent?: string;
+  task?: string;
+  description?: string;
+  startedAt?: number;
+}): AgentTranscript {
+  return {
+    spawnId: String(meta.spawnId ?? ""),
+    ...(meta.agent ? { agent: meta.agent } : {}),
+    ...(meta.task ? { task: meta.task } : {}),
+    ...(meta.description ? { description: meta.description } : {}),
+    startedAt: meta.startedAt ?? Date.now(),
+    complete: false,
+    entries: [],
+    truncated: false,
+    droppedEntries: 0,
+    nextEntryId: 1,
+  };
+}
+
+export function finalizeAgentTranscript(transcript: AgentTranscript | undefined,
+  result?: Pick<ChildResult, "status" | "error" | "childSessionId">): void {
+  if (!transcript) return;
+  transcript.complete = true;
+  transcript.endedAt = Date.now();
+  if (result?.status) transcript.status = result.status;
+  if (result?.error) transcript.error = result.error;
+  if (result?.childSessionId) transcript.childSessionId = result.childSessionId;
+  if (transcript.streamingAssistantId) {
+    const streaming = transcript.entries.find((entry) => entry.id === transcript.streamingAssistantId);
+    if (streaming && !streaming.text.trim()) {
+      transcript.entries = transcript.entries.filter((entry) => entry !== streaming);
+    }
+    transcript.streamingAssistantId = undefined;
+  }
+}
+
+/**
+ * Apply one child Pi JSON/RPC event to a captured transcript in event order.
+ * Returns true when rendered transcript state changed.
+ */
+export function applyAgentTranscriptEvent(transcript: AgentTranscript,
+  event: any, limits: TranscriptLimits = DEFAULT_TRANSCRIPT_LIMITS): boolean {
+  if (!transcript || !event || typeof event !== "object") return false;
+  const maxEntryChars = Math.max(50, Math.floor(limits.maxEntryChars));
+  let changed = false;
+  const newId = (): string => {
+    const id = `entry-${transcript.nextEntryId ?? 1}`;
+    transcript.nextEntryId = (transcript.nextEntryId ?? 1) + 1;
+    return id;
+  };
+  const findTool = (id: unknown) => {
+    const toolCallId = oneLine(id);
+    if (!toolCallId) return undefined;
+    return transcript.entries.find((entry) => entry.kind === "tool" && entry.toolCallId === toolCallId);
+  };
+  const updateEntry = (entry: AgentTranscriptEntry, patch: Partial<AgentTranscriptEntry>) => {
+    let entryChanged = false;
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) continue;
+      if ((entry as any)[key] !== value) {
+        (entry as any)[key] = value;
+        entryChanged = true;
+      }
+    }
+    if (entryChanged) changed = true;
+    return entryChanged;
+  };
+
+  if (event.type === "session") {
+    if (!transcript.childSessionId && typeof event.id === "string" && event.id) {
+      transcript.childSessionId = event.id;
+      changed = true;
+    }
+  } else if (event.type === "message_update") {
+    const assistantEvent = event.assistantMessageEvent;
+    if (assistantEvent?.type === "text_delta" && typeof assistantEvent.delta === "string" && assistantEvent.delta) {
+      let streaming = transcript.streamingAssistantId
+        ? transcript.entries.find((entry) => entry.id === transcript.streamingAssistantId) : undefined;
+      if (!streaming) {
+        streaming = {
+          id: newId(), kind: "assistant", text: "", timestamp: Date.now(),
+        };
+        transcript.entries.push(streaming);
+        transcript.streamingAssistantId = streaming.id;
+        changed = true;
+      }
+      const nextText = clipTranscriptEntry((streaming.text ?? "") + assistantEvent.delta, maxEntryChars);
+      if (nextText !== streaming.text) {
+        streaming.text = nextText;
+        streaming.timestamp = Date.now();
+        changed = true;
+      }
+    }
+  } else if (event.type === "message_end") {
+    const message = event.message;
+    const role = String(message?.role ?? "");
+    if (role === "assistant") {
+      const text = messageTextContent(message);
+      const streaming = transcript.streamingAssistantId
+        ? transcript.entries.find((entry) => entry.id === transcript.streamingAssistantId) : undefined;
+      if (streaming) {
+        transcript.streamingAssistantId = undefined;
+        if (text.trim()) {
+          const clipped = clipTranscriptEntry(text, maxEntryChars);
+          if (streaming.text !== clipped) {
+            streaming.text = clipped;
+            changed = true;
+          }
+          streaming.timestamp = Date.now();
+        } else {
+          transcript.entries = transcript.entries.filter((entry) => entry !== streaming);
+          changed = true;
+        }
+      } else if (text.trim()) {
+        transcript.entries.push({
+          id: newId(), kind: "assistant", text: clipTranscriptEntry(text, maxEntryChars),
+          timestamp: Date.now(),
+        });
+        changed = true;
+      }
+      const content = Array.isArray(message?.content) ? message.content : [];
+      for (const part of content) {
+        if (!part || (part.type !== "toolCall" && part.type !== "tool_use")) continue;
+        const toolCallId = oneLine(part.id ?? part.toolCallId ?? part.tool_call_id ?? part.callId);
+        const name = oneLine(part.name ?? part.toolName ?? part.function?.name);
+        const args = part.arguments ?? part.input ?? part.args ?? part.function?.arguments;
+        if (!toolCallId && !name) continue;
+        const existing = toolCallId ? findTool(toolCallId) : undefined;
+        const textValue = formatToolActivity(name || "tool", args, 400);
+        if (existing) {
+          updateEntry(existing, { text: textValue, toolName: name || existing.toolName, status: "running" });
+        } else {
+          transcript.entries.push({
+            id: newId(), kind: "tool", toolCallId: toolCallId || undefined,
+            toolName: name || undefined, text: textValue, status: "running",
+            timestamp: Date.now(),
+          });
+          changed = true;
+        }
+      }
+    } else if (role === "user") {
+      const text = messageTextContent(message);
+      if (text.trim()) {
+        transcript.entries.push({
+          id: newId(), kind: "user", text: clipTranscriptEntry(text, maxEntryChars),
+          timestamp: Date.now(),
+        });
+        changed = true;
+      }
+    } else if (role === "toolResult" || role === "tool" || role === "tool_result") {
+      const toolCallId = oneLine(message?.toolCallId ?? message?.tool_call_id ?? event.toolCallId);
+      const text = messageTextContent(message) || resultTextContent(message);
+      const existing = toolCallId ? findTool(toolCallId) : undefined;
+      if (existing) {
+        if (text && !existing.result) {
+          existing.result = clipTranscriptEntry(text, maxEntryChars);
+          changed = true;
+        }
+        if (message?.isError && existing.status !== "error") {
+          existing.status = "error";
+          changed = true;
+        } else if (!message?.isError && existing.status === "running" && existing.result) {
+          existing.status = "done";
+          changed = true;
+        }
+      } else if (text.trim()) {
+        transcript.entries.push({
+          id: newId(), kind: "tool-result", text: clipTranscriptEntry(text, maxEntryChars),
+          toolCallId: toolCallId || undefined, timestamp: Date.now(),
+        });
+        changed = true;
+      }
+    }
+  } else if (event.type === "tool_execution_start") {
+    const toolCallId = oneLine(event.toolCallId ?? event.id ?? event.callId);
+    const name = oneLine(event.toolName ?? event.name ?? event.tool) || "tool";
+    const textValue = formatToolActivity(name, event.args ?? event.input ?? event.arguments, 400);
+    const existing = toolCallId ? findTool(toolCallId) : undefined;
+    if (existing) {
+      updateEntry(existing, { text: textValue, toolName: name, status: "running", timestamp: Date.now() });
+    } else {
+      transcript.entries.push({
+        id: newId(), kind: "tool", toolCallId: toolCallId || undefined,
+        toolName: name, text: textValue, status: "running", timestamp: Date.now(),
+      });
+      changed = true;
+    }
+  } else if (event.type === "tool_execution_end") {
+    const toolCallId = oneLine(event.toolCallId ?? event.id ?? event.callId);
+    const name = oneLine(event.toolName ?? event.name ?? event.tool) || "tool";
+    const textValue = formatToolActivity(name, event.args ?? event.input ?? event.arguments, 400);
+    const resultText = resultTextContent(event.result);
+    const isError = Boolean(event.isError);
+    const existing = toolCallId ? findTool(toolCallId) : undefined;
+    const clippedResult = resultText.trim() ? clipTranscriptEntry(resultText, maxEntryChars) : undefined;
+    if (existing) {
+      const patch: Partial<AgentTranscriptEntry> = {
+        toolName: existing.toolName || name,
+        status: isError ? "error" : "done",
+        timestamp: Date.now(),
+      };
+      if (!existing.text || existing.text === "tool") patch.text = textValue;
+      if (clippedResult) patch.result = clippedResult;
+      updateEntry(existing, patch);
+    } else {
+      transcript.entries.push({
+        id: newId(), kind: "tool", toolCallId: toolCallId || undefined,
+        toolName: name, text: textValue, status: isError ? "error" : "done",
+        ...(clippedResult ? { result: clippedResult } : {}),
+        timestamp: Date.now(),
+      });
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    // Keep any single entry bounded even when a final message replaced streaming text.
+    for (const entry of transcript.entries) {
+      if (entry.text.length > maxEntryChars) {
+        entry.text = clipTranscriptEntry(entry.text, maxEntryChars);
+      }
+      if (entry.result && entry.result.length > maxEntryChars) {
+        entry.result = clipTranscriptEntry(entry.result, maxEntryChars);
+      }
+    }
+    trimTranscript(transcript, limits);
+  }
+  return changed;
 }
 
 export const BACKGROUND_AGENT_GUIDANCE =
@@ -780,6 +1133,8 @@ export interface SubagentRuntime {
   agentSnapshots: (session: string) => LiveAgentSnapshot[];
   liveAgents: () => LiveAgentSnapshot[];
   liveAgentPids: () => number[];
+  agentTranscript: (spawnId: string) => AgentTranscript | undefined;
+  agentTranscripts: () => AgentTranscript[];
   stopAgent: (ctx: any, spawnId: string, session?: string) => Promise<boolean>;
   stopAllAgents: (ctx: any, session?: string) => Promise<string[]>;
 }
@@ -933,6 +1288,22 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
   const nestedSlots = new SlotPool(nestedSubagentLimit());
   const backgroundAgents = new Map<string, BackgroundAgentEntry>();
   const syncAgents = new Map<string, SyncAgentEntry>();
+  const transcripts = new Map<string, AgentTranscript>();
+  const transcriptRetainMax = 64;
+  const retainTranscript = (transcript: AgentTranscript) => {
+    transcripts.set(transcript.spawnId, transcript);
+    if (transcripts.size <= transcriptRetainMax) return;
+    for (const [id, candidate] of transcripts) {
+      if (transcripts.size <= transcriptRetainMax) break;
+      if (id === transcript.spawnId || !candidate.complete) continue;
+      transcripts.delete(id);
+    }
+  };
+  const agentTranscript = (spawnId: string): AgentTranscript | undefined => {
+    const id = String(spawnId ?? "").trim();
+    return id ? transcripts.get(id) : undefined;
+  };
+  const agentTranscripts = (): AgentTranscript[] => [...transcripts.values()];
   let shuttingDown = false;
   const shutdownWaitMs = 2000;
   const stopWaitMs = 2000;
@@ -1140,6 +1511,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         if (current) sessions.add(current);
       } catch { /* ctx may be unavailable during shutdown */ }
       for (const session of sessions) notifyAgents(ctx, session, "shutdown");
+      transcripts.clear();
       shuttingDown = false;
     });
   }
@@ -1267,6 +1639,10 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           finished: false, promise: Promise.resolve(),
         };
         backgroundAgents.set(spawnId, entry);
+        const transcript = createAgentTranscript({
+          spawnId, agent: agent.name, task: entry.task, description: params.description,
+          startedAt: entry.startedAt,
+        });
         try {
           startSpawn(ctx.cwd, ownerSession, heldIssueId, { id: spawnId, agent: agent.name,
             description: params.description, state: "running", childSession: spawnId, items: heldItems });
@@ -1275,6 +1651,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           notifyAgents(ctx, ownerSession, "create-failed");
           throw error;
         }
+        retainTranscript(transcript);
         notifyActivity("subagent-started");
         notifyAgents(ctx, ownerSession, "queued");
         entry.promise = (async () => {
@@ -1302,12 +1679,14 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
                   notifyAgents(ctx, ownerSession, "pid");
                 },
                 onEvent: (event) => {
+                  const transcriptChanged = applyAgentTranscriptEvent(transcript, event);
                   const latest = latestToolFromEvent(event);
                   const toolChanged = Boolean(latest && latest !== entry.latestTool);
                   if (toolChanged) entry.latestTool = latest;
                   const tokenChanged = applyTokenUsageEvent(entry.tokenState, event);
-                  if (!toolChanged && !tokenChanged) return;
-                  notifyAgents(ctx, ownerSession, toolChanged ? "tool" : "tokens");
+                  if (tokenChanged) transcript.tokens = totalTokenUsage(entry.tokenState);
+                  if (!toolChanged && !tokenChanged && !transcriptChanged) return;
+                  notifyAgents(ctx, ownerSession, transcriptChanged ? "transcript" : toolChanged ? "tool" : "tokens");
                 },
               });
             }
@@ -1318,6 +1697,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           if (!result) {
             result = { status: "failed", spawnId, finalText: "", exitCode: null, error: "background child produced no result" };
           }
+          finalizeAgentTranscript(transcript, result);
           try {
             finishSpawn(ctx.cwd, ownerSession, heldIssueId, spawnId,
               result.status === "completed" ? "returned" : "handoff",
@@ -1360,6 +1740,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       }
       notifyActivity("subagent-acquired");
       let syncEntry: SyncAgentEntry | undefined;
+      let syncTranscript: AgentTranscript | undefined;
+      let syncResult: ChildResult | undefined;
       try {
         startSpawn(ctx.cwd, ownerSession, heldIssueId, { id: spawnId, agent: agent.name,
           description: params.description, state: "running", childSession: spawnId, items: heldItems });
@@ -1370,6 +1752,11 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           startedAt: Date.now(), state: "running",
           tokenState: createTokenUsageState(),
         };
+        syncTranscript = createAgentTranscript({
+          spawnId, agent: agent.name, task: syncEntry.task, description: params.description,
+          startedAt: syncEntry.startedAt,
+        });
+        retainTranscript(syncTranscript);
         syncAgents.set(spawnId, syncEntry);
         notifyAgents(ctx, ownerSession, "running");
         notifyActivity("subagent-started");
@@ -1384,10 +1771,18 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           },
           onEvent: (event) => {
             if (!syncEntry) return;
+            const transcriptChanged = syncTranscript ? applyAgentTranscriptEvent(syncTranscript, event) : false;
             const latest = latestToolFromEvent(event);
-            if (latest && latest !== syncEntry.latestTool) syncEntry.latestTool = latest;
-            applyTokenUsageEvent(syncEntry.tokenState, event);
+            const toolChanged = Boolean(latest && latest !== syncEntry.latestTool);
+            if (toolChanged) syncEntry.latestTool = latest;
+            const tokenChanged = applyTokenUsageEvent(syncEntry.tokenState, event);
+            if (tokenChanged && syncTranscript) syncTranscript.tokens = totalTokenUsage(syncEntry.tokenState);
+            if (transcriptChanged || toolChanged || tokenChanged) {
+              notifyAgents(ctx, ownerSession, transcriptChanged ? "transcript" : toolChanged ? "tool" : "tokens");
+            }
           } });
+        syncResult = result;
+        finalizeAgentTranscript(syncTranscript, result);
         finishSpawn(ctx.cwd, ownerSession, heldIssueId, spawnId,
           result.status === "completed" ? "returned" : "handoff",
           result.error ?? result.partialNote);
@@ -1397,6 +1792,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           isError: result.status !== "completed" && result.status !== "partial",
         };
       } finally {
+        finalizeAgentTranscript(syncTranscript, syncResult);
         if (syncEntry) {
           syncAgents.delete(spawnId);
           notifyAgents(ctx, ownerSession, "finished");
@@ -1414,5 +1810,6 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     },
   });
 
-  return { refreshAgents, agentSnapshots, liveAgents, liveAgentPids, stopAgent, stopAllAgents };
+  return { refreshAgents, agentSnapshots, liveAgents, liveAgentPids, agentTranscript, agentTranscripts,
+    stopAgent, stopAllAgents };
 }

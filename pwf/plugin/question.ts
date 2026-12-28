@@ -2,7 +2,15 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-export function registerQuestionTool(pi: ExtensionAPI, onQuestion: (sessionId: string) => void): void {
+export interface QuestionActivity {
+  phase: "start" | "end";
+  question: string;
+}
+
+export function registerQuestionTool(
+  pi: ExtensionAPI,
+  onQuestion: (sessionId: string, activity?: QuestionActivity) => void,
+): void {
   pi.registerTool({
     name: "question",
     label: "Question",
@@ -14,39 +22,44 @@ export function registerQuestionTool(pi: ExtensionAPI, onQuestion: (sessionId: s
     }),
     executionMode: "sequential",
     async execute(_id, params, _signal, _onUpdate, ctx) {
-      onQuestion(ctx.sessionManager.getSessionId());
-      if (!ctx.hasUI) {
-        return {
-          content: [{ type: "text", text: `QUESTION_UNAVAILABLE mode=${ctx.mode}` }],
-          details: { status: "UNAVAILABLE", mode: ctx.mode, question: params.question },
-          isError: true,
+      const sessionId = ctx.sessionManager.getSessionId();
+      onQuestion(sessionId, { phase: "start", question: params.question });
+      try {
+        if (!ctx.hasUI) {
+          return {
+            content: [{ type: "text", text: `QUESTION_UNAVAILABLE mode=${ctx.mode}` }],
+            details: { status: "UNAVAILABLE", mode: ctx.mode, question: params.question },
+            isError: true,
+          };
+        }
+        if (!params.options.length) {
+          return {
+            content: [{ type: "text", text: "QUESTION_UNAVAILABLE: no options supplied" }],
+            details: { status: "UNAVAILABLE", question: params.question }, isError: true,
+          };
+        }
+        const other = "Type something...";
+        const choices = params.allowInput === false ? [...params.options] : [...params.options, other];
+        let answer = await ctx.ui.select(params.question, choices);
+        let custom = false;
+        if (answer === other) {
+          answer = await ctx.ui.input(params.question, "Your answer");
+          custom = true;
+        }
+        const details = {
+          status: answer === undefined ? "CANCELLED" : "OK",
+          question: params.question,
+          answer: answer ?? null,
+          custom,
         };
-      }
-      if (!params.options.length) {
         return {
-          content: [{ type: "text", text: "QUESTION_UNAVAILABLE: no options supplied" }],
-          details: { status: "UNAVAILABLE", question: params.question }, isError: true,
+          content: [{ type: "text", text: answer === undefined ? "Question cancelled" : `User answered: ${answer}` }],
+          details,
+          isError: answer === undefined,
         };
+      } finally {
+        onQuestion(sessionId, { phase: "end", question: params.question });
       }
-      const other = "Type something...";
-      const choices = params.allowInput === false ? [...params.options] : [...params.options, other];
-      let answer = await ctx.ui.select(params.question, choices);
-      let custom = false;
-      if (answer === other) {
-        answer = await ctx.ui.input(params.question, "Your answer");
-        custom = true;
-      }
-      const details = {
-        status: answer === undefined ? "CANCELLED" : "OK",
-        question: params.question,
-        answer: answer ?? null,
-        custom,
-      };
-      return {
-        content: [{ type: "text", text: answer === undefined ? "Question cancelled" : `User answered: ${answer}` }],
-        details,
-        isError: answer === undefined,
-      };
     },
   });
 }

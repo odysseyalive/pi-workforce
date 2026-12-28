@@ -17,7 +17,7 @@ export interface AgentListRow {
   activity: string;
   elapsedSeconds?: number;
   tokens?: number;
-  state?: "queued" | "waiting-heavy" | "running";
+  state?: "queued" | "waiting-heavy" | "running" | "finished";
   task?: string;
   latestTool?: string;
   selected: boolean;
@@ -35,11 +35,12 @@ function oneLine(value: unknown): string {
   return String(value ?? "").replace(/\s+/g, " ").trim();
 }
 
-function normalizedState(value: unknown): "queued" | "waiting-heavy" | "running" | undefined {
+function normalizedState(value: unknown): "queued" | "waiting-heavy" | "running" | "finished" | undefined {
   const raw = String(value ?? "");
   if (raw === "queued") return "queued";
   if (raw === "waiting-heavy" || raw === "waiting for the heavy queue") return "waiting-heavy";
   if (raw === "running") return "running";
+  if (raw === "finished") return "finished";
   return undefined;
 }
 
@@ -48,6 +49,7 @@ export function agentActivityText(agent: any): string {
   const task = oneLine(agent?.description) || oneLine(agent?.task);
   if (state === "queued") return task ? `queued · ${task}` : "queued";
   if (state === "waiting-heavy") return "waiting for the heavy queue";
+  if (state === "finished") return task ? `finished · ${task}` : "finished";
   const latest = oneLine(agent?.latestTool);
   if (latest) return latest;
   if (task) return task;
@@ -196,11 +198,20 @@ try {
 const FALLBACK_KEYS: Record<string, string[]> = {
   up: ["\x1b[A", "\x1bOA"],
   down: ["\x1b[B", "\x1bOB"],
+  left: ["\x1b[D", "\x1bOD"],
+  right: ["\x1b[C", "\x1bOC"],
   enter: ["\r", "\n"],
   escape: ["\x1b"],
   x: ["x"],
   "ctrl+x": ["\x18"],
   "ctrl+k": ["\x0b"],
+  pageup: ["\x1b[5~", "\x1b[5;2~"],
+  pagedown: ["\x1b[6~", "\x1b[6;2~"],
+  backspace: ["\x7f", "\b"],
+  delete: ["\x1b[3~"],
+  home: ["\x1b[H", "\x1bOH", "\x01"],
+  end: ["\x1b[F", "\x1bOF", "\x05"],
+  tab: ["\t"],
 };
 
 export function matchesAgentKey(data: string, key: string): boolean {
@@ -209,7 +220,7 @@ export function matchesAgentKey(data: string, key: string): boolean {
       if (piMatchesKey(data, key)) return true;
     } catch { /* fall through to the legacy key table */ }
   }
-  const fallback = FALLBACK_KEYS[key];
+  const fallback = FALLBACK_KEYS[key] ?? FALLBACK_KEYS[key.toLowerCase()];
   return fallback ? fallback.includes(data) : false;
 }
 
