@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "deny": [
+      "Write(secrets/**)",
+      "Bash(git reset --hard:*)",
+      "Read(./private/**)"
+    ]
+  }
+}

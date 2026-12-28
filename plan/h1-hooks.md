@@ -11,7 +11,8 @@ must be measured in step 1 before gating.
   skipped. The model cannot disable, edit, or bypass them; only the user edits the manifest.
 - Converted project hooks and Claude permission `deny` rules live in a machine-readable file
   owned under `.pi/workforce`; user scripts stay untouched where they are.
-- Excluded: shipped claude-workforce hooks, shipped example-project hooks, and user-wide hooks.
+- Excluded: shipped claude-workforce hooks, hooks shipped by other tools (they live outside
+  the project), and user-wide hooks.
   **Do not exclude a project's own `.claude/workforce/hooks/*.sh`** when referenced by project
   settings; those are project hooks and are carried like any other project script. Never read
   `~/.claude` or `~/.config/opencode` (`pwf/bin/claude_convert.py` header; `tests/test_legacy.py`
@@ -206,11 +207,13 @@ has `--check`/`--undo`/`--apply` (approx. L4280-4790).
    skill/agent is active**: implement scope matching/test in runtime, or explicitly mark
    `NOT PROTECTED IN PI` until implemented. Validate the YAML subset used by nested `hooks`
    mappings with fixtures; do not emit unsupported nested structures silently.
-4. Exclusions: exclude only shipped claude-workforce/example-project/user-wide hooks before carrying
-   using existing `_claude_workforce_origin` / path/name checks. Never exclude a project's own
+4. Exclusions: exclude only shipped claude-workforce hooks, hooks shipped by other tools
+   (they live outside the project), and user-wide hooks before carrying, by where they live
+   (outside-project/user-wide paths and shipped install locations, recorded install paths and
+   markers), not by a tool name in code. Never exclude a project's own
    `.claude/workforce/hooks/*.sh` referenced by project settings. Add regression matching the
    hooks-case reference: **test against `hooks-case.BrYM` (165 calls, 66 block / 99 allow) on
-   the runner directly before sending the hash**; `hooks-live.sh` is peer-dev's live test.
+   the runner directly before sending the hash**; `hooks-live.sh` is the live test.
 5. Consent: after dry-run lists every hook event/script and deny rule (listing carried hooks as
    carried; `NOT PROTECTED IN PI` only for unenforced items), the **explicit yes of the user** is
    enough to carry hooks/deny rules. `--accept-hooks` is explicit consent; there is no trust
@@ -347,7 +350,7 @@ Converter plus fixtures:
 3. `tests/test_convert.py`: dry-run lists every hook/deny (carried with event/script, NOT
    PROTECTED only when unenforced) in JSON+MD; explicit consent; `--accept-hooks`; exclusions
    incl regression `hooks-case.BrYM` 165 calls 66 block / 99 allow on the runner directly before
-   sending the hash (`hooks-live.sh` is peer-dev's live test); rerun no duplicate `needsDecision` +
+   sending the hash (`hooks-live.sh` is the live test); rerun no duplicate `needsDecision` +
    identical manifest bytes; manifest mode `0600`; `--undo` unedited removes/edited keeps, leaves
    user scripts/`.claude`; `--check` each fault class names hook+script, exit code, inline shell,
    no project writes, bounded timeout, dedupe counts.

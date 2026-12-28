@@ -1,0 +1,100 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/guard.sh",
+            "timeout": 7,
+            "statusMessage": "Checking tool call",
+            "env": {
+              "SAFE_FLAG": "1"
+            },
+            "onFailure": "block"
+          },
+          {
+            "type": "command",
+            "command": ".claude/hooks/shared.sh"
+          },
+          {
+            "type": "command",
+            "command": ".claude/hooks/async.sh",
+            "async": true,
+            "asyncUserApproved": true
+          }
+        ]
+      },
+      {
+        "matcher": "NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo notebook"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".claude/hooks/agent-hook.sh"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo session start"
+          },
+          {
+            "type": "command",
+            "command": ".claude/workforce/hooks/workflow.sh"
+          },
+          {
+            "type": "prompt",
+            "prompt": "Summarize the project"
+          },
+          {
+            "type": "command",
+            "command": "echo unknown",
+            "futureField": true
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo notify"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "deny": [
+      "Bash(git clean:*)",
+      "Bash(rm -rf:*)",
+      "Edit(secrets/**)",
+      "mcp__shop__query",
+      "Bash",
+      "WebFetch(domain:example.test)",
+      "Bash(git push:*"
+    ],
+    "allow": [
+      "Bash(ls)"
+    ]
+  }
+}

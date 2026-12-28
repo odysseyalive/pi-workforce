@@ -20,6 +20,7 @@ import claude_convert as cc  # noqa: E402
 import legacy_bridge  # noqa: E402
 
 FIXTURE = ROOT / "tests" / "fixtures" / "convert-project"
+HOOKS_FIXTURE = ROOT / "tests" / "fixtures" / "convert-hooks"
 
 
 def sha(path):
@@ -1068,7 +1069,7 @@ class McpTests(ConvertTestBase):
 
 
 class SettingsTests(ConvertTestBase):
-    def test_hooks_deny_rules_and_dropped_settings_listed_not_converted(self):
+    def test_hooks_deny_rules_and_dropped_settings_listed_and_carried_with_consent(self):
         write(self.claude("hooks/no-push.sh"), "#!/bin/sh\nexit 0\n", 0o755)
         write(self.claude("settings.json"), json.dumps({
             "hooks": {
@@ -1086,6 +1087,8 @@ class SettingsTests(ConvertTestBase):
         report = self.convert(apply=True)
         self.assertEqual(before, tree_hashes(self.project, include_pi=False))
         self.assertFalse((self.project / ".pi" / "settings.json").exists())
+        manifest_path = self.project / ".pi" / "workforce" / "claude-hooks.json"
+        self.assertFalse(manifest_path.exists())
         settings = [x for x in report["needsDecision"]
                     if x.get("sourceRelative") == ".claude/settings.json"]
         self.assertTrue(settings)
@@ -1094,11 +1097,19 @@ class SettingsTests(ConvertTestBase):
         self.assertEqual(pre["matcher"], "Bash")
         self.assertEqual(pre["command"], ".claude/hooks/no-push.sh")
         self.assertEqual(pre["piEvent"], "tool_call")
+        self.assertTrue(pre["carried"])
+        self.assertNotIn("notProtectedInPi", pre)
         start = [h for h in hooks if h["event"] == "SessionStart"][0]
         self.assertEqual(start["piEvent"], "session_start")
+        self.assertTrue(start["carried"])
         deny = report["denyRules"][0]
         self.assertEqual(deny["rule"], "Bash(git push:*)")
-        self.assertIn("nothing enforces it in pi until someone does", deny["message"].lower())
+        self.assertEqual(deny["raw"], "Bash(git push:*)")
+        self.assertEqual(deny["parsed"]["kind"], "bash-prefix")
+        self.assertEqual(deny["parsed"]["pattern"], "git push")
+        self.assertEqual(deny["parsed"]["match"], "prefix")
+        self.assertTrue(deny["carried"])
+        self.assertNotIn("notProtectedInPi", deny)
         dropped_keys = {d["key"] for d in report["droppedSettings"]}
         self.assertIn("permissions.allow", dropped_keys)
         self.assertIn("model", dropped_keys)
@@ -1110,8 +1121,22 @@ class SettingsTests(ConvertTestBase):
                           if x.get("kind") == "settings-hook"]
         self.assertEqual(2, len(hook_decisions))
         self.assertTrue(all(x.get("options") for x in hook_decisions))
-        self.assertTrue(all(x.get("recommendedChoice") == "recreate"
+        self.assertTrue(all(x.get("recommendedChoice") == "accept"
                             for x in hook_decisions))
+        self.assertTrue(all("--accept-hooks" in x["reason"] for x in hook_decisions))
+        self.assertTrue(any("PreToolUse" in x["reason"] and
+                            ".claude/hooks/no-push.sh" in x["reason"]
+                            for x in hook_decisions))
+        # Explicit consent writes the manifest.
+        accepted = self.convert(apply=True, accept_hooks=True)
+        self.assertTrue(manifest_path.is_file())
+        self.assertEqual(os.stat(str(manifest_path)).st_mode & 0o777, 0o600)
+        manifest = json.loads(manifest_path.read_text())
+        self.assertEqual(manifest["version"], 1)
+        self.assertEqual(manifest["hooks"][0]["command"], ".claude/hooks/no-push.sh")
+        self.assertEqual(manifest["denyRules"][0]["raw"], "Bash(git push:*)")
+        self.assertEqual([], [x for x in accepted["needsDecision"]
+                              if x.get("kind") in ("settings-hook", "settings-deny")])
 
     def test_settings_decisions_one_per_unique_hook_not_per_field_or_file(self):
         write(self.claude("settings.json"), json.dumps({
@@ -1137,14 +1162,480 @@ class SettingsTests(ConvertTestBase):
         self.assertEqual([], [x for x in report["needsDecision"]
                               if x.get("kind") == "settings"])
         one = [x for x in hook_decisions if x["command"] == "echo one"][0]
-        self.assertIn(".claude/settings.json", one["settingsFiles"])
-        self.assertIn(".claude/settings.local.json", one["settingsFiles"])
-        self.assertEqual(4, len(report["hooks"]))
+        self.assertIn(".claude/settings.json", one["sources"])
+        self.assertIn(".claude/settings.local.json", one["sources"])
+        self.assertEqual(3, len(report["hooks"]))
         self.assertEqual({"echo one", "echo two", "echo three"},
                          {x["command"] for x in report["hooks"]})
         dropped_keys = {d["key"] for d in report["droppedSettings"]}
         self.assertIn("model", dropped_keys)
         self.assertIn("cleanupPeriodDays", dropped_keys)
+
+
+class HooksManifestTests(ConvertTestBase):
+    def _copy_hooks_fixture(self):
+        shutil.rmtree(self.project)
+        shutil.copytree(HOOKS_FIXTURE, self.project)
+
+    def _manifest(self):
+        return json.loads((self.project / ".pi" / "workforce" /
+                           "claude-hooks.json").read_text())
+
+    def test_fixture_manifest_schema_dedupe_frontmatter_validation(self):
+        self._copy_hooks_fixture()
+        report = self.convert(apply=True, accept_hooks=True)
+        manifest_path = self.project / ".pi" / "workforce" / "claude-hooks.json"
+        self.assertTrue(manifest_path.is_file())
+        self.assertEqual(os.stat(str(manifest_path)).st_mode & 0o777, 0o600)
+        raw = manifest_path.read_bytes()
+        self.assertFalse(raw.endswith(b"\n"))
+        self.assertNotIn(b"\n", raw)
+        self.assertNotIn(b"/home/", raw)
+        self.assertNotIn(str(self.root).encode(), raw)
+        manifest = self._manifest()
+        canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":"),
+                               ensure_ascii=False).encode("utf-8")
+        self.assertEqual(raw, canonical)
+        self.assertEqual(manifest["version"], 1)
+        self.assertEqual(manifest["project"], ".")
+        self.assertIn(".claude/settings.json", manifest["sourceFiles"])
+        self.assertIn(".claude/settings.local.json", manifest["sourceFiles"])
+        self.assertIn(".claude/permissions.json", manifest["sourceFiles"])
+        self.assertIn(".claude/skills/demo/SKILL.md", manifest["sourceFiles"])
+        self.assertIn(".claude/agents/helper.md", manifest["sourceFiles"])
+        hook_by_cmd = {}
+        for hook in manifest["hooks"]:
+            hook_by_cmd.setdefault(hook["command"], []).append(hook)
+        guard = hook_by_cmd["$CLAUDE_PROJECT_DIR/.claude/hooks/guard.sh"][0]
+        expected_key = cc.hook_dedupe_key(
+            "PreToolUse", "Bash|Edit",
+            "$CLAUDE_PROJECT_DIR/.claude/hooks/guard.sh", [],
+            {"SAFE_FLAG": "1"})
+        self.assertEqual(guard["dedupeKey"], expected_key)
+        self.assertEqual(guard["id"], "hook-" + expected_key[:8])
+        self.assertEqual(guard["event"], "PreToolUse")
+        self.assertEqual(guard["matcher"], "Bash|Edit")
+        self.assertEqual(guard["piEvent"], "tool_call")
+        self.assertEqual(guard["args"], [])
+        self.assertEqual(guard["env"], {"SAFE_FLAG": "1"})
+        self.assertEqual(guard["timeoutSec"], 7)
+        self.assertEqual(guard["statusMessage"], "Checking tool call")
+        self.assertFalse(guard["async"])
+        self.assertFalse(guard["asyncUserApproved"])
+        self.assertEqual(guard["onFailure"], "block")
+        self.assertEqual(guard["origin"]["kind"], "settings")
+        self.assertEqual(guard["origin"]["file"], ".claude/settings.json")
+        self.assertEqual(guard["scope"]["kind"], "project")
+        self.assertEqual(guard["sources"],
+                         [".claude/settings.json", ".claude/settings.local.json"])
+        self.assertTrue(guard["carried"])
+        self.assertNotIn("notProtectedInPi", guard)
+        self.assertEqual(guard["scriptValidation"]["status"], "ok")
+        self.assertEqual(guard["scriptValidation"]["path"],
+                         "$CLAUDE_PROJECT_DIR/.claude/hooks/guard.sh")
+        shared = hook_by_cmd[".claude/hooks/shared.sh"][0]
+        self.assertEqual(shared["scriptValidation"]["status"], "notExecutable")
+        missing = hook_by_cmd[".claude/hooks/missing.sh"][0]
+        self.assertEqual(missing["scriptValidation"]["status"], "missing")
+        async_hook = hook_by_cmd[".claude/hooks/async.sh"][0]
+        self.assertTrue(async_hook["async"])
+        self.assertTrue(async_hook["asyncUserApproved"])
+        self.assertIn("async PreToolUse", async_hook["notProtectedInPi"])
+        notification = hook_by_cmd["echo notify"][0]
+        self.assertFalse(notification["carried"])
+        self.assertIn("Notification", notification["notProtectedInPi"])
+        notebook = hook_by_cmd["echo notebook"][0]
+        self.assertFalse(notebook["carried"])
+        self.assertIn("NotebookEdit", notebook["notProtectedInPi"])
+        workflow = hook_by_cmd[".claude/workforce/hooks/workflow.sh"][0]
+        self.assertTrue(workflow["carried"])
+        self.assertEqual(workflow["scriptValidation"]["status"], "ok")
+        self.assertNotIn("notProtectedInPi", workflow)
+        unknown = hook_by_cmd["echo unknown"][0]
+        self.assertTrue(unknown["carried"])
+        self.assertIn("futureField", unknown["notProtectedInPi"])
+        skill_hook = hook_by_cmd[".claude/hooks/frontmatter-hook.sh"][0]
+        self.assertEqual(skill_hook["origin"]["kind"], "skill-frontmatter")
+        self.assertEqual(skill_hook["origin"]["file"], ".claude/skills/demo/SKILL.md")
+        self.assertEqual(skill_hook["origin"]["name"], "demo")
+        self.assertEqual(skill_hook["scope"], {"kind": "skill", "name": "demo"})
+        agent_hook = hook_by_cmd["echo agent done"][0]
+        self.assertEqual(agent_hook["origin"]["kind"], "agent-frontmatter")
+        self.assertEqual(agent_hook["scope"], {"kind": "agent", "name": "helper"})
+        self.assertEqual(agent_hook["scriptValidation"]["status"], "inline")
+        self.assertNotIn("\nhooks:", (self.project / ".pi" / "skills" / "demo" /
+                                      "SKILL.md").read_text())
+        self.assertNotIn("\nhooks:", (self.project / ".pi" / "agents" /
+                                      "helper.md").read_text())
+        self.assertTrue(any(u.get("kind") == "hook" and
+                            "prompt" in u.get("reason", "").lower()
+                            for u in manifest["unavailable"]))
+        self.assertTrue(any(u.get("kind") == "async"
+                            for u in manifest["unavailable"]))
+        self.assertTrue(any(u.get("kind") == "event" and
+                            u.get("event") == "Notification"
+                            for u in manifest["unavailable"]))
+        self.assertTrue(any(u.get("kind") == "tool" and
+                            u.get("tool") == "NotebookEdit"
+                            for u in manifest["unavailable"]))
+        self.assertTrue(any(u.get("kind") == "field" and
+                            u.get("field") == "futureField"
+                            for u in manifest["unavailable"]))
+        unavailable_scripts = {(u.get("script"), u.get("status"))
+                               for u in manifest["unavailable"]
+                               if u.get("kind") == "script"}
+        self.assertIn((".claude/hooks/shared.sh", "notExecutable"),
+                      unavailable_scripts)
+        self.assertIn((".claude/hooks/missing.sh", "missing"),
+                      unavailable_scripts)
+        deny_by_raw = {d["raw"]: d for d in manifest["denyRules"]}
+        self.assertEqual(deny_by_raw["Bash(git clean:*)"]["parsed"],
+                         {"tool": "bash", "kind": "bash-prefix",
+                          "pattern": "git clean", "match": "prefix"})
+        self.assertEqual(deny_by_raw["Bash(rm -rf:*)"]["parsed"],
+                         {"tool": "bash", "kind": "bash-prefix",
+                          "pattern": "rm -rf", "match": "prefix"})
+        self.assertEqual(deny_by_raw["Bash(git reset --hard:*)"]["parsed"],
+                         {"tool": "bash", "kind": "bash-prefix",
+                          "pattern": "git reset --hard", "match": "prefix"})
+        self.assertEqual(deny_by_raw["Edit(secrets/**)"]["parsed"],
+                         {"tool": "edit", "kind": "path-glob",
+                          "pattern": "secrets/**", "match": "glob"})
+        self.assertEqual(deny_by_raw["Write(secrets/**)"]["parsed"]["tool"], "write")
+        self.assertEqual(deny_by_raw["Read(./private/**)"]["parsed"]["tool"], "read")
+        self.assertEqual(deny_by_raw["mcp__shop__query"]["parsed"],
+                         {"tool": "mcp__shop__query", "kind": "mcp-exact",
+                          "pattern": "mcp__shop__query", "match": "exact"})
+        self.assertEqual(deny_by_raw["Bash"]["parsed"]["kind"], "tool")
+        self.assertFalse(deny_by_raw["WebFetch(domain:example.test)"]["carried"])
+        self.assertIn("notProtectedInPi",
+                      deny_by_raw["WebFetch(domain:example.test)"])
+        self.assertFalse(deny_by_raw["Bash(git push:*"]["carried"])
+        self.assertIn("unreadable",
+                      deny_by_raw["Bash(git push:*"]["notProtectedInPi"])
+        self.assertEqual(".claude/permissions.json",
+                         deny_by_raw["Write(secrets/**)"]["source"])
+        created = [c for c in report["created"]
+                   if c["target"] == ".pi/workforce/claude-hooks.json"]
+        self.assertEqual(1, len(created))
+        self.assertEqual(created[0]["mode"], "0600")
+        self.assertEqual(created[0]["sha256"], cc.sha_bytes(raw))
+        self.assertEqual([], [x for x in report["needsDecision"]
+                              if x.get("kind") in ("settings-hook",
+                                                   "frontmatter-hook",
+                                                   "settings-deny")])
+        self.assertEqual([], [u for u in report["unavailable"]
+                              if u.get("kind") == "script" and
+                              u.get("status") == "ok"])
+
+    def test_dry_run_lists_each_hook_and_deny_and_executes_no_scripts(self):
+        self._copy_hooks_fixture()
+        marker = self.project / "marker.txt"
+        marker_script = self.claude("hooks/marker.sh")
+        write(marker_script, "#!/bin/sh\ntouch marker.txt\n", 0o755)
+        settings_path = self.claude("settings.json")
+        settings = json.loads(settings_path.read_text())
+        settings["hooks"]["SessionStart"][0]["hooks"].append({
+            "type": "command", "command": ".claude/hooks/marker.sh"})
+        settings_path.write_text(json.dumps(settings, indent=2) + "\n")
+        code, out, err = self.run_cli("--text")
+        self.assertEqual(0, code, err)
+        self.assertFalse((self.project / ".pi").exists())
+        self.assertFalse(marker.exists())
+        code, check_out, check_err = self.run_cli("--check")
+        self.assertEqual(0, code, check_out + check_err)
+        self.assertFalse(marker.exists())
+        report = self.convert(apply=False)
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.project / ".pi").exists())
+        self.assertIn("## Hooks carried into Pi", out)
+        self.assertIn("## Deny rules carried into Pi", out)
+        hooks_section = out.split("## Hooks carried into Pi", 1)[1].split(
+            "\n## ", 1)[0]
+        deny_section = out.split("## Deny rules carried into Pi", 1)[1].split(
+            "\n## ", 1)[0]
+        for item in report["hooks"]:
+            lines = [line for line in hooks_section.splitlines()
+                     if line.startswith("- " + str(item["event"]) + " ")]
+            target = item.get("script") or ("inline shell: " + str(item.get("command")))
+            self.assertTrue(any(target in line for line in lines),
+                            (item["event"], target, lines))
+            line = [line for line in lines if target in line][0]
+            if item.get("notProtectedInPi"):
+                self.assertIn("NOT PROTECTED IN PI:", line)
+            elif item.get("carried"):
+                self.assertNotIn("NOT PROTECTED IN PI:", line)
+        for item in report["denyRules"]:
+            lines = [line for line in deny_section.splitlines()
+                     if line.startswith("- " + str(item["raw"]) + " ")]
+            self.assertEqual(1, len(lines), item["raw"])
+            if item.get("notProtectedInPi"):
+                self.assertIn("NOT PROTECTED IN PI:", lines[0])
+            else:
+                self.assertNotIn("NOT PROTECTED IN PI:", lines[0])
+        self.assertEqual(1, out.count(
+            "Commands typed with `!` and edits made outside Pi tools"))
+        hook_decisions = [x for x in report["needsDecision"]
+                          if x.get("kind") in ("settings-hook",
+                                               "frontmatter-hook")]
+        self.assertTrue(hook_decisions)
+        self.assertTrue(all("--accept-hooks" in x["reason"]
+                            for x in hook_decisions))
+        self.assertTrue(any(x.get("event") == "PreToolUse" and
+                            ".claude/hooks/guard.sh" in x.get("reason", "")
+                            for x in hook_decisions))
+
+    def test_apply_accept_hooks_idempotent_conflict_undo_and_mode(self):
+        write(self.claude("hooks/guard.sh"), "#!/bin/sh\nexit 0\n", 0o755)
+        write(self.claude("settings.json"), json.dumps({
+            "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+                {"type": "command", "command": ".claude/hooks/guard.sh"}]}]},
+            "permissions": {"deny": ["Bash(git clean:*)"]}}))
+        code, out, err = self.run_cli("--apply", "--accept-hooks")
+        self.assertEqual(0, code, err)
+        manifest_path = self.project / ".pi" / "workforce" / "claude-hooks.json"
+        first_bytes = manifest_path.read_bytes()
+        self.assertEqual(os.stat(str(manifest_path)).st_mode & 0o777, 0o600)
+        report1 = json.loads(out)
+        self.assertEqual([], [x for x in report1["needsDecision"]
+                              if x.get("kind") in ("settings-hook",
+                                                   "frontmatter-hook",
+                                                   "settings-deny")])
+        created = [c for c in report1["created"]
+                   if c["target"] == ".pi/workforce/claude-hooks.json"][0]
+        self.assertEqual(created["mode"], "0600")
+        self.assertEqual(created["sha256"], cc.sha_bytes(first_bytes))
+        # Second apply is byte-identical and adds no decisions.
+        code, out2, err2 = self.run_cli("--apply", "--accept-hooks")
+        self.assertEqual(0, code, err2)
+        self.assertEqual(manifest_path.read_bytes(), first_bytes)
+        report2 = json.loads(out2)
+        self.assertEqual([], [x for x in report2["needsDecision"]
+                              if x.get("kind") in ("settings-hook",
+                                                   "frontmatter-hook",
+                                                   "settings-deny")])
+        self.assertEqual(report2["manifest"]["sha256"],
+                         cc.sha_bytes(first_bytes))
+        # Undo removes the unedited manifest but never user scripts/.claude.
+        code, undo_out, err3 = self.run_cli("--undo")
+        self.assertEqual(0, code, err3)
+        undo1 = json.loads(undo_out)
+        self.assertIn(".pi/workforce/claude-hooks.json", undo1["removed"])
+        self.assertFalse(manifest_path.exists())
+        self.assertTrue((self.claude("hooks/guard.sh")).is_file())
+        self.assertTrue((self.claude("settings.json")).is_file())
+        # Re-create, edit the manifest, and verify rerun conflict + undo keeps it.
+        code, out3, err4 = self.run_cli("--apply", "--accept-hooks")
+        self.assertEqual(0, code, err4)
+        edited = manifest_path.read_bytes() + b"\n"
+        manifest_path.write_bytes(edited)
+        code, out4, err5 = self.run_cli("--apply", "--accept-hooks")
+        self.assertEqual(0, code, err5)
+        self.assertEqual(manifest_path.read_bytes(), edited)
+        report4 = json.loads(out4)
+        conflict = [c for c in report4["conflicts"]
+                    if c.get("target") == ".pi/workforce/claude-hooks.json"][0]
+        self.assertTrue(conflict.get("conflict"))
+        self.assertIn("changed since", conflict["reason"])
+        self.assertIn("diff", conflict)
+        self.assertEqual(report4["manifest"]["status"], "conflict")
+        self.assertTrue(any(c.get("targetRelative") ==
+                            ".pi/workforce/claude-hooks.json"
+                            for c in report4["changedSince"]))
+        code, undo_out2, err6 = self.run_cli("--undo")
+        self.assertEqual(0, code, err6)
+        undo2 = json.loads(undo_out2)
+        self.assertIn(".pi/workforce/claude-hooks.json", undo2["keptEdited"])
+        self.assertIn(".pi/workforce/claude-hooks.json", undo2["kept"])
+        self.assertTrue(any(c.get("target") == ".pi/workforce/claude-hooks.json"
+                            for c in undo2["conflicts"]))
+        self.assertEqual(manifest_path.read_bytes(), edited)
+        self.assertTrue((self.claude("hooks/guard.sh")).is_file())
+        self.assertTrue((self.claude("settings.json")).is_file())
+
+    def test_secret_hook_warning_names_source_and_manifest_keeps_command(self):
+        secret = "HOOK-TOKEN-SECRET-345"
+        raw_command = "echo TOKEN=" + secret
+        write(self.claude("settings.json"), json.dumps({
+            "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+                {"type": "command", "command": raw_command}]}]}}))
+        code, out, err = self.run_cli("--apply", "--accept-hooks", "--text")
+        self.assertEqual(0, code, err)
+        manifest = self._manifest()
+        self.assertEqual(manifest["hooks"][0]["command"], raw_command)
+        self.assertIn(secret, (self.project / ".pi" / "workforce" /
+                               "claude-hooks.json").read_text())
+        report_path = (self.project / ".pi" / "workforce" /
+                       "convert-report.json")
+        report_md = (self.project / ".pi" / "workforce" /
+                     "convert-report.md").read_text()
+        report_json = report_path.read_text()
+        self.assertNotIn(secret, out)
+        self.assertNotIn(secret, err)
+        self.assertNotIn(secret, report_md)
+        self.assertNotIn(secret, report_json)
+        self.assertIn("warning:", err)
+        self.assertIn(".claude/settings.json", err)
+        report = json.loads(report_json)
+        warning = [w for w in report["warnings"]
+                   if w.get("kind") == "hook-secret"][0]
+        self.assertEqual(warning["sourceRelative"], ".claude/settings.json")
+        self.assertIn(".claude/settings.json", warning["message"])
+        self.assertIn("<redacted", report["hooks"][0]["command"])
+        self.assertNotIn(secret, report["hooks"][0]["command"])
+
+    def test_script_validation_statuses_absolute_outside_and_args_hooks(self):
+        write(self.claude("hooks/ok.sh"), "#!/bin/sh\nexit 0\n", 0o755)
+        write(self.claude("hooks/not-exec.sh"), "#!/bin/sh\nexit 0\n", 0o644)
+        (self.claude("hooks/not-regular.sh")).mkdir(parents=True, exist_ok=True)
+        write(self.claude("hooks/not-regular.sh/keep.txt"), "x\n")
+        os.symlink("ok.sh", str(self.claude("hooks/link.sh")))
+        outside = self.root / "outside-hook.sh"
+        write(outside, "#!/bin/sh\nexit 0\n", 0o755)
+        write(self.claude("settings.json"), json.dumps({
+            "hooks": {"SessionStart": [{"matcher": "", "hooks": [
+                {"type": "command", "command": ".claude/hooks/ok.sh"},
+                {"type": "command", "command": ".claude/hooks/not-exec.sh"},
+                {"type": "command", "command": ".claude/hooks/not-regular.sh"},
+                {"type": "command", "command": ".claude/hooks/link.sh"},
+                {"type": "command", "command": ".claude/hooks/absent.sh"},
+                {"type": "command", "command": str(outside)},
+                {"type": "command", "command": ".claude/hooks/ok.sh",
+                 "args": ["--strict"]},
+                {"type": "command", "command": "echo inline shell"}
+            ]}]}}))
+        report = self.convert(apply=True, accept_hooks=True)
+        manifest = self._manifest()
+        by_command = {}
+        for hook in manifest["hooks"]:
+            by_command.setdefault((hook["command"], tuple(hook["args"])), hook)
+        self.assertEqual(by_command[(".claude/hooks/ok.sh", ())]["scriptValidation"]["status"],
+                         "ok")
+        self.assertEqual(by_command[(".claude/hooks/not-exec.sh", ())]["scriptValidation"]["status"],
+                         "notExecutable")
+        self.assertEqual(by_command[(".claude/hooks/not-regular.sh", ())]["scriptValidation"]["status"],
+                         "notRegular")
+        self.assertEqual(by_command[(".claude/hooks/link.sh", ())]["scriptValidation"]["status"],
+                         "symlink")
+        self.assertEqual(by_command[(".claude/hooks/absent.sh", ())]["scriptValidation"]["status"],
+                         "missing")
+        outside_hook = by_command[(str(outside), ())]
+        self.assertEqual(outside_hook["command"], str(outside))
+        self.assertEqual(outside_hook["scriptValidation"]["status"], "ok")
+        self.assertTrue(outside_hook["carried"])
+        self.assertNotIn("notProtectedInPi", outside_hook)
+        args_hook = by_command[(".claude/hooks/ok.sh", ("--strict",))]
+        self.assertEqual(args_hook["scriptValidation"]["status"], "ok")
+        inline_hook = by_command[("echo inline shell", ())]
+        self.assertEqual(inline_hook["scriptValidation"]["status"], "inline")
+        statuses = {u.get("script"): u.get("status")
+                    for u in manifest["unavailable"] if u.get("kind") == "script"}
+        self.assertEqual(statuses.get(".claude/hooks/not-exec.sh"), "notExecutable")
+        self.assertEqual(statuses.get(".claude/hooks/not-regular.sh"), "notRegular")
+        self.assertEqual(statuses.get(".claude/hooks/link.sh"), "symlink")
+        self.assertEqual(statuses.get(".claude/hooks/absent.sh"), "missing")
+        script_rows = {r.get("script"): r.get("status")
+                       for r in manifest["hookScripts"]}
+        self.assertEqual(script_rows.get(".claude/hooks/not-regular.sh"), "notRegular")
+        self.assertEqual(script_rows.get(".claude/hooks/ok.sh"), "ok")
+        self.assertEqual(script_rows.get(str(outside)), "ok")
+        # Commands are never rewritten or refused for outside/absolute paths.
+        self.assertTrue(any(h["command"] == str(outside)
+                            for h in report["hooks"]))
+
+    def test_exclusions_shipped_and_user_wide_keep_project_workflow_hook(self):
+        write(self.claude("workforce/hooks/workflow.sh"),
+              "#!/bin/sh\nexit 0\n", 0o755)
+        write(self.claude("hooks/other-tool-guard.sh"),
+              "#!/bin/sh\nexit 0\n", 0o755)
+        write(self.claude("hooks/recorded-shipped.sh"),
+              "#!/bin/sh\nexit 0\n", 0o755)
+        write(self.claude("skills/workforce/hooks/shipped.sh"),
+              "#!/bin/sh\nexit 0\n", 0o755)
+        write(self.claude("skills/workforce/.installed-external"),
+              "${TREE}/.claude/hooks/recorded-shipped.sh\n")
+        write(self.claude("settings.json"), json.dumps({
+            "hooks": {"SessionStart": [{"matcher": "", "hooks": [
+                {"type": "command",
+                 "command": ".claude/skills/workforce/hooks/shipped.sh"},
+                {"type": "command",
+                 "command": ".claude/hooks/recorded-shipped.sh"},
+                {"type": "command",
+                 "command": ".claude/hooks/other-tool-guard.sh"},
+                {"type": "command", "command": "~/.claude/hooks/user.sh"},
+                {"type": "command", "command": "$HOME/.claude/hooks/user2.sh"},
+                {"type": "command", "command": "/home/user/.claude/hooks/abs.sh"},
+                {"type": "command",
+                 "command": ".claude/workforce/hooks/workflow.sh"},
+                {"type": "command",
+                 "command": "$CLAUDE_PROJECT_DIR/.claude/workforce/hooks/workflow.sh"}
+            ]}]}}))
+        report = self.convert(apply=True, accept_hooks=True)
+        manifest = self._manifest()
+        carried = [h for h in manifest["hooks"] if h["carried"]]
+        self.assertEqual(3, len(carried))
+        self.assertEqual(
+            {h["command"] for h in carried},
+            {".claude/workforce/hooks/workflow.sh",
+             "$CLAUDE_PROJECT_DIR/.claude/workforce/hooks/workflow.sh",
+             ".claude/hooks/other-tool-guard.sh"})
+        self.assertTrue(all(h["scriptValidation"]["status"] == "ok"
+                            for h in carried))
+        self.assertTrue(all("excluded" not in h.get("notProtectedInPi", "")
+                            for h in carried))
+        excluded = [u for u in manifest["unavailable"]
+                    if "excluded" in u.get("reason", "")]
+        self.assertEqual(5, len(excluded))
+        reasons = " ".join(u["reason"] for u in excluded)
+        self.assertIn("claude-workforce", reasons)
+        self.assertIn("user-wide", reasons)
+        self.assertFalse(any("shipped.sh" in h["command"] or
+                             "recorded-shipped.sh" in h["command"] or
+                             "~/.claude" in h["command"] or
+                             "$HOME/.claude" in h["command"] or
+                             "/home/user/.claude" in h["command"]
+                             for h in manifest["hooks"]))
+        self.assertTrue(any(h.get("command") == ".claude/workforce/hooks/workflow.sh"
+                            for h in manifest["hooks"]))
+        self.assertTrue(any(h.get("command") == ".claude/hooks/other-tool-guard.sh"
+                            for h in manifest["hooks"]))
+        self.assertTrue(any(h.get("sourceRelative") ==
+                            ".claude/workforce/hooks/workflow.sh"
+                            for h in report["notCarried"]))
+
+    def test_nested_yaml_hooks_subset_parser(self):
+        text = (
+            "---\n"
+            "name: nested\n"
+            "description: Nested hooks\n"
+            "hooks:\n"
+            "  PreToolUse:\n"
+            "    - matcher: Bash|Edit\n"
+            "      hooks:\n"
+            "        - type: command\n"
+            "          command: .claude/hooks/a.sh\n"
+            "          args:\n"
+            "            - --flag\n"
+            "            - value\n"
+            "          env:\n"
+            "            TOKEN: plain\n"
+            "          timeout: 5\n"
+            "          statusMessage: Checking\n"
+            "          async: false\n"
+            "          onFailure: block\n"
+            "---\n"
+            "Body.\n")
+        fields, body = cc.parse_frontmatter(text)
+        hook = fields["hooks"]["PreToolUse"][0]["hooks"][0]
+        self.assertEqual(fields["hooks"]["PreToolUse"][0]["matcher"], "Bash|Edit")
+        self.assertEqual(hook["command"], ".claude/hooks/a.sh")
+        self.assertEqual(hook["args"], ["--flag", "value"])
+        self.assertEqual(hook["env"], {"TOKEN": "plain"})
+        self.assertEqual(hook["timeout"], "5")
+        self.assertEqual(hook["statusMessage"], "Checking")
+        self.assertEqual(hook["async"], "false")
+        self.assertEqual(hook["onFailure"], "block")
+        self.assertEqual(body, "Body.\n")
 
 
 class BodyTests(ConvertTestBase):
