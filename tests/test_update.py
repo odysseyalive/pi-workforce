@@ -29,6 +29,8 @@ class UpdateTests(unittest.TestCase):
         shutil.copy2(ROOT / "manifest.txt", self.checkout / "manifest.txt")
         shutil.copy2(ROOT / "install", self.checkout / "install")
         shutil.copy2(ROOT / "VERSION", self.checkout / "VERSION")
+        (self.checkout / "bin").mkdir()
+        shutil.copy2(ROOT / "bin" / "pwf", self.checkout / "bin" / "pwf")
         shutil.copytree(ROOT / "pwf", self.checkout / "pwf")
 
     def tearDown(self):

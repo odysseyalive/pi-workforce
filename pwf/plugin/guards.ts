@@ -1,7 +1,8 @@
 /** Fetch guard, protected-path/directive guard, bash stdin warning, heavy queue. */
 import { readFileSync, statSync } from "node:fs";
-import { basename, posix, relative, resolve } from "node:path";
+import { basename, join, posix, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { agentDir } from "./config.ts";
 import { backgroundGraceMs, backgroundNotifyMs, createBackgroundLogPath, extractBackgroundLog, extractBackgroundPid, formatBackgroundNotice, isBackgroundCommand, isLongScriptCommand, registerBackgroundJob, sampleBackgroundState, stripBackgroundSuffix, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand, wrapHeavyDetachedQueueCommand, wrapHeavyForegroundCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
 import { inPlaceEditTargets, nodeWriteTargets, pythonWriteTargets } from "./dispatch-guard.ts";
@@ -1170,7 +1171,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
           return {
             block: true,
             reason: "P03_CONVERT_SECRET_GUARD: do not open .mcp.json directly during a conversion; " +
-              "pwf convert reports it with secret values replaced by ${NAME} placeholders and never prints values.",
+              "\"" + join(agentDir(), "workforce", "bin", "pwf") + "\" convert reports it with secret values replaced by ${NAME} placeholders and never prints values.",
           };
         }
       }
@@ -1180,7 +1181,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
           return {
             block: true,
             reason: "P03_CONVERT_SECRET_GUARD: do not cat or read .mcp.json directly during a conversion; " +
-              "pwf convert reports it with secret values replaced by ${NAME} placeholders and never prints values.",
+              "\"" + join(agentDir(), "workforce", "bin", "pwf") + "\" convert reports it with secret values replaced by ${NAME} placeholders and never prints values.",
           };
         }
       }

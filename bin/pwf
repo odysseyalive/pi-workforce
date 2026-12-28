@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
-"""Pi Workforce command dispatcher."""
+"""Pi Workforce command dispatcher.
+
+Works from a checkout (`<repo>/bin/pwf`, package at `<repo>/pwf`) and from an
+installed copy (`<agent>/workforce/bin/pwf`, package at `<agent>/workforce`).
+"""
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "pwf" / "bin"))
-sys.path.insert(0, str(ROOT / "pwf"))
-import workforce_install
+HERE = Path(__file__).resolve()
+if (HERE.parent.parent / "pwf" / "bin").is_dir():
+    PACKAGE = HERE.parent.parent / "pwf"
+else:
+    PACKAGE = HERE.parent.parent
+for entry in (str(PACKAGE / "bin"), str(PACKAGE)):
+    if entry not in sys.path:
+        sys.path.insert(0, entry)
+import workforce_install  # noqa: E402
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "convert":

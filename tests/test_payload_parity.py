@@ -114,7 +114,7 @@ class PayloadParityTests(unittest.TestCase):
         for name, doc in (("README.md", readme), ("COMMANDS.md", commands)):
             lowered = doc.lower()
             for needle in (
-                    "pwf convert --project", "--apply", "--accept-agents-md",
+                    "convert --project", "/workforce/bin/pwf", "--apply", "--accept-agents-md",
                     "--accept-org-chart", "--accept-model-rows", "--copy-handoff", "--undo",
                     "/skill:convert-claude", "secrets", "never printed",
                     "not enforced", "source", "proposed from", "converted agents"):

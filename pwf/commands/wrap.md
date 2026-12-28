@@ -8,13 +8,16 @@ what the session actually measured.
 
 Do this in order, and stop at any step that reports a problem.
 
-**Use the source dispatcher inside a checkout.** `bin/pwf` has the git history the census
-reads; an installed helper without the repository history will report `0 commits` and a
-placeholder note. Resolve it once and use it throughout:
+**Use the installed launcher from the repository you are releasing.** The census reads the
+git history of the current directory, so run it in the checkout whose commits are being
+released. Resolve the installed launcher once and use it throughout (project scope:
+`.pi/workforce/bin/pwf`):
 
 ```bash
-PWF=bin/pwf; [ -x "$PWF" ] || PWF=pwf
+PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
 ```
+
+From a distribution checkout, `./bin/pwf` is the same dispatcher.
 
 1. **Census, before proposing anything.** Run:
 

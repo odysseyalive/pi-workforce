@@ -1,12 +1,12 @@
 # Org Config
 
-<!-- SHIPPED TEMPLATE. `pwf audit --execute` instantiates this ONCE into
+<!-- SHIPPED TEMPLATE. `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" audit --execute` instantiates this ONCE into
      <project>/.pi/workforce/org-config.md and never clobbers that copy.
      The template ships with the release; the project copy is the user's file and is not
      refreshed by an update. One installed template serves every project on the machine,
      while a project copy must record what THIS project chose. -->
 
-This is **your** file. Edit it freely: department names, caps, markers. `pwf audit` reads it,
+This is **your** file. Edit it freely: department names, caps, markers. `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" audit` reads it,
 proposes against it, and `--execute` writes the parts it created. A value you have already
 written is reported as drift, never silently replaced (hard invariant I4).
 
@@ -17,7 +17,7 @@ it is the next section.
 
 In the default `single` mode every role in this org, in every tier, runs on the model the
 session already chose. There is no per-role model, no per-lane model, and no effort ladder in
-this file or in a handbook. `pwf doctor` reports the model in use; nothing here names one.
+this file or in a handbook. `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" doctor` reports the model in use; nothing here names one.
 
 An optional `anthropic` mode (`/model-mode anthropic`) reads the separate shipped
 `agent-models.json` map and optional user/project `model-modes.json` override files; it never
@@ -40,7 +40,7 @@ ask and the work.
 A one-department org has no Tier 2: that department's ICs report to the seat the user talks to.
 A Tier 1 seat with one report is a wasted hop, so do not hire one.
 
-Tier is a shape, not a rank. It decides who may spawn whom, and `pwf hire` encodes it in the
+Tier is a shape, not a rank. It decides who may spawn whom, and `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" hire` encodes it in the
 generated agent's permissions: a tier that spawns gets the spawn permission, a terminal tier
 does not. Prose alone cannot stop a spawn; the permission can.
 
@@ -94,7 +94,7 @@ reason written beside it. Raising a cap past a measured limit does not raise the
 
 ## Per-project markers
 
-These are the markers that identify a governed tree. `pwf audit` writes them; hand-edit one and
+These are the markers that identify a governed tree. `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" audit` writes them; hand-edit one and
 the audit reads what you wrote. Deleting a marker resets it to `unset`.
 
 ```
@@ -104,13 +104,13 @@ the audit reads what you wrote. Deleting a marker resets it to `unset`.
 
 | Marker | States | Meaning |
 |---|---|---|
-| `org-setup` | `unset` \| `configured` \| `declined` | Whether this project uses a workforce org. `declined` silences `pwf audit` on every run until the marker is changed |
-| `org-config-version` | `unset` \| a version | The release that last wrote this file. A version older than the running `pwf version` means the org predates the release; a version newer than it means this copy of `owf` was downgraded under a newer org, which is reported and never re-indexed |
+| `org-setup` | `unset` \| `configured` \| `declined` | Whether this project uses a workforce org. `declined` silences `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" audit` on every run until the marker is changed |
+| `org-config-version` | `unset` \| a version | The release that last wrote this file. A version older than the running `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" version` means the org predates the release; a version newer than it means this copy of `owf` was downgraded under a newer org, which is reported and never re-indexed |
 
 The chart carries its own dated header and version stamp (item 10.4). This file's stamp answers
 the same question one step earlier, because an audit reads the config before it reads the chart.
 
-## What `pwf audit` writes back
+## What `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" audit` writes back
 
 - **Review mode, the default**, prints the proposed chart and writes nothing.
 - **`--execute`** creates this file from the template when it is absent, fills the Departments

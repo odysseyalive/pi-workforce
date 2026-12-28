@@ -1,13 +1,13 @@
 # Handbook template
 
-<!-- SHIPPED REFERENCE. `pwf hire <role>` fills this once per role into
+<!-- SHIPPED REFERENCE. `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" hire <role>` fills this once per role into
      <project>/.pi/agents/<role>.md: the frontmatter comes from the role's
      scope, the sections below become the system prompt. This file is copied
      unmodified into <config-root>/skills/workforce/references/handbook.md. -->
 
 This is the one place the handbook section order, the cold-reader rules and the caps
-defaults are written. `pwf hire` reads it when it writes an agent, the verification
-lint reads it when it checks a `## Verification`, and `pwf audit` points at it from
+defaults are written. `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" hire` reads it when it writes an agent, the verification
+lint reads it when it checks a `## Verification`, and `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" audit` points at it from
 the project's `org-config.md`.
 
 ## The reader is always cold
@@ -24,7 +24,7 @@ them:
 
 - **Claude frontmatter**: `model`, `effort`, `tools`, `disallowedTools`, `skills`,
   `maxTurns`, `background`, `memory`. OpenCode agents declare `description`,
-  `mode: subagent` and `permissions`; `pwf hire` writes those from the role's scope.
+  `mode: subagent` and `permissions`; `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" hire` writes those from the role's scope.
   A `steps: <n>` line added by hand caps one run (F49), and the plugin warns the employee before
   it is reached; no handbook has one by default.
   One model is inherited from the session, so no handbook names a model or an effort
@@ -61,7 +61,7 @@ accountable for.>
 - IN: <the literal paths or globs you may edit, and the work you own.>
 - OUT: <adjacent work that belongs to another role or to the user; name it.>
 
-A path not in IN is out of scope. `pwf hire` turns what it can into permissions; this
+A path not in IN is out of scope. `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" hire` turns what it can into permissions; this
 section is the rest of the boundary.
 
 ## Directives
@@ -129,7 +129,7 @@ Protocol:
    Say which form you ran.
 5. On failure, fix and re-run, at most twice. On the third failure STOP and report
    `FAIL: <exact command output>`. NEVER report PASS on a check you did not run.
-6. Never invent a command. The literal command must exist on disk; `pwf hire`
+6. Never invent a command. The literal command must exist on disk; `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" hire`
    refuses a Verification that names one the project does not have.
 
 ## Guardrails
@@ -139,7 +139,7 @@ Protocol:
 - NEVER delete a file you did not create in this run.
 - NEVER report PASS on a check you did not run.
 - NEVER create or edit a file named `CLAUDE.md` or `AGENTS.md` (hard invariant I2),
-  and never write into a Claude instruction tree (I1). `pwf hire` denies what it can;
+  and never write into a Claude instruction tree (I1). `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" hire` denies what it can;
   this line is the part it cannot.
 - NEVER leave a background shell or process running when your work is done.
 - If your work order names a tool you do not have, say so and MUST NOT improvise a
@@ -200,7 +200,7 @@ not a longer file.
 Some handbooks cannot reach 154 lines. The **reachable floor** is what is left when
 Scope, Procedure and Verification are cut to their heading, a pointer line and the
 `Check:`, `Regression:` and `Negative:` lines. When that floor is itself over the
-ceiling, `pwf conform` does one of two things:
+ceiling, `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" conform` does one of two things:
 
 - **Under 1.75 times the floor, it observes** and orders nothing. The handbook may
   already be as short as it can get.

@@ -1,4 +1,7 @@
 # Pi Workforce project payload: source path<TAB>required mode
+bin/pwf	0755
+VERSION	0644
+manifest.txt	0644
 pwf/agents/advisor.md	0644
 pwf/agents/code-design-advisor.md	0644
 pwf/agents/coder.md	0644

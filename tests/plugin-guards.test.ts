@@ -456,6 +456,7 @@ test("conversion secret guard blocks only direct .mcp.json reads while a convers
     }, convert.ctx);
     assert.equal(result?.block, true, `${toolName} ${JSON.stringify(input)}`);
     assert.match(result?.reason ?? "", /P03_CONVERT_SECRET_GUARD/);
+    assert.match(result?.reason ?? "", /workforce[\\/]bin[\\/]pwf/);
   }
   for (const [index, [toolName, input]] of [
     ["read", { path: ".claude/settings.json" }],

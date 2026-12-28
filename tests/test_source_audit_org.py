@@ -172,8 +172,9 @@ class Command(unittest.TestCase):
     def test_owf_command_routes_the_org_subcommands(self):
         with open(os.path.join(ROOT, "pwf", "commands", "owf.md")) as handle:
             text = handle.read()
-        for needle in ("`pwf audit`", "`pwf org`", "`pwf hire <role>`"):
+        for needle in ('"$PWF" audit', '"$PWF" org', '"$PWF" hire <role>'):
             self.assertIn(needle, text)
+        self.assertIn("workforce/bin/pwf", text)
         self.assertIn("Exit 1 means", text)
 
 

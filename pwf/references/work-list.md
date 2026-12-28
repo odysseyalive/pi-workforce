@@ -74,7 +74,7 @@ the next request of the turn. Do not hand-edit the JSON to add or change rows.
 
 ### Handoffs
 
-`handoff` § Pick up step 4: `pwf handoff load` copies the handoff's `items.json` onto the list, one
+`handoff` § Pick up step 4: `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" handoff load` copies the handoff's `items.json` onto the list, one
 row per entry, so nothing is left to split. A handoff without that file is split by hand: each
 separate thing under `## Stopped at handoff`, `## Open items` and `## Waiting on the user` becomes
 one row, and a bullet that bundles four things becomes four. An entry that starts with an issue id (`i7 …`) is already on `carried`,

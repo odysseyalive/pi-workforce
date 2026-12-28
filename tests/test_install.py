@@ -4,6 +4,8 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -236,6 +238,186 @@ const text = "from './inside-string.ts'";
         self.assertEqual(verify.returncode, 0, verify.stderr.decode())
         expected = "OK %d owned files" % len(workforce_install.read_manifest())
         self.assertIn(expected.encode("utf-8"), verify.stdout)
+
+
+class InstalledLauncherTests(unittest.TestCase):
+    """I1: the installed launcher works without a checkout and every skill command runs."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="pwf-launcher-test-")
+        self.root = Path(self.temporary.name)
+        self.home = self.root / "home"
+        self.agent = self.root / "agent"
+        self.project = self.root / "project"
+        self.home.mkdir()
+        self.project.mkdir()
+        (self.root / "tmp").mkdir()
+        python_dir = str(Path(sys.executable).resolve().parent)
+        self.clean_path = python_dir + ":/usr/bin:/bin"
+        self.env = {
+            "HOME": str(self.home),
+            "PI_CODING_AGENT_DIR": str(self.agent),
+            "PATH": self.clean_path,
+            "PI_OFFLINE": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "TMPDIR": str(self.root / "tmp"),
+        }
+        self.launcher = self.agent / "workforce" / "bin" / "pwf"
+        self.project_launcher = self.project / ".pi" / "workforce" / "bin" / "pwf"
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def quiet_install(self, target, user=False):
+        sink = io.StringIO()
+        with contextlib.redirect_stdout(sink):
+            self.assertEqual(workforce_install.install(target, user=user), 0, sink.getvalue())
+
+    def run_pwf(self, *args, launcher=None, cwd=None):
+        launcher = launcher or self.launcher
+        return subprocess.run([str(launcher)] + [str(arg) for arg in args],
+                              cwd=str(cwd or self.project), env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True, timeout=60, check=False)
+
+    def assert_launcher_ok(self, proc, expected_codes=(0,), label=""):
+        text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        self.assertNotIn("No such file or directory", text, label + text)
+        self.assertNotIn("ModuleNotFoundError", text, label + text)
+        self.assertNotIn("ImportError", text, label + text)
+        self.assertNotIn("Traceback (most recent call last)", text, label + text)
+        self.assertIn(proc.returncode, expected_codes,
+                      "%s exit %s\n%s" % (label, proc.returncode, text))
+
+    def test_user_install_owns_verifies_and_uninstalls_the_launcher(self):
+        self.quiet_install(self.agent, user=True)
+        self.assertTrue(self.launcher.is_file())
+        self.assertEqual(self.launcher.stat().st_mode & 0o777, 0o755)
+        rows = workforce_install.parse_ownership(self.agent, user=True)
+        self.assertIn("workforce/bin/pwf", rows)
+        self.assertEqual(rows["workforce/bin/pwf"]["source"], "bin/pwf")
+        self.assertEqual(rows["workforce/bin/pwf"]["mode"], 0o755)
+        self.assertTrue((self.agent / "workforce" / "VERSION").is_file())
+        verified = self.run_pwf("verify", "--user")
+        self.assert_launcher_ok(verified, label="verify --user")
+        self.assertIn("OK %d owned files" % len(workforce_install.read_manifest()), verified.stdout)
+        version = self.run_pwf("version")
+        self.assert_launcher_ok(version, label="version")
+        self.assertEqual(version.stdout.strip(),
+                         "pwf " + (ROOT / "VERSION").read_text(encoding="utf-8").strip())
+        self.assertEqual(workforce_install.uninstall(self.agent, user=True), 0)
+        self.assertFalse(self.launcher.exists())
+        self.assertFalse((self.agent / workforce_install.USER_OWNERSHIP).exists())
+
+    def test_project_install_places_launcher_at_pi_workforce_bin(self):
+        self.quiet_install(self.project)
+        self.assertTrue(self.project_launcher.is_file())
+        self.assertEqual(self.project_launcher.stat().st_mode & 0o777, 0o755)
+        rows = workforce_install.parse_ownership(self.project, user=False)
+        self.assertIn(".pi/workforce/bin/pwf", rows)
+        self.assertEqual(rows[".pi/workforce/bin/pwf"]["source"], "bin/pwf")
+        verified = self.run_pwf("verify", "--project", self.project,
+                                launcher=self.project_launcher)
+        self.assert_launcher_ok(verified, label="project verify")
+
+    def named_commands(self, paths):
+        """Every subcommand invoked through the installed launcher path or $PWF."""
+        rx = re.compile(
+            r'(?:\$\{PI_CODING_AGENT_DIR:-\$HOME/\.pi/agent\}/workforce/bin/pwf|\$PWF)'
+            r'"?[ \t]+([a-z][a-z0-9-]*)')
+        found = {}
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            for match in rx.finditer(text):
+                found.setdefault(match.group(1), []).append(str(path.relative_to(ROOT)))
+                # User-facing texts must not keep a bare pwf/bin-pwf command mention.
+                for line in text.splitlines():
+                    self.assertNotRegex(
+                        line, r'(?<![/\w$.-])(?:bin/)?pwf[ \t]+(?:audit|conform|ratchet|roster|org|hire|verify|checksums|handoff|convert|stamp|lint|release)\b',
+                        "%s keeps a bare command mention: %s" % (path.relative_to(ROOT), line))
+        return found
+
+    def test_installed_launcher_runs_every_skill_and_command_named_subcommand(self):
+        self.quiet_install(self.agent, user=True)
+        self.quiet_install(self.project)
+
+        # Fixtures live under the isolated temp root; no checkout is on PATH or cwd.
+        handoff = self.root / "handoff"
+        shutil.copytree(ROOT / "tests" / "fixtures" / "handoff-bundled", handoff)
+        asks = self.root / "asks" / "ses_launcher.i1.json"
+        asks.parent.mkdir()
+        asks.write_text('{"version": 1, "issue": "i1", "title": "", "items": [], "carried": []}\n',
+                        encoding="utf-8")
+        claude_project = self.root / "claude-project"
+        shutil.copytree(ROOT / "tests" / "fixtures" / "convert-project", claude_project)
+        release_repo = self.root / "release-repo"
+        release_repo.mkdir()
+        (release_repo / "VERSION").write_text("0.1.0\n", encoding="utf-8")
+        jury_dir = self.project / ".pi" / "workforce" / "jury"
+        jury_dir.mkdir(parents=True, exist_ok=True)
+        (jury_dir / "s1.jsonl").write_text(
+            '{"record":"verdict","at":"2026-12-27T00:00:00Z","turn":1,'
+            '"seats":["sight"],"verdict":{"ok":"yes","reason":"ok","notes":"none"}}\n',
+            encoding="utf-8")
+
+        skill_docs = sorted((ROOT / "pwf" / "skills").rglob("*.md"))
+        command_docs = sorted((ROOT / "pwf" / "commands").glob("*.md"))
+        reference_docs = sorted((ROOT / "pwf" / "references").glob("*.md"))
+        found = self.named_commands(skill_docs + command_docs + reference_docs)
+        required = {
+            "audit", "conform", "ratchet", "roster", "org", "hire", "verify",
+            "checksums", "handoff", "convert", "stamp", "lint", "release",
+        }
+        self.assertTrue(required.issubset(set(found)), sorted(found))
+
+        help_proc = self.run_pwf("--help")
+        self.assert_launcher_ok(help_proc, expected_codes=(0,), label="--help")
+        help_text = help_proc.stdout + help_proc.stderr
+        match = re.search(r"(?ms)^commands:\s*(.*?)(?:\n\s*\n|\Z)", help_text)
+        self.assertIsNotNone(match, help_text)
+        supported = set(match.group(1).split())
+        self.assertEqual([], sorted(set(found) - supported),
+                         "skills name subcommands the installed launcher does not handle")
+
+        scenarios = {
+            "version": [((), (0,))],
+            "verify": [(("verify", "--user"), (0,)),
+                       (("verify", "--project", self.project), (0,))],
+            "checksums": [(("checksums", "--project", self.project), (0,))],
+            "audit": [(("audit", "--project", self.project), (0,)),
+                      (("audit", "survey", "--project", self.project), (0,)),
+                      (("audit", "design", "--project", self.project), (0,))],
+            "conform": [(("conform", "--project", self.project), (0,))],
+            "ratchet": [(("ratchet", "--project", self.project), (0,))],
+            "roster": [(("roster", "--project", self.project), (0, 1))],
+            "org": [(("org", "chart", "--project", self.project), (0,))],
+            "hire": [(("hire", "--name", "launcher-demo", "--description",
+                       "Launcher smoke test", "--tools", "read",
+                       "--project", self.project), (0,))],
+            "stamp": [(("stamp", "--project", self.project), (0,))],
+            "lint": [(("lint", "--project", self.project), (0,))],
+            "release": [(("release", "--review", "--bump", "patch",
+                          "--root", release_repo), (0,))],
+            "handoff": [
+                (("handoff", "check", handoff), (0,)),
+                (("handoff", "render", handoff), (0,)),
+                (("handoff", "load", handoff, "--asks", asks), (0,)),
+            ],
+            "convert": [
+                (("convert", "--project", claude_project), (0,)),
+                (("convert", "--project", claude_project, "--apply"), (0,)),
+                (("convert", "--project", claude_project, "--check"), (0,)),
+                (("convert", "--project", claude_project, "--undo"), (0,)),
+            ],
+            "checkrun": [(("checkrun", "--project", self.project), (0, 1))],
+            "jury": [(("jury", "--project", self.project, "--last"), (0,))],
+        }
+        for name in sorted(found):
+            self.assertIn(name, scenarios, "no installed-launcher scenario for %s" % name)
+            for args, codes in scenarios[name]:
+                proc = self.run_pwf(*args)
+                self.assert_launcher_ok(proc, expected_codes=codes,
+                                        label="%s %s" % (name, args))
 
 
 if __name__ == "__main__":

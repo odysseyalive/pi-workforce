@@ -220,8 +220,30 @@ CORE = [
 
 
 def wf_source_root():
-    """The shipped tree this module runs from - `<install>/`, grandparent of `audit/`."""
-    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    """The shipped tree this module runs from.
+
+    In a checkout this is the repository root (which carries `pwf/references/`).
+    Installed, the package root carries `references/` directly.
+    """
+    package = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    repo = os.path.dirname(package)
+    if os.path.basename(package) == "pwf" and os.path.isdir(
+            os.path.join(repo, "pwf", "references")):
+        return repo
+    return package
+
+
+def _source_path(wf, parts):
+    """Resolve a shipped-source tuple in a checkout, a fixture, or an install."""
+    parts = tuple(parts)
+    candidates = [os.path.join(wf, *parts)]
+    if parts and parts[0] == "pwf":
+        candidates.append(os.path.join(wf, *parts[1:]))
+        candidates.append(os.path.join(wf, "workforce", *parts[1:]))
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return candidate
+    return candidates[0]
 
 
 def installed_version():
@@ -288,7 +310,7 @@ def template_frontmatter(wf, heading):
     block and the rest of that section as points the body must carry; the block is the
     only part that is byte-canonical, so it is the only part taken verbatim.
     """
-    src = read(os.path.join(wf, *DOCTRINE, "templates.md"))
+    src = read(_source_path(wf, DOCTRINE + ("templates.md",)))
     if src is None:
         return None
     i = src.find(heading)
@@ -329,7 +351,7 @@ def materialize_org(wf):
     fm = template_frontmatter(wf, "## `/org` — the receptionist")
     if fm is None:
         return None
-    src = read(os.path.join(wf, *DOCTRINE, "procedures", "org.md"))
+    src = read(_source_path(wf, DOCTRINE + ("procedures", "org.md")))
     if src is None:
         return None
     sp = span(src, CHECKPOINT_MARKERS)
@@ -399,7 +421,7 @@ def materialize_operating_principles(wf):
     fm = template_frontmatter(wf, "## `operating-principles` — the Strategic Objective")
     if fm is None:
         return None
-    src = read(os.path.join(wf, *DOCTRINE, "templates.md"))
+    src = read(_source_path(wf, DOCTRINE + ("templates.md",)))
     if src is None:
         return None
     # The structure block is the ```markdown fence inside that same section. Bounded to
@@ -423,7 +445,7 @@ def materialize_personnel_ledger(wf):
     canonical copies of a record template is the failure this project refuses
     everywhere.
     """
-    src = read(os.path.join(wf, *DOCTRINE, "personnel-templates.md"))
+    src = read(_source_path(wf, DOCTRINE + ("personnel-templates.md",)))
     if src is None:
         return None
     i = src.find("## `personnel-ledger` — the skill that holds these records")
@@ -654,7 +676,7 @@ def item_digest(text):
 
 def shipped_texts(wf):
     """The digest of every item text any release shipped, or None when unreadable."""
-    hist = read(os.path.join(wf, *HISTORY_REL))
+    hist = read(_source_path(wf, HISTORY_REL))
     if hist is None:
         return None
     return set(HISTORY_ITEM_RX.findall(hist))
@@ -1169,7 +1191,7 @@ def _evaluate_text(root, wf, entry, inst_path, inst, sections=None, repin=None):
                     inst_path, None, [])
         return ("ABSENT", "no SKILL.md; a producer exists for it", inst_path, body, [])
 
-    src_path = os.path.join(wf, *entry["source"])
+    src_path = _source_path(wf, entry["source"])
     src = read(src_path)
     if src is None:
         return ("UNREADABLE", "shipped source %s unreadable" % os.path.join(*entry["source"]),

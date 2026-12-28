@@ -1,6 +1,9 @@
 # Current commands
 
-The implemented commands are below. `pwf` dispatches installer commands and the org/audit CLI.
+The implemented commands are below. The launcher is installed at
+`"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"` for a user install and
+`.pi/workforce/bin/pwf` for a project install; from a checkout, `./bin/pwf` is the same
+dispatcher. `pwf` dispatches installer commands and the org/audit CLI.
 
 ## One-line install / update
 
@@ -29,15 +32,15 @@ The installer preflights all targets and removed rows before writing. Existing u
 
 Remove unchanged owned payload files. Modified or unsafe files remain and keep their ownership rows. Missing files are reported and forgotten.
 
-## `./bin/pwf verify --project DIR`
+## `"$PWF" verify --project DIR`
 
-Verify every ownership row's regular-file status, SHA-256, and exact mode. Prints `OK N owned files` and exits zero only when all rows pass.
+Verify every ownership row's regular-file status, SHA-256, and exact mode. Prints `OK N owned files` and exits zero only when all rows pass. `--user` verifies the user install.
 
-## `./bin/pwf install --project DIR`
+## `"$PWF" install --project DIR`
 
 Equivalent to `./install --project DIR`.
 
-## `./bin/pwf uninstall --project DIR`
+## `"$PWF" uninstall --project DIR`
 
 Equivalent to `./install --project DIR --uninstall`.
 
@@ -55,7 +58,7 @@ The command reads persisted state and never waits for a model, child, queue, or 
 
 The installer places all 18 OpenCode command markdown files under `.pi/prompts/` (project) or the agent dir's `prompts/` (user). They are Pi prompt templates: `/owf`, `/workforce`, `/wrap`, `/handoff`, `/blueprint`, `/code-eval`, `/text-eval`, `/security-evaluator`, `/ui-design`, `/app-demo`, `/build-as-you-go`, `/decompile`, `/notebooklm-prep`, `/reconcile-memory`, `/records-code-map`, `/shared-artifact`, `/timezone`, and `/working-files`. The extension also registers `/handoff`, `/blueprint`, `/workforce`, and `/org`; `/workforce` routes audit/org/hire/roster/checksums/conform/companion/ratchet/stamp/legacy/ledger/issues/release/handoff and named skills.
 
-The 15 source work skills (with references, templates, scripts, and evaluator catalogs) are installed alongside the 15 Pi support skills (30 total, including `convert-claude` and `model-mode`). `/wrap` uses `pwf release`. Handoff has `pwf handoff check|render|load`.
+The 15 source work skills (with references, templates, scripts, and evaluator catalogs) are installed alongside the 15 Pi support skills (30 total, including `convert-claude` and `model-mode`). `/wrap` uses `"$PWF" release`. Handoff has `"$PWF" handoff check|render|load`.
 
 ## `/workforce-handoff PATH`
 
@@ -168,42 +171,46 @@ The classifier reads `pwf/data/task-kinds.json` (7 task kinds, 6 senses includin
 
 Gate, ledger, and jury records live under `.pi/workforce/gate/`, `.pi/workforce/ledger/`, and `.pi/workforce/jury/`. Checklists start empty with a fallback pointer row; the session decomposes asks into rows, earlier open rows are carried into the next message's list, and `[agent-msg]` requests are cleaned, deduplicated, and carried on the same session work list. Plan/work continuation alternates plan and work messages, counts only finished replies (a response that ran tools does not count), offers one continue-or-stop choice at 25 by default and then stops, and stops immediately when the question tool is used.
 
-## `bin/pwf` org/audit commands
+## Org/audit commands
+
+Set the installed launcher once (from a checkout use `PWF=./bin/pwf`):
 
 ```sh
-./bin/pwf roster [--json] --project DIR
-./bin/pwf org chart --project DIR
-./bin/pwf issues [--json] --project DIR
-./bin/pwf ledger --project DIR
-./bin/pwf checksums [--json] --project DIR
-./bin/pwf audit [run|survey|design] [--json] --project DIR
-./bin/pwf conform --project DIR
-./bin/pwf companion [--json] --project DIR
-./bin/pwf ratchet --project DIR
-./bin/pwf stamp [--force] --project DIR
-./bin/pwf hire --name NAME --description TEXT [--tools read,bash] [--steps 5] [--spawn] [--readonly] --project DIR
-./bin/pwf legacy [--apply] --project DIR
-./bin/pwf convert [--apply] [--accept-agents-md] [--accept-org-chart] [--accept-model-rows] [--copy-handoff NAME] [--project-wins NAME] [--rename-clash OLD=NEW] [--keep-clash NAME] [--text] --project DIR
-./bin/pwf convert --undo --project DIR
-./bin/pwf release --review --bump patch|minor|major
-./bin/pwf handoff check|render <folder>
-./bin/pwf handoff load <folder> --asks <file> [--tracked-ok]
+PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
+"$PWF" roster [--json] --project DIR
+"$PWF" org chart --project DIR
+"$PWF" issues [--json] --project DIR
+"$PWF" ledger --project DIR
+"$PWF" checksums [--json] --project DIR
+"$PWF" audit [run|survey|design] [--json] --project DIR
+"$PWF" conform --project DIR
+"$PWF" companion [--json] --project DIR
+"$PWF" ratchet --project DIR
+"$PWF" stamp [--force] --project DIR
+"$PWF" hire --name NAME --description TEXT [--tools read,bash] [--steps 5] [--spawn] [--readonly] --project DIR
+"$PWF" legacy [--apply] --project DIR
+"$PWF" convert [--apply] [--accept-agents-md] [--accept-org-chart] [--accept-model-rows] [--copy-handoff NAME] [--project-wins NAME] [--rename-clash OLD=NEW] [--keep-clash NAME] [--text] --project DIR
+"$PWF" convert --undo --project DIR
+"$PWF" release --review --bump patch|minor|major
+"$PWF" handoff check|render <folder>
+"$PWF" handoff load <folder> --asks <file> [--tracked-ok]
 ```
 
 `legacy` is dry-run by default and reads only project `.claude/`; `--apply` writes non-conflicting `.pi/` targets and a report. `stamp` refuses differing overwrite without `--force`. `ratchet` refuses recorded count regressions. `hire` never overwrites an existing handbook and rejects model/thinking fields. `release` cuts `VERSION` from commit subjects without rewriting an existing note; `handoff` validates/render/loads versioned `items.json`.
 
 ## Convert a Claude project (`pwf convert` / `/skill:convert-claude`)
 
-From a checkout (`bin/pwf`) or an installed `pwf`, preview without writing, apply only on the
+From an install (or a checkout's `./bin/pwf`), preview without writing, apply only on the
 user's yes, then undo if needed:
 
 ```sh
-./bin/pwf convert --project DIR
-./bin/pwf convert --project DIR --apply
-./bin/pwf convert --project DIR --apply --accept-agents-md --accept-org-chart --accept-model-rows --copy-handoff NAME
-./bin/pwf convert --project DIR --apply --project-wins NAME --rename-clash OLD=NEW --keep-clash NAME
-./bin/pwf convert --project DIR --undo
-./bin/pwf convert --project DIR --check
+PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
+"$PWF" convert --project DIR
+"$PWF" convert --project DIR --apply
+"$PWF" convert --project DIR --apply --accept-agents-md --accept-org-chart --accept-model-rows --copy-handoff NAME
+"$PWF" convert --project DIR --apply --project-wins NAME --rename-clash OLD=NEW --keep-clash NAME
+"$PWF" convert --project DIR --undo
+"$PWF" convert --project DIR --check
 ```
 
 Inside Pi, ask "convert this Claude project to Pi" or invoke `/skill:convert-claude DIR`. The dry

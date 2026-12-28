@@ -161,8 +161,12 @@ SKILLS = os.path.join(".pi", "skills")
 WORKFORCE = os.path.join(".pi", "workforce")
 # The install's own skills, authored at the repository root and shipped by
 # `manifest.txt`'s `skill` rows. `check_install` judges them where they are authored.
-INSTALL_SKILLS = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills")
+# Installed, the payload package lives at `<agent>/workforce` (user) or
+# `<project>/.pi/workforce` (project), while its skills land beside it in
+# `<agent>/skills` or `<project>/.pi/skills`.
+_PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+INSTALL_SKILLS = os.path.join(_PACKAGE, "skills")
+INSTALL_SKILLS_INSTALLED = os.path.join(os.path.dirname(_PACKAGE), "skills")
 
 # Section order is fixed and asserted (`pwf/references/handbook.md:214-217`). This port's
 # template ships every row to every tier; the source's tier exemptions are kept because
@@ -1062,6 +1066,8 @@ def check_install(res):
     which was read - a row that examined nothing must never read as one that passed.
     """
     base = INSTALL_SKILLS
+    if not os.path.isdir(base) and os.path.isdir(INSTALL_SKILLS_INSTALLED):
+        base = INSTALL_SKILLS_INSTALLED
     if not os.path.isdir(base):
         base = os.path.join(census_module.config_root(), "skills")
     files = sorted(glob.glob(os.path.join(base, "*", "SKILL.md")))

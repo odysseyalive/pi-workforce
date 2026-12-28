@@ -10,8 +10,15 @@ import stat
 import sys
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[2]
 PAYLOAD = Path(__file__).resolve().parents[1]
+CHECKOUT_ROOT = (PAYLOAD.parent
+                 if PAYLOAD.name == "pwf" and (PAYLOAD.parent / "manifest.txt").is_file()
+                 and (PAYLOAD.parent / "pwf" / "bin").is_dir()
+                 else None)
+# In a checkout ROOT is the repository root (`VERSION`, `manifest.txt`, `pwf/`).
+# Installed, the package root itself carries `VERSION`, `manifest.txt`, `platform.md`,
+# `provenance.md`, `data/`, `references/`, `audit/`, and `bin/`.
+ROOT = CHECKOUT_ROOT if CHECKOUT_ROOT is not None else PAYLOAD
 if str(PAYLOAD) not in sys.path:
     sys.path.insert(0, str(PAYLOAD))
 MANIFEST = ROOT / "manifest.txt"
@@ -39,9 +46,9 @@ def digest(path):
     return value.hexdigest()
 
 
-def read_manifest():
+def _manifest_rows(text):
     rows = []
-    for number, raw in enumerate(MANIFEST.read_text(encoding="utf-8").splitlines(), 1):
+    for number, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -62,10 +69,28 @@ def read_manifest():
     return rows
 
 
+def read_manifest():
+    if MANIFEST.is_file():
+        return _manifest_rows(MANIFEST.read_text(encoding="utf-8"))
+    # Installed copies carry installed.tsv; use it when an older install has no manifest.
+    ownership = PAYLOAD / "installed.tsv"
+    if ownership.is_file():
+        rows = parse_ownership_file(ownership)
+        return sorted(((row["source"], row["mode"]) for row in rows.values()),
+                      key=lambda item: item[0])
+    raise InstallError("manifest.txt is missing: %s" % MANIFEST)
+
+
 def target_for(project, source, user=False):
     path = Path(source)
     prefix = Path() if user else Path(".pi")
-    if path.parts[:2] == ("pwf", "plugin"):
+    if path == Path("bin/pwf"):
+        target = prefix / "workforce" / "bin" / "pwf"
+    elif path == Path("VERSION"):
+        target = prefix / "workforce" / "VERSION"
+    elif path == Path("manifest.txt"):
+        target = prefix / "workforce" / "manifest.txt"
+    elif path.parts[:2] == ("pwf", "plugin"):
         relative = Path(*path.parts[2:])
         target = prefix / "extensions" / "workforce" / relative
     elif path.parts[:2] == ("pwf", "skills"):
@@ -87,10 +112,8 @@ def target_for(project, source, user=False):
     return target
 
 
-def parse_ownership(project, user=False):
-    path = project / ownership_relative(user)
-    if not path.exists():
-        return {}
+def parse_ownership_file(path):
+    path = Path(path)
     if path.is_symlink() or not path.is_file():
         raise InstallError("ownership file is not a regular file: %s" % path)
     rows = {}
@@ -106,6 +129,41 @@ def parse_ownership(project, user=False):
             raise InstallError("%s:%d: unsafe target" % (path, number))
         rows[target] = {"source": source, "sha256": expected, "mode": int(mode, 8)}
     return rows
+
+
+def parse_ownership(project, user=False):
+    path = project / ownership_relative(user)
+    if not path.exists():
+        return {}
+    return parse_ownership_file(path)
+
+
+def installed_install_root():
+    """The directory installed ownership targets are relative to."""
+    ownership = PAYLOAD / "installed.tsv"
+    if ownership.is_file():
+        rows = parse_ownership_file(ownership)
+        for target in rows:
+            if target.startswith(".pi/"):
+                return PAYLOAD.parent.parent
+        return PAYLOAD.parent
+    return PAYLOAD.parent.parent if PAYLOAD.parent.name == ".pi" else PAYLOAD.parent
+
+
+def payload_file(source):
+    """Path of one manifest source file in this checkout or this installed copy."""
+    if CHECKOUT_ROOT is not None:
+        return CHECKOUT_ROOT / source
+    ownership = PAYLOAD / "installed.tsv"
+    if ownership.is_file():
+        rows = parse_ownership_file(ownership)
+        for target, row in rows.items():
+            if row["source"] == source:
+                return installed_install_root() / target
+    path = Path(source)
+    if path.parts and path.parts[0] == "pwf":
+        return PAYLOAD / Path(*path.parts[1:])
+    return PAYLOAD / path
 
 
 def atomic_write(path, content):

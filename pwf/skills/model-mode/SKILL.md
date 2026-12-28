@@ -31,8 +31,7 @@ so: direct `mode` edits are refused and pointed back to the `model_mode` tool, w
 required login and model checks. When the user explicitly asks to change an override provider
 or agent row, edit only `provider` or `agents` and leave `mode` unchanged.
 
-The shared Anthropic map is `pwf/data/agent-models.json` (installed under
-`workforce/data/agent-models.json`). Do not put model or thinking fields in agent handbooks;
+The shared Anthropic map is `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/data/agent-models.json`. Do not put model or thinking fields in agent handbooks;
 those remain refused.
 
 Overrides live outside the installed payload and updates never overwrite them:

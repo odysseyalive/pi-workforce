@@ -5,4 +5,10 @@ description: Run the Workforce audit and conformance checks. Use when checking i
 
 # Audit
 
-`pwf audit` summarizes platform facts, provenance rows, issues, payload count, and conformance failures. `pwf conform` checks native layout and forbids `.claude`, `.opencode`, and `CLAUDE.md` in the project. `pwf ratchet` refuses regressions in recorded counts.
+Use the installed launcher:
+
+```bash
+PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
+```
+
+`"$PWF" audit` summarizes platform facts, provenance rows, issues, payload count, and conformance failures. `"$PWF" conform` checks native layout and forbids `.claude`, `.opencode`, and `CLAUDE.md` in the project. `"$PWF" ratchet` refuses regressions in recorded counts.

@@ -232,7 +232,8 @@ class Command(unittest.TestCase):
     def test_owf_command_routes_the_lint(self):
         with open(os.path.join(ROOT, "pwf", "commands", "owf.md")) as handle:
             text = handle.read()
-        self.assertIn("`pwf lint`", text)
+        self.assertIn('workforce/bin/pwf', text)
+        self.assertIn('"$PWF" lint', text)
         self.assertIn("Exit 1 means a generated Verification cannot run", text)
 
 

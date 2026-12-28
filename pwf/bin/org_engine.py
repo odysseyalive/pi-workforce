@@ -12,9 +12,11 @@ import re
 import sys
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workforce_install
+
+ROOT = workforce_install.ROOT
+PAYLOAD = workforce_install.PAYLOAD
 
 
 def digest(path):
@@ -178,7 +180,7 @@ def cmd_ledger(args):
 def payload_hashes():
     rows = []
     for source, mode in workforce_install.read_manifest():
-        path = ROOT / source
+        path = workforce_install.payload_file(source)
         rows.append({"source": source, "mode": "%04o" % mode, "sha256": digest(path) if path.exists() else None})
     return rows
 
@@ -200,7 +202,7 @@ def cmd_checksums(args):
 
 
 def platform_counts():
-    path = ROOT / "pwf" / "platform.md"
+    path = PAYLOAD / "platform.md"
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     measured = re.findall(r"^\| `(P[^`]+)` \| \*\*(PASS|FAIL|UNAVAILABLE)\*\*", text, re.M)
     documented = re.findall(r"^\| `(D[^`]+)` \|", text, re.M)
@@ -211,7 +213,7 @@ def platform_counts():
 
 
 def provenance_counts():
-    path = ROOT / "pwf" / "provenance.md"
+    path = PAYLOAD / "provenance.md"
     if not path.exists():
         return {"rows": 0}
     rows = [line for line in path.read_text(encoding="utf-8").splitlines()
@@ -458,8 +460,8 @@ def cmd_companion(args):
         and os.access(str(project / ".pi" / "workforce" / "bin" / "wf-heavy"), os.X_OK),
         "wf-bg-watch": (project / ".pi" / "workforce" / "bin" / "wf-bg-watch").is_file()
         and os.access(str(project / ".pi" / "workforce" / "bin" / "wf-bg-watch"), os.X_OK),
-        "platform": (ROOT / "pwf" / "platform.md").is_file(),
-        "provenance": (ROOT / "pwf" / "provenance.md").is_file(),
+        "platform": (PAYLOAD / "platform.md").is_file(),
+        "provenance": (PAYLOAD / "provenance.md").is_file(),
     }
     skills = len(list((project / ".pi" / "skills").glob("*/SKILL.md"))) if (project / ".pi" / "skills").is_dir() else 0
     agents = len(roster(project))
@@ -501,7 +503,7 @@ def cmd_stamp(args):
     stamp_path = project / ".pi" / "workforce" / "stamp.json"
     value = {"version": (ROOT / "VERSION").read_text(encoding="utf-8").strip() if (ROOT / "VERSION").exists() else "unknown",
              "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
-             "platformHash": digest(ROOT / "pwf" / "platform.md") if (ROOT / "pwf" / "platform.md").exists() else None,
+             "platformHash": digest(PAYLOAD / "platform.md") if (PAYLOAD / "platform.md").exists() else None,
              "payloadHash": hashlib.sha256("".join(row["sha256"] or "" for row in payload_hashes()).encode()).hexdigest()}
     text = json.dumps(value, indent=2, sort_keys=True) + "\n"
     if stamp_path.exists() and stamp_path.read_text(encoding="utf-8") != text and not args.force:

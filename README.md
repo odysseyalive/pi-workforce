@@ -53,16 +53,19 @@ Update anytime with `/workforce update` (then reload Pi or restart it), or re-ru
 ### Quick start
 
 Open a trusted project in Pi; its `.pi/extensions/workforce/` payload is discovered
-automatically. Run these from the folder that contains the `pi-workforce` clone:
+automatically. After an install the launcher is
+`"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"` for a user install, or
+`.pi/workforce/bin/pwf` for a project install:
 
 ```bash
-pi-workforce/bin/pwf verify --project /path/to/your/project
-pi-workforce/bin/pwf companion --project /path/to/your/project
-pi-workforce/bin/pwf audit --project /path/to/your/project
+PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
+"$PWF" verify --project /path/to/your/project
+"$PWF" companion --project /path/to/your/project
+"$PWF" audit --project /path/to/your/project
 ```
 
-After a `--user` install, verify with `pi-workforce/bin/pwf verify --user`. From inside the
-clone itself, `--project .` works too.
+After a `--user` install, verify with `"$PWF" verify --user`. From a checkout, `./bin/pwf`
+is the same dispatcher; from inside the clone itself, `--project .` works too.
 
 The install ships 30 skills: the 15 OpenCode Workforce work skills (app-demo, blueprint,
 build-as-you-go, code-evaluator, decompile, handoff, notebooklm-prep, reconcile-memory,
@@ -73,17 +76,18 @@ model-mode). It also adds 13 general-purpose agents (lead, worker, juror, coder,
 reviewer, tester, code-design-advisor, deadcode-gardener, and doctrine-auditor) for a project
 that has not hired anyone yet. None of them names a model or thinking level; in the default
 `single` mode all inherit the Pi session, and in opt-in `anthropic` mode they read one shared
-map under `pwf/data/agent-models.json`. If you
+map under `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/data/agent-models.json"`. If you
 already have an agent with one of those names, or you edit one of these, yours is kept and the
-rest of the install continues. The org engine is in the same payload: `pwf audit survey`
-reports the project's inventory, `pwf audit design` proposes role coverage, `pwf hire` writes
-one agent with its handbook and scope, and `pwf roster` reconciles chart and files.
+rest of the install continues. The org engine is in the same payload: `"$PWF" audit survey`
+reports the project's inventory, `"$PWF" audit design` proposes role coverage, `"$PWF" hire` writes
+one agent with its handbook and scope, and `"$PWF" roster` reconciles chart and files.
 
 ```bash
-pi-workforce/bin/pwf audit survey --project /path/to/your/project
-pi-workforce/bin/pwf audit design --project /path/to/your/project
-pi-workforce/bin/pwf roster --project /path/to/your/project
-pi-workforce/bin/pwf hire --name release-notes --description "Draft release notes" --tools read --project /path/to/your/project
+PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
+"$PWF" audit survey --project /path/to/your/project
+"$PWF" audit design --project /path/to/your/project
+"$PWF" roster --project /path/to/your/project
+"$PWF" hire --name release-notes --description "Draft release notes" --tools read --project /path/to/your/project
 ```
 
 Inside Pi, `/workforce` shows the current session's issue and open asks, `/workforce-handoff`
@@ -92,20 +96,23 @@ shows the discovered roles.
 
 ### Convert a Claude project
 
-`pwf convert` converts a Claude project's `.claude/` skills, agents, commands, and `.mcp.json`
+The installed converter (`"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" convert`)
+converts a Claude project's `.claude/` skills, agents, commands, and `.mcp.json`
 into `.pi/` files while leaving the Claude source untouched. Dry run is the default and writes
 nothing. Inside Pi, ask "convert this Claude project to Pi" or run `/skill:convert-claude`.
 
 ```bash
-bin/pwf convert --project /path/to/claude-project
-bin/pwf convert --project /path/to/claude-project --apply
-bin/pwf convert --project /path/to/claude-project --apply --accept-agents-md --accept-org-chart --accept-model-rows --copy-handoff handoff-NAME
-bin/pwf convert --project /path/to/claude-project --apply --project-wins NAME --rename-clash OLD=NEW --keep-clash NAME
-bin/pwf convert --project /path/to/claude-project --undo
-bin/pwf convert --project /path/to/claude-project --check
+PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
+"$PWF" convert --project /path/to/claude-project
+"$PWF" convert --project /path/to/claude-project --apply
+"$PWF" convert --project /path/to/claude-project --apply --accept-agents-md --accept-org-chart --accept-model-rows --copy-handoff handoff-NAME
+"$PWF" convert --project /path/to/claude-project --apply --project-wins NAME --rename-clash OLD=NEW --keep-clash NAME
+"$PWF" convert --project /path/to/claude-project --undo
+"$PWF" convert --project /path/to/claude-project --check
 ```
 
-Use the installed `pwf` instead of `bin/pwf` outside a checkout. The dry run shows in plain words
+From a checkout, `./bin/pwf` is the same dispatcher; project installs use `.pi/workforce/bin/pwf`.
+The dry run shows in plain words
 what converts, what needs a decision, and what does not carry over. Secrets in `.mcp.json` are
 redacted to `${NAME}` placeholders and never printed; set those variables in the environment.
 Hooks and deny rules are listed but not enforced in Pi. Open handoffs are decisions and are copied

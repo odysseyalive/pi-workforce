@@ -241,12 +241,12 @@ tier table above ranks what a check *is*; this ranks what is actually known abou
 
 | State | Means | Established by |
 |---|---|---|
-| **RESOLVED** | the thing it names is on disk | `pwf checkrun` — mechanical, every handbook |
+| **RESOLVED** | the thing it names is on disk | `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" checkrun` — mechanical, every handbook |
 | **RUNS** | it executes and exits 0 on the real input | **run by hand** — no shipped tool executes it |
 | **DISCRIMINATES** | it also exits **non-zero** on an input declared as violating | **run by hand at amendment time** (`procedures/amend.md` § Step 6) and recorded in the `AMD` |
 
 **The third state is established by a person, not by a script, and that is a deliberate retreat.**
-`pwf checkrun` had `--run` and `--prove`; they were removed on 2026-08-04 after six cold reads each
+`"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" checkrun` had `--run` and `--prove`; they were removed on 2026-08-04 after six cold reads each
 found a fresh way to make the tool execute a command a human had written as an illustration — an
 indented example, a fenced one, a nested one, an HTML-commented one, a ` ```markdown title="x" `
 block, a `<details>`. The last ran `rm -rf` and reported the handbook RUNS *and* DISCRIMINATES.
@@ -284,7 +284,7 @@ the shape of a correct result:
 ```
 
 `Check:` is the file this order touched; `Regression:` is every file, once at the end (§ The rule).
-`pwf checkrun` executes the `Check:`/`Negative:` pair — the `Regression:` line is declared for the
+`"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" checkrun` executes the `Check:`/`Negative:` pair — the `Regression:` line is declared for the
 employee and its manager to run at the end of the order, and no shipped tool executes it.
 
 **These lines are TOP-LEVEL list items — column 0, with a list marker** (`-`, `*`, `+`, `1.` or `1)`). Not indented, not inside a fence,

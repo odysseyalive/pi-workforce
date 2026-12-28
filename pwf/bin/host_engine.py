@@ -12,7 +12,11 @@ import shutil
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[2]
+PACKAGE = Path(__file__).resolve().parents[1]
+ROOT = (PACKAGE.parent
+        if PACKAGE.name == "pwf" and (PACKAGE.parent / "manifest.txt").is_file()
+        and (PACKAGE.parent / "pwf" / "bin").is_dir()
+        else PACKAGE)
 SENSES = ("sight", "hearing", "taste", "touch")
 
 
@@ -72,7 +76,7 @@ def cmd_doctor(args):
         print("manifest   %d line(s)" % rows)
     except IOError:
         print("manifest   unavailable")
-    platform = ROOT / "pwf" / "platform.md"
+    platform = PACKAGE / "platform.md"
     if platform.exists():
         text = read_text(platform)
         measured = len(re.findall(r"^\| `(?:P[^`]+)` \| \*\*PASS\*\*", text, re.M))
@@ -537,7 +541,7 @@ def cmd_map(args, argv):
     project = Path(args.project).resolve()
     helper = project / ".pi" / "workforce" / "bin" / "wf-map"
     if not helper.exists():
-        helper = ROOT / "pwf" / "bin" / "wf-map"
+        helper = PACKAGE / "bin" / "wf-map"
     if not helper.exists():
         sys.stderr.write("pwf map: wf-map is not installed\n")
         return 2

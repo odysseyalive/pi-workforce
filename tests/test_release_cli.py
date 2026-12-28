@@ -125,7 +125,7 @@ class Wrap(unittest.TestCase):
         with open(path, "r") as handle:
             text = handle.read()
         for marker in ("release --review", "release --bump", "npm test",
-                       "Never push", "bin/pwf"):
+                       "Never push", "workforce/bin/pwf"):
             self.assertIn(marker, text)
 
 

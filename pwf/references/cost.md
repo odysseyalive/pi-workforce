@@ -75,7 +75,7 @@ and it is the reason a false `no` is the expensive failure mode.
 ## Where the numbers live
 
 - Each seated turn appends a record under `.pi/workforce/jury/<sessionID>.jsonl` with
-  `ms`, `tokens` and `cost`. `bin/pwf jury --last` prints them beside the verdict and reason.
+  `ms`, `tokens` and `cost`. `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" jury --last` prints them beside the verdict and reason.
 - `tests/probes/p7b_jury.mjs` records the runner's sample. `tests/probes/p7c_seating.py`
   records the two seating samples. Their evidence files are under `tests/probes/evidence/`.
 

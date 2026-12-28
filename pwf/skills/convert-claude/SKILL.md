@@ -5,17 +5,19 @@ description: Convert a Claude project to a Pi project, including its skills, age
 
 # Convert a Claude project to Pi
 
-**Never open `.mcp.json`, `settings*.json` or `.env` files yourself.** The converter reports them without values. Reading them directly can put plain secret values into the conversation and send them to the model provider; let `pwf convert` inspect them and show only its redacted report.
+**Never open `.mcp.json`, `settings*.json` or `.env` files yourself.** The converter reports them without values. Reading them directly can put plain secret values into the conversation and send them to the model provider; let `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" convert` inspect them and show only its redacted report.
 
 Use this skill when the user asks to convert a Claude project to Pi, or uses plain words such as "convert this Claude project to Pi". Dry run first and never write anything until the user says yes.
 
 ## Dry run
 
-Run the converter without writing anything. Use `bin/pwf` from a checkout or `pwf` when installed:
+Run the converter without writing anything. After an install the launcher is at
+`"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"` (project scope:
+`.pi/workforce/bin/pwf`):
 
 ```bash
-bin/pwf convert --project /path/to/claude-project
-# or: pwf convert --project /path/to/claude-project
+PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
+"$PWF" convert --project /path/to/claude-project
 ```
 
 The dry run writes nothing. `--text` prints the readable report. Show the user in plain words:
@@ -35,7 +37,8 @@ Answer questions and wait for the user's explicit yes before applying anything.
 Only after the user says yes, run:
 
 ```bash
-bin/pwf convert --project /path/to/claude-project --apply
+PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
+"$PWF" convert --project /path/to/claude-project --apply
 ```
 
 Then handle the parts that need judgement one by one with the user:
@@ -52,17 +55,19 @@ Then handle the parts that need judgement one by one with the user:
 Run only the converter's check step, which checks that every converted skill and agent loads in Pi with its description and that every path named in a body exists:
 
 ```bash
-bin/pwf convert --project /path/to/claude-project --check
+PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
+"$PWF" convert --project /path/to/claude-project --check
 ```
 
-It prints one line per fault and nothing when clean; nonzero exit means faults to fix. Paths that were already missing in the Claude source are printed separately as "already missing in the Claude project" and do not fail the check. Use `pwf` instead of `bin/pwf` when installed.
+It prints one line per fault and nothing when clean; nonzero exit means faults to fix. Paths that were already missing in the Claude source are printed separately as "already missing in the Claude project" and do not fail the check.
 
 ## Finish
 
 Give a short summary of what was converted, what was left as a decision or not carried over, and how to undo:
 
 ```bash
-bin/pwf convert --project /path/to/claude-project --undo
+PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
+"$PWF" convert --project /path/to/claude-project --undo
 ```
 
 `--undo` restores an unchanged `AGENTS.md` or `.pi/workforce/model-modes.json`, and removes unchanged files created by the converter (including an accepted model-modes file). End by saying the Claude project keeps working unchanged beside the converted Pi project.

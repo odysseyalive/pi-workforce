@@ -4,28 +4,34 @@ description: Report the workforce install, route a skill, or run the org command
 
 Report the state of the Pi Workforce install, route the request, or run an org subcommand.
 
+Run the installed launcher for every command below:
+
+```bash
+PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
+```
+
 If `$ARGUMENTS` starts with `audit`, `org`, `hire`, `roster`, `checksums`, `conform`,
 `companion`, `ratchet`, `stamp`, `legacy`, `ledger`, `issues`, `release`, or `handoff`, run that
 subcommand and report its output. Review is the default for audit and writes nothing; add
 `--execute` only when the user asked to write. Do not run status first and do not load a skill:
 
-- `audit` -> `pwf audit`. Review is the default and writes nothing; add `--execute` only when
+- `audit` -> `"$PWF" audit`. Review is the default and writes nothing; add `--execute` only when
   the user asked to write. A bare project gets the charter-first note, not an invented org.
-- `org` -> `pwf org`. Report every drift line. Exit 1 means the chart and the agent files
+- `org` -> `"$PWF" org`. Report every drift line. Exit 1 means the chart and the agent files
   disagree, not that the command crashed.
-- `hire <role>` -> `pwf hire <role>`. Report the file, its check and whether it may spawn. A
-  role the chart does not list is refused; re-run `pwf audit --execute` first if the chart is
+- `hire <role>` -> `"$PWF" hire <role>`. Report the file, its check and whether it may spawn. A
+  role the chart does not list is refused; re-run `"$PWF" audit --execute` first if the chart is
   stale.
-- `roster` -> `pwf roster`. One line per chart role with its check, spawn bit and last release
+- `roster` -> `"$PWF" roster`. One line per chart role with its check, spawn bit and last release
   state, then every finding. Exit 1 means a ghost, an orphan, or a check that disagrees with the
   chart.
-- `checksums` -> `pwf checksums`. Report stale and missing rows and any manifest drift.
-- `conform` -> `pwf conform`. Report every native-layout finding.
-- `stamp` -> `pwf stamp`. Refuses a differing overwrite without `--force`.
-- `lint` -> `pwf lint`. Exit 1 means a generated Verification cannot run.
-- `ratchet` -> `pwf ratchet`. Refuses recorded count regressions.
-- `release` -> `pwf release` (`--review`, `--bump patch|minor|major`, or an explicit version).
-- `handoff` -> `pwf handoff check|render|load`.
+- `checksums` -> `"$PWF" checksums`. Report stale and missing rows and any manifest drift.
+- `conform` -> `"$PWF" conform`. Report every native-layout finding.
+- `stamp` -> `"$PWF" stamp`. Refuses a differing overwrite without `--force`.
+- `lint` -> `"$PWF" lint`. Exit 1 means a generated Verification cannot run.
+- `ratchet` -> `"$PWF" ratchet`. Refuses recorded count regressions.
+- `release` -> `"$PWF" release` (`--review`, `--bump patch|minor|major`, or an explicit version).
+- `handoff` -> `"$PWF" handoff check|render|load`.
 - `update` -> `/workforce update` (the extension runs the published installer). `--check`
   writes nothing and compares the install with the tree.
 

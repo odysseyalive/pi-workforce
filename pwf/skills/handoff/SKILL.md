@@ -142,7 +142,8 @@ for its manager at a turn limit.
    from the entries, and names anything missing; rerun it after any change to `items.json`:
 
    ```bash
-   pwf handoff check "$H" && pwf handoff render "$H"
+   PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
+   "$PWF" handoff check "$H" && "$PWF" handoff render "$H"
    ```
 
    `render` also lists every row still open on this session's list that no entry `replaces`. Add an
@@ -279,7 +280,8 @@ copied.
    that starts `Asks checklist for this message:`
 
    ```bash
-   pwf handoff load <the handoff folder> --asks <the checklist file>
+   PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
+   "$PWF" handoff load <the handoff folder> --asks <the checklist file>
    ```
 
    It adds one row per entry of `items.json`, in working order, with each decision `blocked` until

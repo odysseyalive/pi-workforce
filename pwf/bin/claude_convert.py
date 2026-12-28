@@ -233,9 +233,14 @@ def _read_frontmatter_name(path):
 
 
 def shipped_workforce_names(root=None):
-    """Derive the skill and agent names shipped by this Pi Workforce worktree."""
+    """Derive the skill and agent names shipped by this Pi Workforce worktree/install."""
+    package = Path(__file__).resolve().parents[1]
     if root is None:
-        root = Path(__file__).resolve().parents[2]
+        if package.name == "pwf" and (package.parent / "manifest.txt").is_file():
+            root = package.parent
+        else:
+            # Installed: the package root carries manifest.txt and installed.tsv.
+            root = package
     else:
         root = Path(root)
     skills, agents = set(), set()
