@@ -146,6 +146,123 @@ export function statusWord(item: ChecklistRow | null | undefined): string {
 export function itemDone(item: ChecklistRow | null | undefined): boolean {
   return DONE_STATUSES.includes(statusWord(item));
 }
+const USER_HOLD_STATUS = /^waiting\s*:\s*user$/;
+/** True for a row the user asked to hold: status "waiting: user" or waiting with waitingOn "user". */
+export function isUserHeld(item: any): boolean {
+  if (!item || typeof item !== "object") return false;
+  if (itemDone(item)) return false;
+  if (USER_HOLD_STATUS.test(statusWord(item))) return true;
+  const waitingOn = String(item.waitingOn ?? "").trim().toLowerCase();
+  return waitingOn === "user";
+}
+export function canonicalStatus(value: unknown): string {
+  const word = String(value ?? "open").trim().toLowerCase().replace(/\.+$/, "") || "open";
+  return USER_HOLD_STATUS.test(word) ? "waiting: user" : word;
+}
+
+export interface PromptHold {
+  active: boolean;
+  all: boolean;
+  afterFirst: boolean;
+  specific: number[];
+}
+const NO_HOLD: PromptHold = { active: false, all: false, afterFirst: false, specific: [] };
+const ORDINAL_INDEX: Record<string, number> = {
+  first: 0, "1st": 0, one: 0,
+  second: 1, "2nd": 1, two: 1,
+  third: 2, "3rd": 2, three: 2,
+  fourth: 3, "4th": 3, four: 3,
+  fifth: 4, "5th": 4, five: 4,
+  sixth: 5, "6th": 5, six: 5,
+  last: -1,
+};
+function ordinalPosition(token: string): number | undefined {
+  const raw = String(token || "").trim().toLowerCase();
+  if (/^\d+$/.test(raw)) {
+    const n = Number(raw);
+    return n >= 1 ? n - 1 : undefined;
+  }
+  return ORDINAL_INDEX[raw];
+}
+const ONLY_FIRST_RX = /\b(?:only|just)\s+(?:do\s+|work\s+(?:on\s+)?|start\s+|handle\s+)?(?:the\s+)?(?:first(?:\s+(?:one|item|job|task|ask|thing|row))?|one(?:\s+(?:item|job|task|ask|thing|row))?)\b|\b(?:the\s+)?first(?:\s+(?:one|item|job|task|ask|thing|row))?\s+only\b/i;
+const STOP_AFTER_FIRST_RX = /\b(?:then|and\s+then|after\s+that|afterwards?)\s+stop\b|\bstop\s+(?:there|after\s+(?:that|the\s+first|this|one)|now)\b|\b(?:that'?s|thats)\s+all\s+for\s+now\b|\b(?:don'?t|do\s+not|never)\s+(?:go\s+on|continue|start\s+(?:the\s+)?(?:second|next|rest|others?)|do\s+(?:the\s+)?(?:second|rest|others?))\b|\bno\s+more\s+(?:for\s+now|now|until|yet)\b/i;
+const UNTIL_USER_RX = /\b(?:until|till)\s+(?:i|we)\s+(?:write|say|answer|reply|tell|ask|confirm|respond|message|come\s+back|get\s+back|give\s+(?:the\s+)?(?:word|go-ahead|signal))\b|\bwait(?:ing)?\s+(?:until|till|for)\s+(?:i|me|my|the\s+user|your\s+next|a\s+(?:new\s+)?message)\b|\bwait\s+for\s+me\b/i;
+const LEAVE_OPEN_RX = /\b(?:leave|keep|hold)\b[^.\n]{0,80}\b(?:open|pending|waiting|for\s+later|aside|held|on\s+(?:the|your)\s+list)\b|\bleave\b[^.\n]{0,80}\bfor\s+later\b/i;
+const HOLD_RX = /\b(?:hold\s+(?:off|on)|put\s+[^.\n]{0,40}\bon\s+hold|on\s+hold|pause)\b/i;
+const NOT_YET_RX = /\bnot\s+yet\b(?!\s+(?:implemented|done|written|fixed|available|supported|working|ready|built|tested|finished|complete|completed|present|defined|set|loaded|added|created|installed|shipped|released))\b|\bnot\s+(?:the\s+|job\s+|item\s+|task\s+|ask\s+|row\s+|number\s+|#)?(?:first|second|third|fourth|fifth|sixth|last|1st|2nd|3rd|4th|5th|6th|\d+|one|two|three|four|five|six)\b[^.\n]{0,20}\byet\b/i;
+const REST_RX = /\b(?:the\s+)?(?:rest|others?|remaining|everything\s+else|the\s+other\s+(?:one|item|job|task|ask|thing|row))\b/i;
+const DO_FIRST_RX = /\b(?:do|start|work\s+on|handle|finish|take)\s+(?:just\s+|only\s+)?(?:the\s+)?(?:first|job\s+(?:1|one)|item\s+(?:1|one))\b|\b(?:the\s+)?first\s+(?:one|job|item|task|ask|thing|row)\s+(?:now|only)\b/i;
+const HELD_OBJECT_RXS = [
+  /\b(?:keep|leave|hold|wait(?:\s+(?:on|for))?|pause|stop|skip|not|don'?t)(?:\s+(?:do|start|work\s+on|touch))?\s+(?:the\s+)?(?:job\s+|item\s+|task\s+|ask\s+|row\s+|number\s+|#)?(first|second|third|fourth|fifth|sixth|last|1st|2nd|3rd|4th|5th|6th|\d+|one|two|three|four|five|six)\b/gi,
+  /\b(?:the\s+)?(?:job\s+|item\s+|task\s+|ask\s+|row\s+|number\s+|#)?(first|second|third|fourth|fifth|sixth|last|1st|2nd|3rd|4th|5th|6th|\d+|one|two|three|four|five|six)\s+(?:one\s+|item\s+|job\s+|task\s+|ask\s+|thing\s+|row\s+)?(?:is\s+|stays?\s+|remains?\s+)?(?:on\s+hold|held|not\s+yet|wait(?:s|ing)?|open\s+until|held\s+until)\b/gi,
+  /\b(?:before|until)\s+(?:the\s+)?(?:job\s+|item\s+|task\s+|ask\s+|row\s+|number\s+|#)?(first|second|third|fourth|fifth|sixth|last|1st|2nd|3rd|4th|5th|6th|\d+|one|two|three|four|five|six)\b/gi,
+  /\bnot\s+yet\s+(?:the\s+|job\s+|item\s+|task\s+|ask\s+|row\s+|number\s+|#)?(first|second|third|fourth|fifth|sixth|last|1st|2nd|3rd|4th|5th|6th|\d+|one|two|three|four|five|six)\b/gi,
+];
+/** Read the full user prompt for a hold: only the first / then stop / wait for me /
+ * until I write or say / not yet / leave the second open. Ordinary multi-step prompts
+ * without one of these phrases return no hold. */
+export function promptHoldSpec(prompt: string): PromptHold {
+  const text = String(prompt || "").replace(/\r\n?/g, "\n").replace(/[\u2018\u2019]/g, "'");
+  if (!text.trim()) return NO_HOLD;
+  const sentences = text.split(/(?<=[.!?;])\s+|\n+/).map((part) => part.trim()).filter(Boolean);
+  const specific = new Set<number>();
+  let active = false;
+  let afterFirst = false;
+  let all = false;
+  let triggered = false;
+  for (const sentence of sentences) {
+    const onlyFirst = ONLY_FIRST_RX.test(sentence);
+    const stopAfter = STOP_AFTER_FIRST_RX.test(sentence);
+    const untilUser = UNTIL_USER_RX.test(sentence);
+    const leaveOpen = LEAVE_OPEN_RX.test(sentence);
+    const holdWord = HOLD_RX.test(sentence);
+    const notYet = NOT_YET_RX.test(sentence);
+    const fire = onlyFirst || stopAfter || untilUser || leaveOpen || holdWord || notYet;
+    if (!fire) continue;
+    active = true;
+    triggered = true;
+    if (onlyFirst || stopAfter) afterFirst = true;
+    for (const pattern of HELD_OBJECT_RXS) {
+      const finder = new RegExp(pattern.source, pattern.flags);
+      let match: RegExpExecArray | null;
+      while ((match = finder.exec(sentence)) !== null) {
+        const index = ordinalPosition(match[1]);
+        if (index !== undefined) specific.add(index);
+      }
+    }
+  }
+  if (!active) return NO_HOLD;
+  const hasAllowedFirst = afterFirst || DO_FIRST_RX.test(text);
+  if (!triggered) return NO_HOLD;
+  if (afterFirst) {
+    specific.delete(0);
+  }
+  if (!afterFirst && !specific.size) {
+    if (REST_RX.test(text) || hasAllowedFirst) afterFirst = true;
+    else all = true;
+  } else if (!afterFirst && specific.size && !REST_RX.test(text)) {
+    // Specific held rows only.
+  } else if (!afterFirst && specific.size && REST_RX.test(text)) {
+    afterFirst = true;
+  }
+  if (afterFirst) specific.delete(0);
+  if (!specific.size && !afterFirst && !all) {
+    if (REST_RX.test(text) || hasAllowedFirst) afterFirst = true;
+    else all = true;
+  }
+  return { active: true, all, afterFirst, specific: [...specific] };
+}
+/** True when the row at this zero-based position is held by the user's prompt. */
+export function promptHoldsRow(spec: PromptHold | null | undefined, index: number, count: number): boolean {
+  if (!spec || !spec.active) return false;
+  if (spec.all) return true;
+  if (spec.specific.some((value) => value === index ||
+    (value < 0 && count + value === index))) {
+    if (index === 0 && spec.afterFirst) return false;
+    return true;
+  }
+  return spec.afterFirst && index >= 1;
+}
 const WAIT_ACTION = /\b(?:wait(?:ing)?|depend(?:s|ing)?|block(?:ed|ing)?|until|after|finish(?:es|ed)?|result|arriv(?:e|es|ed)?|return(?:s|ed)?|complet(?:e|es|ed)?)\b/i;
 const WAIT_AGENT_KIND = /\bsub-?agent\b|\bspawn\b|\bwf-\d|\b(?:coder|tester|writer|designer|researcher|reviewer|worker|lead|agent)\b/i;
 /** Text on a row that explains what it waits on (proof comes from the checklist writer). */
@@ -159,6 +276,7 @@ function escapeWord(value: string): string {
 /** The spawn id a row waits on, from a structured waitingOn link or a clear agent wait reason. */
 export function agentSpawnIdFor(issue: any, item: any, status?: string): string | undefined {
   const explicit = typeof item?.waitingOn === "string" ? item.waitingOn.trim() : "";
+  if (explicit && /^user$/i.test(explicit)) return undefined;
   if (explicit) return explicit;
   const spawns = Array.isArray(issue?.spawns) ? issue.spawns.filter((row: any) => row && row.id) : [];
   if (!spawns.length) return undefined;
@@ -280,7 +398,7 @@ export function readFile(text: string): ChecklistFile | null {
     const row: any = {
       ask,
       ...(typeof item.short === "string" && item.short.trim() ? { short: askCut(item.short) } : {}),
-      status: String(item.status || "open").trim().toLowerCase() || "open",
+      status: canonicalStatus(item.status || "open"),
       issue: typeof item.issue === "string" ? bareID(item.issue) : null,
       fallback: item.fallback === true,
       ...(item.toolAdded === true ? { toolAdded: true } : {}),
@@ -301,7 +419,7 @@ export function readFile(text: string): ChecklistFile | null {
     const carriedRow: any = {
       ask,
       ...(typeof row.short === "string" && row.short.trim() ? { short: askCut(row.short) } : {}),
-      status: String(row.status || "open").trim().toLowerCase() || "open",
+      status: canonicalStatus(row.status || "open"),
       issue: typeof row.issue === "string" ? bareID(row.issue) : null,
       session: typeof row.session === "string" ? row.session : null,
       proof: typeof row.proof === "string" ? askCut(row.proof) : null,
@@ -424,21 +542,31 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
       const inherited = inheritRowTags(row, link, ledger);
       if (inherited) inheritedForIssue = inherited;
       // A row waiting on our own spawn is not "blocked": tie it to that spawn and make it
-      // an open row the moment that spawn has finished.
-      const derivedSpawn = itemDone(row) ? undefined : agentSpawnIdFor(issue, row, row.status);
+      // an open row the moment that spawn has finished. A row the user asked to hold keeps
+      // the canonical status "waiting: user" until the next user message releases it.
+      const rowUserHeld = isUserHeld(row);
+      const derivedSpawn = itemDone(row) || rowUserHeld ? undefined : agentSpawnIdFor(issue, row, row.status);
       const spawnRow = derivedSpawn && Array.isArray((issue as any).spawns)
         ? (issue as any).spawns.find((spawn: any) => spawn && spawn.id === derivedSpawn)
         : undefined;
       const spawnLive = !spawnRow || spawnRow.state === "running";
-      let nextStatus = row.status;
+      let nextStatus = canonicalStatus(row.status);
       let nextWaitingOn: string | undefined = typeof row.waitingOn === "string" && row.waitingOn.trim()
         ? row.waitingOn.trim() : undefined;
-      if (derivedSpawn && (row.status === "blocked" || row.status === "waiting")) {
+      if (rowUserHeld) {
+        nextStatus = "waiting: user";
+        nextWaitingOn = undefined;
+        if (rawRow && (rawRow.status !== nextStatus || rawRow.waitingOn)) {
+          rawRow.status = nextStatus;
+          delete rawRow.waitingOn;
+          changed = true;
+        }
+      } else if (derivedSpawn && (row.status === "blocked" || row.status === "waiting")) {
         if (spawnLive) { nextStatus = "waiting"; nextWaitingOn = derivedSpawn; }
         else { nextStatus = "open"; nextWaitingOn = undefined; }
       } else if (derivedSpawn && row.status === "open") {
         nextWaitingOn = spawnLive ? derivedSpawn : undefined;
-      } else if (row.status === "waiting" && !derivedSpawn) {
+      } else if (canonicalStatus(row.status) === "waiting" && !derivedSpawn) {
         nextStatus = "open";
         nextWaitingOn = undefined;
       }
@@ -488,6 +616,45 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
       all.push(entry);
       byAsk.set(key, entry);
       stampItem(issue, entry, opts.at);
+    }
+    // The full prompt's own hold applies to the rows it names (only first, then stop,
+    // keep the second open until the user writes again). Once the next user message
+    // lifts the hold, holdReleased keeps the rows free.
+    if (!(issue as any).holdReleased) {
+      const fullPrompt = String((issue as any).askFull || "").trim() ||
+        String((file as any).promptFull || "").trim() ||
+        String((file as any).prompt || (issue as any).ask || "").trim();
+      const holdSpec = promptHoldSpec(fullPrompt);
+      if (holdSpec.active) {
+        const written = all.filter((item) => item && !item.channel && item.fallback !== true &&
+          typeof item.ask === "string" && item.ask.trim());
+        const heldAsks = new Set<string>();
+        written.forEach((item, index) => {
+          if (!promptHoldsRow(holdSpec, index, written.length)) return;
+          if (itemDone(item) || isUserHeld(item)) {
+            if (isUserHeld(item)) heldAsks.add(askCut(item.ask));
+            return;
+          }
+          const word = canonicalStatus(item.status);
+          if (word === "blocked" || word === "standing") return;
+          if (item.waitingOn && !/^user$/i.test(String(item.waitingOn).trim())) return;
+          if (item.status !== "waiting: user") {
+            item.status = "waiting: user";
+            changed = true;
+          }
+          if (item.waitingOn) delete item.waitingOn;
+          heldAsks.add(askCut(item.ask));
+        });
+        for (const rawRow of Array.isArray(file.items) ? file.items : []) {
+          if (!rawRow || rawRow.channel || rawRow.fallback === true) continue;
+          if (!heldAsks.has(askCut(rawRow.ask))) continue;
+          if (rawRow.status !== "waiting: user" || rawRow.waitingOn) {
+            rawRow.status = "waiting: user";
+            delete rawRow.waitingOn;
+            changed = true;
+          }
+        }
+      }
     }
     issue.items = all;
     if (inheritedForIssue && !hasTags(issue)) {
@@ -571,7 +738,9 @@ export const ASKS_RULES =
   "condition is \"standing\". Use \"blocked\" only for things the user or the outside world " +
   "must settle, never for a row waiting on our own running agent: leave that row \"open\" " +
   "or use status \"waiting\" with \"waitingOn\": \"<agent spawn id>\", and it becomes workable " +
-  "when the agent's result arrives. Update statuses and add any ask found along the way with " +
+  "when the agent's result arrives. A row the user asked to hold gets status \"waiting: user\" " +
+  "(or \"waiting\" with \"waitingOn\": \"user\"); it is skipped until the next message of the user. " +
+  "Update statuses and add any ask found along the way with " +
   "workforce_done. A subagent that holds only some rows has a line " +
   "\"Issue: <issue id> items 2, 3\" of its own in its prompt, counted from 1 in the " +
   "list as last shown, so only those rows read as its work. " +
@@ -684,7 +853,7 @@ export function briefLine(filePath: string, issueId: string, count = 0): string 
 export function reminderLine(ledger: ChecklistLedger): string {
   const due = (ledger?.issues || []).filter((issue) => issue && issue.state === "open" &&
     (issue as any).reminder === "due" && (issue.items || []).some((item) =>
-      item.fallback === true && !itemDone(item)));
+      item.fallback === true && !itemDone(item) && !isUserHeld(item)));
   for (const issue of due) (issue as any).reminder = "told";
   return due.length ? " No status was written for " + due.map((issue) => issue.id).join(", ") +
     ": mark it in \"carried\" if it is settled." : "";

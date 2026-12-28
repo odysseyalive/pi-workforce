@@ -1,5 +1,5 @@
 /** One queue of every open row: five shown, a true count, and the workable order. */
-import { agentSpawnIdFor, askCut, fromAgent, itemDone, pendingFallbackRow, statusWord, TRACKED } from "./checklist.ts";
+import { agentSpawnIdFor, askCut, fromAgent, isUserHeld, itemDone, pendingFallbackRow, promptHoldSpec, promptHoldsRow, statusWord, TRACKED } from "./checklist.ts";
 import { shortRowText } from "./short-text.ts";
 
 export const HEAD = 5;
@@ -75,7 +75,7 @@ function agentHolds(issue: QueueIssue, item: any, liveSpawnIds?: Set<string>): b
 /** Waiting info for a row tied to our own spawn, including a legacy blocked-with-proof row. */
 function waitState(issue: QueueIssue, item: any, status: string,
   liveSpawnIds?: Set<string>): { active: boolean; released: boolean; spawnId?: string } {
-  if (itemDone(item)) return { active: false, released: false };
+  if (itemDone(item) || isUserHeld(item)) return { active: false, released: false };
   const spawnId = agentSpawnIdFor(issue, item, status);
   if (!spawnId) return { active: false, released: status === "waiting" };
   const active = liveSpawn(issue, spawnId, liveSpawnIds);
@@ -107,11 +107,32 @@ export function queueRows(ledger: QueueLedger, options: any = {}): QueueRow[] {
     for (const issue of Array.isArray(from && from.issues) ? from.issues : []) {
       if (!issue || issue.state !== "open") continue;
       if (session && (issue.child || /^You are a subagent spawned by/.test(issue.ask || ""))) continue;
+      const written = (issue.items || []).filter((item: any) =>
+        item && !item.channel && item.fallback !== true && typeof item.ask === "string" && item.ask.trim());
+      const writtenAt = new Map<any, number>();
+      written.forEach((item: any, index: number) => writtenAt.set(item, index));
+      const holdSpec = !(issue as any).holdReleased
+        ? promptHoldSpec(String((issue as any).askFull || (issue as any).ask || "").trim())
+        : promptHoldSpec("");
       for (const item of issue.items || []) {
         if (!item || item.channel || !item.ask || itemDone(item) || !free(item)) continue;
         if (item.fallback === true && session && fromAgent(issue)) continue;
+        const isWritten = item.fallback !== true && writtenAt.has(item);
         const untouched = !session && issue.id === options.current &&
           pendingFallbackRow(issue, item);
+        const promptHeld = Boolean(isWritten && holdSpec.active &&
+          promptHoldsRow(holdSpec, writtenAt.get(item) ?? -1, written.length));
+        if (!untouched && (isUserHeld(item) || promptHeld)) {
+          const heldItem = { ...item, status: "waiting: user" };
+          delete heldItem.waitingOn;
+          rows.push({
+            session: session || null, issue: issue.id, ask: item.ask,
+            short: shortRowText(heldItem.short, heldItem.ask), status: "waiting: user",
+            item: heldItem, label: "waiting: user", rank: WAITING,
+            at: String(item.at || issue.createdAt || issue.opened_at || ""), order: rows.length,
+          });
+          continue;
+        }
         let status = untouched ? "open"
           : item.fallback === true ? TRACKED : statusWord(item) || "open";
         const wait = untouched ? { active: false, released: false }

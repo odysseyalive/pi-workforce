@@ -13,7 +13,7 @@ import { discoverAgents } from "./agents.ts";
 import { openCount } from "./asks.ts";
 import { asksPathFor, captureLastGood, checkAsksFile, recoverAsksFile, resolveAsksTarget, saveLastGood } from "./asks-recovery.ts";
 import { blueprintAskItems, currentBlueprintSteps } from "./blueprint.ts";
-import { agentSpawnIdFor, asksLine, countAsks, itemDone, opensIssue, sideQuestion } from "./checklist.ts";
+import { agentSpawnIdFor, asksLine, countAsks, isUserHeld, itemDone, opensIssue, sideQuestion } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
 import { agentDir } from "./config.ts";
@@ -24,7 +24,7 @@ import { listInstruments, unusedInstruments, usedSources } from "./instruments.t
 import { registerBashToolOverride } from "./bash-tool.ts";
 import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
-import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
+import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
 import { continuationReason, isJudged, judgeAndRecord, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
@@ -222,7 +222,7 @@ export default function workforce(pi: ExtensionAPI): void {
     try { issue = loadIssue(cwd, targetSession, issueId); } catch { issue = undefined; }
     try { asks = loadAskFile(cwd, targetSession, issueId); } catch { return; }
     for (const item of Array.isArray(asks?.items) ? asks.items : []) {
-      if (!item || item.channel || itemDone(item)) continue;
+      if (!item || item.channel || itemDone(item) || isUserHeld(item)) continue;
       const status = String(item.status || "").trim().toLowerCase().replace(/\.+$/, "");
       if (status !== "waiting" && status !== "blocked" && !item.waitingOn) continue;
       const agentWait = status === "waiting" || Boolean(item.waitingOn) ||
@@ -1276,7 +1276,7 @@ export default function workforce(pi: ExtensionAPI): void {
     name: "workforce_done",
     label: "Workforce Done",
     description: "Tick or add a row in the current Workforce issue asks checklist " +
-      "(status: done, answered, dropped, standing, blocked, waiting, open, or working)",
+      "(status: done, answered, dropped, standing, blocked, waiting, waiting: user, open, or working)",
     promptSnippet: "Tick or add a Workforce asks row with optional one-line proof",
     promptGuidelines: [
       "Use only workforce_done { item, status, proof } to change a row's status or add a row " +
@@ -1284,7 +1284,7 @@ export default function workforce(pi: ExtensionAPI): void {
     ],
     parameters: Type.Object({
       item: Type.String({ description: "The row's full ask or short text to update, or the new row text" }),
-      status: Type.String({ description: "done, answered, dropped, standing, blocked, waiting, open, or working" }),
+      status: Type.String({ description: "done, answered, dropped, standing, blocked, waiting, waiting: user, open, or working" }),
       proof: Type.Optional(Type.String({ description: "Optional one-line proof or reason" })),
     }),
     executionMode: "sequential",
@@ -1320,10 +1320,12 @@ export default function workforce(pi: ExtensionAPI): void {
             ?? (targetIssue?.items ?? []).find((entry: any) =>
               entry && !entry.channel && oneLine(entry.ask) === oneLine(result.ask));
           const rowStatus = String(targetRow?.status || "").trim().toLowerCase();
-          const agentWait = rawStatus === "waiting" || rowStatus === "waiting" || Boolean(targetRow?.waitingOn) ||
+          const userHeld = rawStatus === "waiting: user" || rowStatus === "waiting: user" ||
+            isUserHeld(targetRow) || /^user$/i.test(String(targetRow?.waitingOn ?? "").trim());
+          const agentWait = !userHeld && (rawStatus === "waiting" || rowStatus === "waiting" || Boolean(targetRow?.waitingOn) ||
             ((["blocked", "open"].includes(rawStatus) || ["blocked", "open"].includes(rowStatus)) &&
               Boolean(agentSpawnIdFor(targetIssue, targetRow ||
-                { ask: result.ask, status: rawStatus, proof: result.proof }, rawStatus || rowStatus)));
+                { ask: result.ask, status: rawStatus, proof: result.proof }, rawStatus || rowStatus))));
           if (agentWait) recordWaitingMark(session, result.targetSession, result.targetIssue, result.ask);
         } catch { /* waiting-intent bookkeeping is advisory */ }
         refreshWorkforceUi(ctx, session, issueId);
@@ -1367,16 +1369,23 @@ export default function workforce(pi: ExtensionAPI): void {
     try {
       checklistSynced.delete(session);
       absorbAllSessionChecklists(ctx.cwd, session);
-      const admitted = opensIssue(event.text);
+      const text = String(event.text || "");
+      const userTyped = event.source === "user" && opensIssue(text) &&
+        !PEER_NOTE_INPUT.test(text) && !/^\s*\[agent-msg\s/i.test(text);
+      const released = userTyped ? releaseUserHeld(ctx.cwd, session) : 0;
+      const previousWork = resolveCurrentWork(ctx.cwd, session, currentIssue.get(session));
+      const bareContinue = /^\s*(?:(?:ok|okay|yes|yeah|sure|right|alright)[,\s]+)*(?:please\s+)?(?:go\s+on|go\s+ahead|continue|resume|carry\s+on|keep\s+going|proceed|next)(?:[\s,.:;!-]+(?:please|now|then|with\s+(?:it|that|the\s+rest|the\s+list))?)*[\s.!?]*$/i.test(text);
+      // A bare "go on" after a hold is the user freeing the held rows, not a new ask.
+      const continueExisting = Boolean(userTyped && released > 0 && bareContinue && previousWork);
+      const admitted = opensIssue(event.text) && !continueExisting;
       const previous = admitted
-        ? resolveCurrentWork(ctx.cwd, session, currentIssue.get(session))
+        ? previousWork
         : undefined;
       const question = Boolean(admitted && sideQuestion(event.text));
       const side = Boolean(question && previous && issueHasOpenWork(previous.issue));
       const work = admitted
         ? createIssue(ctx.cwd, session, event.text, question ? { carry: false } : {})
-        : (resolveCurrentWork(ctx.cwd, session, currentIssue.get(session))
-          ?? loadLatestWork(ctx.cwd, session));
+        : (previousWork ?? loadLatestWork(ctx.cwd, session));
       if (!work) return { action: "continue" };
       if (side && previous) {
         // A side question is recorded and answered, but it does not become the current work

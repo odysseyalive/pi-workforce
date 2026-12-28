@@ -1,5 +1,6 @@
 /** OpenCode Workforce work-list continuation semantics plus the transitional Pi wrapper. */
 import type { AskFile } from "./asks.ts";
+import { isUserHeld, promptHoldSpec, promptHoldsRow } from "./checklist.ts";
 import { HEAD, type QueueRow } from "./queue.ts";
 import { modelRowName } from "./short-text.ts";
 
@@ -25,10 +26,21 @@ export function itemDone(item: WorklistRow | null | undefined): boolean {
 
 export function openRows(issue: WorklistIssue | null | undefined): WorklistRow[] {
   const items = issue && Array.isArray(issue.items) ? issue.items : [];
-  return items.filter((item) => item && !item.channel && item.fallback !== true &&
+  const written = items.filter((item) => item && !item.channel && item.fallback !== true &&
     typeof item.ask === "string" && item.ask.trim() && !itemDone(item) &&
     String(item.status || "").trim().toLowerCase() !== "tracked" &&
-    ["standing", "blocked", "waiting"].indexOf(String(item.status || "").trim().toLowerCase()) === -1);
+    !isUserHeld(item) &&
+    ["standing", "blocked", "waiting", "waiting: user"].indexOf(
+      String(item.status || "").trim().toLowerCase()) === -1);
+  if ((issue as any)?.holdReleased) return written;
+  const holdSpec = promptHoldSpec(String((issue as any)?.promptFull || (issue as any)?.askFull || (issue as any)?.prompt || (issue as any)?.ask || "").trim());
+  if (!holdSpec.active) return written;
+  const allWritten = items.filter((item) => item && !item.channel && item.fallback !== true &&
+    typeof item.ask === "string" && item.ask.trim());
+  return written.filter((item) => {
+    const index = allWritten.indexOf(item);
+    return index < 0 || !promptHoldsRow(holdSpec, index, allWritten.length);
+  });
 }
 
 export const HANDOFF = new RegExp(
@@ -114,7 +126,15 @@ export function shouldContinue(options: ContinuationOptions & any): SourceContin
   const opts = options || {};
   if (opts.enabled === false) return { continue: false };
   if (Array.isArray(opts.rows)) {
-    const queue = opts.rows as QueueRow[];
+    const original = opts.rows as QueueRow[];
+    const promptText = String(opts.prompt || (opts.issue as any)?.promptFull || (opts.issue as any)?.prompt || "").trim();
+    const holdSpec = (opts.issue as any)?.holdReleased ? promptHoldSpec("") : promptHoldSpec(promptText);
+    const queue = original.filter((row, at) => {
+      const target: any = (row as any).item && typeof (row as any).item === "object" ? (row as any).item : row;
+      if (isUserHeld(target) || isUserHeld(row)) return false;
+      if (holdSpec.active && promptHoldsRow(holdSpec, at, original.length)) return false;
+      return true;
+    });
     if (!queue.length && !opts.stuck) return { continue: false };
     if (isHandoff(String(opts.reply || ""))) return { continue: false };
     const cap = Number(opts.cap) > 0 ? Number(opts.cap) : MAX_CONTINUES;
@@ -168,7 +188,8 @@ export function shouldContinue(options: ContinuationOptions & any): SourceContin
           "NOT WORK IT YET: in one line, say in plain words what the user asked for (" + rowName +
           ") and what you are about to do for it, then stop. No promise opener and no work " +
           "this turn: the gate and jury read this reply at the turn end and can redirect it " +
-          "before the work begins." + runningNote,
+          "before the work begins. If the user asked to hold this, mark it waiting: user and stop." +
+          runningNote,
       };
     }
     return {
@@ -179,7 +200,7 @@ export function shouldContinue(options: ContinuationOptions & any): SourceContin
         "starts. If this ask cannot finish, mark it blocked with why only when the user or the " +
         "outside world must settle it; a row waiting on our own running agent stays open or " +
         "waiting with waitingOn and resumes when the result arrives, or present the user with the " +
-        "choice." + runningNote,
+        "choice. If the user asked to hold this, mark it waiting: user and stop." + runningNote,
     };
   }
   const rows = openRows(opts.issue);
@@ -213,7 +234,8 @@ export function shouldContinue(options: ContinuationOptions & any): SourceContin
         "NOT WORK IT YET: in one line, say in plain words what the user asked for (" + rowName +
         ") and what you are about to do for it, then stop. No promise opener and no work " +
         "this turn: the gate and jury read this reply at the turn end and can redirect it " +
-        "before the work begins." + runningNote,
+        "before the work begins. If the user asked to hold this, mark it waiting: user and stop." +
+        runningNote,
     };
   }
   return {
@@ -226,7 +248,8 @@ export function shouldContinue(options: ContinuationOptions & any): SourceContin
       "ask is planned in the next message, so each one is judged before the one after it " +
       "starts. If this ask cannot finish, mark it standing, or present the user with the " +
       "choice. Mark a row blocked only when the user or the outside world must settle it; a row " +
-      "waiting on our own running agent stays open or waiting with waitingOn." + runningNote,
+      "waiting on our own running agent stays open or waiting with waitingOn. " +
+      "If the user asked to hold this, mark it waiting: user and stop." + runningNote,
   };
 }
 

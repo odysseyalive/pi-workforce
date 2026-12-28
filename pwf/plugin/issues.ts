@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ASK_STATUSES, clipAskText, type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
 import { classifyPrompt, hitForKind, SENSES, type Sense, type TaskKind } from "./classify.ts";
-import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, pruneFile, readFile as readChecklist, reminderLine, tagRow, untitledIssues, wantsChecklist } from "./checklist.ts";
+import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, isUserHeld, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, promptHoldSpec, pruneFile, readFile as readChecklist, reminderLine, tagRow, untitledIssues, wantsChecklist } from "./checklist.ts";
 import { asksPathFor, readLastGood, reconstructAskFile, saveLastGood } from "./asks-recovery.ts";
 import { fileRows, queueRows, quiet } from "./queue.ts";
 import { SHORT_ROW_MAX, requestShortText, shortRowText } from "./short-text.ts";
@@ -54,6 +54,7 @@ export interface IssueRecord extends IssueSummary {
   child?: boolean;
   brief?: boolean;
   reminder?: string;
+  holdReleased?: boolean;
   closed_at?: string | null;
   repeats?: number;
   injected?: boolean;
@@ -1405,6 +1406,81 @@ export function closeWithGate(cwd: string, sessionId: string, issueId: string, e
   });
 }
 
+/** Free rows the user held (status "waiting: user" or waitingOn "user") and lift any
+ * prompt-level hold on this session's open issues. Called on the next user message. */
+export function releaseUserHeld(cwd: string, sessionId: string): number {
+  return withStateLock(cwd, () => {
+    const session = safeId(sessionId);
+    const p = paths(cwd);
+    const issues = loadSessionIssues(cwd, session);
+    let freed = 0;
+    let index: IssueIndex | undefined;
+    let now: string | undefined;
+    for (const issue of issues) {
+      if (!issue || issue.state === "closed") continue;
+      const asksPath = join(p.asks, `${session}.${safeId(issue.id)}.json`);
+      let asksData: any;
+      let asksChanged = false;
+      if (existsSync(asksPath)) {
+        try { asksData = JSON.parse(readBytesNoFollow(asksPath).toString("utf8")); }
+        catch { asksData = undefined; }
+        if (asksData && typeof asksData === "object") {
+          for (const list of [asksData.items, asksData.carried]) {
+            for (const item of Array.isArray(list) ? list : []) {
+              if (!item || item.channel || !isUserHeld(item)) continue;
+              item.status = "open";
+              if (/^user$/i.test(String(item.waitingOn ?? "").trim())) delete item.waitingOn;
+              asksChanged = true;
+              freed += 1;
+            }
+          }
+        }
+      }
+      let issueChanged = false;
+      for (const item of issue.items ?? []) {
+        if (!item || item.channel || !isUserHeld(item)) continue;
+        item.status = "open";
+        if (/^user$/i.test(String(item.waitingOn ?? "").trim())) delete item.waitingOn;
+        issueChanged = true;
+        freed += 1;
+      }
+      const fullPrompt = issueAskFull(issue, asksData);
+      if (!issue.holdReleased && promptHoldSpec(fullPrompt).active) {
+        issue.holdReleased = true;
+        issueChanged = true;
+        freed += 1;
+      }
+      if (!asksChanged && !issueChanged) continue;
+      now = now || utcNow();
+      if (asksChanged && asksData) {
+        assertOwnedWritable(cwd, asksPath);
+        writeOwnedJsonAdopting(cwd, asksPath, asksData, "pwf/plugin/issues.ts:releaseUserHeld");
+      }
+      if (issueChanged) {
+        issue.updatedAt = now;
+        const issuePath = join(p.issues, `${session}.${safeId(issue.id)}.json`);
+        assertOwnedWritable(cwd, issuePath);
+        writeOwnedJson(cwd, issuePath, issue, "pwf/plugin/issues.ts:releaseUserHeld");
+        if (!index) {
+          const indexPath = p.index;
+          index = existsSync(indexPath) ? readJsonFile<IssueIndex>(indexPath) : undefined;
+        }
+        const summary = index?.sessions[session]?.issues.find((row) => row.id === issue.id);
+        if (summary) {
+          Object.assign(summary, summaryOf(issue, asksData ?? {
+            version: STATE_VERSION, issue: issue.id, prompt: "", title: issue.title, items: [], carried: [],
+          } as AskFile));
+        }
+      }
+    }
+    if (index) {
+      assertOwnedWritable(cwd, p.index);
+      writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:releaseUserHeld");
+    }
+    return freed;
+  });
+}
+
 /** Source checklist prompt for this turn's issue file. */
 export function checklistPrompt(cwd: string, sessionId: string, issueId: string): string {
   const session = safeId(sessionId);
@@ -1427,8 +1503,10 @@ export function markReminderDue(cwd: string, sessionId: string, issueId: string)
     const issue = loadIssue(cwd, session, issueId);
     if (!issue || issue.state !== "open" || fromAgent(issue) || issue.reminder) return;
     const items = issue.items ?? [];
-    const fallback = items.some((item) => item.fallback === true && item.ask && !itemDone(item));
-    const real = items.some((item) => !item.fallback && !item.channel && !itemDone(item));
+    const fallback = items.some((item) => item.fallback === true && item.ask && !itemDone(item) &&
+      !isUserHeld(item));
+    const real = items.some((item) => !item.fallback && !item.channel && !itemDone(item) &&
+      !isUserHeld(item));
     if (!fallback || real) return;
     issue.reminder = "due";
     issue.updatedAt = utcNow();
@@ -1444,7 +1522,8 @@ export function consumeReminder(cwd: string, sessionId: string): string {
     const session = safeId(sessionId);
     const issues = loadSessionIssues(cwd, session);
     const due = new Set(issues.filter((issue) => issue.reminder === "due" &&
-      (issue.items ?? []).some((item) => item.fallback === true && !itemDone(item)))
+      (issue.items ?? []).some((item) => item.fallback === true && !itemDone(item) &&
+        !isUserHeld(item)))
       .map((issue) => issue.id));
     const line = reminderLine({ sessionID: session, issues });
     if (!line || !due.size) return line;
@@ -1511,7 +1590,9 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
       const keptIssue = (issue.items ?? []).filter((row: any) => !isWholeRow(row));
       if (keptIssue.length !== (issue.items ?? []).length) { issue.items = keptIssue; droppedIssueWhole = true; }
     }
+    const rawBefore = JSON.stringify(raw);
     const changed = absorbFile(ledger, id, raw, { at }) || droppedRawWhole || droppedIssueWhole;
+    const rawChanged = JSON.stringify(raw) !== rawBefore;
     let closed = 0;
     for (const row of issues) {
       if (closeIfFinished(row, at)) closed += 1;
@@ -1555,7 +1636,7 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
       } catch { /* a missing foreign record is not a reason to fail this turn */ }
     }
     const pruned = pruneFile(raw);
-    if (pruned !== raw || droppedRawWhole) {
+    if (pruned !== raw || droppedRawWhole || rawChanged) {
       writeOwnedJsonAdopting(cwd, asksPath, {
         version: 1, issue: pruned.issue || id, prompt: pruned.prompt,
         ...(pruned.promptFull ? { promptFull: pruned.promptFull } : {}), title: pruned.title,
@@ -1640,7 +1721,8 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
   const asksPath = asksPathFor(cwd, session, id);
   const rawItem = String(input?.item ?? "").trim();
   if (!rawItem) throw new Error("item is required");
-  const status = String(input?.status ?? "").trim().toLowerCase().replace(/\.+$/, "");
+  const rawStatus = String(input?.status ?? "").trim().toLowerCase().replace(/\.+$/, "");
+  const status = /^waiting\s*:\s*user$/.test(rawStatus) ? "waiting: user" : rawStatus;
   if (!ASK_STATUSES.includes(status as any)) {
     throw new Error(`unknown ask status: ${status || "(empty)"}; use one of ${ASK_STATUSES.join(", ")}`);
   }
