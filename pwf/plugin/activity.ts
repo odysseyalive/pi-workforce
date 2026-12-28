@@ -115,33 +115,36 @@ function backgroundDirectory(): string {
   return process.env.WORKFORCE_BG_DIR || join(tmpdir(), "workforce-bg");
 }
 
-function activeHeavyTickets(): number {
+function activeHeavyTickets(session?: string): number {
   try {
     const state = readState(join(heavyDirectory(), "state.json"));
     const active = Array.isArray(state?.active) ? state.active : [];
     return active.filter((ticket: any) =>
       ticket && typeof ticket === "object" &&
       (ticket.state === undefined || ticket.state === "active") &&
+      (!session || ticket.session === session) &&
       pidAlive(ticket.pid)).length;
   } catch {
     return 0;
   }
 }
 
-function runningBackgroundJobs(): number {
+function runningBackgroundJobs(session?: string): number {
   try {
     const state = readState(join(backgroundDirectory(), "state.json"));
     const jobs = Array.isArray(state?.jobs) ? state.jobs : [];
     return jobs.filter((job: any) =>
-      job && typeof job === "object" && job.state === "running" && backgroundAlive(job)).length;
+      job && typeof job === "object" && job.state === "running" &&
+      (!session || job.session === session) && backgroundAlive(job)).length;
   } catch {
     return 0;
   }
 }
 
-export function activityCounts(cwd: string): ActivityCounts {
-  const heavy = activeHeavyTickets();
-  const background = runningBackgroundJobs();
+export function activityCounts(cwd: string, session?: string): ActivityCounts {
+  const ownSession = typeof session === "string" && session.length > 0 ? session : undefined;
+  const heavy = activeHeavyTickets(ownSession);
+  const background = runningBackgroundJobs(ownSession);
   return {
     runningSubagents: runningSubagents(cwd),
     runningScripts: heavy + background,

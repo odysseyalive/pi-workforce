@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { activityCounts } from "../pwf/plugin/activity.ts";
 import { createIssue, finishSpawn, startSpawn } from "../pwf/plugin/issues.ts";
-import { renderStatusLine, renderSystemSection, renderWidget } from "../pwf/plugin/worklist.ts";
+import { renderActivityLine, renderStatusLine, renderSystemSection, renderWidget } from "../pwf/plugin/worklist.ts";
 
 const DEAD_PID = 999999999;
 
@@ -123,6 +123,45 @@ test("heavy active tickets and background running jobs count live processes only
     heavy: 2,
     background: 2,
   });
+});
+
+test("activity counts filter heavy tickets and background jobs to the current session", { concurrency: false }, (t) => {
+  const { project, heavy, bg } = isolated(t);
+  const started = processStartTime(process.pid);
+  writeState(heavy, {
+    version: 1,
+    active: [
+      { id: "own-heavy", pid: process.pid, state: "active", session: "session-own" },
+      { id: "other-heavy", pid: process.pid, state: "active", session: "session-other" },
+      { id: "sessionless-heavy", pid: process.pid, state: "active" },
+    ],
+    queue: [],
+    notices: [],
+  });
+  writeState(bg, {
+    version: 1,
+    jobs: [
+      { id: "own-bg", pid: process.pid, startTime: started, state: "running", session: "session-own" },
+      { id: "other-bg", pid: process.pid, startTime: started, state: "running", session: "session-other" },
+      { id: "sessionless-bg", pid: process.pid, startTime: started, state: "running" },
+    ],
+    notices: [],
+  });
+  const own = activityCounts(project, "session-own");
+  assert.deepEqual(own, { runningSubagents: 0, runningScripts: 2, heavy: 1, background: 1 });
+  assert.deepEqual(activityCounts(project, "session-other"),
+    { runningSubagents: 0, runningScripts: 2, heavy: 1, background: 1 });
+  const none = activityCounts(project, "session-missing");
+  assert.deepEqual(none, { runningSubagents: 0, runningScripts: 0, heavy: 0, background: 0 });
+  // Callers without a session keep the machine-wide fallback.
+  assert.deepEqual(activityCounts(project),
+    { runningSubagents: 0, runningScripts: 6, heavy: 3, background: 3 });
+  assert.deepEqual(activityCounts(project, ""),
+    { runningSubagents: 0, runningScripts: 6, heavy: 3, background: 3 });
+  assert.equal(renderActivityLine(own), "Running: 0 subagents, 2 scripts (1 heavy, 1 background)");
+  assert.equal(renderStatusLine("i1", 3, own), "i1: 3 open · 0 agents · 2 scripts");
+  assert.equal(renderActivityLine(none), "Running: 0 subagents, 0 scripts (0 heavy, 0 background)");
+  assert.equal(renderStatusLine("i1", 3, none), "i1: 3 open · 0 agents · 0 scripts");
 });
 
 test("running subagents come from machine-wide wf-agents slots when the sidecar is present", { concurrency: false }, (t) => {
