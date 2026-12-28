@@ -1038,16 +1038,6 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
       errors, message: `${errors.join("\n")}\nNothing changed; the mode is still ${current.mode}.`,
     };
   }
-  if (plan && rewriteRows) {
-    const existingAgentsRaw = isRecord(prospectiveRaw.agents) ? { ...prospectiveRaw.agents } : {};
-    const desiredAgents: Record<string, any> = { ...existingAgentsRaw };
-    for (const [agent, resolvedRow] of Object.entries(plan.agentRows)) {
-      if (agent === "*") continue;
-      const existingRow = isRecord(desiredAgents[agent]) ? desiredAgents[agent] : {};
-      desiredAgents[agent] = { ...existingRow, model: resolvedRow.model, thinking: resolvedRow.thinking };
-    }
-    if (Object.keys(desiredAgents).length) prospectiveRaw.agents = desiredAgents;
-  }
   parseOverrideObject(prospectiveRaw, targetPath);
   const changed = !existsSync(targetPath) || !deepEqualJson(raw, prospectiveRaw);
   if (changed) {

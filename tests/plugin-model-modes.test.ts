@@ -385,6 +385,8 @@ test("converter-shaped project rows leave single mode unchanged and apply only i
   const saved = JSON.parse(readFileSync(paths.project, "utf8"));
   assert.equal(saved.mode, "anthropic");
   assert.deepEqual(saved.agents["shop-coder"], { model: "claude-opus-5-6", thinking: "high" });
+  assert.deepEqual(Object.keys(saved.agents).sort(), ["report-writer", "shop-coder"],
+    "switch injects no base-map agent rows into the override");
 });
 
 test("switching to anthropic refuses missing login or model, changes nothing, and prints the current billing warning on success", { concurrency: false }, async (t) => {
@@ -946,7 +948,7 @@ test("model_mode tool runs status and switch actions with scope and matches the 
   assert.ok(commands.get("model-mode"), "command still registered alongside the tool");
 });
 
-test("provider lists resolve family/version ids, reject batch and latest aliases, and store plain ids", { concurrency: false }, async (t) => {
+test("provider lists resolve family/version ids, reject batch and latest aliases, and leave rows to the base map", { concurrency: false }, async (t) => {
   const { agent, project } = isolated(t);
   const paths = modelModesPaths(project, agent);
   const models = {
@@ -972,18 +974,13 @@ test("provider lists resolve family/version ids, reject batch and latest aliases
   assert.match(switched.message, /Billing: with a Claude subscription login/);
   assert.equal(switched.billingLine, `Billed by openrouter.\n${BILLING_LINE}`);
   const saved = JSON.parse(readFileSync(paths.project, "utf8"));
-  assert.equal(saved.mode, "anthropic");
-  assert.equal(saved.provider, "openrouter");
-  assert.deepEqual(saved.agents.coder, { model: "anthropic/claude-opus-5.6", thinking: "high" });
-  assert.deepEqual(saved.agents.worker, { model: "anthropic/claude-sonnet-5.6", thinking: "medium" });
-  assert.deepEqual(saved.agents.advisor, { model: "claude-fable-5-2", thinking: "high" });
-  assert.equal(saved.agents.juror, undefined, "session rows are not added");
+  assert.deepEqual(saved, { mode: "anthropic", provider: "openrouter" }, "switch writes only mode and provider");
 
   const resolution = loadModelModes({ cwd: project, agentDir: agent });
   const sync = resolveAgentModelChoice(resolution, "coder", "stub/session-model", "low");
   assert.equal(sync.provider, "openrouter", "a slash in a plain id is not read as the provider");
-  assert.equal(sync.providerModelId, "anthropic/claude-opus-5.6");
-  assert.equal(sync.model, "openrouter/anthropic/claude-opus-5.6");
+  assert.equal(sync.providerModelId, "claude-opus-5-6");
+  assert.equal(sync.model, "openrouter/claude-opus-5-6");
   const asyncCoder = await resolveAgentModelChoiceWithRegistry(resolution, "coder", "stub/session-model", "low", registry);
   assert.equal(asyncCoder.provider, "openrouter");
   assert.equal(asyncCoder.model, "openrouter/anthropic/claude-opus-5.6");
@@ -1076,9 +1073,8 @@ test("radius falls back the advisor to the anthropic login, refuses when no prov
   assert.match(switched.message, /Billing: with a Claude subscription login[\s\S]*/);
   assert.equal(switched.billingLine?.split("\n").length, 2);
   const saved = JSON.parse(readFileSync(paths.project, "utf8"));
-  assert.equal(saved.provider, "radius");
-  assert.deepEqual(saved.agents.advisor, { model: "claude-fable-5-2", thinking: "high" });
-  assert.deepEqual(saved.agents.coder, { model: "claude-opus-5-6", thinking: "high" });
+  assert.deepEqual(saved, { mode: "anthropic", provider: "radius" },
+    "switch writes mode and provider only, without injecting map rows");
 
   const status = await renderModelModeStatus({
     cwd: project, agentDir: agent, sessionModel: "stub/session-model", sessionThinking: "low", registry,
@@ -1127,7 +1123,7 @@ test("radius falls back the advisor to the anthropic login, refuses when no prov
   assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).provider, undefined);
 });
 
-test("provider-only preserves mode, thinking, and custom rows while resolving ids for the new provider", { concurrency: false }, async (t) => {
+test("provider-only preserves mode, thinking, and custom rows exactly while resolving ids for the new provider", { concurrency: false }, async (t) => {
   const { agent, project } = isolated(t);
   const paths = modelModesPaths(project, agent);
   mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
@@ -1157,10 +1153,19 @@ test("provider-only preserves mode, thinking, and custom rows while resolving id
   const saved = JSON.parse(readFileSync(paths.project, "utf8"));
   assert.equal(saved.mode, "anthropic");
   assert.equal(saved.provider, "openrouter");
-  assert.equal(saved.agents.coder.model, "anthropic/claude-opus-5.6");
-  assert.equal(saved.agents.coder.thinking, "low");
-  assert.deepEqual(saved.agents.custom, { model: "anthropic/claude-opus-5.6", thinking: "xhigh" });
-  assert.deepEqual(saved.agents.advisor, { model: "claude-fable-5-2", thinking: "high" });
+  assert.deepEqual(saved.agents.coder, { thinking: "low" }, "user row stays exactly as written");
+  assert.deepEqual(saved.agents.custom, { model: "claude-opus-5-6", thinking: "xhigh" },
+    "custom row stays exactly as written");
+  assert.equal(saved.agents.advisor, undefined, "base rows are not injected");
+  const resolution = loadModelModes({ cwd: project, agentDir: agent });
+  const resolvedCoder = await resolveAgentModelChoiceWithRegistry(
+    resolution, "coder", "stub/session-model", "low", registry);
+  assert.equal(resolvedCoder.model, "openrouter/anthropic/claude-opus-5.6");
+  assert.equal(resolvedCoder.thinking, "low");
+  const resolvedCustom = await resolveAgentModelChoiceWithRegistry(
+    resolution, "custom", "stub/session-model", "low", registry);
+  assert.equal(resolvedCustom.model, "openrouter/anthropic/claude-opus-5.6");
+  assert.equal(resolvedCustom.thinking, "xhigh");
 
   // Single mode is preserved too; a failed provider-only check writes nothing.
   writeFileSync(paths.project, JSON.stringify({ mode: "single", provider: "anthropic" }, null, 2) + "\n");
@@ -1180,6 +1185,85 @@ test("provider-only preserves mode, thinking, and custom rows while resolving id
   assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).mode, "single");
   assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).provider, "radius");
   assert.match(single.message, /Billed by radius\./);
+});
+
+test("a switch leaves the override to mode/provider and the agent follows later base-map changes", { concurrency: false }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  const basePath = join(root, "agent-models.json");
+  const base = JSON.parse(readFileSync(join(process.cwd(), "pwf", "data", "agent-models.json"), "utf8"));
+  writeFileSync(basePath, JSON.stringify(base, null, 2) + "\n");
+  process.env.PWF_AGENT_MODELS_FILE = basePath;
+  const paths = modelModesPaths(project, agent);
+  const registry = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+      radius: ["claude-opus-5-6", "claude-sonnet-5-6"],
+    },
+    list: true,
+    providerConfigured: { anthropic: true, radius: true },
+  });
+  const switched = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", provider: "radius", scope: "project", registry,
+  });
+  assert.equal(switched.ok, true, switched.message);
+  const saved = JSON.parse(readFileSync(paths.project, "utf8"));
+  assert.deepEqual(saved, { mode: "anthropic", provider: "radius" },
+    "switch writes only mode and provider");
+  const before = loadModelModes({ cwd: project, agentDir: agent });
+  const coderBefore = await resolveAgentModelChoiceWithRegistry(
+    before, "coder", "stub/session-model", "low", registry);
+  assert.equal(coderBefore.model, "radius/claude-opus-5-6");
+
+  base.agents.coder = { model: "claude-sonnet-5-6", thinking: "low" };
+  writeFileSync(basePath, JSON.stringify(base, null, 2) + "\n");
+  const after = loadModelModes({ cwd: project, agentDir: agent });
+  const coderAfter = await resolveAgentModelChoiceWithRegistry(
+    after, "coder", "stub/session-model", "low", registry);
+  assert.equal(coderAfter.model, "radius/claude-sonnet-5-6", "agent follows the changed base map");
+  assert.equal(coderAfter.thinking, "low");
+  const status = await renderModelModeStatus({
+    cwd: project, agentDir: agent, sessionModel: "stub/session-model", sessionThinking: "low", registry,
+  });
+  assert.match(status, /- coder: radius\/claude-sonnet-5-6, thinking low/);
+});
+
+test("a user custom row survives anthropic -> openrouter -> radius -> single unchanged", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
+  const customRow = { model: "claude-opus-5-6", thinking: "xhigh" };
+  writeFileSync(paths.project, JSON.stringify({
+    agents: { custom: customRow },
+  }, null, 2) + "\n");
+  const registry = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+      radius: ["claude-opus-5-6", "claude-sonnet-5-6"],
+      openrouter: ["anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6"],
+    },
+    list: true,
+    providerConfigured: { anthropic: true, radius: true, openrouter: true },
+  });
+  const steps: Array<{ mode?: "anthropic" | "single"; provider?: string }> = [
+    { mode: "anthropic", provider: "openrouter" },
+    { provider: "radius" },
+    { mode: "single" },
+  ];
+  for (const step of steps) {
+    const result = await setModelMode({
+      cwd: project, agentDir: agent, scope: "project", registry,
+      sessionModel: "stub/session-model", ...step,
+    });
+    assert.equal(result.ok, true, result.message);
+    const saved = JSON.parse(readFileSync(paths.project, "utf8"));
+    assert.deepEqual(saved.agents, { custom: customRow },
+      `custom row unchanged after ${JSON.stringify(step)}`);
+    assert.deepEqual(Object.keys(saved.agents), ["custom"],
+      `no base rows injected after ${JSON.stringify(step)}`);
+  }
+  const final = JSON.parse(readFileSync(paths.project, "utf8"));
+  assert.equal(final.mode, "single");
+  assert.equal(final.provider, "radius");
 });
 
 test("subagent and juror runtime use the registry-aware resolver so radius fallback starts on anthropic", { concurrency: false, timeout: 15000 }, async (t) => {
@@ -1290,7 +1374,7 @@ test("/model-mode and model_mode accept provider syntax for provider-only and an
   let saved = JSON.parse(readFileSync(paths.project, "utf8"));
   assert.equal(saved.mode, "anthropic");
   assert.equal(saved.provider, "openrouter");
-  assert.equal(saved.agents.coder.model, "anthropic/claude-opus-5.6");
+  assert.equal(saved.agents, undefined, "switch injects no agent rows");
 
   await command.handler("status", ctx);
   assert.equal(notifications.at(-1).split("\n")[0], "Agents use Anthropic models through your openrouter login");
@@ -1303,7 +1387,7 @@ test("/model-mode and model_mode accept provider syntax for provider-only and an
   saved = JSON.parse(readFileSync(paths.project, "utf8"));
   assert.equal(saved.mode, "anthropic");
   assert.equal(saved.provider, "radius");
-  assert.equal(saved.agents.coder.model, "claude-opus-5-6");
+  assert.equal(saved.agents, undefined, "provider switch injects no agent rows");
 
   const anthropicTool = await tool.execute("call-anthropic-provider",
     { action: "anthropic", provider: "openrouter", scope: "project" }, undefined, undefined, ctx);
@@ -1311,7 +1395,7 @@ test("/model-mode and model_mode accept provider syntax for provider-only and an
   assert.match(anthropicTool.content[0].text, /Model mode set to anthropic for this project/);
   saved = JSON.parse(readFileSync(paths.project, "utf8"));
   assert.equal(saved.provider, "openrouter");
-  assert.equal(saved.agents.coder.model, "anthropic/claude-opus-5.6");
+  assert.equal(saved.agents, undefined, "anthropic switch injects no agent rows");
   assert.equal(sent.length, 0, "provider switches start no model turn");
 });
 
