@@ -2124,6 +2124,17 @@ test("juror bash commands block scripts, test commands, writes and side effects 
     "git checkout -- calc.py",
     "git commit -am x",
     "git diff --output=out.patch",
+    "git -C /a push",
+    "git -C /a -c core.pager=x log",
+    "git -C /a diff --output=f",
+    "git -C",
+    "git -C /a",
+    "git -c x=y log",
+    "git --git-dir=/a log",
+    "git --exec-path=/a log",
+    "git --config-env=a=B log",
+    "git -C /a --work-tree /b status",
+    "git grep --open-files=x a",
     "cat long.py | tee out.txt",
     "echo $(rm -rf x)",
     "echo `rm -rf x`",
@@ -2155,6 +2166,9 @@ test("juror bash commands block scripts, test commands, writes and side effects 
   assert.equal(isJurorRole({ PI_WORKFORCE_CHILD: "juror" }), true);
   assert.equal(isJurorRole({ PI_WORKFORCE_CHILD: "coder", PI_WORKFORCE_JUROR: "" }), false);
   assert.equal(jurorBashBlockReason("python3 long.py")?.includes("recorded output"), true);
+  assert.match(jurorBashBlockReason("git -C /a push") ?? "", /the subcommand push is not one of/);
+  assert.match(jurorBashBlockReason("git -c x=y log") ?? "", /the option -c is not allowed before/);
+  assert.match(jurorBashBlockReason("git diff --output=f") ?? "", /the git option --output=f can write/);
 });
 
 test("juror read-only commands and file reads remain allowed", { concurrency: false }, async (t) => {
@@ -2180,6 +2194,9 @@ test("juror read-only commands and file reads remain allowed", { concurrency: fa
     "git diff --stat",
     "git status --short",
     "git show HEAD:long.py",
+    "git -C /a log",
+    "git -C /a -C b diff --stat",
+    "git --no-pager -C /a show HEAD",
   ];
   for (const [index, command] of allowed.entries()) {
     const input = { command };

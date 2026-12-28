@@ -438,15 +438,18 @@ function jurorReadOnlyCommandDetail(name: string, args: string[]): string | unde
     return undefined;
   }
   if (name === "git") {
-    const subcommand = args[0];
+    // Another folder is fine, as after cd; -c, --git-dir and the like can bring a program to run.
+    let index = 0;
+    while (args[index] === "--no-pager" || (args[index] === "-C" && index + 1 < args.length)) index += args[index] === "-C" ? 2 : 1;
+    const subcommand = args[index];
+    if (subcommand?.startsWith("-")) return `the option ${subcommand} is not allowed before the git subcommand, only -C <path> and --no-pager are`;
     if (!subcommand || !JUROR_GIT_READ_ONLY_SUBCOMMANDS.has(subcommand)) {
-      return "only read-only git subcommands are allowed";
+      return `${subcommand ? `the subcommand ${subcommand} is not` : "a subcommand is missing;"} one of the read-only git subcommands ` +
+        [...JUROR_GIT_READ_ONLY_SUBCOMMANDS].join(", ");
     }
-    if (args.some((arg) => arg === "--output" || arg.startsWith("--output=") ||
-      arg === "--ext-diff" || arg === "--textconv" || arg === "-O" || arg.startsWith("-O") ||
-      arg === "--open-files-in-pager" || arg.startsWith("--open-files-in-pager="))) {
-      return "git option can write a file or run a helper";
-    }
+    // Some subcommands take a shortened option, such as git grep --open-files.
+    const option = args.slice(index + 1).find((arg) => /^(?:--(?:ou|ext|textc|open)|-O)/.test(arg));
+    if (option) return `the git option ${option} can write a file or run a helper`;
     return undefined;
   }
   return undefined;

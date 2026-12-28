@@ -39,7 +39,7 @@ export function isWayBack(command: string, project: string, start: string): bool
 }
 
 function isGitWayBack([name, ...args]: string[]): boolean {
-  // Also shortened: --output writes a file, --ext-diff and --textconv start a program.
+  // --output writes a file, --ext-diff and --textconv start a program.
   if (args.some((arg) => /^--(?:ou|ext|textc)/.test(arg))) return false;
   if (name === "stash") return /^(?:pop|apply|list|show)$/.test(args[0] ?? "");
   return /^(?:switch|checkout|restore|status|log|diff)$/.test(name ?? "");

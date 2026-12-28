@@ -100,4 +100,5 @@ uses read-only shell commands (`cat`, `grep`, `ls`, `find`, `wc`, `head`, `tail`
 `git log`, `git diff`, `sha256sum`). Do not run scripts or project test commands, and do not
 re-run work to check it: a script with side effects would do its work twice. A claim that
 something was run is checked against the turn's recorded output, not by running it again.
-The guard blocks other commands for the juror role.
+The guard blocks other commands for the juror role: loops, `$(...)`, `python3`, `xargs` and `uniq`
+never run, so do not try them. `git -C <path> log` works for another folder.
