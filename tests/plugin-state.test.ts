@@ -153,6 +153,143 @@ test("stale writer and stale recovery locks are reclaimed safely", { concurrency
   assert.equal(existsSync(recovery), false);
 });
 
+test("a dead owner lock is still reclaimed immediately", { concurrency: false }, (t) => {
+  const root = isolated(t);
+  const stateRoot = paths(root).root;
+  mkdirSync(stateRoot, { recursive: true });
+  const lock = join(stateRoot, "writer.lock");
+  writeFileSync(lock, `${deadPid()}.deadbeef\n`);
+  const started = Date.now();
+  const result = withStateLock(root, () => {
+    assert.match(readFileSync(lock, "utf8"), new RegExp(`^${process.pid}\\.`));
+    return "reclaimed";
+  });
+  const elapsed = Date.now() - started;
+  assert.equal(result, "reclaimed");
+  assert.ok(elapsed < 1000, `reclaim took ${elapsed}ms`);
+  assert.equal(existsSync(lock), false);
+});
+
+test("8 concurrent processes calling withStateLock all succeed and lose no writes", { concurrency: false, timeout: 15000 }, async (t) => {
+  const root = isolated(t);
+  const ready = join(root, "ready");
+  const go = join(root, "go");
+  const counter = join(root, "counter.txt");
+  const writers = join(root, "writers.log");
+  const failures = join(root, "failures.log");
+  mkdirSync(ready);
+  const stateUrl = new URL("../pwf/plugin/state.ts", import.meta.url).href;
+  const script = String.raw`
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { withStateLock } from ${JSON.stringify(stateUrl)};
+const id = process.argv[1];
+const root = process.argv[2];
+writeFileSync(root + "/ready/" + id, "");
+while (!existsSync(root + "/go")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+try {
+  withStateLock(root, () => {
+    const counterPath = root + "/counter.txt";
+    const count = existsSync(counterPath) ? Number(readFileSync(counterPath, "utf8").trim()) : 0;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+    writeFileSync(counterPath, String(count + 1));
+    appendFileSync(root + "/writers.log", id + "\n");
+  });
+} catch (error) {
+  appendFileSync(root + "/failures.log", id + " " +
+    String(error && error.message || error).replace(/\n/g, " ") + "\n");
+  process.exitCode = 1;
+}
+`;
+  const count = 8;
+  const children = Array.from({ length: count }, (_, index) =>
+    spawnNode(script, [String(index), root], t));
+  try {
+    for (let index = 0; index < count; index += 1) await waitForFile(join(ready, String(index)));
+    writeFileSync(go, "go");
+    const codes = await Promise.all(children.map((child) => child.exited));
+    for (let index = 0; index < count; index += 1) {
+      assert.equal(codes[index], 0, children[index].stderr());
+    }
+  } finally {
+    writeFileSync(go, "go");
+  }
+  assert.equal(existsSync(failures), false, existsSync(failures) ? readFileSync(failures, "utf8") : "");
+  assert.equal(Number(readFileSync(counter, "utf8").trim()), count);
+  const ids = readFileSync(writers, "utf8").trim().split("\n").filter(Boolean).sort();
+  assert.deepEqual(ids, Array.from({ length: count }, (_, index) => String(index)).sort());
+  assert.equal(existsSync(join(paths(root).root, "writer.lock")), false);
+});
+
+test("a live holder past the wait limit produces the loud active error", { concurrency: false, timeout: 10000 }, async (t) => {
+  const root = isolated(t);
+  const stateRoot = paths(root).root;
+  mkdirSync(stateRoot, { recursive: true });
+  const ready = join(root, "holder-ready");
+  const script = String.raw`
+import { writeFileSync } from "node:fs";
+const ready = process.argv[1];
+writeFileSync(ready, String(process.pid));
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000);
+`;
+  const holder = spawnNode(script, [ready], t);
+  await waitForFile(ready);
+  const token = `${holder.child.pid}.c0ffee`;
+  const lock = join(stateRoot, "writer.lock");
+  writeFileSync(lock, token + "\n");
+  const started = Date.now();
+  assert.throws(
+    () => withStateLock(root, () => "never"),
+    new RegExp(`workforce writer active \\(pid ${holder.child.pid}\\); no state changed`),
+  );
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed >= 2900, `expected wait near 3s, got ${elapsed}ms`);
+  assert.ok(elapsed < 6000, `waited too long: ${elapsed}ms`);
+  assert.equal(readFileSync(lock, "utf8"), token + "\n");
+});
+
+test("a nested withStateLock in the same process throws at once", { concurrency: false }, (t) => {
+  const root = isolated(t);
+  const result = withStateLock(root, () => {
+    const started = Date.now();
+    assert.throws(
+      () => withStateLock(root, () => "inner"),
+      new RegExp(`workforce writer active \\(pid ${process.pid}\\); no state changed`),
+    );
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 500, `nested lock waited ${elapsed}ms`);
+    return "outer";
+  });
+  assert.equal(result, "outer");
+  assert.equal(existsSync(join(paths(root).root, "writer.lock")), false);
+});
+
+test("an empty lock file being created retries until a valid token appears", { concurrency: false, timeout: 10000 }, async (t) => {
+  const root = isolated(t);
+  const stateRoot = paths(root).root;
+  mkdirSync(stateRoot, { recursive: true });
+  const lock = join(stateRoot, "writer.lock");
+  writeFileSync(lock, "");
+  const staleToken = `${deadPid()}.abcdef`;
+  const creatorScript = String.raw`
+import { writeFileSync } from "node:fs";
+const lock = process.argv[1];
+const token = process.argv[2];
+const delay = Number(process.argv[3]);
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+writeFileSync(lock, token + "\n");
+`;
+  const creator = spawnNode(creatorScript, [lock, staleToken, "80"], t);
+  const started = Date.now();
+  const result = withStateLock(root, () => {
+    assert.match(readFileSync(lock, "utf8"), new RegExp(`^${process.pid}\\.`));
+    return "created";
+  });
+  assert.equal(result, "created");
+  assert.ok(Date.now() - started >= 40, "should have retried while the lock was empty");
+  assert.equal(await creator.exited, 0, creator.stderr());
+  assert.equal(existsSync(lock), false);
+});
+
 test("concurrent writers do not both enter after a stale lock", { concurrency: false, timeout: 15000 }, async (t) => {
   const root = isolated(t);
   const stateRoot = paths(root).root;
@@ -248,10 +385,10 @@ withStateLock(root, () => {
   await waitForFile(ready);
   const during = loadAllSessionLedgers(root).get("s1")?.issues.find((row) => row.id === work.issue.id);
   assert.equal(during?.state, "open");
-  assert.equal(during?.title, "");
+  assert.equal(during?.title, "writer title");
   assert.equal(await writer.exited, 0, writer.stderr());
   assert.equal(readJsonFile<any>(work.issuePath).title, "writer title");
-  assert.equal(readJsonFile<any>(work.issuePath).state, "closed");
+  assert.equal(readJsonFile<any>(work.issuePath).state, "open");
   assert.doesNotThrow(() => assertOwnedWritable(root, work.issuePath));
 
   const persisted = loadAllSessionLedgers(root).get("s1")?.issues.find((row) => row.id === work.issue.id);

@@ -234,6 +234,9 @@ function readLockOwner(lock: string, label: string): string | undefined {
     if (error?.code === "ENOENT") return undefined;
     throw new Error(`workforce ${label} lock is unreadable; no state changed: ${lock}`);
   }
+  // An empty file is a lock another writer is still creating; retry rather
+  // than treating it as malformed.
+  if (owner === "") return "";
   if (!/^\d+\.[0-9a-f]+$/.test(owner)) {
     throw new Error(`workforce ${label} lock is malformed; no state changed: ${lock}`);
   }
@@ -255,27 +258,57 @@ function staleRecoveryLockPath(lock: string, staleOwner: string): string {
 }
 
 const MAX_RECOVERY_DEPTH = 8;
+const LOCK_WAIT_BUDGET_MS = 3000;
+const lockWaitBuffer = new Int32Array(new SharedArrayBuffer(4));
+
+function waitLockRetry(): void {
+  const jitter = 10 + Math.floor(Math.random() * 16);
+  Atomics.wait(lockWaitBuffer, 0, 0, jitter);
+}
 
 /**
- * Acquire a lock file without waiting. A dead owner's lock is reclaimed while
- * holding a recovery lock keyed by the stale token, so concurrent reclaimers
- * re-read and unlink under serialization instead of deleting a fresh lock.
+ * Acquire a lock file. A dead owner's lock is reclaimed at once while holding
+ * a recovery lock keyed by the stale token, so concurrent reclaimers re-read
+ * and unlink under serialization instead of deleting a fresh lock. A live
+ * owner in another process is waited for with short jittered Atomics.wait
+ * sleeps up to about three seconds; a lock held by this same process (a
+ * nested call) fails at once, as does malformed lock content.
  */
-function acquireLockFile(lock: string, label: string, token: string, depth = 0): void {
-  for (let attempt = 0; attempt < 4; attempt += 1) {
+function acquireLockFile(
+  lock: string,
+  label: string,
+  token: string,
+  depth = 0,
+  deadline = Date.now() + LOCK_WAIT_BUDGET_MS,
+): void {
+  for (;;) {
     if (createLockFile(lock, token)) return;
     const owner = readLockOwner(lock, label);
-    if (owner === undefined) continue;
+    if (owner === undefined || owner === "") {
+      // Missing lock or a file another writer has not finished writing yet.
+      if (Date.now() >= deadline) {
+        throw new Error(`workforce ${label} lock busy; no state changed: ${lock}`);
+      }
+      waitLockRetry();
+      continue;
+    }
     const pid = Number(owner.split(".")[0]);
     if (processAlive(pid)) {
-      throw new Error(`workforce ${label} active (pid ${pid}); no state changed`);
+      if (pid === process.pid) {
+        throw new Error(`workforce ${label} active (pid ${pid}); no state changed`);
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`workforce ${label} active (pid ${pid}); no state changed`);
+      }
+      waitLockRetry();
+      continue;
     }
     if (depth >= MAX_RECOVERY_DEPTH) {
       throw new Error(`workforce ${label} lock recovery depth exceeded; no state changed: ${lock}`);
     }
     const recovery = staleRecoveryLockPath(lock, owner);
     const recoveryToken = `${process.pid}.${randomBytes(6).toString("hex")}`;
-    acquireLockFile(recovery, label === "writer" ? "writer recovery" : `${label} recovery`, recoveryToken, depth + 1);
+    acquireLockFile(recovery, label === "writer" ? "writer recovery" : `${label} recovery`, recoveryToken, depth + 1, deadline);
     try {
       const current = readLockOwner(lock, label);
       if (current === owner && !processAlive(Number(current.split(".")[0]))) {
@@ -289,12 +322,13 @@ function acquireLockFile(lock: string, label: string, token: string, depth = 0):
       releaseLockFile(recovery, recoveryToken, label === "writer" ? "writer recovery" : `${label} recovery`);
     }
   }
-  throw new Error(`workforce ${label} lock busy; no state changed: ${lock}`);
 }
 
 /**
- * Serialize writers without waiting. A dead owner's lock is reclaimed; a live
- * owner produces a loud busy error rather than blocking a light command.
+ * Serialize writers. A dead owner's lock is reclaimed at once; a live owner in
+ * another process is waited for (short jittered Atomics.wait sleeps, about
+ * three seconds total) before producing a loud busy error. A nested call in
+ * this same process fails at once.
  */
 export function withStateLock<T>(cwd: string, operation: () => T): T {
   const root = paths(cwd).root;
