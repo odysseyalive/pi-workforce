@@ -24,7 +24,7 @@ import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
 import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedFor, checklistPrompt, createIssue, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
 import { composePrompt, continuationReason, runJuror, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
-import { emptyChannels, ledgerDegraded, ledgerInput, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
+import { emptyChannels, ledgerDegraded, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
 import { registerQuestionTool } from "./question.ts";
 import { DELEGATION_GUIDANCE, registerNestedStepCap, registerSubagentTool, type LiveAgentSnapshot } from "./subagent.ts";
@@ -1114,6 +1114,22 @@ export default function workforce(pi: ExtensionAPI): void {
     const session = sessionId(ctx);
     let issueId = currentIssue.get(session);
     const reply = assistantText(event.message);
+    const incomingEntries = Array.isArray(event.entries) ? event.entries.slice() : [];
+    const incomingCount = incomingEntries.length;
+    const printMode = ctx.mode === "print";
+    // Pi print mode prints only when the final message is the assistant's; drop trailing
+    // custom messages this handler added when the turn really ends, keeping their text.
+    const finishEntries = (): any[] => {
+      if (!printMode) return event.entries;
+      const added = Array.isArray(event.entries) ? event.entries.slice(incomingCount) : [];
+      const dropped = added.filter((entry: any) => entry?.type === "custom_message");
+      if (dropped.length) {
+        try { ledgerPrintDropped(ctx.cwd, session, issueId, dropped); }
+        catch (error) { degrade(ctx, "ledger_print_dropped", error); }
+      }
+      const kept = added.filter((entry: any) => entry?.type !== "custom_message");
+      return [...incomingEntries, ...kept];
+    };
     try {
       const sessionChannels = channels.get(session) ?? emptyChannels();
       if (issueId) checkAndRecoverAsks(ctx, session, issueId);
@@ -1296,7 +1312,7 @@ export default function workforce(pi: ExtensionAPI): void {
             if (!heldRow || heldByAgent(heldRow)) loop.worked = null;
           }
           refreshWorkforceUi(ctx, session, issueId);
-          return { entries: event.entries };
+          return { entries: finishEntries() };
         }
       }
       if (!answeredSide) {
@@ -1397,7 +1413,7 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       if (loopDisabled || !loop) {
         refreshWorkforceUi(ctx, session, issueId);
-        return { entries: event.entries };
+        return { entries: finishEntries() };
       }
       const queueNow = queueForSession(ctx.cwd, session, issueId, { liveSpawnIds });
       const rows = queueNow.rows;
@@ -1433,7 +1449,7 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       if (loop.choiceSent) {
         refreshWorkforceUi(ctx, session, issueId);
-        return { entries: event.entries };
+        return { entries: finishEntries() };
       }
       const wrote = Boolean(issue && (issue.items ?? []).some((item: any) =>
         item && !item.channel && item.fallback !== true));
@@ -1508,14 +1524,14 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       if (closedWithNoWork) {
         loop.planned = "";
-        return { entries: event.entries };
+        return { entries: finishEntries() };
       }
       try { writeQueueFile(ctx.cwd, session, issueId); }
       catch (error) { degrade(ctx, "queue_file", error); }
       if (!wl.continue) {
         loop.planned = "";
         refreshWorkforceUi(ctx, session, issueId);
-        return { entries: event.entries };
+        return { entries: finishEntries() };
       }
       loop.count += 1;
       if (wl.choice) {
@@ -1543,7 +1559,12 @@ export default function workforce(pi: ExtensionAPI): void {
         ],
         continue: true,
       };
-    } catch (error) { degrade(ctx, "turn_end", error); }
+    } catch (error) {
+      degrade(ctx, "turn_end", error);
+      if (printMode && Array.isArray(event.entries) && event.entries.length > incomingCount) {
+        return { entries: finishEntries() };
+      }
+    }
   });
 
   pi.registerCommand("workforce", {

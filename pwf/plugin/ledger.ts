@@ -1,11 +1,11 @@
-/** Append-only metadata ledger: digests and counts, never prompt/tool contents. */
+/** Append-only metadata ledger: digests and counts; dropped print-mode stop lines keep their text. */
 import { join } from "node:path";
 import { SENSES, type Sense } from "./classify.ts";
 import { appendOwnedJsonl, paths, safeId, sha256, utcNow, withStateLock } from "./state.ts";
 
 export interface LedgerRecord {
   version: 1;
-  kind: "input" | "tool" | "turn_end" | "gate" | "degraded";
+  kind: "input" | "tool" | "turn_end" | "gate" | "degraded" | "print_dropped";
   timestamp: string;
   [key: string]: unknown;
 }
@@ -88,5 +88,22 @@ export function ledgerDegraded(cwd: string, sessionId: string, where: string, me
     kind: "degraded",
     where,
     message: message.slice(0, 500),
+  });
+}
+
+export interface DroppedMessageEntry {
+  customType?: string;
+  content?: unknown;
+}
+
+export function ledgerPrintDropped(cwd: string, sessionId: string, issue: string | undefined,
+  entries: DroppedMessageEntry[]): void {
+  append(cwd, sessionId, {
+    kind: "print_dropped",
+    issue,
+    entries: entries.map((entry) => ({
+      customType: entry.customType ?? "",
+      content: typeof entry.content === "string" ? entry.content : String(entry.content ?? ""),
+    })),
   });
 }
