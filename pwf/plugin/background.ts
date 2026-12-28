@@ -1,11 +1,11 @@
 /** Automatic detached-process capture and wf-bg-watch integration. */
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentDir } from "./config.ts";
-import { commandInvocations, describeScriptCommand } from "./heavy.ts";
+import { commandInvocations, describeScriptCommand, extractScriptDescription } from "./heavy.ts";
 import { normalizeAgentDescription } from "./short-text.ts";
 
 const LIGHT_COMMANDS = new Set([
@@ -62,6 +62,207 @@ export function extractBackgroundPid(text: string): number | undefined {
 export function extractBackgroundLog(text: string): string | undefined {
   const match = /PWF_BG_LOG=([^\r\n]+?)(?:\\n|[\r\n]|$)/.exec(text);
   return match ? match[1].trim() : undefined;
+}
+
+export const OBSERVATION_TOKEN_ENV = "PWF_JOB_TOKEN";
+export const OBSERVATION_JOB_MARKER = "PWF_OBS_JOB";
+
+export function createObservationToken(): string {
+  return randomBytes(12).toString("hex");
+}
+
+/**
+ * Run the command in the current shell, tagged with a unique token so leftover
+ * child processes can be found afterwards. The original command's output and
+ * exit status are preserved; live shell jobs are also listed as marker lines.
+ */
+export function wrapObservedCommand(command: string, token: string): string {
+  return `export ${OBSERVATION_TOKEN_ENV}=${quoteShellArg(token)}\n` +
+    `${command}\n` +
+    `__pwf_obs_ec=$?\n` +
+    `for __pwf_obs_pid in $(jobs -p 2>/dev/null); do\n` +
+    `  if kill -0 "$__pwf_obs_pid" 2>/dev/null; then printf '\\n${OBSERVATION_JOB_MARKER}=%s\\n' "$__pwf_obs_pid"; fi\n` +
+    `done\n` +
+    `exit "$__pwf_obs_ec"`;
+}
+
+export function extractObservedJobPids(text: string): number[] {
+  const pids: number[] = [];
+  const pattern = new RegExp(`^\\s*${OBSERVATION_JOB_MARKER}=(\\d+)\\s*$`, "gm");
+  const source = String(text ?? "");
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(source)) !== null) {
+    const pid = Number(match[1]);
+    if (Number.isInteger(pid) && pid > 0 && !pids.includes(pid)) pids.push(pid);
+  }
+  return pids;
+}
+
+export function stripObservedJobMarkers(text: string): string {
+  return String(text ?? "").replace(new RegExp(`\\n?${OBSERVATION_JOB_MARKER}=\\d+\\n?`, "g"), "");
+}
+
+interface ProcSnapshot {
+  pid: number;
+  ppid: number;
+  state: string;
+}
+
+function readProcSnapshot(pid: number): ProcSnapshot | undefined {
+  try {
+    const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const close = raw.lastIndexOf(")");
+    if (close < 0) return undefined;
+    const tail = raw.slice(close + 2).trim().split(/\s+/);
+    if (tail.length < 2) return undefined;
+    const ppid = Number(tail[1]);
+    if (!Number.isInteger(ppid)) return undefined;
+    return { pid, ppid, state: tail[0] };
+  } catch {
+    return undefined;
+  }
+}
+
+function procRunning(pid: number): boolean {
+  const snapshot = readProcSnapshot(pid);
+  return Boolean(snapshot && snapshot.state !== "Z" && snapshot.state !== "X");
+}
+
+function procHasObservationToken(pid: number, token: string): boolean {
+  try {
+    const environ = readFileSync(`/proc/${pid}/environ`, "utf8");
+    return (`\u0000${environ}\u0000`).includes(`\u0000${OBSERVATION_TOKEN_ENV}=${token}\u0000`);
+  } catch {
+    return false;
+  }
+}
+
+function readProcCommand(pid: number): string {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8")
+      .split("\u0000").filter((part) => part.length > 0).join(" ").trim();
+  } catch {
+    return "";
+  }
+}
+
+function readProcLogPath(pid: number): string | undefined {
+  for (const fd of ["1", "2"]) {
+    try {
+      const target = readlinkSync(`/proc/${pid}/fd/${fd}`);
+      if (!target.startsWith("/") || target.startsWith("/dev/") || target.endsWith(" (deleted)")) continue;
+      if (statSync(target).isFile()) return target;
+    } catch { /* descriptor may be gone or not a regular file */ }
+  }
+  return undefined;
+}
+
+export interface ObservedLeftoverProcess {
+  pid: number;
+  command: string;
+  logPath?: string;
+}
+
+/**
+ * Find live processes left by one observed command, using both the unique
+ * environment token (covers subshell/orphan/nohup/setsid children) and direct
+ * shell job pids. Only top-level processes are returned; descendants of an
+ * already tracked pid belong to that job.
+ */
+export function detectObservedLeftovers(token: string,
+  options: { excludePids?: number[]; markerPids?: number[] } = {}): ObservedLeftoverProcess[] {
+  if (!token) return [];
+  const exclude = new Set<number>();
+  for (const value of options.excludePids ?? []) {
+    if (Number.isInteger(value) && value > 0) exclude.add(value);
+  }
+  const snapshots = new Map<number, ProcSnapshot | undefined>();
+  const snapshot = (pid: number): ProcSnapshot | undefined => {
+    if (!snapshots.has(pid)) snapshots.set(pid, readProcSnapshot(pid));
+    return snapshots.get(pid);
+  };
+  const candidates = new Set<number>();
+  let entries: string[] = [];
+  try { entries = readdirSync("/proc"); } catch { entries = []; }
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+    const info = snapshot(pid);
+    if (!info || info.state === "Z" || info.state === "X") continue;
+    if (!procHasObservationToken(pid, token)) continue;
+    candidates.add(pid);
+  }
+  const excluded = (pid: number): boolean => {
+    if (exclude.has(pid)) return true;
+    for (const blocked of exclude) {
+      let current = pid;
+      let guard = 0;
+      while (current > 1 && guard++ < 128) {
+        if (current === blocked) return true;
+        const info = snapshot(current);
+        if (!info || info.ppid <= 0) break;
+        if (info.ppid === blocked) return true;
+        current = info.ppid;
+      }
+    }
+    return false;
+  };
+  const hasCandidateAncestor = (pid: number): boolean => {
+    let current = pid;
+    let guard = 0;
+    while (guard++ < 128) {
+      const info = snapshot(current);
+      if (!info || info.ppid <= 1) return false;
+      current = info.ppid;
+      if (candidates.has(current)) return true;
+    }
+    return false;
+  };
+  const roots: number[] = [];
+  const seen = new Set<number>();
+  const addRoot = (pid: number) => {
+    if (!Number.isInteger(pid) || pid <= 0 || seen.has(pid)) return;
+    if (excluded(pid) || !procRunning(pid)) return;
+    seen.add(pid);
+    roots.push(pid);
+  };
+  for (const pid of candidates) {
+    if (excluded(pid) || hasCandidateAncestor(pid)) continue;
+    addRoot(pid);
+  }
+  for (const pid of options.markerPids ?? []) {
+    if (excluded(pid)) continue;
+    if (candidates.has(pid) && hasCandidateAncestor(pid)) continue;
+    addRoot(pid);
+  }
+  roots.sort((left, right) => left - right);
+  return roots.map((pid) => {
+    const command = readProcCommand(pid);
+    const logPath = readProcLogPath(pid);
+    return { pid, command, ...(logPath ? { logPath } : {}) };
+  });
+}
+
+/** Per-job description from its own command, honoring a single job's explicit comment. */
+export function describeObservedJob(originalCommand: string, jobCommand: string, jobCount: number): string {
+  if (jobCount <= 1) {
+    const explicit = extractScriptDescription(originalCommand);
+    if (explicit) return explicit;
+  }
+  const own = String(jobCommand ?? "").trim();
+  if (own) return describeScriptCommand(own);
+  return describeScriptCommand(originalCommand);
+}
+
+/** Description for one tracked pid, using its own process command when several jobs share a call. */
+export function describeProcessJob(pid: number, originalCommand: string,
+  fallbackDescription: string, jobCount: number): string {
+  const own = readProcCommand(pid);
+  if (jobCount > 1 && own) return describeObservedJob(originalCommand, own, jobCount);
+  const fallback = normalizeAgentDescription(fallbackDescription);
+  if (fallback) return fallback;
+  return describeObservedJob(originalCommand, own, jobCount);
 }
 
 function quoteShellArg(value: string): string {

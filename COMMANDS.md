@@ -104,7 +104,8 @@ TUI modes.
 | Agent view | `PgUp` / `PgDn` | Scroll the conversation transcript; reaching the bottom resumes live tail |
 | Agent view | `ctrl+u` | Clear the agent editor draft |
 
-Focus hints: `↓ to select an agent` while the editor has focus;
+Focus hints: `↓ to select an agent` while the editor has focus (or `↓ to see scripts` when
+only scripts are running);
 `enter to view · x to stop · ctrl+x ctrl+k to stop all · ←/→ scripts · esc to go back` on the Agents
 tab and `←/→ agents · esc to go back` on the Scripts tab (narrow widths shorten without cutting
 `esc back`). The same tabs and hints appear in the list below an opened agent view. Stopping shows

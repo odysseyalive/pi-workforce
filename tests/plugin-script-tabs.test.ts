@@ -83,7 +83,14 @@ test("S1b tabs switch with left and right wrapping, empty tabs stay visible, scr
   assert.ok(noAgents.includes("No agents"));
   const scriptsOnly = renderAgentListLines([], createAgentListState(), 80, NOW, { focused: false, scripts: SCRIPTS });
   assert.equal(scriptsOnly[0], "Agents 0 · [Scripts 2]");
+  assert.equal(scriptsOnly[1], "↓ to see scripts");
+  assert.equal(renderAgentListLines([], createAgentListState(), 110, NOW, { focused: false, scripts: SCRIPTS })[1],
+    "↓ to see scripts");
   assert.ok(scriptsOnly.some((line) => line.includes("Run the parser checks")));
+  const scriptsAndAgents = renderAgentListLines(AGENTS, createAgentListState({ tab: "scripts" }), 80, NOW,
+    { focused: false, scripts: SCRIPTS });
+  assert.equal(scriptsAndAgents[1], AGENT_LIST_HINT_EDITOR,
+    "the prompt hint keeps naming agents when an agent exists even if Scripts was viewed");
   assert.deepEqual(renderAgentListLines([], createAgentListState(), 80, NOW, { focused: true, scripts: [] }), []);
 });
 

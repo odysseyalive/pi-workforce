@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -186,6 +186,180 @@ test("background and heavy wrappers pass --description from the command comment 
   } finally {
     child.kill("SIGKILL");
     await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  }
+});
+
+function installScriptSidecars(project: string): void {
+  const bin = join(project, ".pi", "workforce", "bin");
+  mkdirSync(bin, { recursive: true });
+  for (const name of ["wf-heavy", "wf-bg-watch"]) {
+    copyFileSync(join(process.cwd(), "pwf", "bin", name), join(bin, name));
+    chmodSync(join(bin, name), 0o755);
+  }
+}
+
+function scriptGuardHarness(project: string, session: string) {
+  const handlers = new Map<string, any>();
+  const messages: any[] = [];
+  const pi: any = {
+    on(event: string, handler: any) { handlers.set(event, handler); },
+    sendMessage(message: any, options: any) { messages.push({ message, options }); return Promise.resolve(); },
+  };
+  registerGuards(pi, {});
+  const ctx = {
+    cwd: project, hasUI: true,
+    sessionManager: { getSessionId: () => session },
+    ui: { notify() {}, setWidget() {}, setStatus() {} },
+  };
+  return { handlers, ctx, messages };
+}
+
+function processAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (error: any) { return error?.code === "EPERM"; }
+}
+
+function bgJobs(): any[] {
+  try {
+    const state = JSON.parse(readFileSync(join(process.env.WORKFORCE_BG_DIR!, "state.json"), "utf8"));
+    return Array.isArray(state.jobs) ? state.jobs : [];
+  } catch { return []; }
+}
+
+function resetBgState(): void {
+  writeState(process.env.WORKFORCE_BG_DIR!, { version: 1, jobs: [], notices: [] });
+}
+
+async function stopJobs(pids: number[]): Promise<void> {
+  for (const pid of pids) {
+    try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+  }
+  const start = Date.now();
+  while (pids.some((pid) => processAlive(pid)) && Date.now() - start < 3000) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+async function runObservedCommand(harness: any, project: string, callId: string, command: string) {
+  const input: any = { command };
+  await harness.handlers.get("tool_call")({ toolName: "bash", toolCallId: callId, input }, harness.ctx);
+  const run = spawnSync("bash", ["-c", input.command], {
+    cwd: project, env: process.env, encoding: "utf8", timeout: 15000,
+  });
+  const toolResult = await harness.handlers.get("tool_result")({
+    toolName: "bash", toolCallId: callId, input,
+    content: [{ type: "text", text: run.stdout }],
+  }, harness.ctx);
+  const visible = toolResult ? toolResult.content.map((b: any) => b.text).join("") : run.stdout;
+  return { input, run, toolResult, visible };
+}
+
+function writeSlowScript(project: string, name: string): void {
+  writeFileSync(join(project, name), "import time\ntime.sleep(30)\n");
+}
+
+test("S2 real leftover scripts are tracked for & mid-command, two jobs, nohup, setsid, and trailing & with per-job descriptions", { concurrency: false, timeout: 30000 }, async (t) => {
+  const { project } = isolated(t);
+  installScriptSidecars(project);
+  writeSlowScript(project, "slow_report.py");
+  writeSlowScript(project, "slow_summary.py");
+  const session = "ses-s2-real";
+  const harness = scriptGuardHarness(project, session);
+  try {
+    const scenarios: Array<{ name: string; command: string; expectCount: number; expectDescriptions: string[]; log?: string }> = [
+      { name: "amp-middle", command: "python3 slow_report.py & echo started", expectCount: 1, expectDescriptions: ["Run slow_report.py"] },
+      { name: "two-jobs", command: "python3 slow_report.py & python3 slow_summary.py & echo started", expectCount: 2, expectDescriptions: ["Run slow_report.py", "Run slow_summary.py"] },
+      { name: "nohup", command: "nohup python3 slow_report.py > slow_report.log 2>&1 & echo \"pid $!\"", expectCount: 1, expectDescriptions: ["Run slow_report.py"], log: "slow_report.log" },
+      { name: "setsid", command: "setsid python3 slow_report.py & echo started", expectCount: 1, expectDescriptions: ["Run slow_report.py"] },
+      { name: "trailing", command: "python3 slow_report.py &", expectCount: 1, expectDescriptions: ["Run slow_report.py"] },
+    ];
+    for (const scenario of scenarios) {
+      resetBgState();
+      const result = await runObservedCommand(harness, project, `call-${scenario.name}`, scenario.command);
+      assert.equal(result.run.status, 0, `${scenario.name}: ${result.run.stderr}`);
+      const scripts = listSessionScripts(project, session);
+      assert.equal(scripts.length, scenario.expectCount, scenario.name);
+      assert.deepEqual(scripts.map((row) => row.description).sort(), scenario.expectDescriptions.slice().sort(), scenario.name);
+      const counts = activityCounts(project, session);
+      assert.equal(counts.runningScripts, scenario.expectCount, scenario.name);
+      assert.equal(counts.background, scenario.expectCount, scenario.name);
+      const jobs = bgJobs();
+      assert.equal(jobs.length, scenario.expectCount, scenario.name);
+      assert.deepEqual(jobs.map((job) => job.description).sort(), scenario.expectDescriptions.slice().sort(), scenario.name);
+      for (const job of jobs) assert.equal(processAlive(job.pid), true, `${scenario.name}: job pid stays alive`);
+      if (scenario.name === "nohup") {
+        assert.match(result.visible.trim(), /^pid \d+$/);
+        assert.ok(String(jobs[0].log).endsWith(scenario.log!));
+      } else if (scenario.name === "trailing") {
+        assert.match(result.visible.trim(), /^Running in background \(pid \d+\)\.$/);
+      } else {
+        assert.equal(result.visible.trim(), "started", `${scenario.name}: normal output is preserved`);
+        assert.equal(result.visible.includes("PWF_"), false, `${scenario.name}: internal markers stay hidden`);
+      }
+      await stopJobs(jobs.map((job) => job.pid));
+    }
+  } finally {
+    await stopJobs(bgJobs().map((job) => job.pid));
+  }
+});
+
+test("S2 non-auto-wrapped commands are observed, silent commands register nothing, and exit status is preserved", { concurrency: false, timeout: 20000 }, async (t) => {
+  const { project } = isolated(t);
+  installScriptSidecars(project);
+  const session = "ses-s2-light";
+  const harness = scriptGuardHarness(project, session);
+  try {
+    resetBgState();
+    const light = await runObservedCommand(harness, project, "call-light-leftover", "tail -f /dev/null & echo ready");
+    assert.equal(light.run.status, 0);
+    assert.equal(light.visible.trim(), "ready", "marker lines are stripped from normal output");
+    const scripts = listSessionScripts(project, session);
+    assert.equal(scripts.length, 1);
+    assert.equal(scripts[0].description, "Run a tail command");
+    assert.equal(activityCounts(project, session).runningScripts, 1);
+    assert.equal(bgJobs().length, 1);
+    await stopJobs(bgJobs().map((job) => job.pid));
+
+    resetBgState();
+    const none = await runObservedCommand(harness, project, "call-nothing", "printf nothing-left");
+    assert.equal(none.run.status, 0);
+    assert.equal(none.run.stdout, "nothing-left");
+    assert.equal(listSessionScripts(project, session).length, 0);
+    assert.equal(activityCounts(project, session).runningScripts, 0);
+    assert.equal(bgJobs().length, 0);
+
+    const failed = await runObservedCommand(harness, project, "call-exit", "sh -c 'printf out; exit 7'");
+    assert.equal(failed.run.status, 7, "exit status is preserved");
+    assert.equal(failed.run.stdout, "out");
+    assert.equal(listSessionScripts(project, session).length, 0);
+  } finally {
+    await stopJobs(bgJobs().map((job) => job.pid));
+  }
+});
+
+test("S2 leftover script end produces a background notice and keeps the session busy while running", { concurrency: false, timeout: 20000 }, async (t) => {
+  const { project } = isolated(t);
+  installScriptSidecars(project);
+  process.env.WORKFORCE_BG_NOTIFY_MS = "40";
+  writeSlowScript(project, "slow_finish.py");
+  const session = "ses-s2-end";
+  const harness = scriptGuardHarness(project, session);
+  try {
+    resetBgState();
+    const result = await runObservedCommand(harness, project, "call-slow-finish", "python3 slow_finish.py & echo started");
+    assert.equal(result.run.status, 0);
+    assert.equal(activityCounts(project, session).runningScripts, 1);
+    const jobs = bgJobs();
+    assert.equal(jobs.length, 1);
+    await stopJobs([jobs[0].pid]);
+    const event: any = { systemPromptOptions: { sections: {} }, systemPrompt: "base" };
+    await harness.handlers.get("before_agent_start")(event, harness.ctx);
+    assert.match(String(event.systemPromptOptions.sections["workforce-bg"] ?? ""), /Background job ended/);
+    const after = bgJobs();
+    assert.equal(after[0].state, "done");
+    assert.equal(activityCounts(project, session).runningScripts, 0);
+  } finally {
+    await stopJobs(bgJobs().map((job) => job.pid));
   }
 });
 

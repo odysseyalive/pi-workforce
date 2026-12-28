@@ -231,6 +231,7 @@ export interface AgentListRenderOptions {
 export type AgentListRenderOptionInput = boolean | "editor" | "list" | AgentListRenderOptions | null | undefined;
 
 export const AGENT_LIST_HINT_EDITOR = "↓ to select an agent";
+export const AGENT_LIST_HINT_EDITOR_SCRIPTS = "↓ to see scripts";
 export const AGENT_LIST_HINT_LIST =
   "enter to view · x to stop · ctrl+x ctrl+k to stop all · ←/→ scripts · esc to go back";
 export const AGENT_LIST_HINT_SCRIPTS = "←/→ agents · esc to go back";
@@ -264,7 +265,9 @@ function resolveRenderTab(options?: AgentListRenderOptionInput, agentCount = 0,
 }
 
 export function agentListHintText(focused?: AgentListRenderOptionInput, tab: AgentListTab = "agents"): string {
-  if (!resolveRenderFocused(focused)) return AGENT_LIST_HINT_EDITOR;
+  if (!resolveRenderFocused(focused)) {
+    return tab === "scripts" ? AGENT_LIST_HINT_EDITOR_SCRIPTS : AGENT_LIST_HINT_EDITOR;
+  }
   return tab === "scripts" ? AGENT_LIST_HINT_SCRIPTS : AGENT_LIST_HINT_LIST;
 }
 
@@ -273,7 +276,7 @@ export function renderAgentListHintLine(width?: number, options?: AgentListRende
   const maxWidth = resolveTerminalWidth(width);
   const focused = resolveRenderFocused(options);
   if (!focused) {
-    const text = AGENT_LIST_HINT_EDITOR;
+    const text = tab === "scripts" ? AGENT_LIST_HINT_EDITOR_SCRIPTS : AGENT_LIST_HINT_EDITOR;
     return visibleWidth(text) <= maxWidth ? text : cutToWidth(text, maxWidth, "...");
   }
   const candidates = tab === "scripts"
@@ -446,8 +449,10 @@ export function renderAgentListLines(agents?: Array<LiveAgentSnapshot | any> | n
   const resolvedTab: AgentListTab = state?.tab === "scripts" ? "scripts" : "agents";
   const activeTab: AgentListTab = !focused && agentCount === 0 && scripts.length > 0
     ? "scripts" : resolvedTab;
+  const hintTab: AgentListTab = !focused
+    ? (agentCount === 0 && scripts.length > 0 ? "scripts" : "agents") : activeTab;
   const tabLine = renderAgentListTabLine(resolvedWidth, agentCount, scripts.length, activeTab);
-  const hintLine = renderAgentListHintLine(resolvedWidth, focused, activeTab);
+  const hintLine = renderAgentListHintLine(resolvedWidth, focused, hintTab);
   const content: string[] = [];
   if (activeTab === "scripts") {
     const scriptRows = buildScriptListRows(scripts, state, now);

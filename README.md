@@ -271,7 +271,8 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   the editor is on its last line with no newer history or autocomplete; Up/Down select, Enter
   opens/switches, x stops the selected agent, ctrl+x ctrl+k stops all agents while the list has
   focus, Escape returns to the editor, and typing a character from the list returns to the
-  editor with the character kept. The focus hints are `↓ to select an agent` in the editor and
+  editor with the character kept. The focus hints are `↓ to select an agent` in the editor (or
+  `↓ to see scripts` when only scripts are running) and
   `enter to view · x to stop · ctrl+x ctrl+k to stop all · esc to go back` in the list (shortened
   at narrow widths while keeping `esc back`). Enter on an agent opens its conversation in an
   overlay above the editor: title line (`Agent view · @name · task · state`), live transcript
