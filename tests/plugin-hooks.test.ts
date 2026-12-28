@@ -8,7 +8,7 @@ import { sha256 } from "../pwf/plugin/state.ts";
 import { isProtectedBashWrite, protectedPathReason, registerGuards } from "../pwf/plugin/guards.ts";
 import { isProtectedClaudeHooksPath, path_exempt } from "../pwf/plugin/dispatch-guard.ts";
 import {
-  claudeHooksManifestExpected, claudeToolInvocationsForCall, hookScopeActive,
+  claudeHooksManifestExpected, claudeToolInvocationsForCall, guardsOf, hookScopeActive,
   interpretHookResult, loadClaudeHooksManifest, matchClaudeHookMatcher, matchedClaudeToolName, parseHookOutput,
   plainStdoutVisibleToModel, registerClaudeHooks, resolveHookTimeoutSec,
 } from "../pwf/plugin/hooks.ts";
@@ -79,7 +79,7 @@ function writeManifest(project: string, hooks: any[], denyRules: any[] = []) {
     sourceFiles: [".claude/settings.json"], hooks, denyRules, unavailable: [],
   });
   writeFileSync(path, text, { mode: 0o600 });
-  storeHookDecision(project, sha256(text), "yes");
+  storeHookDecision(project, sha256(text), "yes", guardsOf(loadClaudeHooksManifest(project)));
   return path;
 }
 

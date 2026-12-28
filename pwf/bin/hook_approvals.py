@@ -4,6 +4,7 @@ One small file in the Pi agent folder, outside every project: a cloned project c
 its own approval. An entry holds for the exact bytes of .pi/workforce/claude-hooks.json. The
 extension reads and writes the same file (pwf/plugin/hook-approval.ts).
 """
+import hashlib
 import json
 import os
 import re
@@ -22,40 +23,110 @@ def approvals_path():
 
 def _load():
     path = approvals_path()
+    data = {}
     try:
-        if os.path.islink(path):
-            raise ValueError("symlink")
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-        projects = data["projects"]
-        if not isinstance(projects, dict):
-            raise ValueError("projects")
-        return dict(projects)
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
+        if not os.path.islink(path):
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+    except (OSError, ValueError):
+        pass
+    tables = {}
+    for name in ("projects", "guards"):
+        value = data.get(name) if isinstance(data, dict) else None
+        tables[name] = value if isinstance(value, dict) else {}
+    return tables
 
 
-def _save(projects):
+def _save(tables):
     from claude_convert import atomic_write_bytes
-    text = json.dumps({"version": 1, "projects": projects}, indent=2, sort_keys=True)
+    text = json.dumps(dict(tables, version=1), indent=2, sort_keys=True)
     atomic_write_bytes(approvals_path(), text + "\n", 0o600)
 
 
-def record(project, digest, decision="yes"):
-    projects = _load()
-    projects[os.path.realpath(str(project))] = {
-        "sha256": digest, "decision": decision,
-        "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-    _save(projects)
+def _now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def guards_of(manifest):
+    """The guards a list has: its deny rules as written and a key for each hook. The extension
+    computes the same keys (guardsOf in pwf/plugin/hooks.ts)."""
+    hooks = []
+    for hook in manifest.get("hooks") or []:
+        if hook.get("carried") is False:
+            continue
+        scope = hook.get("scope") or {}
+        parts = [hook.get("event"), hook.get("matcher") or "", hook.get("command")]
+        parts += list(hook.get("args") or []) + ["env"]
+        parts += ["%s=%s" % pair for pair in sorted((hook.get("env") or {}).items())]
+        parts += [json.dumps(hook.get("timeoutSec")), json.dumps(bool(hook.get("async"))),
+                  hook.get("onFailure") or "report", scope.get("kind") or "", scope.get("name") or ""]
+        text = "\0".join(str(part) for part in parts)
+        hooks.append(hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest())
+    deny = [str(rule.get("raw")) for rule in manifest.get("denyRules") or [] if rule.get("carried") is not False]
+    return {"deny": sorted(set(deny)), "hooks": sorted(set(hooks))}
+
+
+def record(project, digest, manifest, decision="yes"):
+    """Store the user's yes to exactly this list, and what guards the project has from now on."""
+    tables = _load()
+    key = os.path.realpath(str(project))
+    tables["projects"][key] = {"sha256": digest, "decision": decision, "date": _now()}
+    tables["guards"][key] = dict(guards_of(manifest), date=_now())
+    _save(tables)
+
+
+def remember_guards(project, manifest):
+    """A conversion wrote this list. Guards that were known before stay known: only the user's own
+    answer drops one."""
+    tables = _load()
+    key = os.path.realpath(str(project))
+    known = tables["guards"].get(key)
+    guards = guards_of(manifest)
+    if isinstance(known, dict) and not known.get("givenUp"):
+        for name in guards:
+            guards[name] = sorted(set(guards[name]) | set(known.get(name) or []))
+    tables["guards"][key] = dict(guards, date=_now())
+    _save(tables)
+
+
+def lost_guards(project, manifest):
+    """Lines about the guards this project is known to have and this list has not."""
+    known = _load()["guards"].get(os.path.realpath(str(project)))
+    if not isinstance(known, dict) or known.get("givenUp"):
+        return []
+    now = guards_of(manifest)
+    lines = ["GONE: deny rule %s" % _visible(raw) for raw in known.get("deny") or [] if raw not in now["deny"]]
+    hooks = len([key for key in known.get("hooks") or [] if key not in now["hooks"]])
+    return lines + (["GONE or changed: %d hook%s that the earlier list had" % (hooks, "" if hooks == 1 else "s")] if hooks else [])
 
 
 def forget(project):
-    """Remove the project's entry; True when there was one."""
-    projects = _load()
-    if projects.pop(os.path.realpath(str(project)), None) is None:
+    """Take the approval back. On the user's terminal this also gives the guards up; anywhere else
+    they stay known, and Pi stops the calls they would have checked."""
+    tables = _load()
+    key = os.path.realpath(str(project))
+    had = tables["projects"].pop(key, None) is not None
+    if key in tables["guards"] and on_terminal():
+        tables["guards"][key] = {"date": _now(), "givenUp": True}
+        had = True
+    if had:
+        _save(tables)
+
+
+def guards_known(project):
+    entry = _load()["guards"].get(os.path.realpath(str(project)))
+    return isinstance(entry, dict) and not entry.get("givenUp")
+
+
+def on_terminal():
+    """Whether the user sits at this command: a controlling terminal, and not inside Pi."""
+    if inside_pi():
         return False
-    _save(projects)
-    return True
+    try:
+        os.close(os.open("/dev/tty", os.O_RDWR))
+        return True
+    except OSError:
+        return False
 
 
 def _process(pid):
@@ -168,28 +239,28 @@ def ask_on_terminal(project, lines):
 
 
 def decision(project, digest):
-    entry = _load().get(os.path.realpath(str(project)))
+    entry = _load()["projects"].get(os.path.realpath(str(project)))
     return entry.get("decision") if isinstance(entry, dict) and entry.get("sha256") == digest else None
 
 
-def approve(project, digest, hooks):
+def approve(project, digest, manifest):
     """Ask for the approval of exactly this list and store it. Returns None when it is given,
     else why not, in words for the user."""
-    if decision(project, digest) == "yes":
+    try:
+        lines = hook_lines(manifest.get("hooks") or []) + lost_guards(project, manifest)
+    except CannotShow as error:
+        return "the list cannot be shown in full: %s" % error
+    if not lines or (decision(project, digest) == "yes" and lines[-1][:4] != "GONE"):
         return None
     if inside_pi():
         return "Pi asks you itself, before these hooks run"
-    try:
-        lines = hook_lines(hooks)
-    except CannotShow as error:
-        return "the list cannot be shown in full: %s" % error
-    answer = ask_on_terminal(project, lines) if lines else True
+    answer = ask_on_terminal(project, lines)
     if answer is None:
         return "there is no terminal to ask you on; Pi asks before these hooks run"
     if not answer:
         return "you did not type yes; Pi asks before these hooks run"
     try:
-        record(project, digest)
+        record(project, digest, manifest)
     except OSError as error:
         return "the approval could not be stored: %s" % (error.strerror or error)
     return None

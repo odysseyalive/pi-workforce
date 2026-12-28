@@ -9,15 +9,25 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AGENT_DIR_VARIABLE, agentDir } from "./config.ts";
 import { realPath } from "./dispatch-guard.ts";
+import { shellCommands } from "./shell-words.ts";
 import { atomicWriteJson, readJsonFile, utcNow } from "./state.ts";
 
 const APPROVALS_NAME = "approved-hooks.json";
 
 export type HookDecision = "yes" | "no";
 
+/** What a project is known to have: its deny rules as written and a key for each hook. When one
+ * of them is gone, somebody took a guard away. */
+export interface GuardRecord {
+  deny: string[];
+  hooks: string[];
+}
+
 interface ApprovalFile {
   version: 1;
   projects: Record<string, { sha256: string; decision: HookDecision; date: string }>;
+  /** `givenUp`: the user said that the project goes on without them. */
+  guards: Record<string, Partial<GuardRecord> & { date: string; givenUp?: boolean }>;
 }
 
 function approvalsPath(): string {
@@ -29,32 +39,51 @@ function projectKey(cwd: string): string {
   catch { return resolve(cwd); }
 }
 
-function load(): ApprovalFile["projects"] {
-  try {
-    const projects = readJsonFile<ApprovalFile>(approvalsPath()).projects;
-    return projects && typeof projects === "object" && !Array.isArray(projects) ? projects : {};
-  } catch {
-    return {};
-  }
+function load(): ApprovalFile {
+  const table = (value: unknown): any => value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  let file: any = {};
+  try { file = readJsonFile<ApprovalFile>(approvalsPath()); }
+  catch { /* no answer yet */ }
+  return { version: 1, projects: table(file?.projects), guards: table(file?.guards) };
 }
 
 /** The user's answer for exactly this manifest, or undefined when there is none. */
 export function hookDecision(cwd: string, sha256: string): HookDecision | undefined {
-  const entry = load()[projectKey(cwd)];
+  const entry = load().projects[projectKey(cwd)];
   if (entry?.sha256 !== sha256) return undefined;
   return entry.decision === "yes" || entry.decision === "no" ? entry.decision : undefined;
 }
 
-export function storeHookDecision(cwd: string, sha256: string, decision: HookDecision): void {
-  atomicWriteJson(approvalsPath(), {
-    version: 1, projects: { ...load(), [projectKey(cwd)]: { sha256, decision, date: utcNow() } },
-  } satisfies ApprovalFile);
+/** Store the user's answer. A yes also records what guards the project has from now on, a no
+ * gives them up. */
+export function storeHookDecision(cwd: string, sha256: string, decision: HookDecision, guards?: GuardRecord): void {
+  const file = load();
+  const key = projectKey(cwd);
+  file.projects[key] = { sha256, decision, date: utcNow() };
+  if (decision === "no") file.guards[key] = { date: utcNow(), givenUp: true };
+  else if (guards) file.guards[key] = { ...guards, date: utcNow() };
+  atomicWriteJson(approvalsPath(), file);
+}
+
+export function storeGuards(cwd: string, guards: GuardRecord): void {
+  const file = load();
+  file.guards[projectKey(cwd)] = { ...guards, date: utcNow() };
+  atomicWriteJson(approvalsPath(), file);
+}
+
+/** The guards this project is known to have; "given up" when the user said so. */
+export function recordedGuards(cwd: string): GuardRecord | "given up" | undefined {
+  const entry = load().guards[projectKey(cwd)];
+  if (!entry || typeof entry !== "object") return undefined;
+  if (entry.givenUp) return "given up";
+  const texts = (value: unknown): string[] => Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
+  return { deny: texts(entry.deny), hooks: texts(entry.hooks) };
 }
 
 /** The command the user types to approve, for a message. */
-export function approveCommand(cwd: string): string {
+export function approveCommand(cwd: string, option = "--approve-hooks"): string {
   const installed = join(agentDir(), "workforce", "bin", "pwf");
-  return `${existsSync(installed) ? installed : "pwf"} convert --approve-hooks --project ${cwd}`;
+  return `${existsSync(installed) ? installed : "pwf"} convert ${option} --project ${cwd}`;
 }
 
 const APPROVAL_REASON = "only the user decides which hooks of a project run";
@@ -78,6 +107,8 @@ const OPEN_PARTS = /^(?:(?:bin|references|agents|audit|data|skills)(?:\/|$)|(?:m
 export function approvalBashReason(command: string): string | undefined {
   const text = command.replace(/\\\n/g, "").replace(/["'\\]/g, "").replace(/\/(?:\.?\/)+/g, "/");
   if (/convert/.test(text) && /--appr/.test(text)) return APPROVAL_REASON;
+  if (shellCommands(command).some((words) => /convert/.test(words.join(" ").replace(/\$\{?\w+\}?/g, "")) &&
+    words.some((word) => word.startsWith("--appr")))) return APPROVAL_REASON;
   const agent = `(?:${[agentDir(), projectKey(agentDir())].map((dir) => dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}|\\.pi/agent|${AGENT_DIR_VARIABLE})`;
   if (!new RegExp(agent).test(text)) return undefined;
   const folderReason = "the workforce folder of the agent holds the user's approvals; a shell command may only use its bin, references, agents, audit, data and skills";

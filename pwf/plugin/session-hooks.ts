@@ -89,7 +89,7 @@ export function registerClaudeSessionHooks(pi: ExtensionAPI, options: ClaudeHook
     }
     const answer = await ctx.ui.select(`${intro}\n${list}\nRun them?`, [RUN_HOOKS, SKIP_HOOKS]);
     if (answer !== RUN_HOOKS && answer !== SKIP_HOOKS) return;
-    try { storeHookDecision(open.project, open.sha256, answer === RUN_HOOKS ? "yes" : "no"); }
+    try { storeHookDecision(open.project, open.sha256, answer === RUN_HOOKS ? "yes" : "no", open.guards); }
     catch (error) { warn(ctx, `Your answer about the hooks could not be stored: ${error instanceof Error ? error.message : error}`); }
   };
   let unseen: string[] = [];

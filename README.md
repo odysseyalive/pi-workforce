@@ -107,9 +107,9 @@ The same thing from a terminal, using `PWF` from above:
 P=/home/user/my-claude-project
 "$PWF" convert --project "$P" --text                    # show the plan, write nothing
 "$PWF" convert --project "$P" --apply                   # convert, without the hooks
-"$PWF" convert --project "$P" --apply --accept-hooks    # bring the hooks and deny rules, and approve them
+"$PWF" convert --project "$P" --apply --accept-hooks    # bring the hooks and deny rules; asks you to type yes
 "$PWF" convert --project "$P" --approve-hooks           # approve the hooks of a project someone else converted
-"$PWF" convert --project "$P" --check                   # test the result; this runs each hook once
+"$PWF" convert --project "$P" --check                   # test the result; runs the hooks you approved once
 "$PWF" convert --project "$P" --undo                    # take the conversion back out
 ```
 
@@ -195,7 +195,7 @@ Nothing closes on a claim alone. The gate wants a successful tool call of the ri
 - **You may have to wait.** Four agents run at once on one computer, across all your Pi sessions, and the rest wait their turn. Heavy jobs such as video or 3D rendering wait in a line too. Set `PI_WORKFORCE_SUBAGENTS` to change the number of agents.
 - **Agents have a step limit.** On a long job, one can stop with part of it done. It says so, and you can open it in the list and tell it to go on. Finished agents stay there for about five minutes.
 - **The first edit can be stopped once.** If the main session starts changing files without handing the job to anyone, it's told to hand it over. If no agent fits, it tries again and goes ahead.
-- **Deny rules cover Pi's file tools, not the shell.** A rule against reading `.env` stops the read tool. It doesn't stop `cat .env`.
+- **Deny rules cover Pi's file tools, not the shell.** A rule against reading `.env` stops the read tool. It doesn't stop `cat .env`. A rule against a shell command, such as `rm`, stops the usual ways to run it. It's a strong hint, not a sandbox: a script can still do the same thing under another name.
 - **The agent list needs Pi's normal terminal screen.** In print or JSON mode there's no list, and a session waits for each agent to finish.
 
 ## The Full Theory

@@ -19,6 +19,7 @@ registerHooks({
 const { default: workforce } = await import("../pwf/plugin/index.ts");
 const { runChild } = await import("../pwf/plugin/subagent.ts");
 const { storeHookDecision } = await import("../pwf/plugin/hook-approval.ts");
+const { guardsOf, loadClaudeHooksManifest } = await import("../pwf/plugin/hooks.ts");
 const { sha256 } = await import("../pwf/plugin/state.ts");
 
 function isolated(t: any) {
@@ -64,7 +65,7 @@ function writeBlockingManifest(project: string) {
     }], denyRules: [], unavailable: [],
   });
   writeFileSync(path, text);
-  storeHookDecision(project, sha256(text), "yes");
+  storeHookDecision(project, sha256(text), "yes", guardsOf(loadClaudeHooksManifest(project)));
 }
 
 function host(project: string, mode: "json" | "rpc" | "print", session: string) {

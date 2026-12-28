@@ -11,7 +11,7 @@ import { existsSync, lstatSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "./config.ts";
-import { approveCommand, hookDecision } from "./hook-approval.ts";
+import { approveCommand, hookDecision, recordedGuards, storeGuards, type GuardRecord } from "./hook-approval.ts";
 import { evaluateClaudeDenyRules, normalizePiToolName, sameMcpToolName, toolTargetPath, validateManifestDenyRules, withoutDeniedLines, type ValidatedDenyRule } from "./deny-rules.ts";
 import { MAX_REGEX_TEXT, regexRefusal } from "./regex-cost.ts";
 import { reportDegrade, reportNotice } from "./report.ts";
@@ -1045,8 +1045,15 @@ function hookAccess(ctx: any, loaded: ManifestLoadResult): "run" | "off" | "open
     }
   }
   if (process.env[HOOKS_UNTRUSTED_ENV]) return "off";
-  const decision = hookDecision(projectDir(ctx), loaded.sha256);
-  if (decision === "yes") return "run";
+  const project = projectDir(ctx);
+  const decision = hookDecision(project, loaded.sha256);
+  if (decision === "yes") {
+    if (recordedGuards(project) === undefined) {
+      try { storeGuards(project, guardsOf(loaded)); }
+      catch { /* the approval still holds */ }
+    }
+    return "run";
+  }
   if (decision === undefined) return "open";
   reportHookFault(ctx, "Hooks of this project are switched off by you: NOT PROTECTED");
   return "off";
@@ -1062,7 +1069,9 @@ export function findHookProject(cwd: string): string {
   const start = resolve(cwd);
   const home = process.env.HOME ? resolve(process.env.HOME) : "";
   for (let dir = start; ; dir = dirname(dir)) {
-    if (present(join(dir, CLAUDE_HOOKS_MANIFEST_REL)) || claudeHooksManifestExpected(dir)) return dir;
+    if (present(join(dir, CLAUDE_HOOKS_MANIFEST_REL)) || claudeHooksManifestExpected(dir) || seenGuards.has(dir)) return dir;
+    const recorded = recordedGuards(dir);
+    if (recorded && recorded !== "given up") return dir;
     if (dir === home || present(join(dir, ".git")) || dirname(dir) === dir) return start;
   }
 }
@@ -1070,6 +1079,48 @@ export function findHookProject(cwd: string): string {
 function present(path: string): boolean {
   try { lstatSync(path); return true; }
   catch { return false; }
+}
+
+/** The guards a list has: its deny rules as written and a key for each hook. `pwf convert`
+ * computes the same keys (guards_of in pwf/bin/hook_approvals.py). */
+export function guardsOf(loaded: ManifestLoadResult): GuardRecord {
+  const hooks = loaded.hooks.map((hook) => sha256([
+    hook.event, hook.matcher, hook.command, ...hook.args, "env",
+    ...Object.entries(hook.env).sort(([a], [b]) => a < b ? -1 : 1).map(([key, value]) => `${key}=${value}`),
+    JSON.stringify(hook.timeoutSec), JSON.stringify(hook.async), hook.onFailure, hook.scope?.kind ?? "", hook.scope?.name ?? "",
+  ].join("\0")));
+  return { deny: [...new Set(loaded.validDenyRules.map(({ raw }) => raw))].sort(), hooks: [...new Set(hooks)].sort() };
+}
+
+/** Guards this process has seen, for a project nobody has answered for yet. */
+const seenGuards = new Map<string, GuardRecord>();
+
+/** The project of this session with its list, and what is known to be missing from that list. */
+function loadProject(ctx: any): { project: string; loaded: ManifestLoadResult; lost?: { deny: string[]; hooks: number } } {
+  const project = projectDir(ctx);
+  const loaded = loadClaudeHooksManifest(project);
+  const recorded = recordedGuards(project);
+  if (recorded === "given up") seenGuards.delete(project);
+  const known = recorded === undefined || recorded === "given up" ? seenGuards.get(project) : recorded;
+  const now = guardsOf(loaded);
+  if (!known) {
+    if (loaded.state === "ok") seenGuards.set(project, now);
+    return { project, loaded };
+  }
+  const deny = known.deny.filter((raw) => !now.deny.includes(raw));
+  const hooks = known.hooks.filter((key) => !now.hooks.includes(key)).length;
+  return deny.length || hooks ? { project, loaded, lost: { deny, hooks } } : { project, loaded };
+}
+
+/** Tools that change and start nothing; they go on when guards are missing, as far as the deny
+ * rules that are known allow. */
+const READING_TOOLS = new Set(["read", "grep", "find", "ls", "question", "tool_search", "workforce_done"]);
+
+function guardsLostReason(project: string, loaded: ManifestLoadResult): string {
+  const what = loaded.state === "ok" ? "has lost entries" : loaded.state === "error" ? `is unusable (${oneLineOf(loaded.reason)})` : "is gone";
+  return `The list of Claude hooks and deny rules of this project (${join(project, CLAUDE_HOOKS_MANIFEST_REL)}) ${what}, so Pi stops ` +
+    "every call that can change or start something; the user puts the file back, or answers in a terminal: " +
+    `${approveCommand(project)} accepts the list as it is now, ${approveCommand(project, "--undo")} gives the guards up.`;
 }
 
 function projectDir(ctx: any): string {
@@ -1097,11 +1148,11 @@ function quoted(word: string): string {
 /** The manifest the user still has to answer for: every command in full with the events it runs
  * on, or why it cannot be shown in full and so cannot be approved. It shows the command, never
  * the manifest's own `script` label for it. The terminal shows the same list (hook_approvals.py). */
-export function hooksToApprove(ctx: any): { project: string; sha256: string; lines: string[]; cannotShow?: string } | undefined {
-  const project = projectDir(ctx);
-  const loaded = loadClaudeHooksManifest(project);
+export function hooksToApprove(ctx: any):
+  { project: string; sha256: string; guards: GuardRecord; lines: string[]; cannotShow?: string } | undefined {
+  const { project, loaded, lost } = loadProject(ctx);
   if (loaded.state !== "ok" || hookAccess(ctx, loaded) !== "open") return undefined;
-  const open = { project, sha256: loaded.sha256, lines: [] as string[] };
+  const open = { project, sha256: loaded.sha256, guards: guardsOf(loaded), lines: [] as string[] };
   const commands = new Map<string, { text: string; events: Set<string> }>();
   for (const hook of loaded.hooks) {
     const env = Object.entries(hook.env).sort(([a], [b]) => a < b ? -1 : 1)
@@ -1118,6 +1169,8 @@ export function hooksToApprove(ctx: any): { project: string; sha256: string; lin
     commands.set(whole, entry);
   }
   open.lines = [...commands.values()].map(({ text, events }, index) => `${index + 1}. ${text} (${[...events].join(", ")})`);
+  open.lines.push(...(lost?.deny ?? []).map((raw) => `GONE: deny rule ${visible(raw)}`));
+  if (lost?.hooks) open.lines.push(`GONE or changed: ${lost.hooks} hook${lost.hooks === 1 ? "" : "s"} that the earlier list had`);
   return listRows(open.lines) > MAX_LIST_ROWS ? { ...open, cannotShow: `the list is longer than ${MAX_LIST_ROWS} lines` } : open;
 }
 
@@ -1176,8 +1229,9 @@ function toolHookTasks(
 export async function runEventHooks(eventName: string, ctx: any, input: {
   matchOn?: string; fields: Record<string, any>; options: ClaudeHooksOptions; signal?: AbortSignal;
 }): Promise<InterpretedHookOutput[]> {
-  const loaded = loadClaudeHooksManifest(projectDir(ctx));
-  if (loaded.state === "error") reportHookFault(ctx, loaded.repair);
+  const { project, loaded, lost } = loadProject(ctx);
+  if (lost) reportHookFault(ctx, guardsLostReason(project, loaded));
+  else if (loaded.state === "error") reportHookFault(ctx, loaded.repair);
   const hooks = activeHooks(loaded.hooks, eventName, input.options).filter((hook) =>
     input.matchOn === undefined || matchClaudeHookMatcher(hook.matcher, input.matchOn));
   if (!hooks.length) return [];
@@ -1225,10 +1279,15 @@ function deliverPreContext(pi: any, eventName: string, outputs: InterpretedHookO
 
 async function handlePreToolUse(pi: any, event: any, ctx: any, options: ClaudeHooksOptions): Promise<any> {
   const cwd = sessionDir(ctx);
-  const project = projectDir(ctx);
   const toolName = String(event?.toolName ?? "");
   const input = event?.input ?? {};
-  const loaded = loadClaudeHooksManifest(project);
+  const { project, loaded, lost } = loadProject(ctx);
+  if (lost) {
+    if (!READING_TOOLS.has(normalizePiToolName(toolName))) return { block: true, reason: guardsLostReason(project, loaded) };
+    const known = evaluateClaudeDenyRules(lost.deny.map((raw, index) => ({ id: `earlier-${index + 1}`, raw })), { toolName, input, cwd, project });
+    if (known?.denied && !known.failClosed) return { block: true, reason: known.reason };
+    if (loaded.state !== "ok") return undefined;
+  }
   if (loaded.state === "error") {
     if (isAllowedManifestRead(project, cwd, toolName, input)) return undefined;
     return { block: true, reason: loaded.repair };
@@ -1286,9 +1345,9 @@ async function askUserForHook(pi: any, ctx: any, question: string, toolName: str
 }
 
 async function handlePostToolUse(pi: any, event: any, ctx: any, options: ClaudeHooksOptions): Promise<any> {
-  const loaded = loadClaudeHooksManifest(projectDir(ctx));
-  if (loaded.state !== "ok") return undefined;
-  const readable = withoutDenied(event, ctx, loaded);
+  const { loaded, lost } = loadProject(ctx);
+  const readable = withoutDenied(event, ctx, [...loaded.validDenyRules, ...validateManifestDenyRules((lost?.deny ?? []).map((raw) => ({ raw })))]);
+  if (loaded.state !== "ok") return readable;
   const outputs = await postToolOutputs(readable ? { ...event, ...readable } : event, ctx, loaded, options);
   const toolName = String(event?.toolName ?? "");
   const additions: Array<{ type: "text"; text: string }> = [];
@@ -1316,13 +1375,13 @@ async function postToolOutputs(
 }
 
 /** A grep result without what a Read deny rule keeps from the model, when there is such a part. */
-function withoutDenied(event: any, ctx: any, loaded: ManifestLoadResult): { content: any[] } | undefined {
+function withoutDenied(event: any, ctx: any, rules: ValidatedDenyRule[]): { content: any[] } | undefined {
   if (normalizePiToolName(event?.toolName) !== "grep" || !Array.isArray(event.content)) return undefined;
   const context = { toolName: "grep", input: event.input, cwd: sessionDir(ctx), project: projectDir(ctx) };
   let removed = 0;
   const content = event.content.map((part: any) => {
     if (part?.type !== "text") return part;
-    const result = withoutDeniedLines(loaded.validDenyRules, context, String(part.text ?? ""));
+    const result = withoutDeniedLines(rules, context, String(part.text ?? ""));
     removed += result.removed;
     return { ...part, text: result.text };
   });

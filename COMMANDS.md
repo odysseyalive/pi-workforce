@@ -274,11 +274,11 @@ claude-workforce-origin clashes stay "Pi Workforce has its own". Leftover `.clau
 and `.claude/workforce` records are one-line information/counts in the readable report with full
 details in JSON; `--check` prints paths already missing in the Claude source separately as
 "already missing in the Claude project" and only fails on real faults. `--check` also validates
-and runs each carried hook/guard once per dedupe key in the project directory (never a synthetic
-`/tmp` project) with `CLAUDE_PROJECT_DIR` set, the hook's unchanged shell/argv/env and a harmless
+each carried hook/guard, and when you approved exactly this list it runs each once per dedupe key in
+the project directory (never a synthetic `/tmp` project) with `CLAUDE_PROJECT_DIR` set, the hook's unchanged shell/argv/env and a harmless
 synthetic event payload on stdin, using its timeout or event default capped at 5 seconds.
-Invoking `--check` is explicit consent to execute those project hook scripts once; the converter
-itself writes no files. Unsupported events, tools, or async guards stay listed as not enforced in
+A check is never an approval: hooks of a list you did not approve, such as in a downloaded project,
+are not run, and none is run from inside Pi. The converter itself writes no files. Unsupported events, tools, or async guards stay listed as not enforced in
 Pi. It reports missing/not-executable/not-regular/symlink/not-readable
 scripts, non-starting (exit 126/127 or spawn error), timed-out hooks, and script exit codes (exit
 2 = block), names each hook id and script/command, and exits nonzero on validation, non-start, or
@@ -290,38 +290,57 @@ created files, the hook list included, so that no carried hook or deny rule work
 ### Claude hooks and deny rules in Pi
 
 `--apply --accept-hooks` writes `.pi/workforce/claude-hooks.json` (mode `0600`); the hook scripts
-stay where they are. No session can change that file: writes from tools and shell commands are
-refused, only `pwf convert` writes it. Without `--accept-hooks` nothing is carried.
+stay where they are. Without `--accept-hooks` nothing is carried. A session may not change that
+file: the write tools and the usual shell commands that would write, move or delete it or its folder
+are refused. What gets past that is noticed: the agent folder keeps a record of the deny rules and
+hooks a project has, and when the file is gone or has lost one of them, Pi stops every call that can
+change or start something until you put it back, accept the list as it is (`--approve-hooks`) or give
+the guards up (`--undo` in a terminal, or `Do not run them` in the question). Reading goes on, as far
+as the known deny rules allow. A list has at most 1 MiB, 1000 hooks and 1000 characters in a matcher,
+and a matcher that can take too long to try is refused; a list beyond that is unusable.
 
 Hooks run only when you approved exactly this file. The approval is kept outside the project, in
 `<agent-dir>/workforce/approved-hooks.json` (mode `0600`: project path, sha256 of the file, your
-answer, date). `--accept-hooks` in a terminal is that approval, and `--undo` takes it back. For a
+answer, date). In a terminal `--accept-hooks` and `--approve-hooks` show every command in full and
+wait until you type `yes`; `--undo` takes it back. A command that is too long to show (2000
+characters) or a list of more than 300 lines cannot be approved: put the command into a script. For a
 project that came with the file, such as a clone, or when the file changed, Pi lists the commands
 before the first prompt and asks: `Run these hooks` or `Do not run them`. Both answers are kept until
 the file changes; after a no, one line per session says that the hooks are off. As long as there is
 no answer, none of the hooks runs and Pi stops the tool calls they check. Print, JSON and RPC modes
-and agents cannot ask: approve with `pwf convert --approve-hooks --project DIR`, which lists the
-commands. The model cannot approve for you: writes to the approval file are refused, and inside a Pi
-session `--approve-hooks` is refused and `--accept-hooks` leaves the question to Pi. A script that
-changes later is not asked about again; only the list of commands is.
+and agents cannot ask: approve with `pwf convert --approve-hooks --project DIR`. The model is kept
+from approving for you: a shell command it starts has no terminal to type `yes` on, `--approve-hooks`
+and `--undo` are refused inside Pi, and so are its writes to the approval file and shell commands that
+name the folder it lies in. This is no wall. A model that sets out to can still write the file with a
+script of its own, or start a terminal program such as `tmux`. A script that changes later is not
+asked about again; only the list of commands is.
 
 The hooks are code, not a rule for the model. When event and matcher match, Pi waits, runs all
 matching commands at the same time (`sh -c`, project folder, `CLAUDE_PROJECT_DIR` set, the event as
 JSON on stdin), and then goes on. A block wins over everything, an "allow" lifts nothing. A
-`PreToolUse` command that is missing, not executable or too slow stops the call; exit 2 or a JSON
-block stops it; any other exit code lets it go on and shows one line. Every line names the script.
+`PreToolUse` command that is missing, not executable, too slow, killed, or answers with more than
+1 MiB stops the call; exit 2 or a JSON block stops it; any other exit code lets it go on and shows one line. Every line names the script.
 Timeouts when the hook sets none: 600 s, `UserPromptSubmit` 30 s, `SessionEnd` 1.5 s.
 
 - Carried: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`, `Stop`,
   `SubagentStop`, `PreCompact`. Agents run the tool hooks, `SubagentStop` and `PreCompact`.
 - A `Stop` hook runs when the work list, the gate and the jury let the turn end. After 8
   continuations in a row without a tool call the turn ends.
+- A session in a subfolder uses the hooks and rules of the project above it, up to the git root or
+  your home folder. File paths reach a hook as absolute paths, as in Claude Code.
 - MCP names: Pi writes `mcp__my_server__x` for `mcp__my-server__x`; `-` and `_` count as equal in
   matchers and deny rules, and the script gets the spelling of the settings.
 - A path rule blocks only the paths it names, also through `..` or a symbolic link: `Read(./.env)`
   says nothing about files outside the project, `Read(~/.ssh/**)` and `Read(//etc/**)` do. An `Edit`
-  rule covers `write`, a `Read` rule `edit` and `write`; shell commands such as `cat .env` and
-  searches with `grep` or `find` are not checked against path rules.
+  rule covers `write`, a `Read` rule `edit`, `write` and `grep`: a denied file is not searched, and
+  its lines are taken out of the result for a folder. Names in `find` and `ls` stay visible, and shell
+  commands such as `cat .env` are not checked against path rules.
+- A shell rule such as `Bash(rm:*)` looks at every command the text shows: after `sudo`, `xargs`,
+  `env`, `timeout` and the like, in `find -exec` and `find -delete`, `$( )`, backticks, `eval`,
+  `sh -c`, here documents for a shell, functions, loops, simple variables, and behind options of `git`.
+  It is a strong hint, not a sandbox. It does not see what the text does not show: a script file, code
+  in Python or Perl, an encoded command, an alias, a name under a pattern (`/bin/r?`). For a hard
+  limit run Pi in a container.
 - Not protected in Pi: other events (`Notification`, `PostCompact`, `SubagentStart`, ...), tools Pi
   does not have (`NotebookEdit`, `WebFetch`, ...), hooks of type `prompt`, `agent`, `http` or
   `mcp_tool`, a background (`async`) guard, a deny rule for a whole MCP server, the `if` field,
@@ -330,7 +349,7 @@ Timeouts when the hook sets none: 600 s, `UserPromptSubmit` 30 s, `SessionEnd` 1
   `NOT PROTECTED IN PI`.
 - A project the user did not trust in Pi runs no hook commands. Deny rules start nothing and always
   hold, without an approval too.
-- An unusable file stops every tool call. To repair it, delete `.pi/workforce/claude-hooks.json` and
+- An unusable file stops tool calls. To repair it, delete `.pi/workforce/claude-hooks.json` and
   run `pwf convert --apply --accept-hooks` again; the converter leaves a changed file alone.
 
 ## Release/census tooling

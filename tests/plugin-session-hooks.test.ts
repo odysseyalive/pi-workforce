@@ -16,7 +16,7 @@ registerHooks({
 });
 
 const { default: workforce } = await import("../pwf/plugin/index.ts");
-const { registerClaudeHooks } = await import("../pwf/plugin/hooks.ts");
+const { guardsOf, loadClaudeHooksManifest, registerClaudeHooks } = await import("../pwf/plugin/hooks.ts");
 const { registerClaudeSessionHooks, registerClaudeStopHooks } = await import("../pwf/plugin/session-hooks.ts");
 const { storeHookDecision } = await import("../pwf/plugin/hook-approval.ts");
 const { sha256 } = await import("../pwf/plugin/state.ts");
@@ -58,7 +58,7 @@ function hook(event: string, command: string, over: any = {}) {
 function write(project: string, hooks: any[], denyRules: any[] = [], answer: "yes" | "no" | null = "yes") {
   const text = JSON.stringify({ version: 1, project: ".", hooks, denyRules, unavailable: [] });
   writeFileSync(join(project, ".pi", "workforce", "claude-hooks.json"), text);
-  if (answer) storeHookDecision(project, sha256(text), answer);
+  if (answer) storeHookDecision(project, sha256(text), answer, guardsOf(loadClaudeHooksManifest(project)));
 }
 
 function inputs(project: string, event: string): any[] {

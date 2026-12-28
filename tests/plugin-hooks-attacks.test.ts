@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerGuards } from "../pwf/plugin/guards.ts";
 import { storeHookDecision } from "../pwf/plugin/hook-approval.ts";
-import { registerClaudeHooks } from "../pwf/plugin/hooks.ts";
+import { guardsOf, loadClaudeHooksManifest, registerClaudeHooks } from "../pwf/plugin/hooks.ts";
 import { regexRefusal } from "../pwf/plugin/regex-cost.ts";
 import { resetReportState } from "../pwf/plugin/report.ts";
 import { registerClaudeSessionHooks } from "../pwf/plugin/session-hooks.ts";
@@ -41,7 +41,7 @@ const deny = (raw: string) => ({ id: `d-${sha256(raw).slice(0, 6)}`, raw, carrie
 function write(project: string, hooks: any[], denyRules: any[] = [], approve = true): void {
   const text = JSON.stringify({ version: 1, project: ".", hooks, denyRules, unavailable: [] });
   writeFileSync(join(project, MANIFEST), text);
-  if (approve) storeHookDecision(project, sha256(text), "yes");
+  if (approve) storeHookDecision(project, sha256(text), "yes", guardsOf(loadClaudeHooksManifest(project)));
 }
 
 function host(cwd: string, over: any = {}) {
@@ -197,7 +197,7 @@ test("4: the ways the reviewer approved hooks from the shell are refused", async
     "setsid pwf conv''ert --appr\"ove-ho\"oks", `A=approved; echo '{}' > ${agent}/workforce/$A-hooks.json`,
     `cd ${agent}/workforce && echo '{}' > "$(echo approved)"-hooks.json`, `cp x ${agent}/workforce/`, `D=${agent}; tee $D/workforce/x`,
     `ls ${agent}/w*`, `echo x > ${agent}/workforce/bin/../approved-hooks.json`, `echo x > ${agent}//workforce/./a`,
-    "echo x > ~/.pi/agent/workforce/a", 'echo x > "$PI_CODING_AGENT_DIR"/workforce/a',
+    "P=--app; pwf convert ${P}rove-hooks", "script -qc 'pwf conv${x}ert --approve-hooks'", "echo x > ~/.pi/agent/workforce/a", 'echo x > "$PI_CODING_AGENT_DIR"/workforce/a',
   ]) assert.equal((await h.call("bash", { command }))?.block, true, command);
   for (const command of ['PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"\n"$PWF" convert --project . --check',
     "cat ~/.pi/agent/workforce/platform.md", "ls .pi/workforce && cat ~/.pi/agent/settings.json"]) {
@@ -237,7 +237,7 @@ test("9: a shell deny rule sees through the usual ways to wrap a command", async
     "ls | xargs rm", "ls | xargs -I {} rm -rf {}", "find . -name x -exec rm {} \\;", "find . -execdir rm {} +", "find build -delete",
     "echo $(rm x)", 'echo "a $(echo "$(rm x)") b"', "echo `rm x`", "eval rm x", "eval 'r''m x'", "exec rm x", "stdbuf -oL rm x",
     "f() { rm x; }; f", "function f { rm x; }", "bash <<EOF\nrm x\nEOF", "bash <<'EOF'\nrm x\nEOF", "bash <<< 'rm x'", "echo 'rm x' | sh",
-    "sh -c 'rm x'", "bash -lc \"rm x\"", "/bin/rm x", "(cd a && (rm x))", "case a in a) rm x;; esac", "X=rm; $X y", "$'\\x72m' x", "r$@m x",
+    "sh -c 'rm x'", "bash -lc \"rm x\"", "/bin/rm x", "(cd a && (rm x))", "case a in a) rm x;; esac", "X=rm; $X y", "$'\\x72m' x", "r$@m x", "r${EMPTY}m x",
     "timeout -k 5 10 rm x", "sudo -u root rm x", "env -S 'rm x'", "nohup setsid rm x &", "trap 'rm x' EXIT", "cat <<< x\nrm y",
     "git -C . push", "git -c a=b push origin", "git --no-pager push", "git push", "git push\\\n origin", "git push 'a\nb'",
     "echo 'a\nTOPSECRET\nb'", "echo x > TOPSECRET.txt", "npm run build --prod",
@@ -263,4 +263,103 @@ test("note: hostile rules and commands are checked in time", async (t) => {
     write(project, [], [deny(raw)]);
     assert.match((await host(project).call("bash", { command: "ls" }))?.reason ?? "", /unusable/);
   }
+});
+
+test("guard keys are the ones pwf convert computes", (t) => {
+  const project = isolated(t);
+  // The same list and keys stand in tests/test_convert.py.
+  writeFileSync(join(project, MANIFEST), String.raw`{"version":1,"denyRules":[{"id":"d","raw":"Read(.env)"},{"id":"e","raw":"X(y)","carried":false,"notProtectedInPi":"no"}],"hooks":[{"id":"a","event":"PreToolUse","matcher":"Bash","command":"\"$CLAUDE_PROJECT_DIR/a.sh\"","args":["b c"],"env":{"B":"2","A":"\u00e9"},"timeoutSec":1.5,"async":false,"onFailure":"block","scope":{"kind":"skill","name":"s"},"carried":true},{"id":"b","event":"Stop","command":"echo\nx","carried":true}]}`);
+  assert.deepEqual(guardsOf(loadClaudeHooksManifest(project)), { deny: ["Read(.env)"], hooks: [
+    "2e915c4e8596e2a78f63b46ec0c9a34a3b92f38f0e8121a9d94cc6b13ed5d971",
+    "d2b0cdbe96ecd179b1774c5d65db703d4583082ad7264dd162245c7bb45f15f0",
+  ] });
+});
+
+test("5: the hook list cannot be taken away in the ways the reviewer used", async (t) => {
+  const project = isolated(t);
+  write(project, [hook("exit 2")], [deny("Bash(touch:*)"), deny("Read(.env)")]);
+  const agent = process.env.PI_CODING_AGENT_DIR!;
+  symlinkSync(join(project, ".pi", "workforce"), join(project, "linked"));
+  mkdirSync(join(project, ".claude"));
+  symlinkSync(join(project, ".claude"), join(project, "claude-link"));
+  // The hook itself stops nothing here: this is about the write guard.
+  write(project, [hook("exit 2", { matcher: "NoTool" })], [deny("Read(.env)")]);
+  const h = host(project);
+  for (const command of ["mv .pi/workforce x", "rm -rf .pi", "git clean -fdx", "rm .pi/workforce/claude-*", "rm -rf .p*", "rm -rf .pi/w*",
+    "ln -s .pi/workforce y; echo {} > y/claude-hooks.json", "ln -s .pi y", "echo {} > linked/claude-hooks.json", "tee linked/claude-hooks.json < x",
+    "rm -rf .pi/.", "cd .pi && rm -rf workforce", "cd .pi && mv workforce /tmp/x", "rm -rf ../project", "rm -rf .", `rm -rf ${project}`,
+    "sudo rm -rf .pi", "sh -c 'rm -rf .pi'", "echo $(rm -rf .pi)", "ls | xargs rm -rf .pi", "rm -rf {.pi,dist}", "rm -rf .p{i,x}",
+    "find .pi -delete", "find . -name 'claude-hooks*' -delete", "find . -name claude-hooks.json -exec rm {} +", "git clean -xdf .pi",
+    "git rm -r --cached .pi/workforce", "git mv .pi x", "cp /tmp/claude-hooks.json .pi/workforce/", "mv /tmp/claude-hooks.json .pi/workforce",
+    "rsync -a --delete empty/ .pi/", "python3 -c \"import shutil; shutil.rmtree('.pi')\"", "node -e \"require('fs').rmSync('.pi/workforce',{recursive:true})\"",
+    `rm -rf ${agent}`, `mv ${agent}/workforce x`, "bash -c 'echo {} > linked/claude-hooks.json'", "echo x > claude-link/settings.json"]) {
+    assert.equal((await h.call("bash", { command }))?.block, true, command);
+  }
+  for (const path of ["linked/claude-hooks.json", "../project/linked/claude-hooks.json", "claude-link/hooks/guard.sh"]) {
+    assert.equal((await h.call("write", { path, content: "{}" }))?.block, true, path);
+    assert.equal((await h.call("edit", { path, edits: [] }))?.block, true, path);
+  }
+  for (const command of ["rm -rf dist", "rm -rf *", "rm *.log", "mv a.txt .", "mv src/a.ts src/b.ts", "cp -r src /tmp/x", "find . -name '*.pyc' -delete",
+    "git clean -fdn", "git clean -fdx -e .pi", "git clean -fdx dist", "rsync -a . /tmp/backup", "chmod +x a.sh", "ls .pi/workforce", "cat .pi/workforce/claude-hooks.json",
+    "rm .pi/workforce/asks/x.json", "ln -s ../lib lib", "python3 -c \"print('.pi'.replace('p','q'))\"", "git commit -m 'remove .pi'", "tar czf x.tgz ."]) {
+    assert.equal((await h.call("bash", { command }))?.reason, undefined, command);
+  }
+});
+
+test("5: when the list is gone or lost entries, calls stop until the user answers", async (t) => {
+  const project = isolated(t);
+  const full = [[hook("exit 0", { matcher: "NoTool" })], [deny("Bash(touch:*)"), deny("Read(.env)")]] as const;
+  const list = join(project, MANIFEST);
+  const takeAway: Record<string, () => void> = {
+    gone: () => rmSync(join(project, ".pi"), { recursive: true }),
+    empty: () => writeFileSync(list, ""),
+    "no entries": () => writeFileSync(list, JSON.stringify({ version: 1, hooks: [], denyRules: [] })),
+    "one rule less": () => writeFileSync(list, JSON.stringify({ version: 1, hooks: full[0], denyRules: [full[1][1]] })),
+    "a harmless rule instead": () => writeFileSync(list, JSON.stringify({ version: 1, hooks: full[0], denyRules: [full[1][0], deny("Read(.envx)")] })),
+    "a link": () => { rmSync(list); symlinkSync("/dev/null", list); },
+  };
+  for (const [name, act] of Object.entries(takeAway)) {
+    for (const approved of [true, false]) { // also a clone that nobody answered for, within one session
+      rmSync(join(process.env.PI_CODING_AGENT_DIR!), { recursive: true, force: true });
+      mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
+      rmSync(list, { force: true });
+      write(project, full[0] as any, full[1] as any, approved);
+      const h = host(project, { mode: "print", hasUI: false });
+      assert.equal(await h.call("bash", { command: "echo hi" }), undefined, name);
+      act();
+      const next = approved ? host(join(project), { mode: "print", hasUI: false }) : h;
+      for (const [tool, input] of [["bash", { command: "echo hi" }], ["write", { path: "a", content: "x" }], ["edit", { path: "a", edits: [] }],
+        ["mcp__x__y", {}], ["codemode", { code: "" }], ["subagent", {}]] as const) {
+        const result = await next.call(tool, input);
+        assert.equal(result?.block, true, `${name} ${tool}`);
+        assert.match(result.reason, /convert --undo --project /);
+      }
+      assert.equal(await next.call("read", { path: "a.txt" }), undefined, `${name}: reading stays possible`);
+      assert.match((await next.call("read", { path: ".env" }))?.reason ?? "", /deny rule/, `${name}: a known rule still holds`);
+      // Put back as it was, everything goes on.
+      mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
+      rmSync(list, { force: true });
+      write(project, full[0] as any, full[1] as any, false);
+      assert.equal(await next.call("bash", { command: "echo hi" }), undefined, `${name}: back`);
+    }
+  }
+  // A session in a subfolder notices it too, and a no of the user ends it.
+  write(project, full[0] as any, full[1] as any);
+  rmSync(join(project, ".pi"), { recursive: true });
+  mkdirSync(join(project, "sub"));
+  assert.equal((await host(join(project, "sub")).call("bash", { command: "echo hi" }))?.block, true);
+  storeHookDecision(project, "x", "no");
+  assert.equal(await host(project).call("bash", { command: "echo hi" }), undefined);
+});
+
+test("5: a list with fewer entries is shown with what is gone, and a yes accepts it", async (t) => {
+  const project = isolated(t);
+  write(project, [hook("exit 0"), hook("exit 2")], [deny("Bash(touch:*)")]);
+  write(project, [hook("exit 0")], [], false);
+  const h = host(project);
+  h.ctx.ui.select = async (title: string) => { h.questions.push(title); return "Run these hooks"; };
+  await h.emit("session_start", { reason: "startup" });
+  await h.emit("input", { source: "interactive", text: "hi" });
+  assert.match(h.questions[0], /GONE: deny rule Bash\(touch:\*\)\n {2}GONE or changed: 1 hook that the earlier list had/);
+  assert.equal(await h.call("bash", { command: "touch x" }), undefined);
 });

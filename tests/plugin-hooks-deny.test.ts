@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { evaluateClaudeDenyRules, parseClaudeDenyRule, validateManifestDenyRules } from "../pwf/plugin/deny-rules.ts";
-import { registerClaudeHooks } from "../pwf/plugin/hooks.ts";
+import { guardsOf, loadClaudeHooksManifest, registerClaudeHooks } from "../pwf/plugin/hooks.ts";
 import { storeHookDecision } from "../pwf/plugin/hook-approval.ts";
 import { sha256 } from "../pwf/plugin/state.ts";
 import { registerGuards } from "../pwf/plugin/guards.ts";
@@ -247,7 +247,7 @@ test("tool_call integration enforces deny rules with precedence over guards and 
   function makeRuntime(hooks: any[], rulesForRuntime: any[] = denyRules) {
     const text = JSON.stringify({ version: 1, project: ".", hooks, denyRules: rulesForRuntime, unavailable: [] });
     writeFileSync(manifestPath, text);
-    storeHookDecision(project, sha256(text), "yes");
+    storeHookDecision(project, sha256(text), "yes", guardsOf(loadClaudeHooksManifest(project)));
     const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
     const pi: any = {
       on(name: string, handler: any) {
@@ -264,6 +264,7 @@ test("tool_call integration enforces deny rules with precedence over guards and 
       for (const handler of handlers.get("tool_call") ?? []) {
         const value = await handler({ toolName, toolCallId: "call-deny", input, ...extra }, ctx);
         if (value !== undefined) result = value;
+        if (value?.block) break; // as Pi does
       }
       return result;
     };

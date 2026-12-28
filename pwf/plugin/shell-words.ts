@@ -97,15 +97,23 @@ function plainQuotes(text: string): string {
 
 export function shellCommands(command: string): string[][] {
   const out: string[][] = [];
-  const variables = new Map<string, string>();
-  collect(command, 0, out, variables);
+  collect(command, 0, out, new Map());
   return out;
 }
 
-function collect(source: string, depth: number, out: string[][], variables: Map<string, string>): void {
+/** Shell code inside a command line that a shell runs as well: substitutions, `sh -c`, eval, a
+ * here document for a shell. */
+export function nestedShellCode(command: string): string[] {
+  const codes: string[] = [];
+  collect(command, 0, [], new Map(), codes);
+  return codes.slice(1);
+}
+
+function collect(source: string, depth: number, out: string[][], variables: Map<string, string>, codes: string[] = []): void {
   if (depth > MAX_DEPTH || out.length > MAX_COMMANDS) return;
+  codes.push(source);
   const text = plainQuotes(source);
-  for (const code of substitutions(withoutQuotedHeredocs(text))) collect(code, depth + 1, out, variables);
+  for (const code of substitutions(withoutQuotedHeredocs(text))) collect(code, depth + 1, out, variables, codes);
   const segments = parseGuardShellCommands(text);
   for (const segment of segments) {
     for (const { value } of segment.tokens) {
@@ -119,7 +127,7 @@ function collect(source: string, depth: number, out: string[][], variables: Map<
     const words = wordsOf(segment);
     const input = [...segment.heredocs, ...hereStrings(segment)];
     if (/^(?:echo|printf)$/.test(baseName(before[0] ?? ""))) input.push(before.slice(1).join(" "));
-    run(expand(words, variables), input, depth, out, variables);
+    run(expand(words, variables), input, depth, out, variables, codes);
     before = words;
   }
 }
@@ -145,7 +153,9 @@ function expand(words: string[], variables: Map<string, string>): string[] {
   });
 }
 
-function run(given: string[], input: string[], depth: number, out: string[][], variables: Map<string, string>): void {
+function run(
+  given: string[], input: string[], depth: number, out: string[][], variables: Map<string, string>, codes: string[],
+): void {
   if (depth > MAX_DEPTH || out.length > MAX_COMMANDS) return;
   let words = given.slice();
   for (;;) {
@@ -162,12 +172,15 @@ function run(given: string[], input: string[], depth: number, out: string[][], v
     else break;
   }
   words = words.map((word) => word.includes("(") ? word : word.replace(/\)+$/, ""));
+  // A variable nobody set is empty: r${X}m.
+  const bare = words[0].replace(/\$(?:\w+|\{\w+\})/g, "");
+  if (bare && bare !== words[0]) run([bare, ...words.slice(1)], input, depth + 1, out, variables, codes);
   const name = baseName(words[0]);
   const args = words.slice(1);
   out.push([name, ...args]);
   if (name !== words[0]) out.push(words);
-  const code = (text: string | undefined) => { if (text) collect(text, depth + 1, out, variables); };
-  const again = (rest: string[]) => run(rest, input, depth + 1, out, variables);
+  const code = (text: string | undefined) => { if (text) collect(text, depth + 1, out, variables, codes); };
+  const again = (rest: string[]) => run(rest, input, depth + 1, out, variables, codes);
 
   if (SHELLS.has(name) || name === "source" || name === ".") {
     const flag = args.findIndex((arg) => /^-[A-Za-z]*c[A-Za-z]*$/.test(arg));

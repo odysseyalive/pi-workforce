@@ -1,12 +1,15 @@
 /** Fetch guard, protected-path/directive guard, bash stdin warning, heavy queue. */
-import { readFileSync, statSync } from "node:fs";
-import { basename, join, posix, relative, resolve } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "./config.ts";
 import { backgroundGraceMs, backgroundNotifyMs, createBackgroundLogPath, createObservationToken, describeObservedJob, describeProcessJob, detectObservedLeftovers, formatBackgroundNotice, formatRunningScriptNotice, isBackgroundCommand, isLongScriptCommand, parseMarkerTail, registerBackgroundJob, sampleBackgroundState, stripBackgroundSuffix, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand, wrapHeavyDetachedQueueCommand, wrapHeavyForegroundCommand, wrapObservedCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
 import { approvalBashReason, approvalWriteReason } from "./hook-approval.ts";
-import { inPlaceEditTargets, nodeWriteTargets, pythonWriteTargets } from "./dispatch-guard.ts";
+import { followLinks, globMatcher, toolTargetPath } from "./deny-rules.ts";
+import { inPlaceEditTargets, nodeWriteTargets, pythonWriteTargets, realPath } from "./dispatch-guard.ts";
+import { findHookProject } from "./hooks.ts";
+import { nestedShellCode, shellCommands } from "./shell-words.ts";
 import { findRunningScriptCommand } from "./activity.ts";
 import { commandDigest, commandInvocations, describeScriptCommand, heavyLane, heavyRequestId, isGenericBackgroundStartDescription, isHeavyBypassCommand, isHeavyCommand, isHeavyReleaseCommand, isManualChildPiCommand, isTestCommand, normalizeScriptCommand, shellScriptTargets, sidecarPath } from "./heavy.ts";
 import { normalizeAgentDescription } from "./short-text.ts";
@@ -51,7 +54,12 @@ function readsMcpConfig(command: string): boolean {
 }
 
 export function protectedPathReason(cwd: string, target: string): string | undefined {
-  const absolute = resolve(cwd, target);
+  const written = toolTargetPath(cwd, target);
+  // The same file under another name: a link to it, or to a folder above it.
+  return namedPathReason(cwd, written) ?? namedPathReason(cwd, followLinks(written)) ?? namedPathReason(realPath(cwd), followLinks(written));
+}
+
+function namedPathReason(cwd: string, absolute: string): string | undefined {
   const rel = relative(resolve(cwd), absolute).replace(/\\/g, "/");
   if (basename(absolute) === "CLAUDE.md") return "CLAUDE.md is forbidden";
   if (rel.split("/").some((part) => PROTECTED_SEGMENTS.has(part))) return ".claude/.opencode are forbidden";
@@ -648,13 +656,17 @@ function nodeInlineCodeArgument(args: string[]): string | undefined {
   return undefined;
 }
 
-function isProtectedBashWriteDepth(command: string, depth: number, initialCwd = ""): string | undefined {
+function isProtectedBashWriteDepth(command: string, depth: number, initialCwd = "", base?: string): string | undefined {
   let cwd = initialCwd;
+  const targetReason = (target: string): string | undefined => {
+    const path = resolveBashTarget(target, cwd);
+    return bashProtectedTargetReason(path) ?? (base ? protectedPathReason(base, path) : undefined);
+  };
   for (const segment of parseGuardShellCommands(command)) {
     const tokens = segment.tokens;
     const scan = scanBashRedirections(tokens);
     for (const target of scan.targets) {
-      const reason = bashProtectedTargetReason(resolveBashTarget(target, cwd));
+      const reason = targetReason(target);
       if (reason) return reason;
     }
     const words = tokens.filter((_token, index) => !scan.consumed.has(index)).map((token) => token.value);
@@ -678,7 +690,7 @@ function isProtectedBashWriteDepth(command: string, depth: number, initialCwd = 
       if (depth < 3) {
         const code = shellCodeArgument(args);
         if (code !== undefined) {
-          const reason = isProtectedBashWriteDepth(code, depth + 1, cwd);
+          const reason = isProtectedBashWriteDepth(code, depth + 1, cwd, base);
           if (reason) return reason;
         }
       }
@@ -688,13 +700,13 @@ function isProtectedBashWriteDepth(command: string, depth: number, initialCwd = 
       const code = pythonInlineCodeArgument(args);
       if (code !== undefined) {
         for (const target of pythonWriteTargets(code)) {
-          const reason = bashProtectedTargetReason(resolveBashTarget(target, cwd));
+          const reason = targetReason(target);
           if (reason) return reason;
         }
       }
       for (const body of segment.heredocs) {
         for (const target of pythonWriteTargets(body)) {
-          const reason = bashProtectedTargetReason(resolveBashTarget(target, cwd));
+          const reason = targetReason(target);
           if (reason) return reason;
         }
       }
@@ -704,13 +716,13 @@ function isProtectedBashWriteDepth(command: string, depth: number, initialCwd = 
       const code = nodeInlineCodeArgument(args);
       if (code !== undefined) {
         for (const target of nodeWriteTargets(code)) {
-          const reason = bashProtectedTargetReason(resolveBashTarget(target, cwd));
+          const reason = targetReason(target);
           if (reason) return reason;
         }
       }
       for (const body of segment.heredocs) {
         for (const target of nodeWriteTargets(body)) {
-          const reason = bashProtectedTargetReason(resolveBashTarget(target, cwd));
+          const reason = targetReason(target);
           if (reason) return reason;
         }
       }
@@ -720,7 +732,7 @@ function isProtectedBashWriteDepth(command: string, depth: number, initialCwd = 
       const targets = inPlaceEditTargets(name, args);
       if (targets) {
         for (const target of targets) {
-          const reason = bashProtectedTargetReason(resolveBashTarget(target, cwd));
+          const reason = targetReason(target);
           if (reason) return reason;
         }
       }
@@ -728,15 +740,108 @@ function isProtectedBashWriteDepth(command: string, depth: number, initialCwd = 
     }
     if (!BASH_WRITE_COMMANDS.has(name)) continue;
     for (const target of bashWriteTargets(name, args)) {
-      const reason = bashProtectedTargetReason(resolveBashTarget(target, cwd));
+      const reason = targetReason(target);
       if (reason) return reason;
     }
   }
   return undefined;
 }
 
-export function isProtectedBashWrite(command: string): string | undefined {
-  return isProtectedBashWriteDepth(command, 0);
+/** Why a shell command may not run: it writes a protected file. With `base`, the folder the
+ * command runs in, links are followed, and removing or moving a folder that holds the hook list
+ * counts too. */
+export function isProtectedBashWrite(command: string, base?: string): string | undefined {
+  const quote = (word: string): string => `'${word.replace(/'/g, "'\\''")}'`;
+  const direct = isProtectedBashWriteDepth(command, 0, "", base);
+  if (direct) return direct;
+  const commands = shellCommands(command);
+  for (const code of [...nestedShellCode(command), ...commands.map((words) => words.map(quote).join(" "))]) {
+    const reason = isProtectedBashWriteDepth(code, 0, "", base);
+    if (reason) return reason;
+  }
+  return base ? guardFolderReason(command, commands, base) : undefined;
+}
+
+const REMOVERS = new Set(["rm", "rmdir", "mv", "unlink", "shred", "trash", "trash-put"]);
+const PLACERS = new Set(["mv", "cp", "install", "ln", "rsync"]);
+const GUARD_FOLDER_REASON = "it holds the project's Claude hooks and deny rules or the user's approvals";
+
+/** Removing, moving or linking a folder above the hook list or the approval file, also under a
+ * pattern such as .pi/w*. A filter on text; what it misses, Pi notices with the next call. */
+function guardFolderReason(command: string, commands: string[][], base: string): string | undefined {
+  const project = findHookProject(base);
+  const list = join(project, ".pi", "workforce", "claude-hooks.json");
+  const kept = [join(agentDir(), "workforce", "approved-hooks.json"), ...(existsSync(list) ? [list] : [])];
+  const places = new Set([...kept, ...kept.map(realPath)].flatMap((path) => {
+    const above = [path];
+    while (dirname(above[above.length - 1]) !== above[above.length - 1]) above.push(dirname(above[above.length - 1]));
+    return above;
+  }));
+  let cwd = base;
+  const hit = (operand: string, folders = [...places]): boolean => braceWords(operand).some((word) => {
+    const path = toolTargetPath(cwd, word);
+    if (folders.includes(path) || folders.includes(realPath(path))) return true;
+    if (!/[*?[]/.test(path)) return false;
+    return folders.some((place) => {
+      const [parts, names] = [path.split("/"), place.split("/")];
+      // A shell pattern does not take a name with a leading dot.
+      return parts.length === names.length && parts.every((part, index) =>
+        globMatcher(part, true).test(names[index]) && !(names[index].startsWith(".") && /^[*?[]/.test(part)));
+    });
+  });
+  const inner = [...places].filter((path) => path !== project && path !== realPath(project) && /\/\.pi(?:\/|$)|approved-hooks/.test(path));
+  for (const [name, ...args] of commands) {
+    const operands = args.filter((arg) => !arg.startsWith("-"));
+    if (PLACERS.has(name) && operands.length > 1) {
+      // Into a folder: the file keeps its name there. Only what is moved away is taken from here.
+      const into = args.some((arg) => /^(?:-t|--target-directory)/.test(arg)) ? operands[0] : operands[operands.length - 1];
+      if (operands.some((word) => kept.includes(toolTargetPath(cwd, join(into, basename(word)))))) return GUARD_FOLDER_REASON;
+      if (name === "rsync" && args.some((arg) => arg.startsWith("--del")) && hit(into)) return GUARD_FOLDER_REASON;
+      if (name === "mv") operands.splice(operands.lastIndexOf(into), 1);
+    }
+    if (name === "cd" || name === "pushd") cwd = operands[0] ? toolTargetPath(cwd, operands[0]) : cwd;
+    else if (REMOVERS.has(name) && !(name === "rm" && args.length && commandsOfFind(commands, args)) && operands.some((word) => hit(word))) return GUARD_FOLDER_REASON;
+    else if (name === "ln" && operands.some((word) => hit(word, inner))) return GUARD_FOLDER_REASON;
+    else if (name === "find" && findRemoves(args) && operands.some((word) => hit(word)) && findNames(args)) return GUARD_FOLDER_REASON;
+    else if (name === "git" && kept.includes(list)) {
+      const at = args.findIndex((arg) => /^(?:clean|rm|mv)$/.test(arg));
+      if (at < 0) continue;
+      if (args[at] !== "clean") { if (operands.some((word) => hit(word))) return GUARD_FOLDER_REASON; continue; }
+      const paths = operands.slice(operands.indexOf("clean") + 1);
+      const spares = args.some((arg, index) => /^(?:-e|--exclude=?)$/.test(args[index - 1] ?? "") && /^\/?\.pi\/?$/.test(arg) || /^(?:-e|--exclude=)\/?\.pi\/?$/.test(arg));
+      const real = args.some((arg) => arg === "--force" || /^-[a-zA-Z]*f/.test(arg)) && !args.some((arg) => arg === "--dry-run" || /^-[a-zA-Z]*n/.test(arg));
+      if (real && !spares && (!paths.length || paths.some((word) => hit(word)))) {
+        return `${GUARD_FOLDER_REASON}; git clean -e .pi leaves it`;
+      }
+    }
+  }
+  // A script given on the command line that removes or moves what it names as text.
+  if (/\b(?:rmtree|renames?|unlink|rmdir|os\.(?:remove|replace)|move|rm|rmSync|renameSync|unlinkSync|rmdirSync|symlink|symlinkSync)\s*\(/.test(command) &&
+    [...command.matchAll(/(?<=["'])[^"'\s]+(?=["'])/g)].some(([word]) => hit(word, inner))) return GUARD_FOLDER_REASON;
+  return undefined;
+}
+
+function braceWords(word: string): string[] {
+  const braces = /^([^{}]*)\{([^{}]*,[^{}]*)\}([\s\S]*)$/.exec(word);
+  return braces ? braces[2].split(",").slice(0, 50).flatMap((part) => braceWords(`${braces[1]}${part}${braces[3]}`)).slice(0, 200) : [word];
+}
+
+function findRemoves(args: string[]): boolean {
+  return args.includes("-delete") || args.some((arg, index) => /^-(?:exec|ok)(?:dir)?$/.test(arg) && REMOVERS.has(basename(args[index + 1] ?? "")));
+}
+
+/** Whether the names a find looks for can be a guard file or its folders. */
+function findNames(args: string[]): boolean {
+  const wanted = args.flatMap((arg, index) => /^-i?name$/.test(arg) ? [args[index + 1] ?? ""] : []);
+  return !wanted.length || wanted.some((name) => ["claude-hooks.json", "approved-hooks.json", "workforce", ".pi"]
+    .some((kept) => globMatcher(name.toLowerCase()).test(kept)));
+}
+
+/** An `rm` that stands for the -delete of a find: that find is looked at itself. */
+function commandsOfFind(commands: string[][], args: string[]): boolean {
+  const paths = args.filter((arg) => !arg.startsWith("-")).join("\0");
+  return commands.some(([name, ...rest]) => name === "find" && rest.includes("-delete") &&
+    rest.slice(0, rest.findIndex((word) => word.startsWith("-"))).join("\0") === paths);
 }
 
 // ── model-modes.json mode guard (M1: mode changes go through the model_mode tool) ───────
@@ -1360,7 +1465,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       }
       const modelModeWriteReason = modelModeBashWriteReason(ctx.cwd, command);
       if (modelModeWriteReason) return { block: true, reason: `P03_GUARD_MODEL_MODE: ${modelModeWriteReason}` };
-      const protectedReason = isProtectedBashWrite(command) ?? approvalBashReason(command);
+      const protectedReason = isProtectedBashWrite(command, ctx.cwd) ?? approvalBashReason(command);
       if (protectedReason) return { block: true, reason: `P03_GUARD_PROTECTED_WRITE: ${protectedReason}` };
       const stopReason = agentStopReason(command, liveAgentTargets(options));
       if (stopReason) return { block: true, reason: stopReason };

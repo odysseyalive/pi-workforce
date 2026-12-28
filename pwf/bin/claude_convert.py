@@ -5693,8 +5693,11 @@ class Converter(object):
     # -- apply / reports ---------------------------------------------------
     def _record_hook_approval(self, digest):
         """--accept-hooks brings the list; that these commands may run is asked on the terminal."""
-        refusal = hook_approvals.approve(
-            self.project, digest, self._manifest_data["hooks"])
+        try:
+            hook_approvals.remember_guards(self.project, self._manifest_data)
+        except OSError:
+            pass  # approve() below reports the same trouble
+        refusal = hook_approvals.approve(self.project, digest, self._manifest_data)
         approval = "not approved yet: %s" % refusal if refusal else "approved"
         self.report["manifest"]["approval"] = approval
 
@@ -6295,7 +6298,7 @@ def approve_hooks(project):
         with open(path, "rb") as handle:
             data = handle.read()
         refusal = hook_approvals.approve(
-            project, sha_bytes(data), json.loads(data.decode("utf-8"))["hooks"])
+            project, sha_bytes(data), json.loads(data.decode("utf-8")))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         print("No usable %s in this project: %s" % (CLAUDE_HOOKS_REL, error))
         return 1
@@ -6309,6 +6312,10 @@ def approve_hooks(project):
 
 def undo_project(project):
     project = os.path.abspath(str(project))
+    if hook_approvals.guards_known(project) and hook_approvals.inside_pi():
+        # The model could switch the project's guards off with it.
+        return {"version": 1, "tool": "pwf convert", "action": "undo", "project": project,
+                "error": "refused inside Pi: this project has hooks or deny rules; run --undo in a terminal"}
     hook_approvals.forget(project)
     report_path = os.path.join(project, REPORT_JSON)
     md_path = os.path.join(project, REPORT_MD)
@@ -6327,6 +6334,9 @@ def undo_project(project):
         "conflicts": [],
         "reportRemoved": False,
     }
+    if hook_approvals.guards_known(project):
+        result["guards"] = ("still known: Pi stops the calls they would have checked, until you run "
+                            "--undo in a terminal")
     if os.path.islink(report_path) or not os.path.isfile(report_path):
         result["note"] = "no convert report found; nothing to undo"
         return result
@@ -7282,6 +7292,9 @@ def convert_cli(argv=None):
         return 0 if result["ok"] else 1
     if args.undo:
         result = undo_project(args.project)
+        if "removed" not in result:
+            print(result["error"])
+            return 1
         if args.text:
             print("undo removed %d, restored %d, kept edited %d, missing %d" % (
                 len(result["removed"]), len(result["restored"]),

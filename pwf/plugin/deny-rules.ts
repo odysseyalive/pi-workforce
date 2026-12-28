@@ -384,7 +384,7 @@ function plainName(path: string): string {
 }
 
 /** Where a path ends when all symbolic links are followed, for a file that does not exist too. */
-function followLinks(path: string, depth = 0): string {
+export function followLinks(path: string, depth = 0): string {
   const real = realPath(path);
   if (depth >= 8) return real;
   let link: string;

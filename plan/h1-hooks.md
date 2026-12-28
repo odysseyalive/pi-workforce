@@ -33,6 +33,8 @@ must be measured in step 1 before gating.
   hooks run only when the user approved exactly this manifest: `<agent-dir>/workforce/approved-hooks.json`
   holds project path and sha256, `--accept-hooks` in a terminal writes it, a window asks once, and
   without an answer the calls the hooks check are stopped. Deny rules need no approval.
+  The terminal way shows every command in full and needs a typed yes on `/dev/tty`. The same file
+  records the deny rules and hooks a project has; when the list loses one without the user, calls stop.
 - A command that looks like it holds a secret gets a warning line with the source file; it is
   never refused. Reports and ledgers still redact and never store a redacted command as
   executable data.

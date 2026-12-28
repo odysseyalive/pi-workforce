@@ -25,6 +25,14 @@ import claude_convert as cc  # noqa: E402
 import hook_approvals  # noqa: E402
 import legacy_bridge  # noqa: E402
 
+GUARD_LIST = (
+    '{"version":1,"denyRules":[{"id":"d","raw":"Read(.env)"},{"id":"e","raw":"X(y)","carried":false,"notProtectedInPi":"no"}],'
+    '"hooks":[{"id":"a","event":"PreToolUse","matcher":"Bash","command":"\\"$CLAUDE_PROJECT_DIR/a.sh\\"","args":["b c"],'
+    '"env":{"B":"2","A":"\\u00e9"},"timeoutSec":1.5,"async":false,"onFailure":"block","scope":{"kind":"skill","name":"s"},"carried":true},'
+    '{"id":"b","event":"Stop","command":"echo\\nx","carried":true}]}')
+GUARD_KEYS = {"deny": ["Read(.env)"], "hooks": [
+    "2e915c4e8596e2a78f63b46ec0c9a34a3b92f38f0e8121a9d94cc6b13ed5d971",
+    "d2b0cdbe96ecd179b1774c5d65db703d4583082ad7264dd162245c7bb45f15f0"]}
 REAL_INSIDE_PI = hook_approvals.inside_pi
 
 FIXTURE = ROOT / "tests" / "fixtures" / "convert-project"
@@ -1380,7 +1388,8 @@ class HooksManifestTests(ConvertTestBase):
                             "a changed list the converter leaves alone is not approved by it")
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(0, cc.convert_cli(["--approve-hooks", "--project", str(self.project)]))
-        self.assertEqual(["1. echo changed (Stop)"], hook_approvals.ask_on_terminal.call_args[0][1])
+        self.assertEqual(["1. echo changed (Stop)", "GONE or changed: 1 hook that the earlier list had"],
+                         hook_approvals.ask_on_terminal.call_args[0][1])
         self.assertEqual(cc.sha_file(str(manifest)), self._approvals()[project]["sha256"])
         cc.undo_project(str(self.project))
         self.assertEqual({}, self._approvals())
@@ -1433,7 +1442,7 @@ class HooksManifestTests(ConvertTestBase):
                       [{"event": "Stop", "command": "run %d" % index} for index in range(301)]):
             with self.assertRaises(hook_approvals.CannotShow):
                 hook_approvals.hook_lines(hooks)
-            self.assertIn("cannot be shown", hook_approvals.approve(self.project, "0", hooks))
+            self.assertIn("cannot be shown", hook_approvals.approve(self.project, "0", {"hooks": hooks}))
         self.assertEqual({}, self._approvals())
 
     def _on_terminal(self, answer, *args):
@@ -1479,6 +1488,41 @@ class HooksManifestTests(ConvertTestBase):
         code, screen = self._on_terminal(b"yes\n", "--apply", "--accept-hooks")
         self.assertEqual(0, code, screen)
         self.assertEqual("yes", self._approvals()[os.path.realpath(str(self.project))]["decision"])
+
+    def _guards(self):
+        path = self.root / "agent" / "workforce" / "approved-hooks.json"
+        return json.loads(path.read_text())["guards"].get(os.path.realpath(str(self.project)))
+
+    def test_a_projects_guards_stay_known_until_the_user_gives_them_up(self):
+        def settings(*rules):
+            write(self.claude("settings.json"), json.dumps({"permissions": {"deny": list(rules)}, "hooks": {"Stop": [
+                {"hooks": [{"type": "command", "command": "echo one"}]}]}}))
+        settings("Read(.env)", "Bash(rm:*)")
+        with mock.patch.object(hook_approvals, "ask_on_terminal", return_value=None):
+            self.convert(apply=True, accept_hooks=True)
+            self.assertEqual(["Bash(rm:*)", "Read(.env)"], self._guards()["deny"])
+            self.assertEqual(1, len(self._guards()["hooks"]))
+            settings("Read(.env)")
+            report = self.convert(apply=True, accept_hooks=True)
+        self.assertIn("not approved yet", report["manifest"]["approval"])
+        self.assertEqual(["Bash(rm:*)", "Read(.env)"], self._guards()["deny"], "a conversion drops no guard by itself")
+        self.convert(apply=True, accept_hooks=True)
+        self.assertEqual(["1. echo one (Stop)", "GONE: deny rule Bash(rm:*)"], hook_approvals.ask_on_terminal.call_args[0][1])
+        self.assertEqual(["Read(.env)"], self._guards()["deny"])
+
+        with mock.patch.object(hook_approvals, "inside_pi", return_value=True):
+            self.assertIn("refused inside Pi", cc.undo_project(str(self.project))["error"])
+        self.assertTrue((self.project / ".pi" / "workforce" / "claude-hooks.json").exists())
+        with mock.patch.object(hook_approvals, "on_terminal", return_value=False):
+            self.assertIn("still known", cc.undo_project(str(self.project))["guards"])
+        self.assertEqual(["Read(.env)"], self._guards()["deny"])
+        with mock.patch.object(hook_approvals, "on_terminal", return_value=True):
+            cc.undo_project(str(self.project))
+        self.assertTrue(self._guards()["givenUp"])
+
+    def test_guard_keys_are_the_ones_the_extension_computes(self):
+        # The same list and keys stand in tests/plugin-hooks-attacks.test.ts.
+        self.assertEqual(GUARD_KEYS, hook_approvals.guards_of(json.loads(GUARD_LIST)))
 
     def test_check_runs_only_approved_hooks_and_none_inside_pi(self):
         write(self.claude("settings.json"), json.dumps({"hooks": {"Stop": [
