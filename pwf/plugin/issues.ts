@@ -1742,6 +1742,100 @@ export function updateQueueItem(cwd: string, currentSession: string, row: any, c
   });
 }
 
+/** Normalize an ask the way checklist matching does: collapsed whitespace, case-insensitive. */
+function sameAskText(left: unknown, right: unknown): boolean {
+  const key = (value: unknown) => askCut(value).toLowerCase();
+  const target = key(right);
+  return Boolean(target) && key(left) === target;
+}
+
+/** Close user-held copies of a just-finished ask in this session's other open issues so the
+ * next user message cannot free them or the loop order the same work a second time. */
+function closeHeldSiblings(cwd: string, sessionId: string, markedIssueId: string, markedAsk: string,
+  terminal: { status: string; proof?: string; evidence?: unknown }): number {
+  if (!itemDone({ ask: markedAsk, status: terminal.status })) return 0;
+  const session = safeId(sessionId);
+  const markedId = safeId(markedIssueId);
+  const now = utcNow();
+  return withStateLock(cwd, () => {
+    const p = paths(cwd);
+    const issues = loadSessionIssues(cwd, session);
+    let index: IssueIndex | undefined;
+    let indexChanged = false;
+    let changedIssues = 0;
+    for (const issue of issues) {
+      if (!issue || issue.state !== "open" || safeId(issue.id) === markedId) continue;
+      const asksPath = join(p.asks, `${session}.${safeId(issue.id)}.json`);
+      let asksData: any;
+      let asksChanged = false;
+      if (existsSync(asksPath)) {
+        try { asksData = JSON.parse(readBytesNoFollow(asksPath).toString("utf8")); }
+        catch { asksData = undefined; }
+        if (asksData && typeof asksData === "object") {
+          for (const list of [asksData.items, asksData.carried]) {
+            for (const item of Array.isArray(list) ? list : []) {
+              if (!item || item.channel || !isUserHeld(item) || !sameAskText(item.ask, markedAsk)) continue;
+              item.status = terminal.status;
+              if (terminal.proof !== undefined) {
+                if (terminal.proof) item.proof = terminal.proof;
+                else delete item.proof;
+              }
+              if (terminal.evidence && typeof terminal.evidence === "object") {
+                item.evidence = { ...(terminal.evidence as any) };
+              }
+              delete item.waitingOn;
+              if (item.fallback === true) delete item.fallback;
+              asksChanged = true;
+            }
+          }
+        }
+      }
+      let issueChanged = false;
+      for (const item of issue.items ?? []) {
+        if (!item || item.channel || !isUserHeld(item) || !sameAskText(item.ask, markedAsk)) continue;
+        item.status = terminal.status;
+        if (terminal.proof !== undefined) {
+          if (terminal.proof) item.proof = terminal.proof;
+          else delete item.proof;
+        }
+        if (terminal.evidence && typeof terminal.evidence === "object") {
+          item.evidence = { ...(terminal.evidence as any) };
+        }
+        delete item.waitingOn;
+        if (item.fallback === true) delete item.fallback;
+        issueChanged = true;
+      }
+      if (!asksChanged && !issueChanged) continue;
+      changedIssues += 1;
+      if (asksChanged && asksData) {
+        writeOwnedJsonAdopting(cwd, asksPath, asksData, "pwf/plugin/issues.ts:closeHeldSiblings");
+      }
+      if (issueChanged) {
+        issue.updatedAt = now;
+        closeIfFinished(issue, now);
+        const issuePath = join(p.issues, `${session}.${safeId(issue.id)}.json`);
+        assertOwnedWritable(cwd, issuePath);
+        writeOwnedJson(cwd, issuePath, issue, "pwf/plugin/issues.ts:closeHeldSiblings");
+        if (!index) {
+          index = existsSync(p.index) ? readJsonFile<IssueIndex>(p.index) : undefined;
+        }
+        const summary = index?.sessions[session]?.issues.find((row) => row.id === issue.id);
+        if (summary) {
+          Object.assign(summary, summaryOf(issue, asksData ?? {
+            version: STATE_VERSION, issue: issue.id, prompt: "", title: issue.title, items: [], carried: [],
+          } as AskFile));
+          indexChanged = true;
+        }
+      }
+    }
+    if (indexChanged && index) {
+      assertOwnedWritable(cwd, p.index);
+      writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:closeHeldSiblings");
+    }
+    return changedIssues;
+  });
+}
+
 /** Tick or add one checklist row safely, then absorb marks and close finished issues immediately. */
 export interface MarkAskResult {
   issueId: string;
@@ -1902,6 +1996,21 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
   });
   // Absorb outside the lock so the mark, carried issue closure, and prune all land at once.
   absorbSessionChecklist(cwd, session, id);
+  let markedRow: any;
+  try {
+    const markedIssue = loadIssue(cwd, result.targetSession, result.targetIssue);
+    markedRow = (markedIssue?.items ?? []).find((entry: any) =>
+      entry && !entry.channel && sameAskText(entry.ask, result.ask));
+  } catch { markedRow = undefined; }
+  if (itemDone({ ask: itemText, status })) {
+    const terminalProof = proof !== undefined
+      ? proof : (typeof markedRow?.proof === "string" ? markedRow.proof : undefined);
+    closeHeldSiblings(cwd, result.targetSession, result.targetIssue, result.ask, {
+      status,
+      ...(terminalProof !== undefined ? { proof: terminalProof } : {}),
+      ...(markedRow?.evidence ? { evidence: markedRow.evidence } : {}),
+    });
+  }
   const target = loadIssue(cwd, result.targetSession, result.targetIssue);
   const current = result.targetSession === session && result.targetIssue === id
     ? target : loadIssue(cwd, session, id);
