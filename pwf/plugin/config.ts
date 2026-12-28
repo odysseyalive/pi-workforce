@@ -1,5 +1,5 @@
 /** Where Workforce files are: the Pi agent folder with the user's own, and this plugin's programs and data. */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,11 +13,21 @@ export function agentDir(): string {
   return join(home, ".pi", "agent");
 }
 
-const PLUGIN = dirname(fileURLToPath(import.meta.url));
+const PLUGIN = realpathSync(dirname(fileURLToPath(import.meta.url)));
 // A checkout has the plugin in pwf/plugin, an install in extensions/workforce beside workforce/.
-const CHECKOUT = basename(PLUGIN) === "plugin";
-const OWN = CHECKOUT ? dirname(PLUGIN) : join(PLUGIN, "..", "..", "workforce");
-const PROMPTS = CHECKOUT ? join(OWN, "commands") : join(PLUGIN, "..", "..", "prompts");
+const CHECKOUT = basename(PLUGIN) === "plugin" && existsSync(join(dirname(PLUGIN), "commands"));
+const INSTALL = isPersonalInstall() ? agentDir() : join(PLUGIN, "..", "..");
+const OWN = CHECKOUT ? dirname(PLUGIN) : join(INSTALL, "workforce");
+const PROMPTS = CHECKOUT ? join(OWN, "commands") : join(INSTALL, "prompts");
+
+/** Whether this is the plugin of the user's agent folder. Pi names a module by its real path, so
+ * behind a linked extensions folder the rest of the install does not lie beside it. */
+function isPersonalInstall(): boolean {
+  try {
+    return realpathSync(join(agentDir(), "extensions", "workforce", "config.ts")) === realpathSync(fileURLToPath(import.meta.url)) &&
+      existsSync(join(agentDir(), "workforce", "data"));
+  } catch { return false; }
+}
 
 /** A program or data file of the plugin itself. It comes from the install that is running and from
  * nowhere else: a cloned project can bring a .pi/workforce/bin of its own, and nobody approved that. */

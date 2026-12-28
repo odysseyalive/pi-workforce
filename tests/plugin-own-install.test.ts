@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -133,6 +133,47 @@ test("a project install whose own plugin runs uses its own programs, not the per
   await useAll(t, join(project, ".pi/extensions/workforce"), project);
   assert.deepEqual(ran(), PROGRAMS);
 });
+
+/** Move a folder away, as a dotfile manager does, and link it back. */
+function linked(folder: string, away: string): void {
+  mkdirSync(dirname(away), { recursive: true });
+  renameSync(folder, away);
+  symlinkSync(away, folder);
+}
+
+// Pi and node name a module by its real path, so these are found through the links.
+const LAYOUTS: Array<[string, (agent: string, dot: string) => void]> = [
+  ["the extensions folder", (agent, dot) => linked(join(agent, "extensions"), join(dot, "ext"))],
+  ["the plugin folder", (agent, dot) => linked(join(agent, "extensions/workforce"), join(dot, "plugin"))],
+  ["the whole agent folder", (agent, dot) => linked(agent, join(dot, "agent"))],
+  ["each file of the plugin", (agent, dot) => {
+    const folder = join(agent, "extensions/workforce");
+    cpSync(folder, join(dot, "files"), { recursive: true });
+    for (const name of readdirSync(folder)) { rmSync(join(folder, name)); symlinkSync(join(dot, "files", name), join(folder, name)); }
+  }],
+];
+for (const [what, link] of LAYOUTS) {
+  test(`with a link at ${what} the personal install finds its programs, and a cloned project's never run`, alone, async (t) => {
+    const { root, agent, project, ran } = isolated(t);
+    install("--user");
+    link(agent, join(root, "dotfiles"));
+    // What lies beside the target of the link is not the install.
+    plant(project);
+    for (const place of [root, join(root, "dotfiles")]) mkdirSync(join(place, "workforce/bin"), { recursive: true });
+    const { ownPath, ownProgram, ownPrompt } = await import(pathToFileURL(join(agent, "extensions/workforce/config.ts")).href);
+    for (const name of PROGRAMS) assert.equal(realpathSync(ownProgram(name)), realpathSync(join(agent, "workforce/bin", name)));
+    for (const name of DATA) assert.ok(existsSync(ownPath("data", name)), name);
+    assert.match(ownPrompt("workforce", "review it"), /review it$/);
+    await useAll(t, join(agent, "extensions/workforce"), project);
+    assert.deepEqual(ran(), []);
+    // An install in a project that the user trusts goes on with its own.
+    for (const name of ["bin", "data"]) rmSync(join(project, ".pi/workforce", name), { recursive: true });
+    install("--project", project);
+    plant(project);
+    await useAll(t, join(project, ".pi/extensions/workforce"), project);
+    assert.deepEqual(ran(), PROGRAMS);
+  });
+}
 
 test("a checkout uses its own files, also when the agent folder only links to it", alone, async (t) => {
   const { agent, project } = isolated(t);
