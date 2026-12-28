@@ -55,7 +55,7 @@ The command reads persisted state and never waits for a model, child, queue, or 
 
 The installer places all 18 OpenCode command markdown files under `.pi/prompts/` (project) or the agent dir's `prompts/` (user). They are Pi prompt templates: `/owf`, `/workforce`, `/wrap`, `/handoff`, `/blueprint`, `/code-eval`, `/text-eval`, `/security-evaluator`, `/ui-design`, `/app-demo`, `/build-as-you-go`, `/decompile`, `/notebooklm-prep`, `/reconcile-memory`, `/records-code-map`, `/shared-artifact`, `/timezone`, and `/working-files`. The extension also registers `/handoff`, `/blueprint`, `/workforce`, and `/org`; `/workforce` routes audit/org/hire/roster/checksums/conform/companion/ratchet/stamp/legacy/ledger/issues/release/handoff and named skills.
 
-The 15 source work skills (with references, templates, scripts, and evaluator catalogs) are installed alongside the 13 Pi support skills (28 total). `/wrap` uses `pwf release`. Handoff has `pwf handoff check|render|load`.
+The 15 source work skills (with references, templates, scripts, and evaluator catalogs) are installed alongside the 14 Pi support skills (29 total). `/wrap` uses `pwf release`. Handoff has `pwf handoff check|render|load`.
 
 ## `/workforce-handoff PATH`
 
@@ -115,6 +115,42 @@ result adds context to main without starting a turn unless main has a row waitin
 While an agent view is open, a main question/select/confirm/input/editor dialog is announced in
 the overlay title line (custom extension dialogs are not intercepted).
 
+## `/model-mode [single|anthropic|status] [--project|--all]` inside Pi
+
+Switch all agents between the default `single` mode (every agent inherits the session model and
+thinking level) and the opt-in `anthropic` mode (default agents use the shared map in
+`pwf/data/agent-models.json`; the main session and `/model` never change). The command works
+without a model turn, and the `model-mode` skill carries the same behavior for natural-language
+asks ("switch the agents to Anthropic models", "back to one model", "which models do my agents
+use?").
+
+- `/model-mode status` (also the no-argument form) shows each agent's model and thinking level,
+  the provider, and whether the choice in effect is for this project or all projects.
+- `/model-mode anthropic` and `/model-mode single` write the all-projects choice by default.
+  Add `--project` to store this project's choice, or `--all` to store all projects.
+- Override files are `<agent-dir>/workforce/model-modes.json` (all projects) and
+  `.pi/workforce/model-modes.json` (this project, wins), each JSON with optional `mode`,
+  `provider` (default `anthropic`), and `agents` rows (`{ "worker": { "model": "claude-sonnet-5-6", "thinking": "high" } }`).
+  They are not manifest payload files, so install, update, and uninstall never overwrite them.
+  The shipped map is the one data file under `pwf/data`; handbooks naming model/thinking stay
+  refused. Custom project agents use the session model unless they have an override row.
+- Switching to `anthropic` validates through Pi's model registry that the provider has a login
+  and every mapped model exists. If not, nothing changes and the message says to run
+  `/login <provider>`, then the command again; no auth file is read or key requested in chat.
+- The switch prints the billing line: Anthropic use is billed per token, also with a Claude
+  subscription login. Current Pi evidence: CHANGELOG 0.66.0 says "Anthropic third-party usage
+  draws from extra usage and is billed per token"; `warnings.anthropicExtraUsage` defaults to
+  true and warns that "Anthropic subscription authentication may use extra usage" (settings:
+  "Warn when Anthropic subscription authentication may use paid extra usage.").
+- Running agents and resumed finished agents keep the model/thinking they started with.
+  Agent view titles name the model in `anthropic` mode. If login is gone or a model is refused
+  when an agent starts, that agent fails naming the model with two ways out
+  (`/login <provider>` or `/model-mode single`), never a silent fallback.
+- Conversion hook: a converter that reads Claude agents naming an Anthropic model/effort should
+  merge rows into `.pi/workforce/model-modes.json` under `agents` (for example
+  `{"agents":{"converted": {"model":"claude-opus-5-6","thinking":"high"}}}`), leaving `mode`
+  as the user chose. Those rows apply only in `anthropic` mode; handbooks stay model-free.
+
 ## `/org`
 
 Shows discovered project/user agent handbooks, tools, readonly, and spawn flags. Role routing lines are also included in the run system section.
@@ -169,6 +205,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 tests/e2e/phase1b.py
 PYTHONDONTWRITEBYTECODE=1 python3 tests/e2e/phase1c.py
 PYTHONDONTWRITEBYTECODE=1 python3 tests/e2e/phase2.py
 PYTHONDONTWRITEBYTECODE=1 python3 tests/e2e/phase3.py
+PYTHONDONTWRITEBYTECODE=1 python3 tests/e2e/model_modes.py
 PYTHONDONTWRITEBYTECODE=1 python3 tests/probes/run.py
 PYTHONDONTWRITEBYTECODE=1 python3 tests/probes/report.py
 ```

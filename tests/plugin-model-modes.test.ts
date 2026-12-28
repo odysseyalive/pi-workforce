@@ -1,0 +1,601 @@
+// Model modes: single default, opt-in Anthropic map, overrides, validation, command, runtime, resume.
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+} from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseAgent } from "../pwf/plugin/agents.ts";
+import { createIssue, loadIssue } from "../pwf/plugin/issues.ts";
+import {
+  BILLING_LINE, formatAgentStartFailure, loadModelModes, modelModesPaths,
+  renderModelModeStatus, resolveAgentModelChoice, setModelMode, updateModelModesOverride,
+  validateMappedModels,
+} from "../pwf/plugin/model-modes.ts";
+
+const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
+const PI_STUB = `
+export class CustomEditor { constructor() {} render() { return []; } invalidate() {} }
+`;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "typebox") {
+      return { url: "data:text/javascript," + encodeURIComponent(TYPEBOX_STUB), shortCircuit: true };
+    }
+    if (specifier === "@earendil-works/pi-coding-agent") {
+      return { url: "data:text/javascript," + encodeURIComponent(PI_STUB), shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+function isolated(t: any) {
+  const keys = new Set<string>(["HOME", "PI_CODING_AGENT_DIR", "PATH", "WORKFORCE_SUBAGENTS_DIR",
+    "PWF_AGENT_MODELS_FILE", "PWF_TEST_ARGV", "PWF_TEST_STARTS", "PWF_TEST_RELEASE"]);
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("PI_WORKFORCE_") || key.startsWith("PWF_")) keys.add(key);
+  }
+  const saved = new Map<string, string | undefined>();
+  for (const key of keys) saved.set(key, process.env[key]);
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("PI_WORKFORCE_") || key.startsWith("PWF_")) delete process.env[key];
+  }
+  const root = mkdtempSync(join(tmpdir(), "pwf-model-modes-"));
+  const home = join(root, "home");
+  const agent = join(root, "agent");
+  const project = join(root, "project");
+  const subagents = join(root, "subagents");
+  const bin = join(root, "bin");
+  for (const directory of [home, agent, project, subagents, bin]) mkdirSync(directory, { recursive: true });
+  process.env.HOME = home;
+  process.env.PI_CODING_AGENT_DIR = agent;
+  process.env.WORKFORCE_SUBAGENTS_DIR = subagents;
+  process.env.PATH = bin + ":" + (process.env.PATH || "");
+  process.env.PI_WORKFORCE_BG = "off";
+  process.env.PI_WORKFORCE_GATE = "off";
+  process.env.PI_WORKFORCE_JURY = "off";
+  process.env.PI_WORKFORCE_LOOP = "off";
+  t.after(() => {
+    for (const [key, value] of saved) restoreEnv(key, value);
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { root, home, agent, project, subagents, bin };
+}
+
+async function waitFor(check: () => boolean, timeoutMs = 4000, label = "condition"): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+function installAgent(agentRoot: string, name: string, options: { spawn?: boolean; readonly?: boolean } = {}): void {
+  const dir = join(agentRoot, "workforce", "agents");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${name}.md`),
+    `---\nname: ${name}\ndescription: test ${name}\ntools: [read]\nspawn: ${options.spawn ? "true" : "false"}\nreadonly: ${options.readonly === false ? "false" : "true"}\n---\nWork as ${name}.\n`);
+}
+
+function installFakePi(root: string): void {
+  writeFileSync(join(root, "bin", "pi"), [
+    "#!/usr/bin/env node",
+    'const fs = require("node:fs");',
+    "const args = process.argv.slice(2);",
+    "if (process.env.PWF_TEST_ARGV) fs.appendFileSync(process.env.PWF_TEST_ARGV, JSON.stringify(args) + '\\n');",
+    "const modeAt = args.indexOf('--mode');",
+    "const mode = modeAt >= 0 ? args[modeAt + 1] : 'json';",
+    "const emit = (value) => process.stdout.write(JSON.stringify(value) + '\\n');",
+    "const run = async (prompt) => {",
+    "  if (process.env.PWF_TEST_STARTS) fs.appendFileSync(process.env.PWF_TEST_STARTS, prompt + '\\n');",
+    "  if (prompt === 'hold' || prompt.startsWith('hold\\n')) {",
+    "    while (!fs.existsSync(process.env.PWF_TEST_RELEASE)) await new Promise((r) => setTimeout(r, 20));",
+    "  }",
+    "  emit({ type: 'session', id: 'child-' + process.pid });",
+    "  emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'OK:' + prompt }] } });",
+    "  emit({ type: 'agent_settled', aborted: false });",
+    "  if (mode === 'rpc') { process.stdin.pause(); process.stdin.destroy(); }",
+    "};",
+    "if (mode === 'rpc') {",
+    "  let buffer = ''; let started = false;",
+    "  process.stdin.setEncoding('utf8');",
+    "  process.stdin.on('data', (chunk) => {",
+    "    buffer += chunk; let index;",
+    "    while ((index = buffer.indexOf('\\n')) >= 0) {",
+    "      const line = buffer.slice(0, index); buffer = buffer.slice(index + 1);",
+    "      if (!line.trim()) continue;",
+    "      let record; try { record = JSON.parse(line); } catch { continue; }",
+    "      if (record.type === 'prompt' && !started) {",
+    "        started = true;",
+    "        emit({ type: 'response', id: record.id, command: 'prompt', success: true, data: { disposition: 'started' } });",
+    "        run(String(record.message ?? ''));",
+    "      }",
+    "    }",
+    "  });",
+    "} else { run(args[args.length - 1] || ''); }",
+  ].join("\n") + "\n", { mode: 0o755 });
+}
+
+function makeRegistry(options: {
+  models?: Record<string, string[]>;
+  configured?: boolean;
+  providerConfigured?: boolean;
+  missing?: string[];
+} = {}) {
+  const models = options.models ?? {
+    anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+    radius: ["claude-opus-5-6", "claude-sonnet-5-6"],
+  };
+  const missing = new Set(options.missing ?? []);
+  return {
+    find(provider: string, modelId: string) {
+      if (missing.has(`${provider}/${modelId}`)) return undefined;
+      if (!(models[provider] ?? []).includes(modelId)) return undefined;
+      return { provider, id: modelId };
+    },
+    hasConfiguredAuth() { return options.configured !== false; },
+    getProvider(provider: string) { return models[provider] ? { id: provider } : undefined; },
+    getProviderAuthStatus(provider: string) {
+      return { configured: options.providerConfigured ?? options.configured !== false };
+    },
+  };
+}
+
+async function createSubagentHost(project: string, session: string,
+  options: { hasUI?: boolean; registry?: any; model?: string; thinking?: string } = {}) {
+  const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
+  const tools = new Map<string, any>();
+  const commands = new Map<string, any>();
+  const messages: Array<{ message: any; options: any }> = [];
+  const pi: any = {
+    on(name: string, handler: (event: any, ctx: any) => any) {
+      const list = handlers.get(name) ?? [];
+      list.push(handler);
+      handlers.set(name, list);
+    },
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand(name: string, command: any) { commands.set(name, command); },
+    sendMessage(message: any, sendOptions: any) { messages.push({ message, options: sendOptions }); },
+    sendUserMessage: async () => {},
+  };
+  const notifications: string[] = [];
+  const ctx: any = {
+    cwd: project, hasUI: options.hasUI !== false, mode: options.hasUI === false ? "print" : "rpc",
+    model: { provider: "stub", id: "session-model" }, thinkingLevel: options.thinking ?? "low",
+    sessionManager: { getSessionId: () => session },
+    modelRegistry: options.registry,
+    ui: { notify(message: string) { notifications.push(message); }, setWidget() {}, setStatus() {},
+      select: async () => undefined, input: async () => undefined },
+    abort: async () => {},
+  };
+  const { registerSubagentTool } = await import("../pwf/plugin/subagent.ts");
+  const runtime = registerSubagentTool(pi);
+  return { pi, ctx, tools, commands, messages, notifications, handlers, runtime };
+}
+
+function readArgLines(path: string): string[][] {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string[]);
+}
+
+function argValue(args: string[], flag: string): string | undefined {
+  const index = args.indexOf(flag);
+  return index >= 0 ? args[index + 1] : undefined;
+}
+
+const EXPECTED_ROWS: Array<[string, string, string]> = [
+  ["coder", "claude-opus-5-6", "high"],
+  ["designer", "claude-opus-5-6", "medium"],
+  ["lead", "claude-sonnet-5-6", "high"],
+  ["worker", "claude-sonnet-5-6", "medium"],
+  ["writer", "claude-sonnet-5-6", "medium"],
+  ["advisor", "claude-fable-5-2", "high"],
+  ["code-design-advisor", "claude-opus-5-6", "high"],
+  ["deadcode-gardener", "claude-opus-5-6", "high"],
+  ["tester", "claude-opus-5-6", "high"],
+  ["researcher", "claude-sonnet-5-6", "medium"],
+  ["reviewer", "claude-sonnet-5-6", "medium"],
+  ["juror", "session", "session"],
+  ["doctrine-auditor", "session", "session"],
+];
+
+test("data map has every claude-workforce row and single mode inherits the session model", { concurrency: false }, (t) => {
+  const { agent, project } = isolated(t);
+  const data = JSON.parse(readFileSync(join(process.cwd(), "pwf", "data", "agent-models.json"), "utf8"));
+  assert.equal(data.defaultMode, "single");
+  assert.equal(data.provider, "anthropic");
+  assert.deepEqual(Object.keys(data.agents).sort(), EXPECTED_ROWS.map(([name]) => name).sort());
+  for (const [name, model, thinking] of EXPECTED_ROWS) {
+    assert.deepEqual(data.agents[name], { model, thinking }, `row ${name}`);
+  }
+  const resolution = loadModelModes({ cwd: project, agentDir: agent });
+  assert.equal(resolution.mode, "single");
+  assert.equal(resolution.provider, "anthropic");
+  const choice = resolveAgentModelChoice(resolution, "coder", "stub/session-model", "low");
+  assert.equal(choice.mode, "single");
+  assert.equal(choice.model, "stub/session-model");
+  assert.equal(choice.thinking, "low");
+  assert.equal(choice.usesSession, true);
+});
+
+test("every map row reaches the child --model and --thinking; print/no-UI follows the map", { concurrency: false, timeout: 30000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  for (const [name] of EXPECTED_ROWS) installAgent(agent, name);
+  installAgent(agent, "custom-agent");
+  installFakePi(root);
+  const argvFile = join(root, "argv.jsonl");
+  process.env.PWF_TEST_ARGV = argvFile;
+  const paths = modelModesPaths(project, agent);
+  writeFileSync(paths.user, JSON.stringify({ mode: "anthropic" }, null, 2) + "\n");
+  createIssue(project, "rows", "Row proof");
+  const host = await createSubagentHost(project, "rows", { hasUI: false, registry: makeRegistry() });
+  const index = new Map(EXPECTED_ROWS.map(([name]) => [name, EXPECTED_ROWS.findIndex(([n]) => n === name)]));
+  for (const [name, model, thinking] of EXPECTED_ROWS) {
+    const result = await host.tools.get("subagent").execute("call-" + name,
+      { agent: name, prompt: "row " + name, description: "row " + name }, undefined, undefined, host.ctx);
+    assert.equal(result.details.status, "completed", `${name}: ${JSON.stringify(result)}`);
+  }
+  const lines = readArgLines(argvFile);
+  assert.equal(lines.length, EXPECTED_ROWS.length);
+  for (const [name, model, thinking] of EXPECTED_ROWS) {
+    const args = lines[index.get(name)!];
+    const expectedModel = model === "session" ? "stub/session-model" : `anthropic/${model}`;
+    const expectedThinking = thinking === "session" ? "low" : thinking;
+    assert.equal(argValue(args, "--model"), expectedModel, `${name} model`);
+    assert.equal(argValue(args, "--thinking"), expectedThinking, `${name} thinking`);
+  }
+  const customResult = await host.tools.get("subagent").execute("call-custom",
+    { agent: "custom-agent", prompt: "custom", description: "custom row" }, undefined, undefined, host.ctx);
+  assert.equal(customResult.details.status, "completed");
+  const customArgs = readArgLines(argvFile).at(-1)!;
+  assert.equal(argValue(customArgs, "--model"), "stub/session-model", "custom project agent defaults to session model");
+  assert.equal(argValue(customArgs, "--thinking"), "low");
+});
+
+test("override order is default < user < project and provider radius resolves mapped rows", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  mkdirSync(join(agent, "workforce"), { recursive: true });
+  mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
+  writeFileSync(paths.user, JSON.stringify({
+    mode: "anthropic",
+    provider: "radius",
+    agents: {
+      coder: { thinking: "low" },
+      worker: { model: "claude-opus-5-6" },
+      custom: { model: "claude-sonnet-5-6", thinking: "high" },
+    },
+  }, null, 2) + "\n");
+  writeFileSync(paths.project, JSON.stringify({
+    provider: "anthropic",
+    agents: { coder: { model: "claude-sonnet-5-6" } },
+  }, null, 2) + "\n");
+  const resolution = loadModelModes({ cwd: project, agentDir: agent });
+  assert.equal(resolution.mode, "anthropic");
+  assert.equal(resolution.modeSource, "user");
+  assert.equal(resolution.provider, "anthropic");
+  assert.equal(resolution.providerSource, "project");
+  assert.deepEqual(resolution.agents.coder, { model: "claude-sonnet-5-6", thinking: "low" });
+  assert.deepEqual(resolution.agents.worker, { model: "claude-opus-5-6", thinking: "medium" });
+  assert.deepEqual(resolution.agents.custom, { model: "claude-sonnet-5-6", thinking: "high" });
+  assert.equal(resolution.agents.advisor.model, "claude-fable-5-2");
+
+  // Project mode wins over the user mode, and radius is a working provider override.
+  writeFileSync(paths.user, JSON.stringify({ mode: "single", agents: { worker: { thinking: "low" } } }, null, 2) + "\n");
+  writeFileSync(paths.project, JSON.stringify({
+    mode: "anthropic", provider: "radius",
+    agents: { advisor: { model: "claude-opus-5-6", thinking: "high" } },
+  }, null, 2) + "\n");
+  const radius = loadModelModes({ cwd: project, agentDir: agent });
+  assert.equal(radius.mode, "anthropic");
+  assert.equal(radius.modeSource, "project");
+  assert.equal(radius.provider, "radius");
+  const coder = resolveAgentModelChoice(radius, "coder", "stub/session-model", "low");
+  const worker = resolveAgentModelChoice(radius, "worker", "stub/session-model", "low");
+  assert.equal(coder.model, "radius/claude-opus-5-6");
+  assert.equal(coder.thinking, "high");
+  assert.equal(worker.model, "radius/claude-sonnet-5-6");
+  assert.equal(worker.thinking, "low");
+  const validation = await validateMappedModels(makeRegistry({
+    models: { radius: ["claude-opus-5-6", "claude-sonnet-5-6"] }, configured: true,
+  }), radius);
+  assert.equal(validation.ok, true, JSON.stringify(validation.problems));
+  assert.ok(validation.models.includes("radius/claude-opus-5-6"));
+  assert.ok(validation.models.includes("radius/claude-sonnet-5-6"));
+});
+
+test("switching to anthropic refuses missing login or model, changes nothing, and prints the current billing warning on success", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  const noLogin = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", scope: "all",
+    registry: makeRegistry({ configured: false }),
+  });
+  assert.equal(noLogin.ok, false);
+  assert.equal(noLogin.changed, false);
+  assert.equal(existsSync(paths.user), false, "failed switch writes no override");
+  assert.match(noLogin.message, /No login for anthropic/);
+  assert.match(noLogin.message, /\/login anthropic/);
+  assert.match(noLogin.message, /\/model-mode anthropic again/);
+  assert.match(noLogin.message, /Nothing changed; the mode is still single/);
+  assert.equal(loadModelModes({ cwd: project, agentDir: agent }).mode, "single");
+
+  const unknown = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", scope: "project",
+    registry: makeRegistry({ missing: ["anthropic/claude-fable-5-2"] }),
+  });
+  assert.equal(unknown.ok, false);
+  assert.equal(existsSync(paths.project), false);
+  assert.match(unknown.message, /anthropic\/claude-fable-5-2/);
+  assert.match(unknown.message, /advisor/);
+  assert.match(unknown.message, /\/login anthropic/);
+  assert.match(unknown.message, /\/model-mode anthropic again/);
+
+  const ok = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", scope: "all",
+    registry: makeRegistry(),
+  });
+  assert.equal(ok.ok, true, ok.message);
+  assert.equal(ok.changed, true);
+  assert.equal(JSON.parse(readFileSync(paths.user, "utf8")).mode, "anthropic");
+  assert.equal(loadModelModes({ cwd: project, agentDir: agent }).mode, "anthropic");
+  assert.match(ok.message, /billed per token/);
+  assert.match(ok.message, /extra usage/);
+  assert.match(ok.message, /warnings\.anthropicExtraUsage/);
+  assert.match(ok.message, /Anthropic subscription authentication may use paid extra usage/);
+  assert.match(BILLING_LINE, /draws from extra usage and is billed per token/);
+  assert.match(ok.message, /Choice in effect: anthropic for all projects/);
+});
+
+test("status shows each agent model and thinking and whether the choice is project or all", { concurrency: false }, (t) => {
+  const { agent, project } = isolated(t);
+  const single = renderModelModeStatus({
+    cwd: project, agentDir: agent,
+    sessionModel: "stub/session-model", sessionThinking: "low",
+    agentNames: ["custom-agent"],
+  });
+  assert.match(single, /^Mode: single$/m);
+  assert.match(single, /^Choice: all projects/m);
+  assert.match(single, /- coder: stub\/session-model \(session model\), thinking low \(session\)/);
+  assert.match(single, /- code-design-advisor: stub\/session-model/);
+  assert.match(single, /- deadcode-gardener: stub\/session-model/);
+  assert.match(single, /- custom-agent: stub\/session-model/);
+
+  const paths = modelModesPaths(project, agent);
+  mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
+  writeFileSync(paths.project, JSON.stringify({
+    mode: "anthropic", provider: "radius",
+    agents: { advisor: { model: "claude-opus-5-6", thinking: "high" } },
+  }, null, 2) + "\n");
+  const anthropic = renderModelModeStatus({
+    cwd: project, agentDir: agent,
+    sessionModel: "stub/session-model", sessionThinking: "low",
+    agentNames: ["custom-agent"],
+  });
+  assert.match(anthropic, /^Mode: anthropic$/m);
+  assert.match(anthropic, /^Choice: this project/m);
+  assert.match(anthropic, /project choice wins/);
+  assert.match(anthropic, /Anthropic-mode provider: radius \(project override\)/);
+  assert.match(anthropic, /- coder: radius\/claude-opus-5-6, thinking high/);
+  assert.match(anthropic, /- worker: radius\/claude-sonnet-5-6, thinking medium/);
+  assert.match(anthropic, /- juror: stub\/session-model \(session model\), thinking low \(session\)/);
+  assert.match(anthropic, /- custom-agent: stub\/session-model/);
+});
+
+test("a handbook naming model or thinking is still refused", { concurrency: false }, (t) => {
+  const { root } = isolated(t);
+  for (const field of ["model: claude-opus-5-6", "thinking: high", "effort: max"]) {
+    const path = join(root, `bad-${field.split(":")[0]}.md`);
+    writeFileSync(path, `---\nname: bad\ndescription: x\n${field}\n---\nBody\n`);
+    assert.throws(() => parseAgent(path), /inherit model\/thinking/);
+  }
+});
+
+test("switching while a background agent runs leaves it on its model, and resume keeps the original model and thinking", { concurrency: false, timeout: 20000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "worker");
+  installFakePi(root);
+  const argvFile = join(root, "argv.jsonl");
+  const startsFile = join(root, "starts.txt");
+  const release = join(root, "release");
+  process.env.PWF_TEST_ARGV = argvFile;
+  process.env.PWF_TEST_STARTS = startsFile;
+  process.env.PWF_TEST_RELEASE = release;
+  const paths = modelModesPaths(project, agent);
+  writeFileSync(paths.user, JSON.stringify({ mode: "anthropic" }, null, 2) + "\n");
+  createIssue(project, "resume-session", "Run and resume");
+  const host = await createSubagentHost(project, "resume-session", { registry: makeRegistry() });
+
+  const started = await host.tools.get("subagent").execute("call-hold",
+    { agent: "worker", prompt: "hold", description: "hold work" }, undefined, undefined, host.ctx);
+  assert.equal(started.details.status, "running");
+  const spawnId = started.details.spawnId;
+  await waitFor(() => existsSync(startsFile) && readFileSync(startsFile, "utf8").includes("hold"), 4000, "child started");
+  const live = host.runtime.listedAgentSnapshots("resume-session").find((row) => row.spawnId === spawnId)!;
+  assert.equal(live.model, "anthropic/claude-sonnet-5-6");
+  assert.equal(live.modelMode, "anthropic");
+
+  // Switch back to single while the agent is still running.
+  const switched = await setModelMode({
+    cwd: project, agentDir: agent, mode: "single", scope: "all", registry: makeRegistry(),
+  });
+  assert.equal(switched.ok, true);
+  const afterSwitch = host.runtime.listedAgentSnapshots("resume-session").find((row) => row.spawnId === spawnId)!;
+  assert.equal(afterSwitch.model, "anthropic/claude-sonnet-5-6", "running agent keeps its started model");
+  assert.equal(argValue(readArgLines(argvFile)[0], "--model"), "anthropic/claude-sonnet-5-6");
+
+  writeFileSync(release, "go\n");
+  await waitFor(() => host.messages.length === 1, 6000, "first result");
+  const finished = host.runtime.listedAgentSnapshots("resume-session").find((row) => row.spawnId === spawnId)!;
+  assert.equal(finished.model, "anthropic/claude-sonnet-5-6");
+
+  // Change the override rows/mode before resuming; the retained agent follows what it started with.
+  writeFileSync(paths.project, JSON.stringify({
+    mode: "anthropic", provider: "anthropic",
+    agents: { worker: { model: "claude-opus-5-6", thinking: "high" } },
+  }, null, 2) + "\n");
+  const resumed = await host.runtime.sendAgentMessage(host.ctx, spawnId, "follow up");
+  assert.equal(resumed.ok, true, JSON.stringify(resumed));
+  await waitFor(() => host.messages.length === 2, 6000, "resumed result");
+  const calls = readArgLines(argvFile);
+  assert.equal(calls.length, 2, "resume started one more child");
+  assert.equal(argValue(calls[0], "--model"), "anthropic/claude-sonnet-5-6");
+  assert.equal(argValue(calls[0], "--thinking"), "medium");
+  assert.equal(argValue(calls[1], "--model"), "anthropic/claude-sonnet-5-6", "resume keeps original model");
+  assert.equal(argValue(calls[1], "--thinking"), "medium", "resume keeps original thinking");
+});
+
+test("agent start failure names the model and gives the two ways out without spawning or falling back", { concurrency: false, timeout: 10000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "coder", { readonly: false });
+  installFakePi(root);
+  const argvFile = join(root, "argv.jsonl");
+  process.env.PWF_TEST_ARGV = argvFile;
+  const paths = modelModesPaths(project, agent);
+  writeFileSync(paths.user, JSON.stringify({ mode: "anthropic" }, null, 2) + "\n");
+  createIssue(project, "fail-session", "Start failure");
+  const host = await createSubagentHost(project, "fail-session", {
+    hasUI: false, registry: makeRegistry({ configured: false }),
+  });
+  const result = await host.tools.get("subagent").execute("call-fail",
+    { agent: "coder", prompt: "work", description: "fail model" }, undefined, undefined, host.ctx);
+  assert.equal(result.isError, true);
+  assert.equal(result.details.status, "failed");
+  const text = result.content[0].text;
+  assert.match(text, /anthropic\/claude-opus-5-6/);
+  assert.match(text, /\/login anthropic/);
+  assert.match(text, /\/model-mode single/);
+  assert.match(text, /No fallback model was used/);
+  assert.equal(readArgLines(argvFile).length, 0, "no child pi was launched");
+  assert.equal(loadIssue(project, "fail-session", "i1").spawns.length, 0, "no spawn row was written");
+});
+
+test("nested and juror starts use the same model map", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "lead", { spawn: true });
+  installAgent(agent, "worker");
+  installAgent(agent, "juror");
+  installFakePi(root);
+  const argvFile = join(root, "argv.jsonl");
+  process.env.PWF_TEST_ARGV = argvFile;
+  const paths = modelModesPaths(project, agent);
+  writeFileSync(paths.user, JSON.stringify({ mode: "anthropic" }, null, 2) + "\n");
+
+  process.env.PI_WORKFORCE_DEPTH = "1";
+  process.env.PI_WORKFORCE_CHILD = "lead";
+  createIssue(project, "nested-session", "Nested map");
+  const nestedHost = await createSubagentHost(project, "nested-session", {
+    hasUI: true, registry: makeRegistry(),
+  });
+  const nested = await nestedHost.tools.get("subagent").execute("call-nested",
+    { agent: "worker", prompt: "nested work", description: "nested map" }, undefined, undefined, nestedHost.ctx);
+  assert.equal(nested.details.status, "completed", JSON.stringify(nested));
+  assert.equal(argValue(readArgLines(argvFile).at(-1)!, "--model"), "anthropic/claude-sonnet-5-6");
+  assert.equal(argValue(readArgLines(argvFile).at(-1)!, "--thinking"), "medium");
+
+  delete process.env.PI_WORKFORCE_DEPTH;
+  delete process.env.PI_WORKFORCE_CHILD;
+  const { runJuror } = await import("../pwf/plugin/jury.ts");
+  const before = readArgLines(argvFile).length;
+  await runJuror({
+    cwd: project, agentDir: agent, model: "stub/session-model", thinking: "low",
+    prompt: "Judge", modelRegistry: makeRegistry(),
+  });
+  const defaultJurorArgs = readArgLines(argvFile)[before];
+  assert.equal(argValue(defaultJurorArgs, "--model"), "stub/session-model", "default juror row uses session model");
+  assert.equal(argValue(defaultJurorArgs, "--thinking"), "low");
+
+  writeFileSync(paths.project, JSON.stringify({
+    mode: "anthropic", agents: { juror: { model: "claude-opus-5-6", thinking: "high" } },
+  }, null, 2) + "\n");
+  const beforeOverride = readArgLines(argvFile).length;
+  await runJuror({
+    cwd: project, agentDir: agent, model: "stub/session-model", thinking: "low",
+    prompt: "Judge again", modelRegistry: makeRegistry(),
+  });
+  const overrideJurorArgs = readArgLines(argvFile)[beforeOverride];
+  assert.equal(argValue(overrideJurorArgs, "--model"), "anthropic/claude-opus-5-6");
+  assert.equal(argValue(overrideJurorArgs, "--thinking"), "high");
+});
+
+test("agent view title names the model in anthropic mode only", { concurrency: false }, async () => {
+  const { agentDisplayInfo, formatAgentViewTitle, renderAgentViewTitleLine } = await import("../pwf/plugin/agent-view.ts");
+  assert.equal(formatAgentViewTitle({
+    name: "coder", task: "Fix", state: "running", model: "anthropic/claude-opus-5-6",
+  }), "Agent view · @coder · anthropic/claude-opus-5-6 · Fix · running");
+  assert.equal(formatAgentViewTitle({ name: "coder", task: "Fix", state: "running" }),
+    "Agent view · @coder · Fix · running");
+  const title = renderAgentViewTitleLine({
+    name: "coder", task: "Fix", state: "running", model: "anthropic/claude-opus-5-6",
+    width: 80, theme: { fg: (_c: string, text: string) => text, bold: (text: string) => text },
+  });
+  assert.match(title, /anthropic\/claude-opus-5-6/);
+  const info = agentDisplayInfo("a1", [{
+    spawnId: "a1", agent: "coder", task: "Fix", state: "running",
+    model: "anthropic/claude-opus-5-6", modelMode: "anthropic",
+  }], undefined);
+  assert.equal(info.model, "anthropic/claude-opus-5-6");
+  const singleInfo = agentDisplayInfo("a1", [{
+    spawnId: "a1", agent: "coder", task: "Fix", state: "running",
+    model: "stub/session-model", modelMode: "single",
+  }], undefined);
+  assert.equal(singleInfo.model, undefined);
+});
+
+test("/model-mode command switches without a model turn, defaults to all projects, and keeps project choice winning", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { agent, project } = isolated(t);
+  for (const [name] of EXPECTED_ROWS) installAgent(agent, name);
+  process.env.PI_WORKFORCE_GATE = "off";
+  process.env.PI_WORKFORCE_JURY = "off";
+  const commands = new Map<string, any>();
+  const sent: string[] = [];
+  const pi: any = {
+    on() {},
+    registerTool() {},
+    registerCommand(name: string, command: any) { commands.set(name, command); },
+    sendMessage() {},
+    sendUserMessage: async (message: string) => { sent.push(message); },
+  };
+  const { default: workforce } = await import("../pwf/plugin/index.ts");
+  workforce(pi);
+  const notifications: string[] = [];
+  const ctx: any = {
+    cwd: project, hasUI: true, mode: "rpc",
+    model: { provider: "stub", id: "session-model" }, thinkingLevel: "low",
+    modelRegistry: makeRegistry(),
+    sessionManager: { getSessionId: () => "command-session" },
+    ui: { notify(message: string) { notifications.push(message); }, setWidget() {}, setStatus() {},
+      select: async () => undefined, input: async () => undefined },
+    abort: async () => {},
+  };
+  const command = commands.get("model-mode");
+  assert.ok(command, "model-mode command registered");
+  await command.handler("status", ctx);
+  assert.match(notifications.at(-1), /^Mode: single/m);
+  assert.match(notifications.at(-1), /^Choice: all projects/m);
+  assert.equal(sent.length, 0, "command does not send a model turn");
+
+  await command.handler("anthropic", ctx);
+  assert.match(notifications.at(-1), /Model mode set to anthropic for all projects/);
+  assert.match(notifications.at(-1), /billed per token/);
+  assert.equal(loadModelModes({ cwd: project, agentDir: agent }).mode, "anthropic");
+  assert.equal(sent.length, 0, "switching anthropic does not start a model turn");
+
+  await command.handler("single --project", ctx);
+  assert.match(notifications.at(-1), /Model mode set to single for this project/);
+  assert.equal(loadModelModes({ cwd: project, agentDir: agent }).mode, "single");
+  assert.equal(loadModelModes({ cwd: project, agentDir: agent }).modeSource, "project");
+  await command.handler("status", ctx);
+  assert.match(notifications.at(-1), /^Choice: this project/m);
+  assert.equal(sent.length, 0, "no command path starts a model turn");
+  assert.equal(updateModelModesOverride(modelModesPaths(project, agent).user, {
+    agents: { "converted-agent": { model: "claude-opus-5-6", thinking: "high" } },
+  }).agents["converted-agent"].model, "claude-opus-5-6");
+});

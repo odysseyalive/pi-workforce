@@ -17,6 +17,7 @@ import { asksLine, itemDone, opensIssue, sideQuestion } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
 import { agentDir } from "./config.ts";
+import { renderModelModeStatus, setModelMode, type ModelMode, type ModelModeScope } from "./model-modes.ts";
 import { delegationReminder, file_change, inChildSession, isCountedTool, isSubagentTool, INLINE_REASON, REMINDER_EVERY, workItemIdentity, type WorkItemGuardState } from "./dispatch-guard.ts";
 import { blockingSenses, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck } from "./gate.ts";
 import { registerGuards } from "./guards.ts";
@@ -1183,7 +1184,8 @@ export default function workforce(pi: ExtensionAPI): void {
             senses: targetIssue.senses }, reply, evidence: evidenceRows, docket });
           const result = await runJuror({ cwd: ctx.cwd,
             agentDir: agentDir(), sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
-            model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel, prompt });
+            model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel, prompt,
+            modelRegistry: ctx.modelRegistry });
           const record = verdictRecord({ sessionID: session, agent: "juror",
             docket: decision.seats, trips: decision.trips, seats: decision.seats,
             sampled: decision.sampled, verdict: result.verdict, diagnostic: result.diagnostic,
@@ -1615,6 +1617,46 @@ export default function workforce(pi: ExtensionAPI): void {
           `- ${agent.name} (${agent.readonly ? "readonly" : "write"}, spawn=${agent.spawn}): ${agent.description}`)];
         notify(ctx, lines.join("\n"));
       } catch (error) { degrade(ctx, "org_command", error); }
+    },
+  });
+
+  pi.registerCommand("model-mode", {
+    description: "Switch agents between the one inherited model (single) and the Anthropic model map, or show status",
+    handler: async (args, ctx) => {
+      try {
+        const tokens = String(args ?? "").trim().split(/\s+/).filter(Boolean);
+        const first = (tokens[0] ?? "status").toLowerCase();
+        if (first === "status") {
+          const agents = discoverAgents(ctx.cwd).map((agent) => agent.name);
+          const sessionModel = `${ctx.model.provider}/${ctx.model.id}`;
+          const text = renderModelModeStatus({
+            cwd: ctx.cwd, agentDir: agentDir(),
+            sessionModel, sessionThinking: String(ctx.thinkingLevel ?? "off"),
+            agentNames: agents,
+          });
+          notify(ctx, text);
+          return;
+        }
+        if (first !== "single" && first !== "anthropic") {
+          notify(ctx, "Usage: /model-mode [single|anthropic|status] [--project|--all]", "warning");
+          return;
+        }
+        let scope: ModelModeScope = "all";
+        for (const token of tokens.slice(1)) {
+          const lower = token.toLowerCase();
+          if (lower === "--project" || lower === "project") scope = "project";
+          else if (lower === "--all" || lower === "all" || lower === "--user" || lower === "user") scope = "all";
+          else {
+            notify(ctx, `Unknown option ${token}. Usage: /model-mode [single|anthropic|status] [--project|--all]`, "warning");
+            return;
+          }
+        }
+        const result = await setModelMode({
+          cwd: ctx.cwd, agentDir: agentDir(), scope, mode: first as ModelMode,
+          registry: ctx.modelRegistry,
+        });
+        notify(ctx, result.message, result.ok ? "info" : "warning");
+      } catch (error) { degrade(ctx, "model_mode_command", error); }
     },
   });
 

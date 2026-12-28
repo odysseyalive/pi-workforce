@@ -32,7 +32,7 @@ const PI_CORE_COMMANDS = [
 /** Workforce extension commands registered in plugin/index.ts and subagent.ts. */
 const WORKFORCE_EXTENSION_COMMANDS = [
   "workforce", "handoff", "blueprint", "workforce-handoff", "workforce-blueprint",
-  "org", "subagent-stop",
+  "org", "model-mode", "subagent-stop",
 ];
 /** Workforce prompt templates installed from pwf/commands/*.md. */
 const WORKFORCE_PROMPT_COMMANDS = [
@@ -44,7 +44,7 @@ const WORKFORCE_PROMPT_COMMANDS = [
 export const AGENT_VIEW_KNOWN_SKILLS: ReadonlySet<string> = new Set([
   "app-demo", "audit", "blueprint", "build-as-you-go", "code-evaluator", "decompile",
   "evidence", "guards", "handoff", "heavy-queue", "jury", "memory", "notebooklm-prep",
-  "org", "peer-message", "provenance", "reconcile-memory", "records-code-map",
+  "model-mode", "org", "peer-message", "provenance", "reconcile-memory", "records-code-map",
   "security-evaluator", "shared-artifact", "subagent", "text-eval", "timezone",
   "ui-design", "verify", "workforce", "working-files", "worktree",
 ]);
@@ -67,6 +67,7 @@ export interface AgentDisplayInfo {
   name: string;
   task: string;
   state: string;
+  model?: string;
 }
 
 function oneLine(value: unknown): string {
@@ -143,12 +144,16 @@ export function formatAgentViewTitle(input: {
   name: string;
   task?: string;
   state?: string;
+  model?: string;
   pending?: MainPromptNotice | null;
 }): string {
   const name = oneLine(input?.name) || "agent";
   const task = oneLine(input?.task) || "(no task)";
   const state = oneLine(input?.state) || "running";
-  const base = `Agent view · @${name} · ${task} · ${state}`;
+  const model = oneLine(input?.model);
+  const base = model
+    ? `Agent view · @${name} · ${model} · ${task} · ${state}`
+    : `Agent view · @${name} · ${task} · ${state}`;
   const note = mainPromptNote(input?.pending);
   return note ? `${base} · ${note}` : base;
 }
@@ -157,6 +162,7 @@ export function renderAgentViewTitleLine(input: {
   name: string;
   task?: string;
   state?: string;
+  model?: string;
   pending?: MainPromptNotice | null;
   width: number;
   theme?: any;
@@ -166,7 +172,10 @@ export function renderAgentViewTitleLine(input: {
   const name = oneLine(input.name) || "agent";
   const task = oneLine(input.task) || "(no task)";
   const state = oneLine(input.state) || "running";
-  const base = `Agent view · @${name} · ${task} · ${state}`;
+  const model = oneLine(input.model);
+  const base = model
+    ? `Agent view · @${name} · ${model} · ${task} · ${state}`
+    : `Agent view · @${name} · ${task} · ${state}`;
   const note = mainPromptNote(input.pending);
   if (!note) return fitLine(style(theme, "accent", base), width);
   const noteBudget = Math.max(8, Math.min(width - 12, Math.max(12, Math.floor(width * 0.55))));
@@ -220,22 +229,26 @@ export function agentDisplayInfo(id: string, agents: any[] | null | undefined,
   transcript: AgentTranscript | undefined): AgentDisplayInfo {
   const live = Array.isArray(agents)
     ? agents.find((agent: any) => oneLine(agent?.spawnId) === id) : undefined;
+  const liveModel = live && live.modelMode === "anthropic" ? oneLine(live.model) : "";
   if (live) {
     return {
       name: oneLine(live.agent) || oneLine(transcript?.agent) || "agent",
       task: oneLine(live.description) || oneLine(live.task) || oneLine(transcript?.task)
         || oneLine(transcript?.description),
       state: oneLine(live.state) || transcriptState(transcript),
+      ...(liveModel ? { model: liveModel } : {}),
     };
   }
   if (transcript) {
     const name = oneLine(transcript.agent) || "agent";
     let state = transcriptState(transcript);
     if (transcript.complete && state === "finished" && transcript.error) state = "failed";
+    const model = transcript.modelMode === "anthropic" ? oneLine(transcript.model) : "";
     return {
       name,
       task: oneLine(transcript.task) || oneLine(transcript.description),
       state,
+      ...(model ? { model } : {}),
     };
   }
   return { name: "agent", task: "", state: "unavailable" };
@@ -265,6 +278,8 @@ export function withRetainedAgentSnapshots(
     startedAt,
     state: transcript.complete ? "finished" : "running",
     tokens: transcript.tokens,
+    ...(transcript.model ? { model: transcript.model } : {}),
+    ...(transcript.modelMode ? { modelMode: transcript.modelMode } : {}),
     elapsedSeconds: Math.max(0, Math.floor((now - startedAt) / 1000)),
   });
   return live;
@@ -964,6 +979,7 @@ export class AgentViewComponent {
       });
     const titleLine = renderAgentViewTitleLine({
       name: info.name, task: info.task, state: info.state,
+      ...(info.model ? { model: info.model } : {}),
       pending: this.options.getMainPrompt?.(), width: safeWidth, theme: this.theme,
     });
     const lines = [

@@ -72,6 +72,7 @@ pwf/commands/ui-design.md	0644
 pwf/commands/workforce.md	0644
 pwf/commands/working-files.md	0644
 pwf/commands/wrap.md	0644
+pwf/data/agent-models.json	0644
 pwf/data/mechanisms.tsv	0644
 pwf/data/org-config.md	0644
 pwf/data/task-kinds.json	0644
@@ -105,6 +106,7 @@ pwf/plugin/juryline.ts	0644
 pwf/plugin/ledger.ts	0644
 pwf/plugin/limits.ts	0644
 pwf/plugin/memory.ts	0644
+pwf/plugin/model-modes.ts	0644
 pwf/plugin/peer.ts	0644
 pwf/plugin/question.ts	0644
 pwf/plugin/queue.ts	0644
@@ -158,6 +160,7 @@ pwf/skills/handoff/SKILL.md	0644
 pwf/skills/heavy-queue/SKILL.md	0644
 pwf/skills/jury/SKILL.md	0644
 pwf/skills/memory/SKILL.md	0644
+pwf/skills/model-mode/SKILL.md	0644
 pwf/skills/notebooklm-prep/SKILL.md	0644
 pwf/skills/notebooklm-prep/references/copy-boxes.html	0644
 pwf/skills/org/SKILL.md	0644

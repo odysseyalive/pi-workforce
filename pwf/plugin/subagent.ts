@@ -11,6 +11,7 @@ import { agentSlotsSidecar, waitForAgentSlot } from "./agent-slots.ts";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
 import { agentDir } from "./config.ts";
 import { heavyQueuedSessions } from "./heavy.ts";
+import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoice, validateAgentModelChoice, type ModelMode, type ResolvedModelChoice } from "./model-modes.ts";
 import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, resumeSpawn, spawnHasWaitingRow, startSpawn } from "./issues.ts";
 import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
 import { ISSUE_ORDER_LINE_RE, orderRows } from "./peer.ts";
@@ -598,6 +599,8 @@ export interface AgentTranscriptEntry {
 export interface AgentTranscript {
   spawnId: string;
   agent?: string;
+  model?: string;
+  modelMode?: ModelMode;
   task?: string;
   description?: string;
   startedAt?: number;
@@ -718,10 +721,14 @@ export function createAgentTranscript(meta: {
   task?: string;
   description?: string;
   startedAt?: number;
+  model?: string;
+  modelMode?: ModelMode;
 }): AgentTranscript {
   return {
     spawnId: String(meta.spawnId ?? ""),
     ...(meta.agent ? { agent: meta.agent } : {}),
+    ...(meta.model ? { model: meta.model } : {}),
+    ...(meta.modelMode ? { modelMode: meta.modelMode } : {}),
     ...(meta.task ? { task: meta.task } : {}),
     ...(meta.description ? { description: meta.description } : {}),
     startedAt: meta.startedAt ?? Date.now(),
@@ -1388,6 +1395,8 @@ export interface LiveAgentSnapshot {
   description?: string;
   startedAt: number;
   state: "queued" | "waiting-heavy" | "running" | "finished";
+  model?: string;
+  modelMode?: ModelMode;
   pid?: number;
   latestTool?: string;
   tokens?: number;
@@ -1430,6 +1439,8 @@ interface BackgroundAgentMeta {
   sessionDir?: string;
   model: string;
   thinking: string;
+  modelMode?: ModelMode;
+  modelMapped?: boolean;
   ownerSession: string;
   issueId: string;
   heldItems: string[];
@@ -1475,6 +1486,8 @@ interface SyncAgentEntry {
   description?: string;
   startedAt: number;
   state: "running";
+  model?: string;
+  modelMode?: ModelMode;
   pid?: number;
   latestTool?: string;
   tokenState: TokenUsageState;
@@ -1635,6 +1648,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     description: entry.description,
     startedAt: entry.startedAt,
     state: entry.state === "running" && heavyQueued.has(entry.spawnId) ? "waiting-heavy" : entry.state,
+    model: entry.model,
+    modelMode: entry.modelMode,
     pid: entry.pid,
     latestTool: entry.latestTool,
     tokens: totalTokenUsage(entry.tokenState),
@@ -1649,6 +1664,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     description: entry.description,
     startedAt: entry.startedAt,
     state: heavyQueued.has(entry.spawnId) ? "waiting-heavy" : entry.state,
+    model: entry.model,
+    modelMode: entry.modelMode,
     pid: entry.pid,
     latestTool: entry.latestTool,
     tokens: totalTokenUsage(entry.tokenState),
@@ -1662,6 +1679,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     description: retained.meta.description,
     startedAt: retained.meta.startedAt,
     state: "finished",
+    model: retained.meta.model,
+    modelMode: retained.meta.modelMode,
     latestTool: retained.lastLatestTool,
     tokens: retained.meta.transcript.tokens,
     elapsedSeconds: Math.max(0, Math.floor((retained.finishedAt - retained.meta.startedAt) / 1000)),
@@ -1906,6 +1925,15 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         result = { status: "failed", spawnId: entry.spawnId, finalText: "", exitCode: null,
           error: "background child produced no result" };
       }
+      if (result.status === "failed" && entry.modelMode === "anthropic" && entry.modelMapped !== false) {
+        const modeChoice: ResolvedModelChoice = {
+          mode: "anthropic", agent: entry.agent, model: entry.model, thinking: entry.thinking,
+          provider: entry.model.includes("/") ? entry.model.slice(0, entry.model.indexOf("/")) : undefined,
+          providerModelId: entry.model.includes("/") ? entry.model.slice(entry.model.indexOf("/") + 1) : undefined,
+          usesSessionModel: false, usesSessionThinking: false, usesSession: false, mapped: true,
+        };
+        result = { ...result, error: formatAgentRunFailure(entry.agent, modeChoice, result.error || result.status) };
+      }
       entry.control = undefined;
       finalizeAgentTranscript(entry.transcript, result);
       let waitingRow = false;
@@ -1939,7 +1967,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           meta: {
             spawnId: entry.spawnId, agent: entry.agent, agentDef: entry.agentDef,
             cwd: entry.cwd, agentDir: entry.agentDir, sessionDir: entry.sessionDir,
-            model: entry.model, thinking: entry.thinking,
+            model: entry.model, thinking: entry.thinking, ...(entry.modelMode ? { modelMode: entry.modelMode } : {}),
+            ...(entry.modelMapped !== undefined ? { modelMapped: entry.modelMapped } : {}),
             ownerSession: entry.ownerSession, issueId: entry.issueId,
             heldItems: [...entry.heldItems], task: entry.task, description: entry.description,
             startedAt: entry.startedAt, parentSession: entry.parentSession,
@@ -2178,6 +2207,29 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           details: { status: "UNAVAILABLE", available: agents.map((candidate) => candidate.name) }, isError: true };
       }
       const session = ctx.sessionManager.getSessionId();
+      const sessionModel = `${ctx.model.provider}/${ctx.model.id}`;
+      const sessionThinking = String(ctx.thinkingLevel ?? "off");
+      let modelModeResolution: ReturnType<typeof loadModelModes>;
+      try {
+        modelModeResolution = loadModelModes({ cwd: ctx.cwd, agentDir: agentDir() });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        return { content: [{ type: "text", text: `SUBAGENT_UNAVAILABLE: model mode configuration failed: ${reason}` }],
+          details: { status: "failed", agent: agent.name, error: reason }, isError: true };
+      }
+      const modelChoice = resolveAgentModelChoice(modelModeResolution, agent.name, sessionModel, sessionThinking);
+      if (modelChoice.mode === "anthropic" && !modelChoice.usesSessionModel) {
+        const problems = await validateAgentModelChoice(ctx.modelRegistry, modelChoice);
+        if (problems.length) {
+          const text = formatAgentStartFailure(agent.name, modelChoice, problems);
+          return {
+            content: [{ type: "text", text: `SUBAGENT_FAILED: ${text}` }],
+            details: { status: "failed", agent: agent.name, model: modelChoice.model, thinking: modelChoice.thinking,
+              error: text, modelMode: modelChoice.mode },
+            isError: true,
+          };
+        }
+      }
       const notifyActivity = (reason: string) => {
         try { options.onActivityChange?.(ctx, session, reason); } catch { /* UI refresh is advisory */ }
       };
@@ -2242,12 +2294,14 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         const task = String(params.description ?? "").trim() || params.prompt;
         const transcript = createAgentTranscript({
           spawnId, agent: agent.name, task, description: params.description, startedAt,
+          ...(modelChoice.mode === "anthropic" ? { model: modelChoice.model, modelMode: modelChoice.mode } : {}),
         });
         const entry: BackgroundAgentEntry = {
           spawnId, agent: agent.name, agentDef: agent,
           controller, cwd: ctx.cwd, agentDir: agentDir(),
           sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
-          model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
+          model: modelChoice.model, thinking: modelChoice.thinking, modelMode: modelChoice.mode,
+          modelMapped: !modelChoice.usesSessionModel,
           ownerSession, issueId: heldIssueId, heldItems: [...heldItems],
           task, description: params.description, startedAt, parentSession: ownerSession,
           baseStepCap, stepsFile, userMessages: [], deliveredUserMessages: 0, transcript,
@@ -2303,19 +2357,21 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           task: String(params.description ?? "").trim() || params.prompt,
           description: params.description,
           startedAt: Date.now(), state: "running",
+          model: modelChoice.model, modelMode: modelChoice.mode,
           tokenState: createTokenUsageState(),
         };
         syncTranscript = createAgentTranscript({
           spawnId, agent: agent.name, task: syncEntry.task, description: params.description,
           startedAt: syncEntry.startedAt,
+          ...(modelChoice.mode === "anthropic" ? { model: modelChoice.model, modelMode: modelChoice.mode } : {}),
         });
         retainTranscript(syncTranscript);
         syncAgents.set(spawnId, syncEntry);
         notifyAgents(ctx, ownerSession, "running");
         notifyActivity("subagent-started");
-        const result = await runChild({ cwd: ctx.cwd, agentDir: agentDir(),
+        let result = await runChild({ cwd: ctx.cwd, agentDir: agentDir(),
           sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
-          model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
+          model: modelChoice.model, thinking: modelChoice.thinking,
           agent, prompt,
           spawnId, parentSession: ownerSession, signal,
           onStart: (pid) => {
@@ -2334,6 +2390,9 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
               notifyAgents(ctx, ownerSession, transcriptChanged ? "transcript" : toolChanged ? "tool" : "tokens");
             }
           } });
+        if (result.status === "failed" && modelChoice.mode === "anthropic" && !modelChoice.usesSessionModel) {
+          result = { ...result, error: formatAgentRunFailure(agent.name, modelChoice, result.error || result.status) };
+        }
         syncResult = result;
         finalizeAgentTranscript(syncTranscript, result);
         finishSpawn(ctx.cwd, ownerSession, heldIssueId, spawnId,

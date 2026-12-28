@@ -30,6 +30,7 @@ No runtime code was imported from the semantic source or runtime donor. Phase 1a
 | Automatic `&` background wrapping/submit/sample | Native Phase 3 finish | Detached jobs disappearing without completion notice | `tests/plugin-guards.test.ts`; `tests/e2e/evidence/phase3/result.json` |
 | Deterministic evaluator/browser-proof helpers | Native Phase 2/4 finish | Unsupported browser-proof claims | `tests/plugin-guards.test.ts` |
 | Release census and assets | Native Phase 4 finish | Missing license/docs/assets or forbidden model fields/paths | `tests/test_release.py`; `tools/audit_rules.py` |
+| Model modes (`single` default, opt-in `anthropic` map) | claude-workforce per-agent model table carried in MODES.md (2026-12-28) | Model drift, silent fallback, handbooks hard-coding models, updates clobbering overrides | `tests/plugin-model-modes.test.ts`; `tests/e2e/model_modes.py`; override preservation in `tests/test_update.py` |
 
 The `/workforce` RPC command-response behavior remains an open observation recorded in `COMMANDS.md` and `tests/e2e/evidence/failures.jsonl`; it is not used as an enforcement assumption.
 

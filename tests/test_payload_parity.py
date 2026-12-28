@@ -84,10 +84,21 @@ class PayloadParityTests(unittest.TestCase):
             prompts = list((root / "project" / ".pi" / "prompts").glob("*.md"))
             self.assertEqual(len(prompts), len(COMMANDS))
             skills = list((root / "project" / ".pi" / "skills").glob("*/SKILL.md"))
-            self.assertEqual(len(skills), 28)
+            self.assertEqual(len(skills), 29)
             self.assertTrue((root / "project" / ".pi" / "prompts" / "wrap.md").is_file())
             self.assertTrue((root / "project" / ".pi" / "prompts" / "code-eval.md").is_file())
             self.assertTrue((root / "project" / ".pi" / "skills" / "text-eval" / "references" / "text-tells.md").is_file())
+
+    def test_model_mode_skill_and_data_map_are_shipped(self):
+        skill = (ROOT / "pwf" / "skills" / "model-mode" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Switch the agents to Anthropic models, back to one model, or show which models my agents use.", skill)
+        self.assertNotIn("model:", skill.split("\n---\n", 1)[0])
+        data = json.loads((ROOT / "pwf" / "data" / "agent-models.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["defaultMode"], "single")
+        self.assertEqual(data["provider"], "anthropic")
+        self.assertEqual(data["agents"]["code-design-advisor"], {"model": "claude-opus-5-6", "thinking": "high"})
+        self.assertEqual(data["agents"]["deadcode-gardener"], {"model": "claude-opus-5-6", "thinking": "high"})
+        self.assertEqual(data["agents"]["juror"], {"model": "session", "thinking": "session"})
 
     def test_thresholds_and_task_kinds_carry_the_source_tables(self):
         thresholds = json.loads((ROOT / "pwf" / "data" / "thresholds.json").read_text(encoding="utf-8"))

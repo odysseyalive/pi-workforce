@@ -4,7 +4,7 @@
 
 You use one AI assistant for everything. It writes the copy, debugs the build, reviews the design. It does all of it, and none of it well enough. You've probably noticed already: you switch models in the middle of a session without thinking about it, because the coder can't write and the writer can't debug.
 
-Pi Workforce turns that instinct into a company. One command installs ten employees, each with a handbook and a lane to stay in, and you hire the rest as your project needs them. Every employee runs on the model you already picked, and nothing closes on a claim alone. Not "looks good." Evidence has to show up.
+Pi Workforce turns that instinct into a company. One command installs a team, each with a handbook and a lane to stay in, and you hire the rest as your project needs them. By default every employee runs on the model you already picked in Pi; an opt-in Anthropic mode can give each default agent its own model from one shared map. Nothing closes on a claim alone: not "looks good," evidence has to show up.
 
 > **PAIRS WELL WITH:** [e2e-proof-mcp](https://github.com/odysseyalive/e2e-proof-mcp) (formerly playwright-mcp). Web-facing employees are the hardest to hire, because clicking around a page rarely leaves behind a clean pass-or-fail signal the way finished code does. This tool records you logging into a site once, then turns that recording into a repeatable test the employee can run, so the proof is a test that passes, not a model's say-so. It also handles fetching web pages, which these employees otherwise can't do on their own.
 
@@ -64,14 +64,16 @@ pi-workforce/bin/pwf audit --project /path/to/your/project
 After a `--user` install, verify with `pi-workforce/bin/pwf verify --user`. From inside the
 clone itself, `--project .` works too.
 
-The install ships 28 skills: the 15 OpenCode Workforce work skills (app-demo, blueprint,
+The install ships 29 skills: the 15 OpenCode Workforce work skills (app-demo, blueprint,
 build-as-you-go, code-evaluator, decompile, handoff, notebooklm-prep, reconcile-memory,
 records-code-map, security-evaluator, shared-artifact, text-eval, timezone, ui-design,
 working-files) and the Pi support skills (workforce, worktree, evidence, subagent, jury,
-guards, heavy-queue, peer-message, memory, org, audit, verify, provenance). It also adds 13
+guards, heavy-queue, peer-message, memory, org, audit, verify, provenance, model-mode). It also adds 13
 general-purpose agents (lead, worker, juror, coder, designer, writer, advisor, researcher,
 reviewer, tester, code-design-advisor, deadcode-gardener, and doctrine-auditor) for a project
-that has not hired anyone yet. None of them names a model or thinking level; all inherit the Pi session. If you
+that has not hired anyone yet. None of them names a model or thinking level; in the default
+`single` mode all inherit the Pi session, and in opt-in `anthropic` mode they read one shared
+map under `pwf/data/agent-models.json`. If you
 already have an agent with one of those names, or you edit one of these, yours is kept and the
 rest of the install continues. The org engine is in the same payload: `pwf audit survey`
 reports the project's inventory, `pwf audit design` proposes role coverage, `pwf hire` writes
@@ -124,7 +126,7 @@ We spent two years asking which model was best. [The answer turned out to be a r
 
 You already knew this. You switch models by feel. That instinct is right. But managing it by hand means remembering which model is good at what, swapping at the right moment, and hoping you don't forget.
 
-Pi Workforce doesn't swap models for you. Every employee runs on the one your Pi session is using. What it takes off your hands is the other half: who owns the job, where it stops, and what counts as finished.
+By default Pi Workforce keeps one model: every employee runs on the one your Pi session is using. It does not change the main session's `/model`. If you opt in with `/model-mode anthropic`, default agents use the shared Anthropic model map (for example coder on Claude Opus 5.6 high, worker on Sonnet 5.6 medium) while the main session stays on your picked model. Switch back with `/model-mode single`. What Workforce takes off your hands either way is who owns the job, where it stops, and what counts as finished.
 
 ### Instructions fade, structure doesn't
 
@@ -272,8 +274,30 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   GPU-lane jobs proceed with a loud unknown-load notice rather than blocking.
 - The optional legacy bridge reads only a project's `.claude/` in dry-run/apply mode; it never
   reads home Claude/OpenCode configuration and never creates `CLAUDE.md`.
-- The one-model policy is structural: no agent, skill, command, or audit question names a model
-  or thinking level; children inherit the Pi session's selection.
+- Model modes: `single` is the default and keeps the one-model rule structural — no agent,
+  skill, command, or audit question names a model or thinking level, and children inherit the
+  Pi session's selection. Opt-in `anthropic` mode uses one data table,
+  `pwf/data/agent-models.json` (provider `anthropic`, overridable): coder/code-design-advisor/
+  deadcode-gardener/tester on Claude Opus 5.6 high, designer on Opus 5.6 medium, lead on
+  Sonnet 5.6 high, worker/writer/researcher/reviewer on Sonnet 5.6 medium, advisor on Claude
+  Fable 5.2 high, juror/doctrine-auditor on the session model/thinking, and custom project
+  agents on the session model unless they have a row. Override files are
+  `<agent-dir>/workforce/model-modes.json` (all projects) and
+  `.pi/workforce/model-modes.json` (this project, wins), with `mode`, `provider`, and per-agent
+  `model`/`thinking`; installs and updates never overwrite them. Handbooks naming
+  model/thinking remain refused. `/model-mode [single|anthropic|status] [--project|--all]`
+  defaults to all projects and runs without a model turn; skill `model-mode` covers the same
+  asks. Switching to `anthropic` validates Pi login and that every mapped model exists through
+  the Pi model registry, changes nothing on failure, and tells you to run `/login <provider>`
+  then again. Anthropic use is billed per token, also with a Claude subscription login: Pi
+  says "Anthropic third-party usage draws from extra usage and is billed per token"
+  (CHANGELOG 0.66.0), and `warnings.anthropicExtraUsage` defaults to true to warn that
+  "Anthropic subscription authentication may use paid extra usage." Running and resumed agents
+  keep the model/thinking they started with; if login is gone or a model is refused at agent
+  start, the agent fails naming the model with two ways out (`/login <provider>` or
+  `/model-mode single`), never a silent fallback. Converted agents that name an Anthropic
+  model/effort should be written as project rows in `.pi/workforce/model-modes.json` (used
+  only in `anthropic` mode), not into handbooks.
 - When agents exist, the main session's first file change of each work-list item is blocked
   once if no subagent was dispatched for it (covering edit/write and bash file writes, with
   `.pi/workforce/`, scratch, and outside-project paths exempt); the exact retry and later
@@ -288,7 +312,7 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
 
 Everything behind these ideas is written out in the [Claude Workforce doctrine](https://github.com/odysseyalive/claude-workforce/blob/main/DOCTRINE.md), the project this one was ported from: the document hierarchy borrowed from Sam Carpenter's *Work the System*, the minimal instruction shape Boris Cherny argues modern models need, the measurement that set the three-tier ceiling before a line of code was written, the evaluators that grade against a written catalog instead of taste, and the honest parts stated without cushioning.
 
-It is written for Claude Code, and two things work differently here. Every employee runs on the model your Pi session already uses, so its advice on picking a model for each tier does not apply. And your `CLAUDE.md` is never edited or deleted.
+It is written for Claude Code, and things work differently here. By default every employee runs on the model your Pi session already uses; opt-in `/model-mode anthropic` can apply a per-agent Anthropic map without changing the main session's model. And your `CLAUDE.md` is never edited or deleted.
 
 ### Further Reading
 
