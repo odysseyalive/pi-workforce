@@ -13,12 +13,10 @@ import { agentDir } from "./config.ts";
 import { heavyQueuedSessions } from "./heavy.ts";
 import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, resumeSpawn, spawnHasWaitingRow, startSpawn } from "./issues.ts";
 import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
-import { orderRows } from "./peer.ts";
+import { ISSUE_ORDER_LINE_RE, orderRows } from "./peer.ts";
 import { workable } from "./queue.ts";
 import { paths, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
 import { cutToWidth, visibleWidth } from "./worklist.ts";
-
-const ISSUE_ORDER_LINE_RE = /^Issue:[ \t]*(i[0-9]{1,9})(?:[ \t]+items?[ \t]+([0-9][0-9, \t]*(?:and[ \t]+[0-9]+)?))?[ \t]*$/im;
 
 /** Remove the internal order line once orderRows() has read it; keep surrounding task text. */
 export function stripIssueOrderLine(prompt: string): string {

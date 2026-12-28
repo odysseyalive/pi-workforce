@@ -349,6 +349,12 @@ test("14 Issue order line is stripped from child prompts without disturbing task
   assert.equal(subagent.stripIssueOrderLine("Task\nIssue: i9\n"), "Task");
   assert.equal(subagent.stripIssueOrderLine("Issue: i1 items 1"), "");
   assert.equal(subagent.stripIssueOrderLine("Keep this Issue: note in the task\nBody"), "Keep this Issue: note in the task\nBody");
+  assert.equal(subagent.stripIssueOrderLine("Do the task\nIssue: i1 items 1.\n"), "Do the task");
+  assert.equal(subagent.stripIssueOrderLine("Issue: i1 items 1;  \nDo the task"), "Do the task");
+  assert.equal(subagent.stripIssueOrderLine("Before\nIssue: i1 items 1, 2;  \nAfter"), "Before\nAfter");
+  assert.equal(subagent.stripIssueOrderLine("Before\nIssue: i1 item 1.  \nAfter"), "Before\nAfter");
+  assert.equal(subagent.stripIssueOrderLine("Task\nIssue: i9.\n"), "Task");
+  assert.equal(subagent.stripIssueOrderLine("Task\nIssue: i9;  "), "Task");
 });
 
 test("12a user message section uses only typed user messages and cannot be forged by agent output", { concurrency: false, timeout: 15000 }, async (t) => {

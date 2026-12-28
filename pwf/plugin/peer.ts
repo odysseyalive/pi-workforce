@@ -166,8 +166,12 @@ export interface OrderRow {
 export interface OrderIssue { id: string; items?: OrderRow[]; fallback?: boolean; [key: string]: unknown }
 export interface OrderLedger { issues?: OrderIssue[] }
 
+/** Shared Issue order line: accepts trailing `.` or `;` and spaces; captures issue id and item numbers. */
+export const ISSUE_ORDER_LINE_RE =
+  /^Issue:[ \t]*(i[0-9]{1,9})(?:[ \t]+items?[ \t]+([0-9][0-9, \t]*(?:and[ \t]+[0-9]+)?))?[ \t]*[.;]?[ \t]*$/im;
+
 export function orderRows(prompt: string, ledger: OrderLedger): { issue: string; items: string[] | null } | null {
-  const line = /^Issue:[ \t]*(i[0-9]{1,9})(?:[ \t]+items?[ \t]+([0-9][0-9, \t]*(?:and[ \t]+[0-9]+)?))?[ \t]*$/im.exec(String(prompt || ""));
+  const line = ISSUE_ORDER_LINE_RE.exec(String(prompt || ""));
   if (!line) return null;
   const issue = (ledger?.issues ?? []).find((row) => row && row.id === line[1]);
   if (!issue) return null;
