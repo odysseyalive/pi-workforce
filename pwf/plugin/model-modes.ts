@@ -471,17 +471,25 @@ export async function validateAgentModelChoice(registry: ModelRegistryLike | und
   return result.problems;
 }
 
-export function formatValidationErrors(problems: ModelValidationProblem[], targetMode: ModelMode = "anthropic"): string {
+export function scopedModeCommand(mode: ModelMode, scope?: ModelModeScope | ModelModeSource | "default"): string {
+  if (scope === "project") return `/model-mode ${mode} --project`;
+  if (scope === "user" || scope === "all") return `/model-mode ${mode} --all`;
+  return `/model-mode ${mode}`;
+}
+
+export function formatValidationErrors(problems: ModelValidationProblem[], targetMode: ModelMode = "anthropic",
+  scope?: ModelModeScope | "default"): string {
+  const target = scopedModeCommand(targetMode, scope);
   const lines: string[] = [];
   const seen = new Set<string>();
   for (const problem of problems) {
     let line: string;
     if (problem.kind === "login") {
-      line = `No login for ${problem.provider} in Pi. Run /login ${problem.provider}, then /model-mode ${targetMode} again.`;
+      line = `No login for ${problem.provider} in Pi. Run /login ${problem.provider}, then ${target} again.`;
     } else if (problem.kind === "provider") {
-      line = `Provider ${problem.provider} is not available in Pi. Run /login ${problem.provider}, then /model-mode ${targetMode} again, or set "provider" in model-modes.json.`;
+      line = `Provider ${problem.provider} is not available in Pi. Run /login ${problem.provider}, then ${target} again, or set "provider" in model-modes.json.`;
     } else {
-      line = `${problem.message}. Run /login ${problem.provider} and check the model name or override it in model-modes.json, then /model-mode ${targetMode} again.`;
+      line = `${problem.message}. Run /login ${problem.provider} and check the model name or override it in model-modes.json, then ${target} again.`;
     }
     if (!seen.has(line)) {
       seen.add(line);
@@ -492,9 +500,7 @@ export function formatValidationErrors(problems: ModelValidationProblem[], targe
 }
 
 export function singleModeCommand(modeSource?: ModelModeSource): string {
-  if (modeSource === "project") return "/model-mode single --project";
-  if (modeSource === "user") return "/model-mode single --all";
-  return "/model-mode single";
+  return scopedModeCommand("single", modeSource);
 }
 
 export function formatAgentStartFailure(agentName: string, choice: ResolvedModelChoice,
@@ -568,7 +574,7 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   if (options.mode === "anthropic") {
     const validation = await validateMappedModels(options.registry, validationResolution);
     if (!validation.ok) {
-      errors.push(formatValidationErrors(validation.problems, "anthropic"));
+      errors.push(formatValidationErrors(validation.problems, "anthropic", scope));
     }
   }
   if (errors.length) {

@@ -316,6 +316,42 @@ test("override order is default < user < project and provider radius resolves ma
   assert.ok(validation.models.includes("radius/claude-sonnet-5-6"));
 });
 
+test("converter-shaped project rows leave single mode unchanged and apply only in anthropic mode", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
+  // Exact shape written by pwf convert --accept-model-rows: only an agents map, no mode/provider.
+  writeFileSync(paths.project, JSON.stringify({
+    agents: {
+      "shop-coder": { model: "claude-opus-5-6", thinking: "high" },
+      "report-writer": { model: "claude-sonnet-5-6", thinking: "medium" },
+    },
+  }, null, 2) + "\n");
+  const single = loadModelModes({ cwd: project, agentDir: agent });
+  assert.equal(single.mode, "single");
+  assert.deepEqual(single.agents["shop-coder"], { model: "claude-opus-5-6", thinking: "high" });
+  const singleChoice = resolveAgentModelChoice(single, "shop-coder", "stub/session-model", "low");
+  assert.equal(singleChoice.model, "stub/session-model");
+  assert.equal(singleChoice.thinking, "low");
+  assert.equal(singleChoice.usesSession, true);
+
+  const switched = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", scope: "project", registry: makeRegistry(),
+  });
+  assert.equal(switched.ok, true, switched.message);
+  const anthropic = loadModelModes({ cwd: project, agentDir: agent });
+  assert.equal(anthropic.mode, "anthropic");
+  const coder = resolveAgentModelChoice(anthropic, "shop-coder", "stub/session-model", "low");
+  assert.equal(coder.model, "anthropic/claude-opus-5-6");
+  assert.equal(coder.thinking, "high");
+  const writer = resolveAgentModelChoice(anthropic, "report-writer", "stub/session-model", "low");
+  assert.equal(writer.model, "anthropic/claude-sonnet-5-6");
+  assert.equal(writer.thinking, "medium");
+  const saved = JSON.parse(readFileSync(paths.project, "utf8"));
+  assert.equal(saved.mode, "anthropic");
+  assert.deepEqual(saved.agents["shop-coder"], { model: "claude-opus-5-6", thinking: "high" });
+});
+
 test("switching to anthropic refuses missing login or model, changes nothing, and prints the current billing warning on success", { concurrency: false }, async (t) => {
   const { agent, project } = isolated(t);
   const paths = modelModesPaths(project, agent);
@@ -328,7 +364,7 @@ test("switching to anthropic refuses missing login or model, changes nothing, an
   assert.equal(existsSync(paths.user), false, "failed switch writes no override");
   assert.match(noLogin.message, /No login for anthropic/);
   assert.match(noLogin.message, /\/login anthropic/);
-  assert.match(noLogin.message, /\/model-mode anthropic again/);
+  assert.match(noLogin.message, /\/model-mode anthropic --all again/);
   assert.match(noLogin.message, /Nothing changed; the mode is still single/);
   assert.equal(loadModelModes({ cwd: project, agentDir: agent }).mode, "single");
 
@@ -341,7 +377,7 @@ test("switching to anthropic refuses missing login or model, changes nothing, an
   assert.match(unknown.message, /anthropic\/claude-fable-5-2/);
   assert.match(unknown.message, /advisor/);
   assert.match(unknown.message, /\/login anthropic/);
-  assert.match(unknown.message, /\/model-mode anthropic again/);
+  assert.match(unknown.message, /\/model-mode anthropic --project again/);
 
   const ok = await setModelMode({
     cwd: project, agentDir: agent, mode: "anthropic", scope: "all",
@@ -396,6 +432,8 @@ test("switching to single never validates login or models, even with a project a
   });
   assert.equal(refused.ok, false);
   assert.match(refused.message, /No login for anthropic/);
+  assert.match(refused.message, /\/model-mode anthropic --project again/);
+  assert.doesNotMatch(refused.message, /\/model-mode anthropic again/);
   assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).mode, "anthropic", "refusal leaves project mode untouched");
 });
 

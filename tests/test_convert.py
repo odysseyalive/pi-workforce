@@ -238,6 +238,214 @@ class AgentTests(ConvertTestBase):
         self.assertFalse(any(name == "Bash" for _f, name, _l in unknown))
 
 
+class ModelRowsTests(ConvertTestBase):
+    def _write_agents(self):
+        write(self.claude("agents/shop-coder.md"),
+              "---\nname: shop-coder\ndescription: Codes the shop\n"
+              "model: claude-opus-5-6\neffort: high\n---\nBody.\n")
+        write(self.claude("agents/report-writer.md"),
+              "---\nname: report-writer\ndescription: Writes reports\n"
+              "model: claude-sonnet-5-6\nthinking: medium\n---\nBody.\n")
+        write(self.claude("agents/analyst.md"),
+              "---\nname: analyst\ndescription: Analyzes data\n"
+              "model: claude-fable-5-2\neffort: high\n---\nBody.\n")
+        # Not offered: short alias, missing effort/thinking, or invalid thinking level.
+        write(self.claude("agents/helper.md"),
+              "---\nname: helper\ndescription: Helps\n"
+              "model: opus\neffort: high\n---\nBody.\n")
+        write(self.claude("agents/no-effort.md"),
+              "---\nname: no-effort\ndescription: No effort\n"
+              "model: claude-opus-5-6\n---\nBody.\n")
+        write(self.claude("agents/bad-thinking.md"),
+              "---\nname: bad-thinking\ndescription: Bad thinking\n"
+              "model: claude-opus-5-6\neffort: extreme\n---\nBody.\n")
+
+    def test_dry_run_shows_model_row_proposal_and_writes_nothing(self):
+        self._write_agents()
+        before = tree_hashes(self.project)
+        code, out, err = self.run_cli()
+        self.assertEqual(0, code, err)
+        self.assertFalse((self.project / ".pi").exists())
+        self.assertEqual(before, tree_hashes(self.project))
+        report = json.loads(out)
+        proposal = report["proposedModelRows"]
+        self.assertEqual(proposal["target"], ".pi/workforce/model-modes.json")
+        self.assertEqual(proposal["rows"]["shop-coder"],
+                         {"model": "claude-opus-5-6", "thinking": "high"})
+        self.assertEqual(proposal["rows"]["report-writer"],
+                         {"model": "claude-sonnet-5-6", "thinking": "medium"})
+        self.assertEqual(proposal["rows"]["analyst"],
+                         {"model": "claude-fable-5-2", "thinking": "high"})
+        for name in ("helper", "no-effort", "bad-thinking"):
+            self.assertNotIn(name, proposal["rows"])
+        self.assertEqual(set(proposal["new"]), {"shop-coder", "report-writer", "analyst"})
+        self.assertEqual(proposal["existing"], {})
+        self.assertEqual(proposal["conflicts"], [])
+        self.assertEqual(proposal["added"], {})
+        self.assertIn("dry run", proposal["decision"])
+        self.assertIn("--accept-model-rows", proposal["decision"])
+        self.assertIn("anthropic mode", proposal["decision"])
+        self.assertIn("single mode unchanged", proposal["decision"])
+        self.assertEqual(proposal["sources"]["shop-coder"], ".claude/agents/shop-coder.md")
+        entries = {e.get("name"): e for e in report["converted"] if e.get("kind") == "agent"}
+        self.assertEqual(entries["shop-coder"]["proposedModelRow"],
+                         {"model": "claude-opus-5-6", "thinking": "high"})
+        # Dry-run readable report shows the proposal and its opt-in decision.
+        code, text_out, err = self.run_cli("--text")
+        self.assertEqual(0, code, err)
+        self.assertIn("Proposed model-mode rows", text_out)
+        self.assertIn("shop-coder: claude-opus-5-6, thinking high", text_out)
+        self.assertIn("used only in anthropic mode; single mode unchanged", text_out)
+        self.assertIn("--accept-model-rows", text_out)
+        self.assertFalse((self.project / ".pi").exists())
+
+    def test_apply_needs_opt_in_writes_compatible_rows_and_undo_removes(self):
+        self._write_agents()
+        # Apply without the opt-in flag must not write model-modes.json.
+        code, out, err = self.run_cli("--apply")
+        self.assertEqual(0, code, err)
+        target = self.project / ".pi" / "workforce" / "model-modes.json"
+        self.assertFalse(target.exists())
+        report = json.loads(out)
+        self.assertEqual(report["proposedModelRows"]["added"], {})
+        self.assertIn("not written", report["proposedModelRows"]["decision"])
+        self.assertIn("--accept-model-rows", report["proposedModelRows"]["decision"])
+        self.assertFalse(any(c.get("kind") == "model-modes" for c in report.get("created", [])))
+
+        # Explicit opt-in writes only rows, no mode/provider change (single stays default).
+        code, out, err = self.run_cli("--apply", "--accept-model-rows")
+        self.assertEqual(0, code, err)
+        self.assertTrue(target.is_file())
+        saved = json.loads(target.read_text())
+        self.assertEqual(saved, {"agents": {
+            "shop-coder": {"model": "claude-opus-5-6", "thinking": "high"},
+            "report-writer": {"model": "claude-sonnet-5-6", "thinking": "medium"},
+            "analyst": {"model": "claude-fable-5-2", "thinking": "high"},
+        }})
+        self.assertNotIn("mode", saved)
+        self.assertNotIn("provider", saved)
+        report = json.loads(out)
+        proposal = report["proposedModelRows"]
+        self.assertEqual(set(proposal["added"]), {"shop-coder", "report-writer", "analyst"})
+        self.assertIn("added 3 row(s)", proposal["decision"])
+        self.assertIn("anthropic mode", proposal["decision"])
+        self.assertTrue(any(c.get("kind") == "model-modes"
+                            and c.get("target") == ".pi/workforce/model-modes.json"
+                            for c in report["created"]))
+        # The converted handbooks still name no model/thinking/effort.
+        converted_coder = (self.project / ".pi" / "agents" / "shop-coder.md").read_text()
+        self.assertNotIn("model:", converted_coder)
+        self.assertNotIn("effort:", converted_coder)
+
+        code, undo_out, err = self.run_cli("--undo")
+        self.assertEqual(0, code, err)
+        undo = json.loads(undo_out)
+        self.assertIn(".pi/workforce/model-modes.json", undo["removed"])
+        self.assertFalse(target.exists())
+        self.assertFalse((self.project / ".pi").exists())
+
+    def test_existing_override_is_merged_preserving_rows_and_conflicts(self):
+        override = self.project / ".pi" / "workforce" / "model-modes.json"
+        original = (json.dumps({
+            "version": 1,
+            "mode": "anthropic",
+            "provider": "radius",
+            "agents": {
+                "shop-coder": {"model": "claude-sonnet-5-6", "thinking": "low"},
+                "report-writer": {"model": "claude-sonnet-5-6", "thinking": "medium"},
+                "unrelated": {"model": "claude-opus-5-6", "thinking": "high"},
+            },
+        }, indent=2) + "\n")
+        write(override, original)
+        self._write_agents()
+
+        code, out, err = self.run_cli()
+        self.assertEqual(0, code, err)
+        proposal = json.loads(out)["proposedModelRows"]
+        self.assertEqual(proposal["new"],
+                         {"analyst": {"model": "claude-fable-5-2", "thinking": "high"}})
+        self.assertEqual(proposal["existing"],
+                         {"report-writer": {"model": "claude-sonnet-5-6", "thinking": "medium"}})
+        self.assertEqual(len(proposal["conflicts"]), 1)
+        conflict = proposal["conflicts"][0]
+        self.assertEqual(conflict["agent"], "shop-coder")
+        self.assertEqual(conflict["proposed"],
+                         {"model": "claude-opus-5-6", "thinking": "high"})
+        self.assertEqual(conflict["existing"],
+                         {"model": "claude-sonnet-5-6", "thinking": "low"})
+        self.assertEqual(override.read_text(), original)
+        warnings = json.loads(out)["warnings"]
+        self.assertTrue(any(w.get("kind") == "model-row-conflict"
+                            and "shop-coder" in w.get("message", "") for w in warnings))
+
+        code, out, err = self.run_cli("--apply", "--accept-model-rows")
+        self.assertEqual(0, code, err)
+        saved = json.loads(override.read_text())
+        self.assertEqual(saved["version"], 1)
+        self.assertEqual(saved["mode"], "anthropic")
+        self.assertEqual(saved["provider"], "radius")
+        self.assertEqual(saved["agents"]["shop-coder"],
+                         {"model": "claude-sonnet-5-6", "thinking": "low"},
+                         "conflicting existing row is not overwritten")
+        self.assertEqual(saved["agents"]["unrelated"],
+                         {"model": "claude-opus-5-6", "thinking": "high"})
+        self.assertEqual(saved["agents"]["report-writer"],
+                         {"model": "claude-sonnet-5-6", "thinking": "medium"})
+        self.assertEqual(saved["agents"]["analyst"],
+                         {"model": "claude-fable-5-2", "thinking": "high"})
+        report = json.loads(out)
+        self.assertEqual(report["proposedModelRows"]["added"],
+                         {"analyst": {"model": "claude-fable-5-2", "thinking": "high"}})
+        self.assertIn("1 conflicting existing row(s) kept unchanged",
+                      report["proposedModelRows"]["decision"])
+        self.assertTrue(any(m.get("target") == ".pi/workforce/model-modes.json"
+                            for m in report["modifiedFiles"]))
+        self.assertFalse(any(c.get("target") == ".pi/workforce/model-modes.json"
+                             for c in report.get("created", [])))
+
+        code, undo_out, err = self.run_cli("--undo")
+        self.assertEqual(0, code, err)
+        undo = json.loads(undo_out)
+        self.assertIn(".pi/workforce/model-modes.json", undo["restored"])
+        self.assertEqual(override.read_text(), original,
+                         "undo restores the previous override exactly when unchanged since apply")
+
+    def test_conflicting_existing_rows_only_are_left_alone(self):
+        override = self.project / ".pi" / "workforce" / "model-modes.json"
+        original = json.dumps({
+            "mode": "single",
+            "agents": {"shop-coder": {"model": "claude-sonnet-5-6", "thinking": "low"}},
+        }, indent=2) + "\n"
+        write(override, original)
+        write(self.claude("agents/shop-coder.md"),
+              "---\nname: shop-coder\ndescription: Codes the shop\n"
+              "model: claude-opus-5-6\neffort: high\n---\nBody.\n")
+        code, out, err = self.run_cli("--apply", "--accept-model-rows")
+        self.assertEqual(0, code, err)
+        report = json.loads(out)
+        self.assertEqual(override.read_text(), original)
+        self.assertEqual(report["modifiedFiles"], [])
+        self.assertEqual(report["proposedModelRows"]["added"], {})
+        self.assertIn("existing rows conflict", report["proposedModelRows"]["decision"])
+        self.assertIn("kept existing rows unchanged", report["proposedModelRows"]["decision"])
+
+    def test_undo_keeps_edited_written_model_modes_file(self):
+        write(self.claude("agents/shop-coder.md"),
+              "---\nname: shop-coder\ndescription: Codes the shop\n"
+              "model: claude-opus-5-6\neffort: high\n---\nBody.\n")
+        code, out, err = self.run_cli("--apply", "--accept-model-rows")
+        self.assertEqual(0, code, err)
+        target = self.project / ".pi" / "workforce" / "model-modes.json"
+        edited = target.read_text() + "\n"
+        target.write_text(edited)
+        code, undo_out, err = self.run_cli("--undo")
+        self.assertEqual(0, code, err)
+        undo = json.loads(undo_out)
+        self.assertIn(".pi/workforce/model-modes.json", undo["keptEdited"])
+        self.assertEqual(target.read_text(), edited)
+        self.assertIn(".pi/workforce/model-modes.json", undo["keptEdited"])
+
+
 class CommandTests(ConvertTestBase):
     def test_commands_flatten_argument_hint_and_list_expansions(self):
         write(self.claude("commands/git/status.md"),

@@ -68,7 +68,7 @@ class ReleaseAcceptanceTests(unittest.TestCase):
         survey = self.run_cmd([str(PWF), "audit", "survey", "--json", "--project", str(self.project)])
         sdata = json.loads(survey.stdout.decode())
         self.assertEqual(sdata["agents"], 13)
-        self.assertEqual(sdata["skills"], 29)
+        self.assertEqual(sdata["skills"], 30)
         design = self.run_cmd([str(PWF), "audit", "design", "--json", "--project", str(self.project)])
         ddata = json.loads(design.stdout.decode())
         self.assertEqual(ddata["missing"], [])

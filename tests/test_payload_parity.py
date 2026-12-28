@@ -84,7 +84,7 @@ class PayloadParityTests(unittest.TestCase):
             prompts = list((root / "project" / ".pi" / "prompts").glob("*.md"))
             self.assertEqual(len(prompts), len(COMMANDS))
             skills = list((root / "project" / ".pi" / "skills").glob("*/SKILL.md"))
-            self.assertEqual(len(skills), 29)
+            self.assertEqual(len(skills), 30)
             self.assertTrue((root / "project" / ".pi" / "prompts" / "wrap.md").is_file())
             self.assertTrue((root / "project" / ".pi" / "prompts" / "code-eval.md").is_file())
             self.assertTrue((root / "project" / ".pi" / "skills" / "text-eval" / "references" / "text-tells.md").is_file())
@@ -104,7 +104,7 @@ class PayloadParityTests(unittest.TestCase):
         body = text.split("\n---\n", 1)[1]
         for needle in (
                 "convert --project", "--text", "--apply", "--accept-agents-md",
-                "--accept-org-chart", "--copy-handoff NAME", "--undo",
+                "--accept-org-chart", "--accept-model-rows", "--copy-handoff NAME", "--undo",
                 "plain words", "secrets", "hooks and deny rules", "open handoffs",
                 "never writes or edits", "CLAUDE.md", "org chart", "## Roles",
                 "keeps working unchanged", "loads in Pi", "path named"):
@@ -115,7 +115,7 @@ class PayloadParityTests(unittest.TestCase):
             lowered = doc.lower()
             for needle in (
                     "pwf convert --project", "--apply", "--accept-agents-md",
-                    "--accept-org-chart", "--copy-handoff", "--undo",
+                    "--accept-org-chart", "--accept-model-rows", "--copy-handoff", "--undo",
                     "/skill:convert-claude", "secrets", "never printed",
                     "not enforced", "source", "proposed from", "converted agents"):
                 self.assertIn(needle, lowered, "%s missing %r" % (name, needle))

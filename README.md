@@ -99,7 +99,7 @@ nothing. Inside Pi, ask "convert this Claude project to Pi" or run `/skill:conve
 ```bash
 bin/pwf convert --project /path/to/claude-project
 bin/pwf convert --project /path/to/claude-project --apply
-bin/pwf convert --project /path/to/claude-project --apply --accept-agents-md --accept-org-chart --copy-handoff handoff-NAME
+bin/pwf convert --project /path/to/claude-project --apply --accept-agents-md --accept-org-chart --accept-model-rows --copy-handoff handoff-NAME
 bin/pwf convert --project /path/to/claude-project --undo
 bin/pwf convert --project /path/to/claude-project --check
 ```
@@ -111,10 +111,14 @@ Hooks and deny rules are listed but not enforced in Pi. Open handoffs are decisi
 only when named with `--copy-handoff`. When both `CLAUDE.md` and `AGENTS.md` exist the merge is a
 decision: `--accept-agents-md` writes only the proposed new text into `AGENTS.md`, never
 `CLAUDE.md`. The org chart `## Roles` table is proposed from the converted agents and
-`--accept-org-chart` never overwrites an existing chart. Apply writes
-`.pi/workforce/convert-report.json` and `.md`; `--undo` restores an unchanged `AGENTS.md` and
-removes unchanged files created by the converter. The Claude project keeps working unchanged
-beside it.
+`--accept-org-chart` never overwrites an existing chart. Converted agents that name an Anthropic
+model and effort/thinking also get a proposed project row for `.pi/workforce/model-modes.json`,
+shown in the dry run and written only with `--apply --accept-model-rows`; rows are used only in
+`anthropic` mode (`single` mode is unchanged), merge with unrelated rows/provider/mode, and
+never overwrite a conflicting existing row. Apply writes
+`.pi/workforce/convert-report.json` and `.md`; `--undo` restores an unchanged `AGENTS.md` or
+`.pi/workforce/model-modes.json` and removes unchanged files created by the converter. The Claude
+project keeps working unchanged beside it.
 
 ## Uninstall
 
@@ -318,7 +322,9 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   `status` in `single` mode also previews per agent what `anthropic` mode would use. Switching
   to `anthropic` validates credential presence and that every mapped model is in Pi's model list
   through the Pi model registry (no model call), changes nothing on failure, and tells you to run
-  `/login <provider>` then again; switching to `single` never validates and always succeeds. The
+  `/login <provider>` then the same scoped command again (`/model-mode anthropic --project` for a
+  project choice, `/model-mode anthropic --all` otherwise); switching to `single` never validates
+  and always succeeds. The
   switch prints one billing line only when the provider is `anthropic`: "Billing: with a Claude
   subscription login, Pi's use is billed per token as extra usage, not from your plan limits
   (https://claude.ai/settings/usage). An API key is billed per token as well." Running and

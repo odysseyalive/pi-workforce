@@ -143,7 +143,9 @@ Anthropic models", "back to one model", "which models do my agents use?").
 - Switching to `anthropic` validates through Pi's model registry only that the provider has a
   credential and every mapped model is in Pi's model list; it makes no model call or
   token-spending network request. If not, nothing changes and the message says to run
-  `/login <provider>`, then the command again; no auth file is read or key requested in chat.
+  `/login <provider>`, then the same scoped command again (`/model-mode anthropic --project`
+  for a project choice, `/model-mode anthropic --all` otherwise); no auth file is read or key
+  requested in chat.
   Switching to `single` never validates a login or model list and always succeeds, even when
   the project choice was `anthropic` and the provider login is gone.
 - When the provider is `anthropic`, the switch prints exactly one billing line: "Billing: with a
@@ -181,7 +183,7 @@ Gate, ledger, and jury records live under `.pi/workforce/gate/`, `.pi/workforce/
 ./bin/pwf stamp [--force] --project DIR
 ./bin/pwf hire --name NAME --description TEXT [--tools read,bash] [--steps 5] [--spawn] [--readonly] --project DIR
 ./bin/pwf legacy [--apply] --project DIR
-./bin/pwf convert [--apply] [--accept-agents-md] [--accept-org-chart] [--copy-handoff NAME] [--text] --project DIR
+./bin/pwf convert [--apply] [--accept-agents-md] [--accept-org-chart] [--accept-model-rows] [--copy-handoff NAME] [--text] --project DIR
 ./bin/pwf convert --undo --project DIR
 ./bin/pwf release --review --bump patch|minor|major
 ./bin/pwf handoff check|render <folder>
@@ -198,7 +200,7 @@ user's yes, then undo if needed:
 ```sh
 ./bin/pwf convert --project DIR
 ./bin/pwf convert --project DIR --apply
-./bin/pwf convert --project DIR --apply --accept-agents-md --accept-org-chart --copy-handoff NAME
+./bin/pwf convert --project DIR --apply --accept-agents-md --accept-org-chart --accept-model-rows --copy-handoff NAME
 ./bin/pwf convert --project DIR --undo
 ./bin/pwf convert --project DIR --check
 ```
@@ -212,9 +214,13 @@ decisions and are copied only when named with `--copy-handoff`; the Claude sourc
 and keeps working beside the converted files. Both `CLAUDE.md` and `AGENTS.md` is a decision:
 `--accept-agents-md` merges only the proposed new content into `AGENTS.md` and never writes
 `CLAUDE.md`. The org chart `## Roles` table is proposed from converted agents and
-`--accept-org-chart` never overwrites an existing chart. Apply writes
-`.pi/workforce/convert-report.json` and `.md`; `--undo` restores an unchanged `AGENTS.md` and
-removes unchanged created files.
+`--accept-org-chart` never overwrites an existing chart. Converted agents that name an Anthropic
+model and effort/thinking are offered as project rows in `.pi/workforce/model-modes.json` (shown
+in the dry run; used only in `anthropic` mode, with `single` mode unchanged). Writing them needs
+`--accept-model-rows`; `--accept-model-rows` merges with unrelated rows, provider, and mode,
+preserves any existing row that conflicts, and reports it. Apply writes
+`.pi/workforce/convert-report.json` and `.md`; `--undo` restores an unchanged `AGENTS.md` or
+`.pi/workforce/model-modes.json` and removes unchanged created files.
 
 ## Release/census tooling
 

@@ -61,7 +61,7 @@ class OrgCliTests(unittest.TestCase):
         bad = self.run_pwf("hire", "--name", "Bad Name", "--description", "x")
         self.assertNotEqual(bad.returncode, 0)
         skills = list((self.project / ".pi" / "skills").glob("*/SKILL.md"))
-        self.assertEqual(len(skills), 29)
+        self.assertEqual(len(skills), 30)
         for path in skills:
             text = path.read_text(encoding="utf-8")
             self.assertTrue(text.startswith("---\nname: "))

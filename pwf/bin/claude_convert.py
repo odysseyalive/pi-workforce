@@ -71,6 +71,9 @@ ALLOWED_SKILL_FIELDS = ("name", "description", "license", "compatibility", "meta
 ALLOWED_AGENT_FIELDS = ("name", "description", "tools", "steps", "spawn", "readonly")
 ALLOWED_COMMAND_FIELDS = ("description", "argument-hint")
 MODEL_RULE_FIELDS = ("model", "effort", "thinking")
+MODEL_MODES_REL = os.path.join(".pi", "workforce", "model-modes.json")
+THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+ANTHROPIC_MODEL_RX = re.compile(r"^(?:anthropic/)?claude-[A-Za-z0-9][A-Za-z0-9._-]*$", re.I)
 
 EXCLUDED_SKILL_DIRS = frozenset([".git", "node_modules", "__pycache__"])
 MAX_SKILL_FILE = 5 * 1024 * 1024
@@ -1510,10 +1513,32 @@ def _sanitize_generic(value, server_name, path, secrets_out):
 # ---------------------------------------------------------------------------
 # project conversion
 
+def agent_model_row(fields, agent_name, source_rel):
+    """Offer an Anthropic project row only when model and effort/thinking are both valid."""
+    if not isinstance(fields, dict):
+        return None
+    model_raw = fields.get("model")
+    if model_raw is None:
+        return None
+    model = str(model_raw).strip()
+    if not ANTHROPIC_MODEL_RX.match(model):
+        return None
+    thinking_raw = fields.get("effort")
+    if thinking_raw is None:
+        thinking_raw = fields.get("thinking")
+    if thinking_raw is None:
+        return None
+    thinking = str(thinking_raw).strip().lower()
+    if thinking not in THINKING_LEVELS:
+        return None
+    return {"agent": str(agent_name), "model": model, "thinking": thinking,
+            "sourceRelative": str(source_rel)}
+
+
 class Converter(object):
     def __init__(self, project, apply=False, accept_instructions=False,
                  accept_org_chart=False, accept_agents_md=False,
-                 copy_handoffs=None, rename_clashes=None):
+                 accept_model_rows=False, copy_handoffs=None, rename_clashes=None):
         self.project = os.path.abspath(str(project))
         self.rename_clashes = {}
         if isinstance(rename_clashes, dict):
@@ -1534,6 +1559,7 @@ class Converter(object):
         self.accept_agents_md = bool(accept_instructions or accept_agents_md)
         self.accept_instructions = self.accept_agents_md
         self.accept_org_chart = bool(accept_org_chart)
+        self.accept_model_rows = bool(accept_model_rows)
         if copy_handoffs is None:
             copy_handoffs = []
         elif isinstance(copy_handoffs, str):
@@ -1583,6 +1609,7 @@ class Converter(object):
         self._proposal_agents_text = ""
         self._proposed_agents_addition = ""
         self._agent_profiles = []
+        self._model_row_candidates = []
         self._handoff_names_seen = set()
         self._converted_skills = set()
         self._converted_agents = set()
@@ -2301,8 +2328,15 @@ class Converter(object):
             entry["renamedTo"] = rename_to
         if link_info:
             entry.update(link_info)
-        if self.plan_write("agent", source, target, front + full_body,
-                           mode_of(actual_source), entry):
+        planned = self.plan_write("agent", source, target, front + full_body,
+                                  mode_of(actual_source), entry)
+        if planned or (entry.get("converterOwned") and not entry.get("conflict")):
+            model_row = agent_model_row(fields, profile["name"], self._rel(source))
+            if model_row:
+                self._model_row_candidates.append(model_row)
+                entry["proposedModelRow"] = {
+                    "model": model_row["model"], "thinking": model_row["thinking"]}
+        if planned:
             self._pending_text.append({
                 "entry": entry, "source": source, "target": target,
                 "markdown": True, "mode": mode_of(actual_source),
@@ -3160,6 +3194,170 @@ class Converter(object):
                         planned["data"] = new_bytes
                         break
 
+    def _model_modes_target(self):
+        return os.path.join(self.project, ".pi", "workforce", "model-modes.json")
+
+    def _read_model_modes_override(self, target):
+        """Return (raw ordered dict, existing agents dict, error string)."""
+        if not safe_target(target, self.project):
+            return None, None, "target path is unsafe (symlink or outside .pi); not written"
+        if not os.path.exists(target):
+            return OrderedDict(), OrderedDict(), None
+        if not os.path.isfile(target):
+            return None, None, "existing %s is not a regular file; not written" % MODEL_MODES_REL
+        try:
+            with open(target, "r", encoding="utf-8") as handle:
+                raw = json.load(handle, object_pairs_hook=OrderedDict)
+        except Exception as error:
+            return None, None, "existing %s is not valid JSON (%s); not written" % (
+                MODEL_MODES_REL, error)
+        if not isinstance(raw, dict):
+            return None, None, "existing %s is not a JSON object; not written" % MODEL_MODES_REL
+        agents = raw.get("agents", OrderedDict())
+        if agents is None:
+            agents = OrderedDict()
+        if not isinstance(agents, dict):
+            return None, None, 'existing %s has a non-object "agents" field; not written' % (
+                MODEL_MODES_REL)
+        return raw, agents, None
+
+    def build_model_rows_proposal(self):
+        if not self._model_row_candidates:
+            return
+        target_rel = MODEL_MODES_REL.replace(os.sep, "/")
+        target = self._model_modes_target()
+        raw, existing_agents, error = self._read_model_modes_override(target)
+        rows = OrderedDict()
+        sources = OrderedDict()
+        new_rows = OrderedDict()
+        existing_rows = OrderedDict()
+        conflicts = []
+        for candidate in self._model_row_candidates:
+            name = candidate["agent"]
+            row = OrderedDict([("model", candidate["model"]), ("thinking", candidate["thinking"])])
+            if name in rows:
+                if rows[name] != row:
+                    conflicts.append({
+                        "agent": name, "proposed": row, "existing": rows[name],
+                        "reason": "two converted agents share this name with different rows; kept the first"})
+                continue
+            rows[name] = row
+            sources[name] = candidate["sourceRelative"]
+            if error:
+                continue
+            previous = existing_agents.get(name)
+            if previous is None:
+                new_rows[name] = row
+            elif (isinstance(previous, dict)
+                  and str(previous.get("model", "")).strip() == row["model"]
+                  and str(previous.get("thinking", "")).strip() == row["thinking"]):
+                existing_rows[name] = row
+            else:
+                conflicts.append({
+                    "agent": name, "proposed": row, "existing": previous,
+                    "reason": "existing project row differs; kept existing row and did not overwrite"})
+        if error:
+            decision = "not written: %s" % error
+        elif self.apply and self.accept_model_rows and new_rows:
+            decision = "writing %d new row(s) to %s (used only in anthropic mode; single mode unchanged)" % (
+                len(new_rows), target_rel)
+        elif new_rows:
+            if self.apply:
+                decision = ("not written; rerun with --apply --accept-model-rows to add %d row(s) "
+                            "(used only in anthropic mode; single mode unchanged)" % len(new_rows))
+            else:
+                decision = ("dry run; nothing written; rerun with --apply --accept-model-rows to add "
+                            "%d row(s) (used only in anthropic mode; single mode unchanged)" % len(new_rows))
+        elif conflicts:
+            decision = "existing rows conflict; kept existing rows unchanged; nothing new written"
+        else:
+            decision = "all proposed rows already exist in %s; nothing to write" % target_rel
+        if conflicts and new_rows and not error:
+            decision += "; %d conflicting row(s) kept unchanged" % len(conflicts)
+        proposal = OrderedDict([
+            ("target", target_rel),
+            ("note", "Project rows are used only in anthropic mode; single mode is unchanged."),
+            ("rows", rows),
+            ("sources", sources),
+            ("new", new_rows),
+            ("existing", existing_rows),
+            ("conflicts", conflicts),
+            ("blocked", error or ""),
+            ("added", OrderedDict()),
+            ("decision", decision),
+        ])
+        if error:
+            self.add_warning({
+                "kind": "model-rows-blocked", "target": target_rel,
+                "message": "model-mode rows were not written: %s" % error})
+        for conflict in conflicts:
+            self.add_warning({
+                "kind": "model-row-conflict", "source": str(conflict["agent"]),
+                "target": target_rel,
+                "message": "model-mode row for %s was not overwritten: %s" % (
+                    conflict["agent"], conflict["reason"])})
+        self.report["proposedModelRows"] = proposal
+
+    def apply_model_rows(self, prior_modified_by_target):
+        proposal = self.report.get("proposedModelRows")
+        if not proposal or proposal.get("blocked"):
+            return
+        new_rows = OrderedDict()
+        for name, row in proposal.get("new", {}).items():
+            new_rows[name] = OrderedDict([("model", row["model"]), ("thinking", row["thinking"])])
+        if not new_rows:
+            return
+        target_rel = proposal["target"]
+        target = self._model_modes_target()
+        raw, existing_agents, error = self._read_model_modes_override(target)
+        if error:
+            proposal["blocked"] = error
+            proposal["decision"] = "not written: %s" % error
+            return
+        existed = os.path.isfile(target) and not os.path.islink(target)
+        if existed:
+            with open(target, "rb") as handle:
+                old_bytes = handle.read()
+            merged = OrderedDict(raw)
+            merged_agents = OrderedDict(existing_agents)
+            for name, row in new_rows.items():
+                merged_agents[name] = row
+            merged["agents"] = merged_agents
+            new_bytes = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
+            backup_rel = os.path.join(BACKUP_DIR, "model-modes.json").replace(os.sep, "/")
+            backup_abs = os.path.join(self.project, BACKUP_DIR, "model-modes.json")
+            if not os.path.exists(backup_abs):
+                atomic_write_bytes(backup_abs, old_bytes, 0o600)
+            old_sha = sha_bytes(old_bytes)
+            atomic_write_bytes(target, new_bytes, mode_of(target))
+            original_sha = old_sha
+            prior = prior_modified_by_target.get(target_rel)
+            if prior and prior.get("backup") == backup_rel:
+                original_sha = prior.get("originalSha256", old_sha)
+            self.report["modifiedFiles"].append({
+                "target": target_rel,
+                "sha256": sha_bytes(new_bytes),
+                "originalSha256": original_sha,
+                "backup": backup_rel,
+            })
+            # The edited file must not also remain in the created/removal set.
+            self.report["created"] = [
+                item for item in self.report["created"] if item.get("target") != target_rel]
+        else:
+            merged = OrderedDict([("agents", OrderedDict(new_rows))])
+            new_bytes = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
+            atomic_write_bytes(target, new_bytes, 0o644)
+            self.report["created"].append({
+                "kind": "model-modes", "target": target_rel,
+                "sha256": sha_bytes(new_bytes), "mode": "0644"})
+        proposal["added"] = new_rows
+        decision = "added %d row(s) to %s (used only in anthropic mode; single mode unchanged)" % (
+            len(new_rows), target_rel)
+        if proposal.get("conflicts"):
+            decision += "; %d conflicting existing row(s) kept unchanged" % len(
+                proposal["conflicts"])
+        proposal["decision"] = decision
+
     def build_org_chart_proposal(self):
         rows = []
         if self._agent_profiles:
@@ -3217,6 +3415,7 @@ class Converter(object):
         self.report["droppedByRule"] = list(self._global_drops.values())
         self.finalize_agent_proposals()
         self.build_org_chart_proposal()
+        self.build_model_rows_proposal()
         self.report["summary"] = {
             "converted": len(self.report["converted"]),
             "needsDecision": len(self.report["needsDecision"]),
@@ -3341,6 +3540,9 @@ class Converter(object):
                         "backup": backup_rel.replace(os.sep, "/"),
                     })
                     current_modified_targets.add("AGENTS.md")
+        # Optional accepted model-mode project rows (only on explicit opt-in)
+        if self.accept_model_rows:
+            self.apply_model_rows(prior_modified_by_target)
         # Keep earlier modified-file backups in the undo set across repeat runs.
         for old in previous_modified:
             if not isinstance(old, dict):
@@ -3440,6 +3642,13 @@ class Converter(object):
             lines.append("Lost by rule: " + ", ".join(
                 "%s (%d)" % (item.get("field"), len(item.get("sources", [])))
                 for item in dropped))
+        model_rows = report.get("proposedModelRows")
+        if model_rows:
+            lines.append(
+                "Model-mode rows proposed: %d (new %d | existing %d | conflicts %d); "
+                "used only in anthropic mode, single mode unchanged" % (
+                    len(model_rows.get("rows", {})), len(model_rows.get("new", {})),
+                    len(model_rows.get("existing", {})), len(model_rows.get("conflicts", []))))
         if report.get("hooks") or report.get("denyRules"):
             lines.append("Not enforced in Pi: hooks %d | deny rules %d" % (
                 len(report.get("hooks", [])), len(report.get("denyRules", []))))
@@ -3523,6 +3732,33 @@ class Converter(object):
             lines.extend(["", "## Proposed org chart (Pi ## Roles; written with "
                           "--accept-org-chart only if no chart exists)",
                           "```markdown", report["proposedOrgChart"].rstrip("\n"), "```"])
+        if report.get("proposedModelRows"):
+            proposal = report["proposedModelRows"]
+            lines.extend(["", "## Proposed model-mode rows (used only in anthropic mode; "
+                          "single mode unchanged; written with --accept-model-rows only if you agree)"])
+            lines.append("Target: %s" % proposal.get("target"))
+            if proposal.get("blocked"):
+                lines.append("- blocked: %s" % proposal["blocked"])
+            conflict_names = set(c.get("agent") for c in proposal.get("conflicts", []))
+            for agent, row in proposal.get("rows", {}).items():
+                if agent in proposal.get("new", {}):
+                    status = "new"
+                elif agent in proposal.get("existing", {}):
+                    status = "existing"
+                elif agent in conflict_names:
+                    status = "conflict"
+                else:
+                    status = "proposed"
+                lines.append("- %s: %s, thinking %s (%s; from %s)" % (
+                    agent, row.get("model"), row.get("thinking"), status,
+                    proposal.get("sources", {}).get(agent, "")))
+            for conflict in proposal.get("conflicts", []):
+                lines.append("- conflict for %s: existing %s, proposed %s; %s" % (
+                    conflict.get("agent"), json.dumps(conflict.get("existing")),
+                    json.dumps(conflict.get("proposed")), conflict.get("reason")))
+            if proposal.get("added"):
+                lines.append("Added rows: " + ", ".join(sorted(proposal["added"].keys())))
+            lines.append("Decision: %s" % proposal.get("decision", ""))
         if report.get("proposedAgentsMd"):
             addition = report.get("proposedAgentsAddition") or report["proposedAgentsMd"]
             lines.extend(["", "## Proposed AGENTS.md addition (only written if you agree "
@@ -3546,6 +3782,7 @@ class Converter(object):
 
 def convert_project(project, apply=False, accept_instructions=False,
                     accept_org_chart=False, accept_agents_md=False,
+                    accept_model_rows=False,
                     copy_handoffs=None, copy_handoff=None, rename_clashes=None):
     names = []
     if copy_handoffs is not None:
@@ -3562,6 +3799,7 @@ def convert_project(project, apply=False, accept_instructions=False,
                      accept_instructions=accept_instructions,
                      accept_agents_md=accept_agents_md,
                      accept_org_chart=accept_org_chart,
+                     accept_model_rows=accept_model_rows,
                      copy_handoffs=names, rename_clashes=rename_clashes).run()
 
 
@@ -3902,6 +4140,10 @@ def convert_cli(argv=None):
                              "(never writes CLAUDE.md)")
     parser.add_argument("--accept-org-chart", action="store_true",
                         help="on --apply, write the proposed Roles table if no chart exists")
+    parser.add_argument("--accept-model-rows", action="store_true",
+                        help="on --apply, merge proposed Anthropic agent rows into "
+                             ".pi/workforce/model-modes.json (used only in anthropic mode; "
+                             "existing rows and provider/mode are preserved)")
     parser.add_argument("--copy-handoff", action="append", default=[], metavar="NAME",
                         help="on --apply, copy the named open Claude handoff (repeatable; "
                              "open handoffs are not copied by default)")
@@ -3933,6 +4175,7 @@ def convert_cli(argv=None):
                              accept_instructions=args.accept_instructions,
                              accept_agents_md=args.accept_agents_md,
                              accept_org_chart=args.accept_org_chart,
+                             accept_model_rows=args.accept_model_rows,
                              copy_handoffs=args.copy_handoff,
                              rename_clashes=args.rename_clash)
     if args.text:
