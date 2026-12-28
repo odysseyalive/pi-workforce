@@ -1,0 +1,57 @@
+{
+  "facts": [
+    {
+      "class": "MEASURED",
+      "evidence": "P14/result.json; tests/probes/run.py; tests/probes/fixtures/dual-copy-extension.ts",
+      "id": "P14.DUPLICATE_TOOL",
+      "probe": "P14",
+      "status": "PASS",
+      "summary": "Two extensions that register the same tool while loading stop Pi with exit code 1 before session_start (Tool ... conflicts with ...); in a project that is not trusted only the personal copy loads and Pi starts."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P14/result.json; tests/probes/run.py; tests/probes/fixtures/dual-copy-extension.ts",
+      "id": "P14.LOAD_ORDER",
+      "probe": "P14",
+      "status": "PASS",
+      "summary": "The project copy loads before the personal one with --approve, for a new session and on reload; when Pi looks up the trust at startup (saved yes) the personal copy loads first. Handlers run project first in both cases, so no copy can tell while it loads whether the other one will."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P14/result.json; tests/probes/run.py; tests/probes/fixtures/dual-copy-extension.ts",
+      "id": "P14.SHARED_PROCESS",
+      "probe": "P14",
+      "status": "PASS",
+      "summary": "Both copies run in one process with one globalThis, which also outlives a new session and a reload."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P14/result.json; tests/probes/run.py; tests/probes/fixtures/dual-copy-extension.ts",
+      "id": "P14.DUPLICATE_COMMANDS_HANDLERS",
+      "probe": "P14",
+      "status": "PASS",
+      "summary": "Commands with one name from two copies both stay, as name:1 and name:2, and the event handlers of both copies run."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P14/result.json; tests/probes/run.py; tests/probes/fixtures/dual-copy-extension.ts",
+      "id": "P14.COPY_VISIBLE",
+      "probe": "P14",
+      "status": "PASS",
+      "summary": "At session_start pi.getCommands() names the source file of every loaded extension's commands, also of a copy that loaded later, at startup, for a new session and on reload."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P14/result.json; tests/probes/run.py; tests/probes/fixtures/dual-copy-extension.ts",
+      "id": "P14.LATE_REGISTRATION",
+      "probe": "P14",
+      "status": "PASS",
+      "summary": "Handlers, tools and commands registered in a session_start handler work from then on; a session_start handler added there is not called for the event in progress."
+    }
+  ],
+  "piVersion": "1.12.0",
+  "probe": "P14",
+  "status": "PASS",
+  "timestamp": "2026-12-28T22:36:21.981499+00:00",
+  "title": "The same extension installed personally and in the project"
+}

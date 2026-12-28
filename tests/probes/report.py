@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE = ROOT / "tests" / "probes" / "evidence"
 BROWSER_PROOF = ROOT / "tests" / "e2e" / "evidence" / "browser-proof" / "result.json"
 OUTPUT = ROOT / "pwf" / "platform.md"
-PROBE_IDS = ["P00", "P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09", "P10", "P12", "P13"]
+PROBE_IDS = ["P00", "P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09", "P10", "P12", "P13", "P14"]
 
 TITLES = {
     "P00": "Isolation, deterministic provider, negative control",
@@ -26,6 +26,7 @@ TITLES = {
     "P10": "RPC question dialogs and headless degradation",
     "P12": "Child JSON/RPC continuation and step-cap accounting",
     "P13": "H1 hook runtime facts: events, child loading, codemode, continuation, compaction, trust",
+    "P14": "The same extension installed personally and in the project",
 }
 
 DOCUMENTED = [

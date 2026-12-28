@@ -27,9 +27,10 @@ PROVIDER = FIXTURES / "scripted-provider.ts"
 CAPABILITY = FIXTURES / "capability-extension.ts"
 HOOK_PROBE = FIXTURES / "hook-probe-extension.ts"
 TRUST_MARKER = FIXTURES / "trust-marker-extension.ts"
+DUAL_COPY = FIXTURES / "dual-copy-extension.ts"
 WORKFORCE = ROOT / "pwf" / "plugin" / "index.ts"
 EVIDENCE = PROBE_DIR / "evidence"
-PROBE_IDS = ["P00", "P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09", "P10", "P12", "P13"]
+PROBE_IDS = ["P00", "P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09", "P10", "P12", "P13", "P14"]
 
 
 def utc_now():
@@ -1149,11 +1150,95 @@ def probe_p13(h):
     return result
 
 
+def probe_p14(h):
+    result = Result("P14", "The same extension installed personally and in the project")
+    evidence = "P14/result.json; tests/probes/run.py; tests/probes/fixtures/dual-copy-extension.ts"
+    for folder in [h.agent, h.project / ".pi"]:
+        (folder / "extensions" / "dual").mkdir(parents=True)
+        shutil.copy2(str(DUAL_COPY), str(folder / "extensions" / "dual" / "index.ts"))
+    tools = "read,dual_tool,dual_late_tool"
+
+    def records(tag, kind):
+        return [record for record in h.traces(kind) if record.get("tag") == tag]
+
+    def copies(tag, kind):
+        return [record["copy"] for record in records(tag, kind)]
+
+    def run(tag, args, tool=False):
+        extra = {"PWF_PROBE_RUN": tag}
+        if tool:
+            extra["PWF_DUAL_TOOL"] = "1"
+        outcome = h.run_json("P14_HELLO", tag, extensions=[PROVIDER], extra_env=extra, extra_args=args,
+                             discover_extensions=True, tools=tools)
+        return outcome["returncode"], (h.artifact / (tag + ".stderr")).read_text(encoding="utf-8")
+
+    both = ["project", "personal"]
+    conflict_code, conflict = run("tool-approved", ["--approve"], tool=True)
+    plain_code, plain = run("tool-untrusted", ["--no-approve"], tool=True)
+    result.check("P14.DUPLICATE_TOOL",
+                 conflict_code == 1 and 'Tool "dual_tool" conflicts with ' in conflict
+                 and not records("tool-approved", "session_start")
+                 and plain_code == 0 and "conflicts" not in plain
+                 and copies("tool-untrusted", "factory") == ["personal"],
+                 "Two extensions that register the same tool while loading stop Pi with exit code 1 before session_start (Tool ... conflicts with ...); in a project that is not trusted only the personal copy loads and Pi starts.",
+                 evidence)
+
+    rpc = h.rpc(name="override", session_suffix="override", extensions=[PROVIDER],
+                extra_env={"PWF_PROBE_RUN": "override"}, extra_args=["--approve"],
+                discover_extensions=True, tools=tools)
+    try:
+        for message in ["P14_HELLO", "/dual-same:1", "/dual-same:2", "/dual-late"]:
+            rpc.prompt(message)
+        before_new = len(records("override", "factory"))
+        rpc.call({"type": "new_session"})
+        before_reload = len(records("override", "factory"))
+        rpc.prompt("/dual-reload")
+        code = rpc.close()
+    finally:
+        if rpc.process.poll() is None:
+            rpc.close()
+    # The saved answer of the trust question, as after a yes in Pi's window.
+    dump_json(h.agent / "trust.json", {str(h.project.resolve()): True})
+    saved_code, _ = run("saved", [])
+    factories = records("override", "factory")
+    starts = records("override", "session_start")
+    result.check("P14.LOAD_ORDER",
+                 code == 0 and saved_code == 0
+                 and copies("override", "factory") == both * 3 and before_new == 2 and before_reload == 4
+                 and copies("saved", "factory") == ["personal", "project"]
+                 and copies("saved", "session_start") == both,
+                 "The project copy loads before the personal one with --approve, for a new session and on reload; when Pi looks up the trust at startup (saved yes) the personal copy loads first. Handlers run project first in both cases, so no copy can tell while it loads whether the other one will.",
+                 evidence)
+    result.check("P14.SHARED_PROCESS",
+                 [record["sharedLoads"] for record in factories] == list(range(1, 7))
+                 and len({record["pid"] for record in factories}) == 1,
+                 "Both copies run in one process with one globalThis, which also outlives a new session and a reload.",
+                 evidence)
+    seen = [["dual-same:1", "project"], ["dual-same:2", "personal"]]
+    result.check("P14.DUPLICATE_COMMANDS_HANDLERS",
+                 copies("override", "same_command") == both and copies("override", "input")[:2] == both,
+                 "Commands with one name from two copies both stay, as name:1 and name:2, and the event handlers of both copies run.",
+                 evidence)
+    result.check("P14.COPY_VISIBLE",
+                 [record["reason"] for record in starts] == ["startup"] * 2 + ["new"] * 2 + ["reload"] * 2
+                 and all(record["seen"] == seen for record in starts + records("saved", "session_start")),
+                 "At session_start pi.getCommands() names the source file of every loaded extension's commands, also of a copy that loaded later, at startup, for a new session and on reload.",
+                 evidence)
+    late = records("override", "late_command")
+    result.check("P14.LATE_REGISTRATION",
+                 len(late) == 1 and late[0]["tool"] and late[0]["active"]
+                 and copies("override", "late_input") == ["project"]
+                 and not records("override", "late_session_start"),
+                 "Handlers, tools and commands registered in a session_start handler work from then on; a session_start handler added there is not called for the event in progress.",
+                 evidence)
+    return result
+
+
 PROBES = {
     "P00": probe_p00, "P01": probe_p01, "P02": probe_p02, "P03": probe_p03,
     "P04": probe_p04, "P05": probe_p05, "P06": probe_p06, "P07": probe_p07,
     "P08": probe_p08, "P09": probe_p09, "P10": probe_p10, "P12": probe_p12,
-    "P13": probe_p13,
+    "P13": probe_p13, "P14": probe_p14,
 }
 
 

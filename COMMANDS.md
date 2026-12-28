@@ -28,6 +28,8 @@ The installer preflights all targets and removed rows before writing. Existing u
 
 `--user` installs under `PI_CODING_AGENT_DIR` (or `~/.pi/agent` when unset). It is mutually exclusive with `--project`. The same scope flag works for `verify` and `uninstall`.
 
+With both installs and a trusted project, the plugin of the user install is active and the project's plugin registers nothing; a notice says so, with both versions when they differ. The project's plugin runs when Pi did not load the user's. Skills and prompt files are not the plugin's to choose: Pi takes the project's when both have one of the same name, and lists those names at startup.
+
 ## `./install --project DIR --uninstall`
 
 Remove unchanged owned payload files. Modified or unsafe files remain and keep their ownership rows. Missing files are reported and forgotten.

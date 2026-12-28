@@ -15,7 +15,7 @@ export function agentDir(): string {
 
 const PLUGIN = realpathSync(dirname(fileURLToPath(import.meta.url)));
 // A checkout has the plugin in pwf/plugin, an install in extensions/workforce beside workforce/.
-const CHECKOUT = basename(PLUGIN) === "plugin" && existsSync(join(dirname(PLUGIN), "commands"));
+export const CHECKOUT = basename(PLUGIN) === "plugin" && existsSync(join(dirname(PLUGIN), "commands"));
 const INSTALL = isPersonalInstall() ? agentDir() : join(PLUGIN, "..", "..");
 const OWN = CHECKOUT ? dirname(PLUGIN) : join(INSTALL, "workforce");
 const PROMPTS = CHECKOUT ? join(OWN, "commands") : join(INSTALL, "prompts");

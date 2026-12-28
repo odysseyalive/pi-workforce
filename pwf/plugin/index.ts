@@ -33,6 +33,7 @@ import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, ap
 import { continuationReason, isJudged, judgeAndRecord, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
+import { startOneCopy } from "./one-copy.ts";
 import { registerQuestionTool } from "./question.ts";
 import { bindReportContext, currentReportContext, reportDegrade, reportNotice } from "./report.ts";
 import { DELEGATION_GUIDANCE, registerNestedStepCap, registerSubagentTool, type LiveAgentSnapshot } from "./subagent.ts";
@@ -110,6 +111,10 @@ interface AgentOverlayController {
 }
 
 export default function workforce(pi: ExtensionAPI): void {
+  startOneCopy(pi, start);
+}
+
+function start(pi: ExtensionAPI): void {
   process.env.PWF_WORKFORCE_EXTENSION = fileURLToPath(import.meta.url);
   registerTuiLineRenderers(pi);
   let activityChanged: ((ctx: ExtensionContext, session: string, reason?: string) => void) | undefined;

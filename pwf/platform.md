@@ -4,8 +4,8 @@
 
 - **Phase 0 evidence status:** COMPLETE WITH RECORDED LIMITS
 - **Pi version(s):** 1.12.0
-- **Latest probe record:** 2026-12-28T09:16:07.539681+00:00
-- **Fact counts:** 56 PASS, 0 FAIL, 2 UNAVAILABLE
+- **Latest probe record:** 2026-12-28T22:36:21.981499+00:00
+- **Fact counts:** 62 PASS, 0 FAIL, 2 UNAVAILABLE
 - **Method:** real Pi CLI/extension/session/tool processes driven by an offline scripted `streamSimple` provider. This measures host behavior without live-provider credentials; it does not claim provider-specific live-model behavior.
 
 ## Rules for using these facts
@@ -37,6 +37,7 @@ Re-run the affected probe before first use of a gate, after any Pi upgrade, afte
 | P10 | RPC question dialogs and headless degradation | **PASS** | `P10/result.json` |
 | P12 | Child JSON/RPC continuation and step-cap accounting | **PASS** | `P12/result.json` |
 | P13 | H1 hook runtime facts: events, child loading, codemode, continuation, compaction, trust | **PASS** | `P13/result.json` |
+| P14 | The same extension installed personally and in the project | **PASS** | `P14/result.json` |
 
 ## MEASURED facts
 
@@ -101,6 +102,12 @@ These rows come directly from `result.json` records produced by `tests/probes/ru
 | `P13.COMPACT_CANCEL` | **PASS** | session_before_compact cancel:true ends manual compaction through session_compact_failed with aborted true and no session_compact. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
 | `P13.TRUST_SIGNAL` | **PASS** | Pi exposes project trust to extensions: project_trust fires with trust UI helpers and hasUI=false in JSON, ctx.isProjectTrusted() is false for an undecided untrusted project and true with --approve, which loads the project-local extension. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
 | `P13.TRUST_ASK_UI` | **PASS** | Negative: project_trust reports hasUI=false even in RPC and ctx.ui.confirm returns false immediately with no RPC dialog request, leaving ctx.isProjectTrusted() false and project-local extensions unloaded; no trust approval UI is exposed in RPC. | `P13/result.json; tests/probes/run.py; tests/probes/fixtures/hook-probe-extension.ts; tests/probes/fixtures/scripted-provider.ts` |
+| `P14.DUPLICATE_TOOL` | **PASS** | Two extensions that register the same tool while loading stop Pi with exit code 1 before session_start (Tool ... conflicts with ...); in a project that is not trusted only the personal copy loads and Pi starts. | `P14/result.json; tests/probes/run.py; tests/probes/fixtures/dual-copy-extension.ts` |
+| `P14.LOAD_ORDER` | **PASS** | The project copy loads before the personal one with --approve, for a new session and on reload; when Pi looks up the trust at startup (saved yes) the personal copy loads first. Handlers run project first in both cases, so no copy can tell while it loads whether the other one will. | `P14/result.json; tests/probes/run.py; tests/probes/fixtures/dual-copy-extension.ts` |
+| `P14.SHARED_PROCESS` | **PASS** | Both copies run in one process with one globalThis, which also outlives a new session and a reload. | `P14/result.json; tests/probes/run.py; tests/probes/fixtures/dual-copy-extension.ts` |
+| `P14.DUPLICATE_COMMANDS_HANDLERS` | **PASS** | Commands with one name from two copies both stay, as name:1 and name:2, and the event handlers of both copies run. | `P14/result.json; tests/probes/run.py; tests/probes/fixtures/dual-copy-extension.ts` |
+| `P14.COPY_VISIBLE` | **PASS** | At session_start pi.getCommands() names the source file of every loaded extension's commands, also of a copy that loaded later, at startup, for a new session and on reload. | `P14/result.json; tests/probes/run.py; tests/probes/fixtures/dual-copy-extension.ts` |
+| `P14.LATE_REGISTRATION` | **PASS** | Handlers, tools and commands registered in a session_start handler work from then on; a session_start handler added there is not called for the event in progress. | `P14/result.json; tests/probes/run.py; tests/probes/fixtures/dual-copy-extension.ts` |
 | `P11.BROWSER` | **PASS** | e2e-proof-mcp browser_navigate, browser_snapshot, browser_click, browser_evaluate and web_fetch rendered the local fixture; the click changed #status to E2E_PROOF_MCP_BROWSER_OK. | `tests/e2e/evidence/browser-proof/result.json` |
 
 ## DOCUMENTED facts (non-gating)

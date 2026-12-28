@@ -44,4 +44,6 @@ The runner does not inspect protected real user configuration directories. It ne
 
 P13 measures H1 hook-runtime facts before runtime gating: hook-relevant events in JSON/RPC/print and child modes, explicit `-e` child extension loading with `PWF_PROVIDER_EXTENSION` unset, codemode nested tool events, repeated continuation accounting, manual compaction and PostCompact absence, and the project-trust surface in headless modes.
 
+P14 measures one extension installed both personally and in the project: load order, the shared process, duplicate tools, commands and handlers, what a copy sees at `session_start`, and what it can still register there.
+
 The provider recognizes only probe prompts and emits `UNSCRIPTED:` for anything else. P00 runs that negative control. No probe implements a production gate, queue, juror, continuation loop, or subagent runtime.
