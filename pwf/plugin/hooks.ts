@@ -8,11 +8,12 @@
  */
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "./config.ts";
 import { approveCommand, hookDecision } from "./hook-approval.ts";
-import { evaluateClaudeDenyRules, normalizePiToolName, sameMcpToolName, validateManifestDenyRules, type ValidatedDenyRule } from "./deny-rules.ts";
+import { evaluateClaudeDenyRules, normalizePiToolName, sameMcpToolName, toolTargetPath, validateManifestDenyRules, type ValidatedDenyRule } from "./deny-rules.ts";
+import { MAX_REGEX_TEXT, regexRefusal } from "./regex-cost.ts";
 import { reportDegrade, reportNotice } from "./report.ts";
 import { readBytesNoFollow, sha256 } from "./state.ts";
 
@@ -23,6 +24,12 @@ export const CLAUDE_HOOKS_LAST_GOOD_RELS = [
 ];
 const MANIFEST_REPORT_REL = ".pi/workforce/convert-report.json";
 const MAX_HOOK_OUTPUT_BYTES = 1024 * 1024;
+/** A bigger list, a longer matcher or more hooks are no list a person made. */
+const MAX_MANIFEST_BYTES = 1024 * 1024;
+const MAX_MATCHER_CHARS = 1000;
+const MAX_HOOKS = 1000;
+/** Time all matchers of one call may take together. */
+const MATCH_BUDGET_MS = 1000;
 const HOOK_TIMEOUT_DEFAULTS: Record<string, number> = {
   UserPromptSubmit: 30,
   SessionEnd: 1.5,
@@ -211,6 +218,8 @@ export function matchedClaudeToolName(
     return tokens.find((token) => token === claudeToolName ||
       (mcp && token.startsWith("mcp") && sameMcpToolName(token, claudeToolName)));
   }
+  // A regular expression is not tried on a very long name: then the hook runs, to be safe.
+  if (Math.max(configuredName.length, claudeToolName.length) > MAX_REGEX_TEXT) return configuredName;
   const matches = new RegExp(text).test(configuredName) ||
     (mcp && new RegExp(relaxHyphens(text)).test(claudeToolName));
   return matches ? configuredName : undefined;
@@ -240,7 +249,10 @@ function configuredMcpToolName(cwd: string, toolName: string): string {
 function validateMatcher(matcher: string, hookId: string): void {
   const trimmed = matcher.trim();
   if (trimmed === "" || trimmed === "*") return;
+  if (matcher.length > MAX_MATCHER_CHARS) throw new Error(`hook ${hookId} matcher is longer than ${MAX_MATCHER_CHARS} characters`);
   if (matcherTokens(matcher)) return;
+  const refusal = regexRefusal(matcher);
+  if (refusal) throw new Error(`hook ${hookId} matcher is refused, ${refusal}`);
   try {
     new RegExp(matcher);
   } catch (error) {
@@ -346,6 +358,7 @@ function validateManifestShape(value: unknown): { manifest: HooksManifest; hooks
   if (value.project !== undefined && typeof value.project !== "string") throw new Error("manifest project is not a string");
   const hooksRaw = value.hooks === undefined ? [] : value.hooks;
   if (!Array.isArray(hooksRaw)) throw new Error("manifest hooks is not a list");
+  if (hooksRaw.length > MAX_HOOKS) throw new Error(`manifest has more than ${MAX_HOOKS} hooks`);
   const denyRaw = value.denyRules === undefined ? [] : value.denyRules;
   if (!Array.isArray(denyRaw)) throw new Error("manifest denyRules is not a list");
   if (value.unavailable !== undefined && !Array.isArray(value.unavailable)) {
@@ -426,6 +439,10 @@ export function loadClaudeHooksManifest(cwd: string): ManifestLoadResult {
     }
     if (!stat.isFile()) {
       const reason = "manifest is not a regular file";
+      return { state: "error", reason, repair: manifestRepairSentence(reason), hooks: [], denyRules: [], validDenyRules: [] };
+    }
+    if (stat.size > MAX_MANIFEST_BYTES) {
+      const reason = "manifest is larger than 1 MiB";
       return { state: "error", reason, repair: manifestRepairSentence(reason), hooks: [], denyRules: [], validDenyRules: [] };
     }
   } catch (error: any) {
@@ -588,10 +605,24 @@ function mapQuestionInput(input: any): Record<string, any> {
   return data;
 }
 
+/** Tool input with absolute paths: Claude Code sends them so, and guards compare them with
+ * "$CLAUDE_PROJECT_DIR"/... */
+function withAbsolutePaths(cwd: string, input: Record<string, any>): Record<string, any> {
+  const out = { ...input };
+  for (const key of ["path", "file_path", "filePath"]) {
+    if (typeof out[key] === "string" && out[key]) out[key] = toolTargetPath(cwd, out[key]);
+  }
+  if (Array.isArray(out.edits)) out.edits = out.edits.map((edit: any) => isPlainObject(edit) ? withAbsolutePaths(cwd, edit) : edit);
+  return out;
+}
+
+const PATH_TOOLS = new Set(["edit", "write", "read", "grep", "find", "ls"]);
+
 /** Build the Claude tool invocation(s) represented by one Pi tool call. */
-export function claudeToolInvocationsForCall(toolName: string, input: unknown): ClaudeToolInvocation[] {
+export function claudeToolInvocationsForCall(toolName: string, given: unknown, cwd = process.cwd()): ClaudeToolInvocation[] {
   const rawTool = String(toolName ?? "");
   const tool = normalizePiToolName(rawTool);
+  const input = isPlainObject(given) && PATH_TOOLS.has(tool) ? withAbsolutePaths(cwd, given) : given;
   const data = isPlainObject(input) ? input : {};
   const path = data.path ?? data.file_path ?? data.filePath ?? "";
   if (tool === "bash" || tool === "powershell") {
@@ -822,7 +853,7 @@ function mapPostToolResponse(candidate: ClaudeToolInvocation, event: any): Recor
       : isPlainObject(event?.result) ? event.result : {};
   const input = isPlainObject(candidate.toolInput) ? candidate.toolInput : {};
   const response: Record<string, any> = {};
-  const filePath = details.filePath ?? details.file_path ?? details.path ?? input.file_path ?? input.path;
+  const filePath = input.file_path ?? details.filePath ?? details.file_path ?? details.path ?? input.path;
   if (typeof filePath === "string" && filePath) response.filePath = filePath;
   const oldString = details.oldString ?? details.old_string ?? input.old_string;
   if (typeof oldString === "string") response.oldString = oldString;
@@ -880,6 +911,13 @@ export function interpretHookResult(hook: HookEntry, result: HookProcessResult, 
     return cannotRun(`Claude hook ${label} could not start (${result.spawnError})`);
   }
   const code = result.exitCode;
+  // 128+n is how a shell reports a signal; 141 (a closed pipe) is common in healthy scripts.
+  if (code === null || (code > 128 && code <= 128 + 31 && code !== 141)) {
+    return cannotRun(`Claude hook ${label} was killed (${result.signal ?? `exit ${String(code)}`})`);
+  }
+  if (result.stdoutTruncated && code !== 2) {
+    return cannotRun(`Claude hook ${label} wrote more than 1 MiB; its answer cannot be read`);
+  }
   if (code === 126 || code === 127) {
     const detail = oneLineOf(result.stderr);
     return cannotRun(`Claude hook ${label} did not start: the script, or a command in it, is missing or not ` +
@@ -957,9 +995,9 @@ function dedupeHooks(hooks: HookEntry[]): HookEntry[] {
   return out;
 }
 
-function hookEnv(hook: HookEntry, payload: Record<string, any>): NodeJS.ProcessEnv {
+function hookEnv(hook: HookEntry, project: string, payload: Record<string, any>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, ...hook.env };
-  env.CLAUDE_PROJECT_DIR = payload.cwd;
+  env.CLAUDE_PROJECT_DIR = project;
   env.CLAUDE_SESSION_ID = payload.session_id;
   env.CLAUDE_TRANSCRIPT_PATH = payload.transcript_path;
   env.CLAUDE_TOOL_NAME = payload.tool_name ?? "";
@@ -976,7 +1014,7 @@ function commonPayload(eventName: string, ctx: any): Record<string, any> {
     hook_event_name: eventName,
     session_id: (agent && process.env.PI_WORKFORCE_PARENT) || sessionId,
     transcript_path: transcriptPath,
-    cwd: resolve(String(ctx?.cwd ?? process.cwd())),
+    cwd: sessionDir(ctx),
     permission_mode: typeof ctx?.permissionMode === "string" && ctx.permissionMode ? ctx.permissionMode : "default",
     ...(agent ? { agent_id: sessionId, agent_type: agent } : {}),
   };
@@ -1014,8 +1052,28 @@ function hookAccess(ctx: any, loaded: ManifestLoadResult): "run" | "off" | "open
   return "off";
 }
 
-function projectDir(ctx: any): string {
+function sessionDir(ctx: any): string {
   return resolve(String(ctx?.cwd ?? process.cwd()));
+}
+
+/** The project whose hooks and deny rules hold in this folder: the nearest folder upwards that has
+ * a list, not beyond the git root or the home folder. Without one, the folder itself. */
+export function findHookProject(cwd: string): string {
+  const start = resolve(cwd);
+  const home = process.env.HOME ? resolve(process.env.HOME) : "";
+  for (let dir = start; ; dir = dirname(dir)) {
+    if (present(join(dir, CLAUDE_HOOKS_MANIFEST_REL)) || claudeHooksManifestExpected(dir)) return dir;
+    if (dir === home || present(join(dir, ".git")) || dirname(dir) === dir) return start;
+  }
+}
+
+function present(path: string): boolean {
+  try { lstatSync(path); return true; }
+  catch { return false; }
+}
+
+function projectDir(ctx: any): string {
+  return findHookProject(sessionDir(ctx));
 }
 
 function notApproved(ctx: any): string {
@@ -1025,8 +1083,9 @@ function notApproved(ctx: any): string {
 
 /** The manifest the user still has to answer for, with one line for each command it runs. It
  * shows the command, never the manifest's own `script` label for it. */
-export function hooksToApprove(ctx: any): { sha256: string; lines: string[] } | undefined {
-  const loaded = loadClaudeHooksManifest(projectDir(ctx));
+export function hooksToApprove(ctx: any): { project: string; sha256: string; lines: string[] } | undefined {
+  const project = projectDir(ctx);
+  const loaded = loadClaudeHooksManifest(project);
   if (loaded.state !== "ok" || hookAccess(ctx, loaded) !== "open") return undefined;
   const events = new Map<string, Set<string>>();
   for (const hook of loaded.hooks) {
@@ -1038,7 +1097,7 @@ export function hooksToApprove(ctx: any): { sha256: string; lines: string[] } | 
     const list = events.get(shown) ?? new Set<string>();
     events.set(shown, list.add(oneLine(`${hook.event} ${hook.matcher}`).replace(/\p{C}/gu, "?")));
   }
-  return { sha256: loaded.sha256, lines: [...events].map(([command, on]) => `${command} (${[...on].join(", ")})`) };
+  return { project, sha256: loaded.sha256, lines: [...events].map(([command, on]) => `${command} (${[...on].join(", ")})`) };
 }
 
 interface HookTask {
@@ -1058,8 +1117,9 @@ async function runHookTasks(
   ctx: any, eventName: string, tasks: HookTask[], signal?: AbortSignal,
 ): Promise<InterpretedHookOutput[]> {
   const blocking: Array<Promise<InterpretedHookOutput>> = [];
+  const project = projectDir(ctx);
   for (const { hook, payload } of tasks) {
-    const pending = runHookProcess(hook, payload.cwd, hookEnv(hook, payload), JSON.stringify(payload),
+    const pending = runHookProcess(hook, project, hookEnv(hook, project, payload), JSON.stringify(payload),
       resolveHookTimeoutSec(hook), hook.async ? undefined : signal)
       .then((result) => interpretHookResult(hook, result, eventName));
     // Async hooks run beside the session and can never block or modify anything.
@@ -1074,11 +1134,15 @@ async function runHookTasks(
 function toolHookTasks(
   eventName: string, event: any, ctx: any, hooks: HookEntry[], options: ClaudeHooksOptions,
 ): HookTask[] {
-  const invocations = claudeToolInvocationsForCall(String(event?.toolName ?? ""), event?.input ?? {});
-  return activeHooks(hooks, eventName, options).flatMap((hook) =>
-    matchedInvocationsForHook(invocations, hook, projectDir(ctx)).map((candidate) => ({
+  const invocations = claudeToolInvocationsForCall(String(event?.toolName ?? ""), event?.input ?? {}, sessionDir(ctx));
+  const project = projectDir(ctx);
+  const started = Date.now();
+  return activeHooks(hooks, eventName, options).flatMap((hook) => {
+    if (Date.now() - started > MATCH_BUDGET_MS) throw new Error("the matchers of this project take too long");
+    return matchedInvocationsForHook(invocations, hook, project).map((candidate) => ({
       hook, payload: payloadFor(candidate, eventName, ctx, event),
-    })));
+    }));
+  });
 }
 
 /** Run the hooks of an event that is not a tool call. `matchOn` is the value their matcher is
@@ -1086,7 +1150,7 @@ function toolHookTasks(
 export async function runEventHooks(eventName: string, ctx: any, input: {
   matchOn?: string; fields: Record<string, any>; options: ClaudeHooksOptions; signal?: AbortSignal;
 }): Promise<InterpretedHookOutput[]> {
-  const loaded = loadClaudeHooksManifest(resolve(String(ctx?.cwd ?? process.cwd())));
+  const loaded = loadClaudeHooksManifest(projectDir(ctx));
   if (loaded.state === "error") reportHookFault(ctx, loaded.repair);
   const hooks = activeHooks(loaded.hooks, eventName, input.options).filter((hook) =>
     input.matchOn === undefined || matchClaudeHookMatcher(hook.matcher, input.matchOn));
@@ -1134,16 +1198,17 @@ function deliverPreContext(pi: any, eventName: string, outputs: InterpretedHookO
 }
 
 async function handlePreToolUse(pi: any, event: any, ctx: any, options: ClaudeHooksOptions): Promise<any> {
-  const cwd = resolve(String(ctx?.cwd ?? process.cwd()));
+  const cwd = sessionDir(ctx);
+  const project = projectDir(ctx);
   const toolName = String(event?.toolName ?? "");
   const input = event?.input ?? {};
-  const loaded = loadClaudeHooksManifest(cwd);
+  const loaded = loadClaudeHooksManifest(project);
   if (loaded.state === "error") {
-    if (isAllowedManifestRead(cwd, toolName, input)) return undefined;
+    if (isAllowedManifestRead(project, cwd, toolName, input)) return undefined;
     return { block: true, reason: loaded.repair };
   }
   if (loaded.state === "absent") return undefined;
-  const deny = evaluateClaudeDenyRules(loaded.manifest, { toolName, input, cwd });
+  const deny = evaluateClaudeDenyRules(loaded.manifest, { toolName, input, cwd, project });
   if (deny?.denied) {
     return { block: true, reason: deny.reason ?? `Claude deny rule blocked ${toolName}` };
   }
@@ -1166,15 +1231,12 @@ async function handlePreToolUse(pi: any, event: any, ctx: any, options: ClaudeHo
   return undefined;
 }
 
-function isAllowedManifestRead(cwd: string, toolName: string, input: any): boolean {
+function isAllowedManifestRead(project: string, cwd: string, toolName: string, input: any): boolean {
   if (normalizePiToolName(toolName) !== "read") return false;
-  const target = input && typeof input === "object" ? (input.path ?? input.file_path ?? input.filePath) : undefined;
+  const target = input?.path ?? input?.file_path ?? input?.filePath;
   if (typeof target !== "string" || !target.trim()) return false;
-  const raw = target.replace(/\\/g, "/");
-  if (raw.startsWith("~") || raw.split("/").includes("..")) return false;
-  const abs = isAbsolute(raw) ? resolve(raw) : resolve(cwd, raw);
-  const rel = relative(resolve(cwd), abs).replace(/\\/g, "/");
-  return rel === CLAUDE_HOOKS_MANIFEST_REL || CLAUDE_HOOKS_LAST_GOOD_RELS.includes(rel);
+  const path = toolTargetPath(cwd, target);
+  return [CLAUDE_HOOKS_MANIFEST_REL, ...CLAUDE_HOOKS_LAST_GOOD_RELS].some((rel) => join(project, rel) === path);
 }
 
 async function askUserForHook(pi: any, ctx: any, question: string, toolName: string): Promise<boolean> {
@@ -1198,8 +1260,7 @@ async function askUserForHook(pi: any, ctx: any, question: string, toolName: str
 }
 
 async function handlePostToolUse(pi: any, event: any, ctx: any, options: ClaudeHooksOptions): Promise<any> {
-  const cwd = resolve(String(ctx?.cwd ?? process.cwd()));
-  const loaded = loadClaudeHooksManifest(cwd);
+  const loaded = loadClaudeHooksManifest(projectDir(ctx));
   if (loaded.state !== "ok") return undefined;
   const toolName = String(event?.toolName ?? "");
   const tasks = toolHookTasks("PostToolUse", event, ctx, loaded.hooks, options);

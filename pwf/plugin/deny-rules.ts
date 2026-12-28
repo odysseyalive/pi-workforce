@@ -5,7 +5,7 @@
  * reuses guards.ts/heavy.ts parsing helpers rather than implementing a second
  * shell parser.
  */
-import { readlinkSync } from "node:fs";
+import { existsSync, readlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -63,6 +63,8 @@ export interface DenyEvaluationContext {
   toolName: string;
   input?: unknown;
   cwd: string;
+  /** The project the rules come from, when the session runs in a folder below it. */
+  project?: string;
 }
 
 export interface DenyEvaluation {
@@ -362,9 +364,11 @@ function normalizePathPattern(pattern: string): string {
  * edits files, and a Read rule also to Edit and Write. */
 const PATH_RULE_ALSO: Record<string, string[]> = { edit: ["write"], read: ["edit", "write"] };
 
+const ODD_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+
 /** One spelling per file name: Pi also opens a file whose name differs only in these. */
 function plainName(path: string): string {
-  return path.normalize("NFC").replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/\u2019/g, "'");
+  return path.normalize("NFC").replace(ODD_SPACES, " ").replace(/\u2019/g, "'");
 }
 
 /** Where a path ends when all symbolic links are followed, for a file that does not exist too. */
@@ -377,14 +381,26 @@ function followLinks(path: string, depth = 0): string {
   return followLinks(resolve(dirname(real), link), depth + 1);
 }
 
-/** The absolute paths a tool target stands for: as written, and where it really ends. */
-function targetPlaces(cwd: string, target: string): string[] {
+/** The absolute path a file tool of Pi opens for this target. Pi also tries a few other
+ * spellings of a name that does not exist. */
+export function toolTargetPath(cwd: string, target: string): string {
   let path = target;
   if (/^file:\/\//.test(path)) {
     try { path = fileURLToPath(path); }
-    catch { return []; }
+    catch { /* Pi cannot open it either */ }
   } else if (path === "~" || path.startsWith("~/")) path = join(homeDir(), path.slice(1));
+  const spaced = path.replace(ODD_SPACES, " ");
   const written = resolve(cwd, path);
+  return [path, spaced].flatMap((name) => {
+    const decomposed = name.normalize("NFD");
+    return [name, name.replace(/ (AM|PM)\./gi, "\u202F$1."), decomposed,
+      name.replace(/'/g, "\u2019"), decomposed.replace(/'/g, "\u2019")];
+  }).map((name) => resolve(cwd, name)).find((name) => existsSync(name)) ?? written;
+}
+
+/** The absolute paths a tool target stands for: as written, and where it really ends. */
+function targetPlaces(cwd: string, target: string): string[] {
+  const written = toolTargetPath(cwd, target);
   return [...new Set([written, followLinks(written)])].map(plainName);
 }
 
@@ -393,9 +409,9 @@ function homeDir(): string {
 }
 
 /** The folder a path rule starts from, and its pattern below that folder. */
-function pathRuleAnchor(cwd: string, rulePattern: string): { base: string; pattern: string } {
+function pathRuleAnchor(project: string, rulePattern: string): { base: string; pattern: string } {
   let pattern = normalizePathPattern(rulePattern);
-  let base = resolve(cwd);
+  let base = resolve(project);
   if (pattern.startsWith("//")) { base = "/"; pattern = pattern.slice(2); }
   else if (pattern.startsWith("~/")) { base = homeDir(); pattern = pattern.slice(2); }
   else if (pattern.startsWith("/")) pattern = pattern.slice(1);
@@ -407,8 +423,8 @@ function pathRuleAnchor(cwd: string, rulePattern: string): { base: string; patte
 }
 
 /** A path rule names files below its own folder only; a folder it names covers what is in it. */
-function pathRuleMatches(cwd: string, target: string, parsed: ParsedDenyRule): boolean {
-  const { base, pattern } = pathRuleAnchor(cwd, parsed.pattern);
+function pathRuleMatches(project: string, cwd: string, target: string, parsed: ParsedDenyRule): boolean {
+  const { base, pattern } = pathRuleAnchor(project, parsed.pattern);
   const regexp = globToRegExp(pattern, true);
   for (const root of new Set([base, realPath(base)])) {
     for (const place of targetPlaces(cwd, target)) {
@@ -476,7 +492,7 @@ function evaluateRule(rule: ValidatedDenyRule, context: DenyEvaluationContext): 
   }
   if (parsed.kind === "path-glob") {
     if (piTool !== parsed.tool && !PATH_RULE_ALSO[parsed.tool]?.includes(piTool)) return undefined;
-    return targetPaths(input).some((target) => pathRuleMatches(context.cwd, target, parsed)) ? denied() : undefined;
+    return targetPaths(input).some((target) => pathRuleMatches(context.project ?? context.cwd, context.cwd, target, parsed)) ? denied() : undefined;
   }
   return failClosed(`unsupported deny rule kind ${String((parsed as any).kind)}`);
 }

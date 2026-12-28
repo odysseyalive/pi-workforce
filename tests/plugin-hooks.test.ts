@@ -466,7 +466,8 @@ test("tool and matcher mappings: edit multi-edit, Agent/Task, MCP, question, Pos
   const multi = editLines.filter((row) => row.tool_name === "MultiEdit");
   assert.equal(editInvocations.length, 2);
   assert.deepEqual(editInvocations.map((row) => row.tool_input.old_string).sort(), ["one", "two"], "hooks run at the same time, in any order");
-  assert.deepEqual(editInvocations.map((row) => row.tool_input.file_path), ["a.txt", "a.txt"]);
+  assert.deepEqual(editInvocations.map((row) => row.tool_input.file_path), [join(project, "a.txt"), join(project, "a.txt")],
+    "Claude Code sends absolute paths");
   assert.equal(multi.length, 1);
   assert.deepEqual(multi[0].tool_input.edits, [
     { old_string: "one", new_string: "ONE" }, { old_string: "two", new_string: "TWO" },
@@ -514,7 +515,7 @@ test("tool and matcher mappings: edit multi-edit, Agent/Task, MCP, question, Pos
   writeManifest(project, [hook({ id: "write-map", matcher: "Write|Read", command: "$CLAUDE_PROJECT_DIR/hooks/write-log.sh" })]);
   await h.emit("tool_call", { toolName: "write", toolCallId: "call-write", input: { path: "b.txt", content: "xyz" } });
   assert.deepEqual(JSON.parse(readFileSync(join(project, "write.json"), "utf8")).tool_input,
-    { file_path: "b.txt", content: "xyz" });
+    { file_path: join(project, "b.txt"), content: "xyz" });
 
   // PostToolUse response maps filePath/oldString/newString/structuredPatch and Write content.
   const postLog = writeScript(project, "post-log.sh", "#!/bin/sh\nprintf '%s\\n' \"$(cat)\" >> \"$CLAUDE_PROJECT_DIR/post.jsonl\"\n");
@@ -532,13 +533,13 @@ test("tool and matcher mappings: edit multi-edit, Agent/Task, MCP, question, Pos
   });
   const postRows = readFileSync(join(project, "post.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   const editResponse = postRows.find((row) => row.tool_name === "Edit").tool_response;
-  assert.equal(editResponse.filePath, "a.txt");
+  assert.equal(editResponse.filePath, join(project, "a.txt"));
   assert.equal(editResponse.oldString, "old");
   assert.equal(editResponse.newString, "new");
   assert.equal(Array.isArray(editResponse.structuredPatch), true);
   assert.equal(editResponse.structuredPatch[0].oldStart, 1);
   const writeResponse = postRows.find((row) => row.tool_name === "Write").tool_response;
-  assert.equal(writeResponse.filePath, "b.txt");
+  assert.equal(writeResponse.filePath, join(project, "b.txt"));
   assert.equal(writeResponse.content, "written-content");
 });
 
