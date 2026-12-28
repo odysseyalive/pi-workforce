@@ -413,7 +413,8 @@ test("switching to anthropic refuses missing login or model, changes nothing, an
   assert.equal(existsSync(paths.project), false);
   assert.match(unknown.message, /anthropic\/claude-fable-5-2/);
   assert.match(unknown.message, /advisor/);
-  assert.match(unknown.message, /\/login anthropic/);
+  assert.ok(unknown.message.includes(join(process.cwd(), "pwf", "data", "agent-models.json")));
+  assert.doesNotMatch(unknown.message, /\/login/, "anthropic is logged in, so no /login hint");
   assert.match(unknown.message, /\/model-mode anthropic --project again/);
 
   const ok = await setModelMode({
@@ -1121,6 +1122,95 @@ test("radius falls back the advisor to the anthropic login, refuses when no prov
   assert.match(noLogin.message, /No login for radius/);
   assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).mode, "single");
   assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).provider, undefined);
+});
+
+test("model-missing refusals name the agent, model, and row file and only suggest /login when it is missing", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
+  const basePath = join(process.cwd(), "pwf", "data", "agent-models.json");
+  const noFable = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6", "claude-sonnet-5-6"],
+      radius: ["claude-opus-5-6", "claude-sonnet-5-6"],
+    },
+    list: true,
+    providerConfigured: { anthropic: true, radius: true },
+  });
+  const baseRefused = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", provider: "radius", scope: "project",
+    sessionModel: "stub/session-model", registry: noFable,
+  });
+  assert.equal(baseRefused.ok, false, baseRefused.message);
+  assert.match(baseRefused.message, /advisor/);
+  assert.match(baseRefused.message, /radius\/claude-fable-5-2/);
+  assert.ok(baseRefused.message.includes(basePath), "names the base map file");
+  assert.doesNotMatch(baseRefused.message, /\/login/,
+    "both logins exist, so no /login hint for a missing model");
+  assert.equal(existsSync(paths.project), false);
+
+  writeFileSync(paths.project, JSON.stringify({
+    mode: "single", provider: "radius",
+    agents: { advisor: { model: "claude-fable-9-9", thinking: "high" } },
+  }, null, 2) + "\n");
+  const projectBefore = readFileSync(paths.project, "utf8");
+  const projectRefused = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", provider: "radius", scope: "project",
+    sessionModel: "stub/session-model", registry: noFable,
+  });
+  assert.equal(projectRefused.ok, false, projectRefused.message);
+  assert.match(projectRefused.message, /advisor/);
+  assert.match(projectRefused.message, /radius\/claude-fable-9-9/);
+  assert.ok(projectRefused.message.includes(paths.project), "names the project override file");
+  assert.doesNotMatch(projectRefused.message, /\/login/);
+  assert.equal(readFileSync(paths.project, "utf8"), projectBefore, "refusal changes nothing");
+
+  writeFileSync(paths.project, JSON.stringify({ mode: "single", provider: "radius" }, null, 2) + "\n");
+  mkdirSync(join(agent, "workforce"), { recursive: true });
+  writeFileSync(paths.user, JSON.stringify({
+    agents: { advisor: { model: "claude-fable-8-8", thinking: "high" } },
+  }, null, 2) + "\n");
+  const userRefused = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", provider: "radius", scope: "project",
+    sessionModel: "stub/session-model", registry: noFable,
+  });
+  assert.equal(userRefused.ok, false, userRefused.message);
+  assert.match(userRefused.message, /advisor/);
+  assert.match(userRefused.message, /radius\/claude-fable-8-8/);
+  assert.ok(userRefused.message.includes(paths.user), "names the user override file");
+  assert.doesNotMatch(userRefused.message, /\/login/);
+
+  writeFileSync(paths.user, JSON.stringify({}, null, 2) + "\n");
+  const anthLoggedOut = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+      radius: ["claude-opus-5-6", "claude-sonnet-5-6"],
+    },
+    list: true,
+    providerConfigured: { anthropic: false, radius: true },
+  });
+  const loginRefused = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", provider: "radius", scope: "project",
+    sessionModel: "stub/session-model", registry: anthLoggedOut,
+  });
+  assert.equal(loginRefused.ok, false, loginRefused.message);
+  assert.match(loginRefused.message, /advisor/);
+  assert.match(loginRefused.message, /radius\/claude-fable-5-2/);
+  assert.ok(loginRefused.message.includes(basePath));
+  assert.match(loginRefused.message, /\/login anthropic/, "only the missing login is named");
+  assert.doesNotMatch(loginRefused.message, /\/login radius/, "radius is logged in");
+
+  const modelProblems = [{
+    kind: "model" as const, provider: "radius", agents: ["advisor"], file: basePath,
+    message: `Model radius/claude-fable-5-2 (used by advisor) is not available on radius (row: ${basePath})`,
+  }];
+  const startText = formatAgentStartFailure("advisor", {
+    mode: "anthropic", agent: "advisor", model: "radius/claude-fable-5-2", thinking: "high",
+    provider: "radius", providerModelId: "claude-fable-5-2",
+    usesSessionModel: false, usesSessionThinking: false, usesSession: false, mapped: true,
+  }, modelProblems, "project");
+  assert.doesNotMatch(startText, /\/login/);
+  assert.match(startText, /\/model-mode single --project/);
 });
 
 test("provider-only preserves mode, thinking, and custom rows exactly while resolving ids for the new provider", { concurrency: false }, async (t) => {

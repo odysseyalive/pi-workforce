@@ -47,6 +47,7 @@ export interface ModelModesResolution {
   providerSource: ModelProviderSource;
   agents: Record<string, { model: string; thinking: string }>;
   defaultAgent: { model: string; thinking: string };
+  agentRowPaths: Record<string, string>;
   dataPath: string;
   userPath: string;
   projectPath: string;
@@ -73,6 +74,8 @@ export interface ModelValidationProblem {
   model?: string;
   agents: string[];
   message: string;
+  file?: string;
+  loginMissing?: string;
 }
 
 export interface ModelRegistryLike {
@@ -235,26 +238,33 @@ export function agentModelsDataPath(cwd: string, agentRoot = agentDir(), env: No
   return candidates[0];
 }
 
-function mergeOverrides(base: AgentModelBase, user: ModelModesOverride, project: ModelModesOverride): Pick<ModelModesResolution,
-  "mode" | "modeSource" | "provider" | "providerSource" | "agents" | "defaultAgent"> {
+function mergeOverrides(base: AgentModelBase, user: ModelModesOverride, project: ModelModesOverride,
+  paths: { user: string; project: string }, dataPath: string): Pick<ModelModesResolution,
+  "mode" | "modeSource" | "provider" | "providerSource" | "agents" | "defaultAgent" | "agentRowPaths"> {
   let mode = base.defaultMode;
   let modeSource: ModelModeSource = "default";
   let provider = base.provider;
   let providerSource: ModelProviderSource = "data";
   const agents: Record<string, { model: string; thinking: string }> = {};
-  for (const [name, row] of Object.entries(base.agents)) agents[name] = { model: row.model, thinking: row.thinking };
+  const agentRowPaths: Record<string, string> = {};
+  for (const [name, row] of Object.entries(base.agents)) {
+    agents[name] = { model: row.model, thinking: row.thinking };
+    agentRowPaths[name] = dataPath;
+  }
   for (const [scope, override] of [["user", user], ["project", project]] as Array<[ModelModeSource, ModelModesOverride]>) {
     if (override.mode !== undefined) { mode = override.mode; modeSource = scope; }
     if (override.provider !== undefined) { provider = override.provider; providerSource = scope as ModelProviderSource; }
+    const overridePath = scope === "user" ? paths.user : paths.project;
     for (const [name, row] of Object.entries(override.agents ?? {})) {
       const previous = agents[name] ?? base.defaultAgent;
       agents[name] = {
         model: row.model ?? previous.model,
         thinking: row.thinking ?? previous.thinking,
       };
+      if (row.model !== undefined || !agentRowPaths[name]) agentRowPaths[name] = overridePath;
     }
   }
-  return { mode, modeSource, provider, providerSource, agents, defaultAgent: { ...base.defaultAgent } };
+  return { mode, modeSource, provider, providerSource, agents, defaultAgent: { ...base.defaultAgent }, agentRowPaths };
 }
 
 function loadBase(cwd: string, agentRoot: string, env: NodeJS.ProcessEnv): { base: AgentModelBase; dataPath: string } {
@@ -272,7 +282,7 @@ function buildResolution(cwd: string, agentRoot: string, env: NodeJS.ProcessEnv,
   const { base, dataPath } = loadBase(cwd, agentRoot, env);
   const user = userOverride ?? readOverride(paths.user);
   const project = projectOverride ?? readOverride(paths.project);
-  const merged = mergeOverrides(base, user, project);
+  const merged = mergeOverrides(base, user, project, paths, dataPath);
   return { ...merged, dataPath, userPath: paths.user, projectPath: paths.project, userOverride: user, projectOverride: project };
 }
 
@@ -609,12 +619,13 @@ function resolveModelOnProvider(context: RegistryContext, provider: string,
   return { modelId: requestedModel, raw: found };
 }
 
-function resolutionRows(resolution: ModelModesResolution): Array<{ agent: string; row: { model: string; thinking: string } }> {
+function resolutionRows(resolution: ModelModesResolution):
+  Array<{ agent: string; row: { model: string; thinking: string }; path: string }> {
   const rows = Object.entries(resolution.agents)
     .filter(([, row]) => row.model !== SESSION_CHOICE)
-    .map(([agent, row]) => ({ agent, row }));
+    .map(([agent, row]) => ({ agent, row, path: resolution.agentRowPaths[agent] ?? resolution.dataPath }));
   if (resolution.defaultAgent.model !== SESSION_CHOICE) {
-    rows.push({ agent: "*", row: resolution.defaultAgent });
+    rows.push({ agent: "*", row: resolution.defaultAgent, path: resolution.dataPath });
   }
   return rows;
 }
@@ -723,7 +734,7 @@ async function buildProviderModelPlan(resolution: ModelModesResolution, targetPr
     || plan.problems.some((problem) => problem.provider === targetProvider
       && (problem.kind === "login" || problem.kind === "provider"));
 
-  for (const { agent, row } of rows) {
+  for (const { agent, row, path } of rows) {
     const label = canonicalModelLabel(row.model);
     let targetMatch = resolveModelOnProvider(context, targetProvider, row.model);
     if (targetBlocked && !targetMatch) {
@@ -765,14 +776,22 @@ async function buildProviderModelPlan(resolution: ModelModesResolution, targetPr
       continue;
     }
     const full = `${targetProvider}/${row.model}`;
-    const fallbackNote = targetProvider === "anthropic"
-      ? ""
-      : await providerLoggedIn(context, "anthropic")
-        ? " and the anthropic login does not offer it"
-        : " and no anthropic login is configured to provide it";
+    let fallbackNote = "";
+    let loginMissing: string | undefined;
+    if (targetProvider !== "anthropic") {
+      if (await providerLoggedIn(context, "anthropic")) {
+        fallbackNote = " and the anthropic login does not offer it";
+      } else {
+        fallbackNote = " and no anthropic login is configured to provide it";
+        loginMissing = "anthropic";
+      }
+    }
+    const rowNote = path ? ` (row: ${path})` : "";
     plan.problems.push({
       kind: "model", provider: targetProvider, model: full, agents: [agent],
-      message: `Model ${full} (used by ${agent}) is not available on ${targetProvider}${fallbackNote}`,
+      message: `Model ${full} (used by ${agent}) is not available on ${targetProvider}${fallbackNote}${rowNote}`,
+      ...(path ? { file: path } : {}),
+      ...(loginMissing ? { loginMissing } : {}),
     });
     const chosen = plainChoice(targetProvider, row.model);
     plan.choices.set(agent, {
@@ -840,7 +859,7 @@ export async function validateAgentModelChoice(registry: ModelRegistryLike | und
   const minimal: ModelModesResolution = {
     mode: "anthropic", modeSource: "user", provider: choice.provider, providerSource: "data",
     agents: { [choice.agent]: { model: modelId, thinking: choice.thinking } },
-    defaultAgent: { model: SESSION_CHOICE, thinking: SESSION_CHOICE },
+    defaultAgent: { model: SESSION_CHOICE, thinking: SESSION_CHOICE }, agentRowPaths: {},
     dataPath: "", userPath: "", projectPath: "", userOverride: {}, projectOverride: {},
   };
   const result = await validateMappedModels(registry, minimal);
@@ -912,7 +931,10 @@ export function formatValidationErrors(problems: ModelValidationProblem[], targe
     } else if (problem.kind === "models") {
       line = `${problem.message}. Then ${target} again with a provider that offers them.`;
     } else {
-      line = `${problem.message}. Run /login ${problem.provider} and check the model name or override it in model-modes.json, then ${target} again.`;
+      const hint = problem.loginMissing
+        ? `Run /login ${problem.loginMissing} to provide that login, then ${target} again.`
+        : `Check the model name or override that row, then ${target} again.`;
+      line = `${problem.message}. ${hint}`;
     }
     if (!seen.has(line)) {
       seen.add(line);
@@ -928,13 +950,16 @@ export function singleModeCommand(modeSource?: ModelModeSource): string {
 
 export function formatAgentStartFailure(agentName: string, choice: ResolvedModelChoice,
   problems: ModelValidationProblem[], modeSource?: ModelModeSource): string {
-  const provider = choice.provider || (choice.providerModelId ? "" : providerFromSession(choice.model)) || "anthropic";
   const why = problems.length
     ? problems.map((problem) => problem.message).join("; ")
     : `model ${choice.model} was refused`;
+  const missingProvider = problems.find((problem) => problem.kind === "login" || problem.kind === "provider")?.provider
+    ?? problems.find((problem) => problem.loginMissing)?.loginMissing;
+  const waysOut = missingProvider
+    ? `run /login ${missingProvider} and retry, or run ${singleModeCommand(modeSource)} to use the session model.`
+    : `check the model name or override its row, or run ${singleModeCommand(modeSource)} to use the session model.`;
   return `Agent ${agentName} cannot start on model ${choice.model}: ${why}. ` +
-    `Two ways out: run /login ${provider} and retry, or run ${singleModeCommand(modeSource)} to use the session model. ` +
-    "No fallback model was used.";
+    `Two ways out: ${waysOut} No fallback model was used.`;
 }
 
 export function formatAgentRunFailure(agentName: string, choice: ResolvedModelChoice,
@@ -991,7 +1016,7 @@ function deepEqualJson(a: any, b: any): boolean {
 function assembleResolution(base: AgentModelBase, user: ModelModesOverride, project: ModelModesOverride,
   paths: { user: string; project: string }, dataPath: string): ModelModesResolution {
   return {
-    ...mergeOverrides(base, user, project),
+    ...mergeOverrides(base, user, project, paths, dataPath),
     dataPath, userPath: paths.user, projectPath: paths.project,
     userOverride: user, projectOverride: project,
   };
