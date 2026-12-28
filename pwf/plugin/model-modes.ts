@@ -76,6 +76,7 @@ export interface ModelValidationProblem {
   message: string;
   file?: string;
   loginMissing?: string;
+  suggestedProvider?: string;
 }
 
 export interface ModelRegistryLike {
@@ -714,20 +715,57 @@ async function buildProviderModelPlan(resolution: ModelModesResolution, targetPr
     && !plan.requirements.some((requirement) =>
       resolveModelOnProvider(context, targetProvider, requirement.requestedModel))) {
     targetOffersNone = true;
-    const offering: string[] = [];
+    const loggedInProviders: string[] = [];
     const candidates = new Set<string>([...context.providers, ...(context.catalog ?? []).map((entry) => entry.provider)]);
     for (const provider of [...candidates].sort()) {
       if (!provider || provider === targetProvider) continue;
-      if (!(await providerLoggedIn(context, provider))) continue;
-      if (plan.requirements.every((requirement) =>
-        resolveModelOnProvider(context, provider, requirement.requestedModel))) {
-        offering.push(provider);
+      if (await providerLoggedIn(context, provider)) loggedInProviders.push(provider);
+    }
+    const offering = loggedInProviders.filter((provider) =>
+      plan.requirements.every((requirement) =>
+        resolveModelOnProvider(context, provider, requirement.requestedModel)));
+    let message: string;
+    let suggestedProvider: string | undefined;
+    if (offering.length) {
+      const preferred = offering.includes("anthropic") ? "anthropic" : offering[0];
+      suggestedProvider = preferred;
+      message = `Provider ${targetProvider} offers none of the models in the agent model map. ` +
+        `Logged-in providers that offer them: ${offering.join(", ")}`;
+    } else {
+      const agentsFor = (requirement: { requestedModel: string; label: string }): string[] => {
+        const names: string[] = [];
+        for (const { agent, row } of rows) {
+          if (canonicalModelLabel(row.model) === requirement.label && !names.includes(agent)) names.push(agent);
+        }
+        return names;
+      };
+      const describeRequirement = (requirement: { requestedModel: string; label: string }): string => {
+        const names = agentsFor(requirement);
+        return names.length ? `${requirement.label} (used by ${names.join(", ")})` : requirement.label;
+      };
+      const parts = [
+        `Provider ${targetProvider} offers none of the models in the agent model map.`,
+        "No logged-in provider offers all of them.",
+      ];
+      const nobodyHas = plan.requirements.filter((requirement) =>
+        !loggedInProviders.some((provider) =>
+          resolveModelOnProvider(context, provider, requirement.requestedModel)));
+      if (nobodyHas.length) {
+        parts.push(`No logged-in provider offers ${nobodyHas.map(describeRequirement).join(", ")}.`);
       }
+      const lackParts: string[] = [];
+      for (const provider of loggedInProviders) {
+        const lacks = plan.requirements.filter((requirement) =>
+          !resolveModelOnProvider(context, provider, requirement.requestedModel));
+        if (lacks.length) lackParts.push(`${provider} lacks ${lacks.map(describeRequirement).join(", ")}`);
+      }
+      if (lackParts.length) parts.push(`${lackParts.join("; ")}.`);
+      message = parts.join(" ");
     }
     plan.problems.push({
       kind: "models", provider: targetProvider, agents: allAgents,
-      message: `Provider ${targetProvider} offers none of the models in the agent model map. ` +
-        `Logged-in providers that offer them: ${offering.length ? offering.join(", ") : "none"}`,
+      message,
+      ...(suggestedProvider ? { suggestedProvider } : {}),
     });
   }
   const targetBlocked = targetOffersNone
@@ -929,7 +967,13 @@ export function formatValidationErrors(problems: ModelValidationProblem[], targe
     } else if (problem.kind === "provider") {
       line = `Provider ${problem.provider} is not available in Pi. Run /login ${problem.provider}, then ${target} again, or set "provider" in model-modes.json.`;
     } else if (problem.kind === "models") {
-      line = `${problem.message}. Then ${target} again with a provider that offers them.`;
+      if (problem.suggestedProvider) {
+        const commandMode = (targetProvider ? providerCommand : targetMode === "anthropic") ? "anthropic" : undefined;
+        const suggestion = scopedProviderCommand(problem.suggestedProvider, scope, commandMode);
+        line = `${problem.message}. Then ${suggestion} again.`;
+      } else {
+        line = problem.message;
+      }
     } else {
       const hint = problem.loginMissing
         ? `Run /login ${problem.loginMissing} to provide that login, then ${target} again.`

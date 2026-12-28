@@ -1043,7 +1043,11 @@ test("registry list shapes are accepted and an alias-only provider refuses inste
   });
   assert.equal(refused.ok, false, refused.message);
   assert.match(refused.message, /openrouter offers none of the models/);
-  assert.match(refused.message, /Logged-in providers that offer them: none/);
+  assert.match(refused.message, /advisor/);
+  assert.match(refused.message, /claude-fable-5-2/);
+  assert.doesNotMatch(refused.message, /Logged-in providers that offer them: none/);
+  assert.doesNotMatch(refused.message, /: none\b/);
+  assert.doesNotMatch(refused.message, /\/model-mode anthropic --provider openrouter/);
   assert.match(refused.message, /Nothing changed/);
   assert.equal(readFileSync(paths.project, "utf8"), before, "refused provider switch changes nothing");
 });
@@ -1300,6 +1304,9 @@ test("a logged-in provider offering none of the map models is refused and omitte
   assert.equal(refused.ok, false, refused.message);
   assert.match(refused.message, /opencode-go offers none of the models/);
   assert.match(refused.message, /Logged-in providers that offer them: anthropic/);
+  assert.match(refused.message, /Then \/model-mode anthropic --provider anthropic --project again/);
+  assert.doesNotMatch(refused.message, /\/model-mode anthropic --provider opencode-go/,
+    "refusal does not repeat the refused provider command");
   assert.doesNotMatch(refused.message, /\/login opencode-go/);
   assert.equal(readFileSync(paths.project, "utf8"), before, "refused switch changes nothing");
 
@@ -1335,6 +1342,57 @@ test("a logged-in provider offering none of the map models is refused and omitte
   });
   assert.equal(singleStatus.split("\n")[0], "Agents use the session's model (stub/session-model)");
   assert.doesNotMatch(singleStatus, /Billed by radius\.|Billing:/, "single status bills nothing");
+});
+
+test("provider refusals name missing agents/models when no login offers all and suggest the first qualifying provider", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
+  writeFileSync(paths.project, JSON.stringify({ mode: "single" }, null, 2) + "\n");
+  const before = readFileSync(paths.project, "utf8");
+
+  const noFullProvider = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6", "claude-sonnet-5-6"],
+      radius: ["claude-opus-5-6", "claude-sonnet-5-6"],
+      "opencode-go": ["gpt-9"],
+    },
+    list: true,
+    providerConfigured: { anthropic: true, radius: true, "opencode-go": true },
+  });
+  const missing = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", provider: "opencode-go", scope: "project",
+    sessionModel: "stub/session-model", registry: noFullProvider,
+  });
+  assert.equal(missing.ok, false, missing.message);
+  assert.match(missing.message, /No logged-in provider offers all of them/);
+  assert.match(missing.message, /advisor/);
+  assert.match(missing.message, /claude-fable-5-2/);
+  assert.match(missing.message, /anthropic lacks claude-fable-5-2/);
+  assert.match(missing.message, /radius lacks claude-fable-5-2/);
+  assert.doesNotMatch(missing.message, /Logged-in providers that offer them: none/);
+  assert.doesNotMatch(missing.message, /: none\b/);
+  assert.doesNotMatch(missing.message, /\/model-mode anthropic --provider/,
+    "no working provider command is invented when no login offers all models");
+  assert.equal(readFileSync(paths.project, "utf8"), before, "refusal changes nothing");
+
+  const nonAnthropic = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6", "claude-sonnet-5-6"],
+      radius: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+      "opencode-go": ["gpt-9"],
+    },
+    list: true,
+    providerConfigured: { anthropic: true, radius: true, "opencode-go": true },
+  });
+  const suggested = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", provider: "opencode-go", scope: "project",
+    sessionModel: "stub/session-model", registry: nonAnthropic,
+  });
+  assert.equal(suggested.ok, false, suggested.message);
+  assert.match(suggested.message, /Then \/model-mode anthropic --provider radius --project again/);
+  assert.doesNotMatch(suggested.message, /\/model-mode anthropic --provider opencode-go/);
+  assert.equal(readFileSync(paths.project, "utf8"), before, "refusal changes nothing");
 });
 
 test("a switch leaves the override to mode/provider and the agent follows later base-map changes", { concurrency: false }, async (t) => {
