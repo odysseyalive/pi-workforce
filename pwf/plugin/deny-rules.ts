@@ -371,15 +371,14 @@ function resolveProjectTarget(cwd: string, rawTarget: string): string {
   return rel;
 }
 
+/** Tools a path rule covers besides its own: Claude Code applies an Edit rule to every tool that
+ * edits files, and a Read rule also to Edit and Write. */
+const PATH_RULE_ALSO: Record<string, string[]> = { edit: ["write"], read: ["edit", "write"] };
+
 function pathRuleMatches(rel: string, parsed: ParsedDenyRule): boolean {
-  const pattern = normalizePathPattern(parsed.pattern);
+  // One leading slash means the project folder, as in Claude Code.
+  const pattern = normalizePathPattern(parsed.pattern).replace(/^\/(?!\/)/, "");
   if (!pattern) return false;
-  if (pattern.startsWith("/")) {
-    const absolutePattern = posix.normalize(pattern);
-    return parsed.match === "glob"
-      ? globToRegExp(absolutePattern, true).test(rel)
-      : absolutePattern === rel;
-  }
   const normalizedPattern = posix.normalize(pattern);
   if (parsed.match === "glob") return globToRegExp(normalizedPattern, true).test(rel);
   return rel === normalizedPattern;
@@ -439,7 +438,8 @@ function evaluateRule(rule: ValidatedDenyRule, context: DenyEvaluationContext): 
     return bashCommandMatches(command, parsed) ? denied() : undefined;
   }
   if (parsed.kind === "path-glob") {
-    if (piTool !== parsed.tool) return undefined;
+    const ownTool = piTool === parsed.tool;
+    if (!ownTool && !PATH_RULE_ALSO[parsed.tool]?.includes(piTool)) return undefined;
     const targets = targetPaths(input);
     if (!targets.length) return failClosed("tool input has no path/file_path target");
     for (const target of targets) {
@@ -447,6 +447,8 @@ function evaluateRule(rule: ValidatedDenyRule, context: DenyEvaluationContext): 
       try {
         rel = resolveProjectTarget(context.cwd, target);
       } catch (error) {
+        // A plain path outside the project is none of a project rule's business here.
+        if (!ownTool && isAbsolute(target) && !target.includes("..")) continue;
         return failClosed(error instanceof Error ? error.message : String(error));
       }
       if (pathRuleMatches(rel, parsed)) return denied();

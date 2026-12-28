@@ -110,6 +110,20 @@ test("deny rules evaluate path globs, MultiEdit, traversal rejection, MCP and ba
   assert.equal(evaluate([rule("Read(./private/**)")], "read", { path: "private/key.txt" }, cwd)?.denied, true);
   assert.equal(evaluate([rule("Read(./private/**)")], "read", { path: "public/key.txt" }, cwd), undefined);
 
+  // Claude Code applies Edit rules to every tool that edits files, Read rules to Edit and Write too.
+  for (const [raw, tool, denied] of [
+    ["Edit(secrets/**)", "write", true], ["Edit(secrets/**)", "read", undefined],
+    ["Read(secrets/**)", "edit", true], ["Read(secrets/**)", "write", true],
+    ["Write(secrets/**)", "edit", undefined],
+    ["Edit(/secrets/**)", "edit", true], ["Read(/secrets/key.txt)", "read", true],
+  ] as const) {
+    assert.equal(evaluate([rule(raw)], tool, { path: "secrets/key.txt", content: "x" }, cwd)?.denied, denied, `${raw} ${tool}`);
+  }
+  assert.equal(evaluate([rule("Read(secrets/**)")], "write", { path: "/tmp/other.txt", content: "x" }, cwd), undefined);
+  for (const path of ["src/../secrets/key.txt", "~/project/secrets/key.txt", join(cwd, "secrets/key.txt")]) {
+    assert.equal(evaluate([rule("Read(secrets/**)")], "write", { path, content: "x" }, cwd)?.denied, true, path);
+  }
+
   const traversal = evaluate([rule("Edit(secrets/**)")], "edit", { path: "../outside/secret" }, cwd);
   assert.equal(traversal?.denied, true);
   assert.equal(traversal?.failClosed, true);
