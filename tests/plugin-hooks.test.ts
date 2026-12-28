@@ -7,7 +7,7 @@ import { isProtectedBashWrite, protectedPathReason, registerGuards } from "../pw
 import { isProtectedClaudeHooksPath, path_exempt } from "../pwf/plugin/dispatch-guard.ts";
 import {
   claudeHooksManifestExpected, claudeToolInvocationsForCall, hookScopeActive,
-  interpretHookResult, loadClaudeHooksManifest, matchClaudeHookMatcher, parseHookOutput,
+  interpretHookResult, loadClaudeHooksManifest, matchClaudeHookMatcher, matchedClaudeToolName, parseHookOutput,
   plainStdoutVisibleToModel, registerClaudeHooks, resolveHookTimeoutSec,
 } from "../pwf/plugin/hooks.ts";
 
@@ -503,7 +503,8 @@ test("tool and matcher mappings: edit multi-edit, Agent/Task, MCP, question, Pos
   const mcpScript = writeScript(project, "mcp.sh", "#!/bin/sh\ncat > \"$CLAUDE_PROJECT_DIR/mcp.json\"\n");
   writeManifest(project, [hook({ id: "mcp", matcher: "mcp__shop__query", command: "$CLAUDE_PROJECT_DIR/hooks/mcp.sh" })]);
   await h.emit("tool_call", { toolName: "mcp_shop_query", toolCallId: "call-mcp", input: { q: "x" } });
-  assert.equal(JSON.parse(readFileSync(join(project, "mcp.json"), "utf8")).tool_name, "mcp_shop_query");
+  assert.equal(JSON.parse(readFileSync(join(project, "mcp.json"), "utf8")).tool_name, "mcp__shop__query",
+    "the script gets the spelling of the settings");
 
   const writeLog = writeScript(project, "write-log.sh", "#!/bin/sh\ncat > \"$CLAUDE_PROJECT_DIR/write.json\"\n");
   writeManifest(project, [hook({ id: "write-map", matcher: "Write|Read", command: "$CLAUDE_PROJECT_DIR/hooks/write-log.sh" })]);
@@ -535,6 +536,40 @@ test("tool and matcher mappings: edit multi-edit, Agent/Task, MCP, question, Pos
   const writeResponse = postRows.find((row) => row.tool_name === "Write").tool_response;
   assert.equal(writeResponse.filePath, "b.txt");
   assert.equal(writeResponse.content, "written-content");
+});
+
+test("MCP names: - and _ are the same, and the script gets the spelling of the settings", async (t) => {
+  const { project } = isolated(t);
+  const pi = "mcp__my_shop__get_item";
+  for (const [matcher, expected] of [
+    ["mcp__my-shop__get-item", "mcp__my-shop__get-item"],
+    ["Bash|mcp__my-shop__get-item, Edit", "mcp__my-shop__get-item"],
+    ["mcp__my-shop__other", undefined],
+    ["mcp__my-shop", undefined],
+    ["mcp__my-shop__.*", pi],
+    ["mcp__my\\-shop__get-(item|list)", pi],
+    ["^mcp__[a-z-]+__get", undefined],
+    ["mcp__your-shop__.*", undefined],
+  ] as const) assert.equal(matchedClaudeToolName(matcher, pi), expected, matcher);
+  assert.equal(matchedClaudeToolName("^mcp__[a-z-]+__get", pi, "mcp__my-shop__get_item"), "mcp__my-shop__get_item");
+  assert.equal(matchClaudeHookMatcher("work-done.*", "work_done"), false, "only MCP names are read this way");
+
+  writeScript(project, "name.sh", "#!/bin/sh\nprintf '%s' \"$CLAUDE_TOOL_NAME\" > name.txt\nprintf 'no' >&2\nexit 2\n");
+  const named = async (matcher: string) => {
+    writeManifest(project, [hook({ matcher, command: "hooks/name.sh" })]);
+    rmSync(join(project, "name.txt"), { force: true });
+    const result = await harness(project).emit("tool_call", { toolName: pi, toolCallId: "c", input: {} });
+    assert.equal(result?.block, true, matcher);
+    return readFileSync(join(project, "name.txt"), "utf8");
+  };
+  assert.equal(await named("mcp__my-shop__get-item"), "mcp__my-shop__get-item");
+  assert.equal(await named("mcp__my-shop__.*"), pi, "no MCP configuration: Pi's name");
+  for (const path of [".mcp.json", ".pi/mcp.json"]) {
+    writeFileSync(join(project, path), JSON.stringify({ mcpServers: { my: {}, "my-shop": { command: "x" } } }));
+    assert.equal(await named("mcp__my-shop__.*"), "mcp__my-shop__get_item", path);
+    assert.equal(await named("*"), "mcp__my-shop__get_item", path);
+    rmSync(join(project, path));
+  }
 });
 
 test("frontmatter hook scope is active only for the scoped skill or agent", () => {

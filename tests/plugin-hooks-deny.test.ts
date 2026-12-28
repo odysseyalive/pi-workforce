@@ -126,6 +126,9 @@ test("deny rules evaluate path globs, MultiEdit, traversal rejection, MCP and ba
   assert.equal(evaluate([rule("mcp__shop__query")], "mcp__shop__query", { q: "x" }, cwd)?.denied, true);
   assert.equal(evaluate([rule("mcp__shop__query")], "mcp_shop_query", { q: "x" }, cwd)?.denied, true);
   assert.equal(evaluate([rule("mcp__shop__query")], "mcp__shop__query2", { q: "x" }, cwd), undefined);
+  assert.equal(evaluate([rule("mcp__my-shop__get-item")], "mcp__my_shop__get_item", {}, cwd)?.denied, true,
+    "Pi writes - as _ in MCP names");
+  assert.equal(evaluate([rule("mcp__my-shop__get-item")], "mcp__my_shop__get_items", {}, cwd), undefined);
 
   assert.equal(evaluate([rule("Bash")], "bash", { command: "ls" }, cwd)?.denied, true);
   assert.equal(evaluate([rule("Bash")], "read", { path: "a" }, cwd), undefined);

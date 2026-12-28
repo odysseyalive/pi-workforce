@@ -100,14 +100,15 @@ function normalizeRuleTool(tool: string): string | undefined {
   return undefined;
 }
 
-/** Claude/MCP tool aliases used for exact MCP matching. */
+/** Claude/MCP tool aliases used for exact MCP matching. Pi writes every `-` of a server or
+ * tool name as `_` (mcp__my_server__x), Claude settings keep it (mcp__my-server__x). */
 export function sameMcpToolName(a: string, b: string): boolean {
   const left = String(a ?? "").trim();
   const right = String(b ?? "").trim();
   if (!left || !right) return false;
   if (left === right) return true;
   const canon = (value: string) => value.startsWith("mcp")
-    ? value.replace(/^mcp__/, "mcp_").replace(/__/g, "_")
+    ? value.replace(/-/g, "_").replace(/^mcp__/, "mcp_").replace(/__/g, "_")
     : value;
   return canon(left) === canon(right);
 }

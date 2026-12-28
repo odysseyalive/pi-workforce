@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import { existsSync, lstatSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { agentDir } from "./config.ts";
 import { evaluateClaudeDenyRules, normalizePiToolName, sameMcpToolName, validateManifestDenyRules, type ValidatedDenyRule } from "./deny-rules.ts";
 import { reportNotice } from "./report.ts";
 import { readBytesNoFollow } from "./state.ts";
@@ -152,24 +153,76 @@ export function parseHookOutput(stdout: string): ParsedHookOutput {
   return { plain: text };
 }
 
-export function matchClaudeHookMatcher(matcher: unknown, claudeToolName: string): boolean {
-  if (matcher === undefined || matcher === null) return true;
-  const text = String(matcher);
-  const trimmed = text.trim();
-  if (trimmed === "" || trimmed === "*") return true;
-  if (/^[A-Za-z0-9_\-\s,|]+$/.test(text)) {
-    const tokens = text.split(/[|,]/).map((token) => token.trim()).filter(Boolean);
-    if (!tokens.length || tokens.includes("*")) return true;
-    return tokens.some((token) => token === claudeToolName ||
-      (token.startsWith("mcp") && claudeToolName.startsWith("mcp") && sameMcpToolName(token, claudeToolName)));
+/** Exact tokens of a matcher, or undefined when Claude Code reads it as a regular expression. */
+function matcherTokens(matcher: string): string[] | undefined {
+  return /^[A-Za-z0-9_\-\s,|]+$/.test(matcher)
+    ? matcher.split(/[|,]/).map((token) => token.trim()).filter(Boolean) : undefined;
+}
+
+/** Read every `-` outside a character class as `[-_]`: Pi's MCP tool names have no `-`. */
+function relaxHyphens(pattern: string): string {
+  let out = "";
+  let inClass = false;
+  for (let index = 0; index < pattern.length; index++) {
+    const ch = pattern[index];
+    if (ch === "\\") {
+      const next = pattern[++index] ?? "";
+      out += next === "-" && !inClass ? "[-_]" : ch + next;
+      continue;
+    }
+    if (ch === "[") inClass = true;
+    else if (ch === "]") inClass = false;
+    out += ch === "-" && !inClass ? "[-_]" : ch;
   }
-  return new RegExp(text).test(claudeToolName);
+  return out;
+}
+
+/** The tool name a hook script receives when its matcher matches, else undefined. Scripts look
+ * for the spelling of the settings: that is the matching token, or for a regular expression or
+ * a wildcard the name with the configured server name (`configuredName`). */
+export function matchedClaudeToolName(
+  matcher: unknown, claudeToolName: string, configuredName = claudeToolName,
+): string | undefined {
+  const text = String(matcher ?? "");
+  const trimmed = text.trim();
+  if (trimmed === "" || trimmed === "*") return configuredName;
+  const mcp = claudeToolName.startsWith("mcp");
+  const tokens = matcherTokens(text);
+  if (tokens) {
+    if (!tokens.length) return configuredName;
+    return tokens.find((token) => token === claudeToolName ||
+      (mcp && token.startsWith("mcp") && sameMcpToolName(token, claudeToolName)));
+  }
+  const matches = new RegExp(text).test(configuredName) ||
+    (mcp && new RegExp(relaxHyphens(text)).test(claudeToolName));
+  return matches ? configuredName : undefined;
+}
+
+export function matchClaudeHookMatcher(matcher: unknown, claudeToolName: string): boolean {
+  return matchedClaudeToolName(matcher, claudeToolName) !== undefined;
+}
+
+/** Pi's MCP tool name with the server name as the MCP configuration writes it, when known. */
+function configuredMcpToolName(cwd: string, toolName: string): string {
+  if (!toolName.startsWith("mcp__")) return toolName;
+  let server = "";
+  for (const path of [join(cwd, ".mcp.json"), join(cwd, ".pi", "mcp.json"), join(agentDir(), "mcp.json")]) {
+    let servers: unknown;
+    try { servers = JSON.parse(readBytesNoFollow(path).toString("utf8"))?.mcpServers; }
+    catch { continue; }
+    if (!isPlainObject(servers)) continue;
+    for (const name of Object.keys(servers)) {
+      const piPrefix = `mcp__${name.replace(/[^A-Za-z0-9_]/g, "_")}__`;
+      if (name.length > server.length && toolName.startsWith(piPrefix)) server = name;
+    }
+  }
+  return server ? `mcp__${server}__${toolName.slice(`mcp__${server}__`.length)}` : toolName;
 }
 
 function validateMatcher(matcher: string, hookId: string): void {
   const trimmed = matcher.trim();
   if (trimmed === "" || trimmed === "*") return;
-  if (/^[A-Za-z0-9_\-\s,|]+$/.test(matcher)) return;
+  if (matcherTokens(matcher)) return;
   try {
     new RegExp(matcher);
   } catch (error) {
@@ -572,10 +625,13 @@ export function claudeToolInvocationsForCall(toolName: string, input: unknown): 
   return [{ claudeToolName: rawTool || path || "Tool", toolInput: { ...data }, canonical: true }];
 }
 
-function matchedInvocationsForHook(invocations: ClaudeToolInvocation[], hook: HookEntry): ClaudeToolInvocation[] {
-  const matches = invocations.filter((invocation) => {
-    try { return matchClaudeHookMatcher(hook.matcher, invocation.claudeToolName); }
-    catch { return false; }
+function matchedInvocationsForHook(
+  invocations: ClaudeToolInvocation[], hook: HookEntry, cwd: string,
+): ClaudeToolInvocation[] {
+  const matches = invocations.flatMap((invocation) => {
+    const claudeToolName = matchedClaudeToolName(hook.matcher, invocation.claudeToolName,
+      configuredMcpToolName(cwd, invocation.claudeToolName));
+    return claudeToolName === undefined ? [] : [{ ...invocation, claudeToolName }];
   });
   if (matches.length <= 1) return matches;
   const grouped = new Map<string, ClaudeToolInvocation[]>();
@@ -899,13 +955,13 @@ interface HookExecution {
 async function runMatchingForCall(input: HookRunContext): Promise<{ outputs: HookExecution[]; failures: string[] }> {
   const selected = dedupeHooks(input.hooks).filter((hook) =>
     hook.event === input.eventName && hookScopeActive(hook.scope, input.options));
+  const cwd = resolve(String(input.ctx?.cwd ?? process.cwd()));
   const tasks: Array<{ hook: HookEntry; candidate: ClaudeToolInvocation }> = [];
   for (const hook of selected) {
-    for (const candidate of matchedInvocationsForHook(input.invocations, hook)) {
+    for (const candidate of matchedInvocationsForHook(input.invocations, hook, cwd)) {
       tasks.push({ hook, candidate });
     }
   }
-  const cwd = resolve(String(input.ctx?.cwd ?? process.cwd()));
   const { sessionId, transcriptPath } = sessionInfo(input.ctx);
   const blocking: Array<Promise<HookExecution>> = [];
   for (const task of tasks) {
