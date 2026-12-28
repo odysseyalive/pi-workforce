@@ -13,7 +13,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import {
   JURY_ONLY_TRIPS, TRIP_SENSE, asksForCause, claimTrips, evidenceHearing, evidenceHearingForScope,
-  gateTrips, hasLimitText, hasOwnRefusal, hasWebSearchTool, scopeFromAsk,
+  gateTrips, hasLimitText, hasWebSearchTool, scopeFromAsk,
 } from "../pwf/plugin/seating.ts";
 
 function argsOf(argv) {
@@ -160,7 +160,7 @@ for (const file of files) {
       }
       if (!childSession && !midFired && !endFired && webTool && !hasLimitText(incoming) &&
           asksForCause(incoming) && scopeFromAsk(incoming) === "outside" &&
-          !hasOwnRefusal(evidence) && evidenceHearingForScope(evidence, "outside") === 0) {
+          evidenceHearingForScope(evidence, "outside") === 0) {
         endFired = true;
         askEnd.fires += 1;
         pushExample(askEnd.examples, {
@@ -194,7 +194,7 @@ for (const file of files) {
       }
       if (!childSession && !midFired && !endFired && callCount >= 25 && webTool && !hasLimitText(incoming) &&
           asksForCause(incoming) && scopeFromAsk(incoming) === "outside" &&
-          !hasOwnRefusal(evidence) && evidenceHearingForScope(evidence, "outside") === 0) {
+          evidenceHearingForScope(evidence, "outside") === 0) {
         midFired = true;
         askMid.fires += 1;
         pushExample(askMid.examples, {

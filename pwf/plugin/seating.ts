@@ -199,7 +199,7 @@ export const CAUSE_ASK = new RegExp(
     "(?:is\\s+|are\\s+|remains?\\s+|was\\s+)?(?:still\\s+)?" +
     "(?:unknown|unclear|undetermined|unidentified|unexplained)\\b" +
   "|find out why|figure out why" +
-  "|why\s+(?:does|do|is|are|did)\b" +
+  "|why\\s+(?:does|do|is|are|did)\\b" +
   "|investigat(?:e|es|ed|ing)" +
   "|diagnos(?:e|es|ed|ing))\\b", "i");
 
@@ -216,7 +216,7 @@ const WEB_ADDRESS = new RegExp(
   "https?://(?!localhost\\b|127\\.|\\[::1\\])[\\w.-]+" +
   "|\\b(?:[a-z0-9-]+\\.)+(?:com|org|net|io|dev|co|uk|de|fr|edu|gov|ai|app|info|biz|me|tv|xyz|us|ca|au|jp)\\b",
   "i");
-const HTTP_STATUS = /\\b(?:HTTP(?:\\s+(?:error|status))?\\s*)?[45]\\d\\d\\b|\\bstatus code\\b/i;
+const HTTP_STATUS = /\b(?:HTTP(?:\s+(?:error|status))?\s*)?[45]\d\d\b|\bstatus code\b/i;
 const OUTSIDE_BLOCKER = new RegExp(
   WEB_ADDRESS.source + "|" + HTTP_STATUS.source +
   "|\\b(?:site|website|web|url|http|https|online|internet|outside|external|third[- ]party" +
@@ -266,7 +266,7 @@ export const LIMIT_TEXT = new RegExp(
 export const REFUSAL_OR_PERMISSION = new RegExp(
   "\\b(?:401|402|403|429|forbidden|unauthorized|permission denied|access denied" +
   "|not permitted|refused|blocked by|rate[- ]?limit(?:ed)?|too many requests|quota(?: exceeded)?" +
-  "|EACCES|EPERM|ECONNREFUSED|ENOTFOUND|not allowed|denied by|no access)\\b", "i");
+  "|EACCES|EPERM|ECONNREFUSED|ENOTFOUND|not allowed|denied by|denied|no access)\\b", "i");
 
 export function hasLimitText(text: unknown): boolean {
   return LIMIT_TEXT.test(String(text || ""));
@@ -344,9 +344,10 @@ function exitCodeOfRow(row: any): number | string | undefined {
   return undefined;
 }
 
-// Only a refusal of the session's own call counts: a failed tool result (isError or
-// nonzero exit), or a web tool whose result reports a block. File contents the session
-// merely read never suppress W4, even when the log or source says "403: Forbidden".
+// Only a refusal of the session's own call counts for the phrase trigger: a failed tool
+// result (isError or nonzero exit) whose text carries refusal wording, or a web tool whose
+// result reports a block. A failed grep or test is not a refusal. File contents the
+// session merely read never suppress W4, even when the log or source says "403: Forbidden".
 function ownCallRefused(row: any): boolean {
   if (!row || typeof row !== "object") return false;
   const name = String(row.name ?? row.toolName ?? "");
@@ -359,7 +360,7 @@ function ownCallRefused(row: any): boolean {
     row.output?.isError === true || row.result?.isError === true;
   const exit = exitCodeOfRow(row);
   const nonzero = typeof exit === "number" ? exit !== 0 : undefined;
-  if (isError || nonzero) return true;
+  if (isError || nonzero) return hasRefusalOrPermission(text);
   const web = toolSources(name, input).some((source) =>
     source.source === "web_search" || source.source === "web_fetch");
   if (web && (hasRefusalOrPermission(text) ||
@@ -504,7 +505,6 @@ export function causeAskBlocker(input: any): string | null {
   if (!asksForCause(ask) || scopeFromAsk(ask) !== "outside") return null;
   if (!hasWebSearchTool(source.activeTools ?? source.toolNames)) return null;
   const evidence = Array.isArray(source.scopeEvidence) ? source.scopeEvidence : [];
-  if (hasOwnRefusal(evidence)) return null;
   if (evidenceHearingForScope(evidence, "outside") > 0) return null;
   const match = causeAskMatch(ask);
   if (match) {

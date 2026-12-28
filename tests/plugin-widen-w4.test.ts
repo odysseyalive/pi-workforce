@@ -342,7 +342,8 @@ test("live-like peer pointer intermittent 403: git log only does not satisfy, we
   const stuck = stuckEntries(result, event);
   assert.equal(stuck.length, 1, "stuck fires even though git log opened hearing");
   const content = String(stuck[0].content);
-  assert.match(content, /likely cause is not verified/i);
+  assert.match(content, /Investigate the intermittent 403/i,
+    "the instruction quotes the outside ask blocker");
   assert.match(content, /web_search|web search/i, "it names web search for the outside blocker");
 
   await host.emit("tool_execution_end", {
@@ -506,6 +507,28 @@ test("refusal: only the session's own refused call counts, never a log or source
   }];
   assert.equal(hasOwnRefusal(webBlock), true, "a web tool reporting a block is an own refused call");
   assert.equal(stuckBlocker({ reply: "The cause is unknown.", incoming, evidence: webBlock }), null);
+  for (const row of [
+    { name: "bash", status: "error", isError: true, input: { command: "grep foo x" }, output: "" },
+    { name: "bash", status: "error", isError: true, input: { command: "npm test" }, output: "1 failed" },
+    { name: "read", status: "error", isError: true, input: { path: "missing.txt" }, output: "No such file" },
+    { name: "bash", status: "completed", input: { command: "false" }, output: { details: { exitCode: 1 } } },
+  ]) {
+    assert.equal(hasOwnRefusal([row]), false, "a failed non-refusal call is not a refusal: " + JSON.stringify(row));
+  }
+  for (const wording of ["denied", "Forbidden", "HTTP 401", "HTTP 403", "EACCES: permission denied"]) {
+    assert.equal(hasOwnRefusal([{
+      name: "bash", status: "error", isError: true, input: { command: "probe-site" },
+      output: wording,
+    }]), true, "a failed call with refusal wording counts: " + wording);
+  }
+  assert.equal(hasOwnRefusal([{
+    name: "bash", status: "completed", input: { command: "probe-site" },
+    output: { content: [{ type: "text", text: "403 Forbidden" }], details: { exitCode: 22 } },
+  }]), true, "a nonzero exit with refusal wording counts");
+  const grepFailed = { name: "bash", status: "error", isError: true,
+    input: { command: "grep foo x" }, output: "" };
+  assert.ok(stuckBlocker({ reply: "The cause is unknown.", incoming,
+    evidence: [...logRead, grepFailed] }), "a failed non-refusal call does not suppress the phrase trigger");
 });
 
 test("researcher source uses real tool calls, not prompt or report text", () => {
@@ -551,6 +574,30 @@ test("researcher transcript tool_execution_start web_search counts; local-only t
   assert.equal(evidenceHearingForScope([web], "outside"), 1);
 });
 
+test("ask trigger: fixed regexes, failed calls, refusal drop and scope guards", () => {
+  const tools = ["web_search", "bash", "read"];
+  const ok = { name: "bash", input: { command: "ls" }, output: "a", status: "completed" };
+  const ask = (rowAsk: string, extra: any = {}) =>
+    causeAskBlocker({ activeTools: tools, scopeEvidence: [ok], rowAsk, ...extra });
+  const control = "Investigate the intermittent HTTP 403 of the shop website.";
+  assert.ok(ask(control), "made-up control ask fires");
+  assert.ok(ask(control, { scopeEvidence: [ok, {
+    name: "bash", input: { command: "grep foo x" }, output: "", isError: true }] }),
+  "one grep without a match does not suppress the ask");
+  assert.ok(ask(control, { scopeEvidence: [ok, {
+    name: "bash", input: { command: "npm test" }, output: "1 failed", isError: true }] }),
+  "a failing test run does not suppress the ask");
+  assert.ok(ask(control, { scopeEvidence: [ok, {
+    name: "bash", input: { command: "probe-site" }, output: "HTTP 403: Forbidden", isError: true }] }),
+  "ask trigger ignores a refusal text");
+  assert.ok(ask("Investigate the intermittent 403."), "HTTP_STATUS regex literal matches");
+  assert.ok(ask("Why does the shop website reject us?"), "CAUSE_ASK why does matches");
+  assert.equal(asksForCause("Why does the shop website reject us?"), true);
+  assert.equal(ask(control + " Do no web research."), null, "limit keeps it silent");
+  assert.equal(ask(control, { activeTools: ["bash"] }), null, "no web tool keeps it silent");
+  assert.equal(ask("Find out why test_calc fails in our repository."), null, "project-only ask stays silent");
+});
+
 test("scope takes the outside subject from the ask before project words in the reply", () => {
   const incoming = "Investigate the intermittent HTTP 403 on the vendor site. The cause is still unknown.";
   assert.equal(scopeFromAsk(incoming), "outside");
@@ -583,10 +630,17 @@ test("made-up long order with conditional stop fires ask widening at call 25 onc
   const added = (result: any) =>
     (result?.content ?? []).slice(1).map((part: any) => String(part.text || "")).join("\n");
   for (let index = 1; index <= 24; index += 1) {
+    const failedGrep = index === 5;
+    const failedRefusal = index === 7;
     const result = await host.emit("tool_result", {
-      toolCallId: "call-read-" + index, toolName: "read", isError: false,
-      input: { path: "fetch.log" },
-      content: [{ type: "text", text: index === 3 ? "10:01 HTTP 403: Forbidden\npermission denied" : "local line" }],
+      toolCallId: "call-read-" + index,
+      toolName: failedGrep || failedRefusal ? "bash" : "read",
+      isError: failedGrep || failedRefusal,
+      input: failedGrep ? { command: "grep foo fetch.log" }
+        : failedRefusal ? { command: "probe-site" } : { path: "fetch.log" },
+      content: [{ type: "text", text: index === 3 ? "10:01 HTTP 403: Forbidden\npermission denied"
+        : index === 5 ? "" : index === 7 ? "403 Forbidden" : "local line" }],
+      details: index === 5 ? { exitCode: 1 } : index === 7 ? { exitCode: 22 } : undefined,
     });
     assert.equal(added(result).includes("Stop hook reported a problem"), false, "call " + index);
   }
