@@ -1,9 +1,9 @@
 /** Current running activity: subagent spawn rows and advisory script sidecars. Host-package-free. */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentSlotsSidecar } from "./agent-slots.ts";
-import { commandDigest, normalizeScriptCommand, scriptDescriptionFromStored } from "./heavy.ts";
+import { commandDigest, describeScriptCommand, normalizeScriptCommand, scriptDescriptionFromStored } from "./heavy.ts";
 import { loadAllSessionLedgers } from "./issues.ts";
 
 export interface ActivityCounts {
@@ -64,6 +64,102 @@ function backgroundAlive(job: any): boolean {
   if (job.startTime === undefined || job.startTime === null) return true;
   const expected = Number(job.startTime);
   return Number.isFinite(expected) && current === expected;
+}
+
+
+interface ProcessEntry {
+  pid: number;
+  ppid: number;
+  state: string;
+  command: string;
+}
+
+function readProcessTable(): Map<number, ProcessEntry> {
+  const table = new Map<number, ProcessEntry>();
+  let entries: string[] = [];
+  try { entries = readdirSync("/proc"); } catch { entries = []; }
+  for (const name of entries) {
+    if (!/^\d+$/.test(name)) continue;
+    const pid = Number(name);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    let ppid = -1;
+    let state = "";
+    try {
+      const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const close = raw.lastIndexOf(")");
+      if (close < 0) continue;
+      const tail = raw.slice(close + 2).trim().split(/\s+/);
+      if (tail.length < 2) continue;
+      state = tail[0];
+      ppid = Number(tail[1]);
+    } catch { continue; }
+    if (!Number.isInteger(ppid)) continue;
+    let command = "";
+    try {
+      command = readFileSync(`/proc/${pid}/cmdline`, "utf8")
+        .split("\u0000").filter((part) => part.length > 0).join(" ").trim();
+    } catch { command = ""; }
+    table.set(pid, { pid, ppid, state, command });
+  }
+  return table;
+}
+
+const SCRIPT_PROCESS_EXT = /\.(?:py|pyw|js|mjs|cjs|ts|mts|cts|rb|pl|php|lua|r|jl|sh|bash|zsh|dash|ksh|fish)(?:\s|$)/i;
+const SHELL_PROCESS = /^(?:\/?(?:usr\/)?bin\/)?(?:bash|sh|zsh|dash|ksh|fish)$/;
+const INTERPRETER_PROCESS = /^(?:python(?:\d+(?:\.\d+)*)?|node(?:js)?|ruby|perl|php|lua|Rscript)$/;
+
+function isDescendantScriptCommand(command: string): boolean {
+  const trimmed = String(command ?? "").trim();
+  if (!trimmed) return false;
+  const tokens = trimmed.split(/\s+/);
+  const program = tokens[0] ?? "";
+  if (SHELL_PROCESS.test(program) && tokens.includes("-c")) return false;
+  if (SCRIPT_PROCESS_EXT.test(trimmed)) return true;
+  if (INTERPRETER_PROCESS.test(program)) {
+    const args = tokens.slice(1);
+    if (args.some((arg) => /^-(?:c|e|m|p)(?:$|[^A-Za-z])/.test(arg))) return false;
+    if (args.some((arg) => arg === "-c" || arg === "-e" || arg === "-m" || arg === "--eval" || arg === "--print")) return false;
+    return args.some((arg) => !arg.startsWith("-"));
+  }
+  return false;
+}
+
+function descendantScriptRows(rootPid: number, rootId: string, explicitPids: Set<number>,
+  elapsedSeconds: number): SessionScript[] {
+  const table = readProcessTable();
+  const byParent = new Map<number, ProcessEntry[]>();
+  for (const entry of table.values()) {
+    if (entry.ppid <= 0) continue;
+    const list = byParent.get(entry.ppid);
+    if (list) list.push(entry);
+    else byParent.set(entry.ppid, [entry]);
+  }
+  const seen = new Set<number>([rootPid]);
+  const queue: number[] = [rootPid];
+  const found: Array<{ pid: number; row: SessionScript }> = [];
+  while (queue.length) {
+    const parent = queue.shift() as number;
+    for (const child of byParent.get(parent) ?? []) {
+      if (seen.has(child.pid)) continue;
+      seen.add(child.pid);
+      queue.push(child.pid);
+      if (child.state === "Z" || child.state === "X") continue;
+      if (explicitPids.has(child.pid)) continue;
+      if (!isDescendantScriptCommand(child.command)) continue;
+      found.push({
+        pid: child.pid,
+        row: {
+          id: `${rootId}:${child.pid}`,
+          description: describeScriptCommand(child.command),
+          state: "running",
+          elapsedSeconds,
+          live: true,
+        },
+      });
+    }
+  }
+  found.sort((left, right) => left.pid - right.pid);
+  return found.map((entry) => entry.row);
 }
 
 function subagentsDirectory(): string {
@@ -214,7 +310,26 @@ function collectSessionScripts(cwd: string, session?: string): CollectedScript[]
       });
     }
   } catch { /* missing or malformed heavy state means no scripts */ }
-  return collected;
+  const explicitPids = new Set<number>();
+  for (const entry of collected) {
+    const pid = pidNumber(entry.record?.pid);
+    if (pid !== undefined) explicitPids.add(pid);
+  }
+  const expanded: CollectedScript[] = [];
+  for (const entry of collected) {
+    if (entry.kind === "background" && entry.row.state === "running") {
+      const rootPid = pidNumber(entry.record?.pid);
+      if (rootPid !== undefined) {
+        const children = descendantScriptRows(rootPid, entry.row.id, explicitPids, entry.row.elapsedSeconds);
+        if (children.length) {
+          for (const row of children) expanded.push({ ...entry, row });
+          continue;
+        }
+      }
+    }
+    expanded.push(entry);
+  }
+  return expanded;
 }
 
 export function listSessionScripts(cwd: string, session?: string): SessionScript[] {

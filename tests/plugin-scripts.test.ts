@@ -5,6 +5,7 @@ import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { activityCounts, listSessionScripts } from "../pwf/plugin/activity.ts";
+import { buildScriptListRows, createAgentListState } from "../pwf/plugin/agents-ui.ts";
 import { heavyRunCommand, registerBackgroundJob, wrapHeavyBackgroundCommand, wrapHeavyForegroundCommand } from "../pwf/plugin/background.ts";
 import { registerGuards } from "../pwf/plugin/guards.ts";
 import { deriveScriptDescription, describeScriptCommand, extractScriptDescription, heavyAdvisory, isGenericBackgroundStartDescription, scriptDescriptionFromStored, SCRIPT_DESCRIPTION_GUIDANCE } from "../pwf/plugin/heavy.ts";
@@ -413,6 +414,81 @@ test("S2d multi-script commands name each row from its own process; generic star
     }
   } finally {
     await stopJobs(bgJobs().map((job) => job.pid));
+  }
+});
+
+test("S2f wait command with three nohup scripts shows one live row per script, counts agree, and one result arrives", { concurrency: false, timeout: 20000 }, async (t) => {
+  const { project, bg } = isolated(t);
+  installScriptSidecars(project);
+  const previousGrace = process.env.WORKFORCE_BG_GRACE_MS;
+  process.env.WORKFORCE_BG_GRACE_MS = "150";
+  t.after(() => {
+    if (previousGrace === undefined) delete process.env.WORKFORCE_BG_GRACE_MS;
+    else process.env.WORKFORCE_BG_GRACE_MS = previousGrace;
+  });
+  const scriptNames = ["slow_report.py", "build_index.py", "export_users.py"];
+  for (const name of scriptNames) writeFileSync(join(project, name), "import time\ntime.sleep(2)\n");
+  const session = "ses-s2f-wait";
+  const harness = scriptGuardHarness(project, session);
+  const cleanupPids: number[] = [];
+  let sawEnded = false;
+  try {
+    resetBgState();
+    const command = "nohup python3 slow_report.py & nohup python3 build_index.py & nohup python3 export_users.py & wait";
+    const result = await runObservedCommand(harness, project, "call-s2f-wait", command);
+    assert.equal(result.run.status, 0, result.run.stderr);
+    assert.equal(result.visible.includes("PW__"), false, "internal markers stay hidden");
+    const jobs = bgJobs();
+    assert.equal(jobs.length, 1, "the wait command stays one tracked job");
+    cleanupPids.push(jobs[0].pid);
+    const rows = listSessionScripts(project, session);
+    assert.equal(rows.length, 3, "one row per live script process under the tracked job");
+    assert.deepEqual(rows.map((row) => row.description).sort(),
+      ["Run slow_report.py", "Run build_index.py", "Run export_users.py"].sort());
+    assert.equal(new Set(rows.map((row) => row.id)).size, 3, "row ids are distinct");
+    for (const row of rows) {
+      assert.equal(row.live, true);
+      assert.equal(row.state, "running");
+      assert.doesNotMatch(row.description, /\b(?:nohup|python3|wait)\b|slow_report\.py &/);
+      const pid = Number(String(row.id).split(":").pop());
+      if (Number.isInteger(pid) && pid > 0) cleanupPids.push(pid);
+    }
+    assert.equal(result.visible.includes("Run slow_report.py"), true);
+    const counts = activityCounts(project, session);
+    assert.equal(counts.runningScripts, 3);
+    assert.equal(counts.background, 3);
+    assert.equal(counts.heavy, 0);
+    assert.equal(renderActivityLine(counts), "Running: 3 scripts");
+    const tabRows = buildScriptListRows(rows, createAgentListState({ tab: "scripts" }), Date.now());
+    assert.equal(tabRows.length, 3, "script tab rows agree with the Running count");
+    const deadline = Date.now() + 8000;
+    let lastEvent: any = { systemPromptOptions: { sections: {} }, systemPrompt: "base" };
+    while (Date.now() < deadline) {
+      lastEvent = { systemPromptOptions: { sections: {} }, systemPrompt: "base" };
+      await harness.handlers.get("before_agent_start")(lastEvent, harness.ctx);
+      if (/Background job ended/.test(String(lastEvent.systemPromptOptions.sections["workforce-bg"] ?? ""))) {
+        sawEnded = true;
+      }
+      const stillRunning = listSessionScripts(project, session).length > 0 ||
+        bgJobs().some((job: any) => job.state === "running");
+      if (!stillRunning) break;
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    assert.equal(listSessionScripts(project, session).length, 0, "script rows leave when the scripts end");
+    const finalEvent: any = { systemPromptOptions: { sections: {} }, systemPrompt: "base" };
+    await harness.handlers.get("before_agent_start")(finalEvent, harness.ctx);
+    const finalNotices = String(finalEvent.systemPromptOptions.sections["workforce-bg"] ?? "");
+    if (/Background job ended/.test(finalNotices)) sawEnded = true;
+    assert.equal(sawEnded, true, "exactly one end notice for the wait command arrives");
+    const after = bgJobs();
+    assert.equal(after.length, 1, "still exactly one job result record");
+    assert.equal(after[0].state, "done");
+    assert.equal(activityCounts(project, session).runningScripts, 0);
+    const state = JSON.parse(readFileSync(join(bg, "state.json"), "utf8"));
+    assert.equal(state.jobs.length, 1);
+  } finally {
+    await stopJobs(cleanupPids);
+    await stopJobs(bgJobs().map((job: any) => job.pid));
   }
 });
 
