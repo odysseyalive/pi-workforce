@@ -17,7 +17,7 @@ PACKAGE_ROOT = str(Path(__file__).resolve().parents[1])
 if PACKAGE_ROOT not in sys.path:
     sys.path.insert(0, PACKAGE_ROOT)
 import workforce_install
-from audit import pwf_command as pwf_cmd
+from audit import agent_dir, pwf_command as pwf_cmd
 
 ROOT = workforce_install.ROOT
 PAYLOAD = workforce_install.PAYLOAD
@@ -63,9 +63,8 @@ def parse_agent(path):
 
 def agent_dirs(project):
     dirs = [project / ".pi" / "agents"]
-    user = os.environ.get("PI_CODING_AGENT_DIR")
-    if user:
-        dirs.append(Path(user) / "workforce" / "agents")
+    if os.environ.get("PI_CODING_AGENT_DIR"):
+        dirs.append(Path(agent_dir()) / "workforce" / "agents")
     return dirs
 
 

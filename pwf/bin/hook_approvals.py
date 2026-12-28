@@ -13,8 +13,13 @@ import json
 import os
 import random
 import re
+import sys
 import time
 
+_pkg = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _pkg not in sys.path:
+    sys.path.insert(0, _pkg)
+from audit import agent_dir
 import hook_limits
 
 APPROVALS_NAME = "approved-hooks.json"
@@ -23,9 +28,7 @@ PROJECT_SCRIPT_RX = re.compile(
 
 
 def approvals_path():
-    agent = os.environ.get("PI_CODING_AGENT_DIR") or os.path.join(
-        os.path.expanduser("~"), ".pi", "agent")
-    return os.path.join(agent, "workforce", APPROVALS_NAME)
+    return os.path.join(agent_dir(), "workforce", APPROVALS_NAME)
 
 
 def _load():

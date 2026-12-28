@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "pwf" / "bin"))
 import workforce_install
 
 
-class UpdateTests(unittest.TestCase):
+class UpdateCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="pwf-update-test-")
         self.root = Path(self.tmp.name)
@@ -40,6 +40,8 @@ class UpdateTests(unittest.TestCase):
         return subprocess.run(args, env=self.env, cwd=str(self.root), stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, timeout=30, check=check)
 
+
+class UpdateTests(UpdateCase):
     def install_project(self):
         result = self.run_cmd([str(self.checkout / "install"), "--project", str(self.project), "--quiet"])
         self.assertEqual(result.returncode, 0, result.stderr.decode())
@@ -210,6 +212,71 @@ class UpdateTests(unittest.TestCase):
                                  timeout=30, check=False)
         self.assertNotEqual(missing.returncode, 0)
         self.assertFalse((self.project / ".pi").exists())
+
+
+class AgentFolderTests(UpdateCase):
+    """A `~` in PI_CODING_AGENT_DIR is the home folder, as in Pi, and never a folder of that name."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.root / "home"
+        self.agent = self.home / "x"
+        self.env.update(PI_CODING_AGENT_DIR="~/x", PI_WORKFORCE_REPO_DIR=str(self.checkout))
+        self.project.mkdir()
+        self.home.mkdir()
+
+    def at_project(self, *args, **options):
+        result = subprocess.run([sys.executable, "-B"] + [str(arg) for arg in args], env=self.env, cwd=str(self.project),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        return result.returncode, result.stdout.decode()
+
+    def test_the_folder_is_the_one_that_pi_takes(self):
+        code = "import sys; sys.path.insert(0, sys.argv[1]); from audit import agent_dir; print(agent_dir())"
+        for written, meant in (("~", self.home), ("~/x", self.agent), ("~/x/", self.agent), ("~//x", self.agent),
+                               ("~/../y", self.root / "y"), ("~x", "~x"), ("a/~/x", "a/~/x"), ("agent", "agent"),
+                               ("", self.home / ".pi" / "agent"), ("file:///a%20b/c", "/a b/c")):
+            self.env["PI_CODING_AGENT_DIR"] = written
+            self.assertEqual(self.at_project("-c", code, ROOT / "pwf"), (0, "%s\n" % meant), written)
+
+    def test_install_update_and_uninstall_stay_out_of_a_folder_named_tilde(self):
+        planted = self.project / "~" / "x"
+        shutil.copytree(str(self.checkout), str(self.root / "other"))
+        result = subprocess.run([str(self.root / "other" / "install"), "--user", "--quiet"], cwd=str(self.project), timeout=60,
+                                env=dict(self.env, PI_CODING_AGENT_DIR=str(planted)), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(result.returncode, 0, result.stdout.decode())
+        before = {path: path.read_bytes() for path in planted.rglob("*") if path.is_file()}
+        installer = self.checkout / "pwf" / "bin" / "workforce_install.py"
+        updater = self.agent / "workforce" / "bin" / "workforce_update.py"
+        # Without a personal install the planted one does not count as it.
+        code, out = self.at_project(self.checkout / "pwf" / "bin" / "workforce_update.py", "--user")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no personal install found", out)
+        self.assertEqual(self.at_project(installer, "--user", "--quiet")[0], 0)
+        self.assertTrue(updater.is_file())
+        (self.checkout / "VERSION").write_text("99.0.0\n", encoding="utf-8")
+        code, out = self.at_project(updater)
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.agent / "workforce" / "VERSION").read_text(encoding="utf-8"), "99.0.0\n")
+        self.assertEqual(self.at_project(installer, "--user", "--uninstall", "--quiet")[0], 0)
+        self.assertFalse(updater.exists())
+        self.assertEqual({path: path.read_bytes() for path in planted.rglob("*") if path.is_file()}, before)
+
+    def test_approvals_agents_and_settings_come_from_the_home_folder(self):
+        for base, name in ((self.agent, "mine"), (self.project / "~" / "x", "planted")):
+            (base / "workforce" / "agents").mkdir(parents=True)
+            (base / "workforce" / "agents" / ("%s.md" % name)).write_text(
+                "---\nname: %s\ndescription: d\ntools: [read]\n---\nBody\n" % name, encoding="utf-8")
+        programs = ROOT / "pwf" / "bin"
+        code, out = self.at_project(programs / "org_engine.py", "roster", "--project", self.project)
+        self.assertIn("mine", out)
+        self.assertNotIn("planted", out)
+        code, out = self.at_project(programs / "host_engine.py", "doctor", "--project", self.project)
+        self.assertIn(str(self.agent / "workforce" / "agents"), out)
+        self.assertNotIn("~", out)
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import claude_convert, hook_approvals; print(hook_approvals.approvals_path())"
+        self.assertEqual(self.at_project("-c", code, programs), (0, "%s\n" % (self.agent / "workforce" / "approved-hooks.json")))
+        code = "import runpy, sys; print(runpy.run_path(sys.argv[1])['config_root']())"
+        self.assertEqual(self.at_project("-c", code, programs / "wf-code-eval"), (0, "%s\n" % self.agent))
 
 
 if __name__ == "__main__":

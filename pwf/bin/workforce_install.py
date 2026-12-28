@@ -21,6 +21,7 @@ CHECKOUT_ROOT = (PAYLOAD.parent
 ROOT = CHECKOUT_ROOT if CHECKOUT_ROOT is not None else PAYLOAD
 if str(PAYLOAD) not in sys.path:
     sys.path.insert(0, str(PAYLOAD))
+from audit import agent_dir
 MANIFEST = ROOT / "manifest.txt"
 OWNERSHIP = Path(".pi") / "workforce" / "installed.tsv"
 USER_OWNERSHIP = Path("workforce") / "installed.tsv"
@@ -31,7 +32,7 @@ def ownership_relative(user=False):
 
 
 def user_agent_root():
-    return Path(os.environ.get("PI_CODING_AGENT_DIR", str(Path.home() / ".pi" / "agent")))
+    return Path(agent_dir())
 
 
 class InstallError(RuntimeError):

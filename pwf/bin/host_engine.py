@@ -17,6 +17,10 @@ ROOT = (PACKAGE.parent
         if PACKAGE.name == "pwf" and (PACKAGE.parent / "manifest.txt").is_file()
         and (PACKAGE.parent / "pwf" / "bin").is_dir()
         else PACKAGE)
+if str(PACKAGE) not in sys.path:
+    sys.path.insert(0, str(PACKAGE))
+from audit import agent_dir
+
 SENSES = ("sight", "hearing", "taste", "touch")
 
 
@@ -44,7 +48,7 @@ def host_version():
 
 
 def agent_root():
-    return Path(os.environ.get("PI_CODING_AGENT_DIR", str(Path.home() / ".pi" / "agent")))
+    return Path(agent_dir())
 
 
 def skill_dirs(root, max_depth=6):

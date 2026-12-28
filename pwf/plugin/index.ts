@@ -16,7 +16,7 @@ import { blueprintAskItems, blueprintToLoad, currentBlueprintSteps } from "./blu
 import { agentSpawnIdFor, asksLine, countAsks, isUserHeld, itemDone, opensIssue, sideQuestion } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
-import { agentDir, ownProgram, ownPrompt } from "./config.ts";
+import { AGENT_DIR_VARIABLE, agentDir, ownProgram, ownPrompt } from "./config.ts";
 import { confirmModelChoice } from "./model-consent.ts";
 import { renderModelModeStatus, setModelMode, type ModelMode, type ModelModeScope, type ModelModesResolution } from "./model-modes.ts";
 import { delegationReminder, file_change, inChildSession, isCountedTool, isSubagentTool, INLINE_REASON, REMINDER_EVERY, workItemIdentity, type WorkItemGuardState } from "./dispatch-guard.ts";
@@ -116,6 +116,8 @@ export default function workforce(pi: ExtensionAPI): void {
 
 function start(pi: ExtensionAPI): void {
   process.env.PWF_WORKFORCE_EXTENSION = fileURLToPath(import.meta.url);
+  // A shell line of a skill uses the variable as it is; a ~ in it would be a folder of the project there.
+  if (process.env[AGENT_DIR_VARIABLE]) process.env[AGENT_DIR_VARIABLE] = agentDir();
   registerTuiLineRenderers(pi);
   let activityChanged: ((ctx: ExtensionContext, session: string, reason?: string) => void) | undefined;
   const reportActivityChange = (ctx: any, session: string, reason?: string) => {

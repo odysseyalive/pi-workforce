@@ -70,6 +70,16 @@ test("agentDir honors PI_CODING_AGENT_DIR when it is set", { concurrency: false 
   assert.equal(agentDir(), configured);
 });
 
+test("agentDir reads a ~ and a file address as Pi does", { concurrency: false }, (t) => {
+  const { root, home } = isolatedUnset(t);
+  for (const [written, meant] of [["~", home], ["~/x", path.join(home, "x")], ["~//x", path.join(home, "x")],
+    ["~/../y", path.join(root, "y")], ["~x", "~x"], ["a/~/x", "a/~/x"], ["agent", "agent"],
+    ["file:///a%20b/c", "/a b/c"], ["", path.join(home, ".pi", "agent")]]) {
+    process.env.PI_CODING_AGENT_DIR = written;
+    assert.equal(agentDir(), meant, written);
+  }
+});
+
 test("no plugin module reads PI_CODING_AGENT_DIR without the fallback helper", () => {
   const directory = path.dirname(agentDirSource());
   for (const name of fs.readdirSync(directory).filter((file) => file.endsWith(".ts") && file !== "config.ts")) {

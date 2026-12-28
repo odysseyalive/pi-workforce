@@ -53,7 +53,7 @@ import sys
 _pkg = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _pkg not in sys.path:
     sys.path.insert(0, _pkg)
-from audit import git_at, git_root
+from audit import agent_dir, git_at, git_root
 
 MARKER = ".code-eval-reviewed"
 ACTIVE = ".code-eval-active"
@@ -66,8 +66,7 @@ SELF_STAMP_RX = re.compile(r"""["']--stamp["']\s*\]|==\s*["']--stamp["']|["']--s
 
 
 def config_root():
-    return (os.environ.get("PI_WORKFORCE_CONFIG_DIR") or os.environ.get("PI_CODING_AGENT_DIR")
-            or os.path.join(os.path.expanduser("~"), ".pi", "agent"))
+    return os.environ.get("PI_WORKFORCE_CONFIG_DIR") or agent_dir()
 
 
 def slurp(path):

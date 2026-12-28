@@ -1,5 +1,6 @@
 """Pi Workforce audit mechanisms ported from OpenCode 0.6.0."""
 import os
+from urllib.parse import unquote, urlsplit
 
 
 def installed_launcher():
@@ -23,6 +24,20 @@ def pwf_command(args):
     else:
         command = " ".join(str(arg) for arg in args if str(arg) != "")
     return ("%s %s" % (installed_launcher(), command)).strip()
+
+
+def agent_dir():
+    """The Pi agent folder. PI_CODING_AGENT_DIR is read as Pi reads it, and as agentDir() in
+    pwf/plugin/config.ts does: `~` and `~/...` are in the home folder, a file:// address is its path."""
+    home = os.path.expanduser("~")
+    configured = os.environ.get("PI_CODING_AGENT_DIR")
+    if not configured:
+        return os.path.join(home, ".pi", "agent")
+    if configured == "~" or configured.startswith("~/"):
+        return os.path.normpath(home + configured[1:])
+    if configured.startswith("file://"):
+        return unquote(urlsplit(configured).path)
+    return configured
 
 
 def git_root(folder):

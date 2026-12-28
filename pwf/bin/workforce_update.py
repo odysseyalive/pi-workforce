@@ -16,14 +16,14 @@ import urllib.request
 PACKAGE_ROOT = str(Path(__file__).resolve().parents[1])
 if PACKAGE_ROOT not in sys.path:
     sys.path.insert(0, PACKAGE_ROOT)
-from audit import pwf_command as pwf_cmd
+from audit import agent_dir, pwf_command as pwf_cmd
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ARCHIVE = "https://codeload.github.com/odysseyalive/pi-workforce/tar.gz/refs/heads/main"
 
 
 def agent_root():
-    return Path(os.environ.get("PI_CODING_AGENT_DIR", str(Path.home() / ".pi" / "agent")))
+    return Path(agent_dir())
 
 
 def has_install(project, user=False):

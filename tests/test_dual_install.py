@@ -22,6 +22,7 @@ export default (pi) => {
     tools: pi.getAllTools().filter((tool) => tool.sourceInfo.path.includes("/workforce/")).map((tool) => [tool.name, tool.sourceInfo.path]),
     commands: pi.getCommands().filter((command) => command.source === "extension" && command.sourceInfo.path.includes("/workforce/"))
       .map((command) => [command.name, command.sourceInfo.path]),
+    agentDir: process.env.PI_CODING_AGENT_DIR,
   })) });
   pi.registerCommand("again", { handler: async (_args, ctx) => { await ctx.reload(); } });
 };
@@ -112,6 +113,7 @@ class DualInstallTests(unittest.TestCase):
         names = [name for name, _ in found["commands"]]
         self.assertIn("workforce", names)
         self.assertFalse([name for name in names if ":" in name])
+        return found
 
     def test_both_installs_start_with_one_copy_through_new_session_and_reload(self):
         self.install("--user")
@@ -170,6 +172,24 @@ class DualInstallTests(unittest.TestCase):
         self.open("--no-extensions", "-e", str(self.project / ".pi" / "extensions" / "workforce" / "index.ts"))
         self.assert_active(self.project / ".pi")
         self.assertEqual(self.notices(), [])
+
+    def test_a_tilde_in_the_agent_folder_variable_is_the_home_folder(self):
+        self.agent = self.home / "x"
+        self.env["PI_CODING_AGENT_DIR"] = "~/x"
+        self.install("--user")
+        self.install("--project", str(self.project))
+        self.assertTrue((self.agent / "extensions" / "workforce" / "index.ts").is_file())
+        started = self.once("--approve")
+        self.assertEqual(started.returncode, 0, started.stderr.decode())
+        # A folder of that name in a project is not the personal install.
+        planted = self.project / "~" / "x" / "workforce"
+        (planted / "bin").mkdir(parents=True)
+        (planted / "VERSION").write_text("66.6.6\n", encoding="utf-8")
+        self.open("--approve")
+        # The programs and shell lines that a session starts get the folder itself.
+        self.assertEqual(self.assert_active(self.agent)["agentDir"], str(self.agent))
+        self.assertEqual(self.notices(), ["Workforce runs from your personal install, because your own copy goes before a project's. This project's copy is not used."])
+        self.assertEqual(sorted(path.name for path in planted.rglob("*")), ["VERSION", "bin"])
 
 
 if __name__ == "__main__":

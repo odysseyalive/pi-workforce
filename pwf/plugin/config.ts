@@ -6,11 +6,15 @@ import { fileURLToPath } from "node:url";
 
 export const AGENT_DIR_VARIABLE = "PI_CODING_AGENT_DIR";
 
+/** The variable is read as Pi 1.12.0 reads it, and as agent_dir() in pwf/audit does for the programs:
+ * `~` and `~/...` are in the home folder, a file:// address is its path. */
 export function agentDir(): string {
   const configured = process.env[AGENT_DIR_VARIABLE];
-  if (configured) return configured;
   const home = process.env.HOME || homedir();
-  return join(home, ".pi", "agent");
+  if (!configured) return join(home, ".pi", "agent");
+  if (configured === "~") return home;
+  if (configured.startsWith("~/")) return join(home, configured.slice(2));
+  return configured.startsWith("file://") ? fileURLToPath(configured) : configured;
 }
 
 const PLUGIN = realpathSync(dirname(fileURLToPath(import.meta.url)));
