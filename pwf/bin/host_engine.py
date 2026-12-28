@@ -579,3 +579,7 @@ def run(command, argv):
         return cmd_map(args, extra)
     parser.error("unsupported host command")
     return 2
+
+
+if __name__ == "__main__":
+    sys.exit(run(sys.argv[1], sys.argv[2:]))

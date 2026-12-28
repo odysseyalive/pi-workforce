@@ -16,7 +16,7 @@ import { blueprintAskItems, blueprintToLoad, currentBlueprintSteps } from "./blu
 import { agentSpawnIdFor, asksLine, countAsks, isUserHeld, itemDone, opensIssue, sideQuestion } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
-import { agentDir, ownProgram } from "./config.ts";
+import { agentDir, ownProgram, ownPrompt } from "./config.ts";
 import { confirmModelChoice, startedInsidePi } from "./model-consent.ts";
 import { renderModelModeStatus, setModelMode, type ModelMode, type ModelModeScope, type ModelModesResolution } from "./model-modes.ts";
 import { delegationReminder, file_change, inChildSession, isCountedTool, isSubagentTool, INLINE_REASON, REMINDER_EVERY, workItemIdentity, type WorkItemGuardState } from "./dispatch-guard.ts";
@@ -1510,7 +1510,7 @@ export default function workforce(pi: ExtensionAPI): void {
     loops.set(session, loop);
   }
 
-  pi.on("input", async (event, ctx) => {
+  const receiveInput = async (event: any, ctx: ExtensionContext): Promise<{ action: "continue" }> => {
     const session = sessionId(ctx);
     rememberTurnOrigin(session, {
       source: event.source, text: event.text,
@@ -1588,7 +1588,8 @@ export default function workforce(pi: ExtensionAPI): void {
       refreshWorkforceUi(ctx, session, work.issue.id);
     } catch (error) { degrade(ctx, "input", error); }
     return { action: "continue" };
-  });
+  };
+  pi.on("input", receiveInput);
 
   pi.on("before_agent_start", async (_event, ctx) => {
     const session = sessionId(ctx);
@@ -2797,7 +2798,7 @@ export default function workforce(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("workforce", {
-    description: "Show this session's checksummed Workforce issue and open asks, or route a Workforce command",
+    description: "Show the work list, run a Workforce command such as audit, lint or update, or hand any other request to the skill that fits",
     handler: async (args, ctx) => {
       const trimmed = args.trim();
       if (trimmed === "update" || trimmed.startsWith("update ")) {
@@ -2816,10 +2817,10 @@ export default function workforce(pi: ExtensionAPI): void {
       const tokens = splitQuoted(trimmed);
       const first = tokens[0] ?? "";
       const orgCommands = new Set(["audit", "org", "hire", "roster", "checksums", "conform",
-        "companion", "ratchet", "stamp", "legacy", "ledger", "issues"]);
+        "companion", "ratchet", "stamp", "legacy", "ledger", "issues", "lint"]);
       if (orgCommands.has(first)) {
         try {
-          const helper = ownProgram("org_engine.py");
+          const helper = ownProgram(first === "lint" ? "host_engine.py" : "org_engine.py");
           if (!helper) throw new Error("org engine unavailable; re-run the installer");
           const argv = [helper, ...tokens];
           if (!tokens.includes("--project")) argv.push("--project", ctx.cwd);
@@ -2861,9 +2862,22 @@ export default function workforce(pi: ExtensionAPI): void {
         await pi.sendUserMessage("/wrap" + (rest ? " " + rest : ""), { expandPromptTemplates: true });
         return;
       }
-      if (first && skills[first]) {
+      if (Object.hasOwn(skills, first)) {
         const command = "/skill:" + skills[first] + (trimmed.slice(first.length).trim() ? " " + trimmed.slice(first.length).trim() : "");
         await pi.sendUserMessage(command, { expandPromptTemplates: true });
+        return;
+      }
+      if (trimmed) {
+        try {
+          const message = ownPrompt("workforce", trimmed);
+          // The work list takes the request as if it was typed without the command.
+          await receiveInput({ source: "interactive", text: trimmed }, ctx);
+          await pi.sendUserMessage(message, ctx.isIdle?.() === false ? { deliverAs: "followUp" } : undefined);
+          if (ctx.hasUI) return;
+          // Without a window Pi ends after the command: wait for the answer, which starts a moment later.
+          for (let waited = 0; waited < 10_000 && ctx.isIdle(); waited += 20) await new Promise((done) => setTimeout(done, 20));
+          await ctx.waitForIdle();
+        } catch (error) { degrade(ctx, "workforce_command", error); }
         return;
       }
       try {

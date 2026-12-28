@@ -1,5 +1,5 @@
-// /handoff with a path and /blueprint load as the user types them: also as the first thing in a
-// session, and with a wrong path.
+// /handoff with a path, /blueprint load and /workforce as the user types them: also as the first
+// thing in a session, and with a wrong path.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -90,7 +90,8 @@ async function host(t: any, project: string, mode = "tui") {
     of: (kind: string) => shown.filter((entry) => entry.kind === kind).map((entry) => entry.text),
     load: (args: string) => commands.get("handoff")(args, ctx),
     blueprint: (args: string) => commands.get("blueprint")(`load ${args}`, ctx),
-    plan: (args: string) => commands.get("blueprint")(args, ctx) };
+    plan: (args: string) => commands.get("blueprint")(args, ctx),
+    workforce: (args: string) => commands.get("workforce")(args, ctx) };
 }
 const openRows = (project: string, issue: string): string[] => loadIssue(project, S, issue).items
   .filter((item: any) => item.status === "open" || item.status === "decision").map((item: any) => item.ask);
@@ -435,4 +436,56 @@ test("only a request that says nothing but to go on from this source gives way t
   for (const text of stays) assert.equal(onlyPicksUp(text, "handoff-1#pump"), false, text);
   assert.equal(onlyPicksUp("continue from the blueprint in plan/fence.md", "plan/fence.md#Now:1"), true);
   assert.equal(onlyPicksUp("continue from the blueprint in plan/fence.md", "plan/gate.md#Now:1"), false);
+});
+
+test("/workforce with a task hands it to the model with the procedure, and the task is on the work list", alone, async (t) => {
+  const project = isolated(t);
+  const h = await host(t, project);
+  const task = "review the code, and tell me what $1 & `$&` cost";
+  await h.workforce(`  ${task} `);
+  assert.deepEqual(h.of("warning"), []);
+  const procedure = readFileSync(join(ROOT, "pwf/commands/workforce.md"), "utf8");
+  assert.deepEqual(h.sent, [procedure.slice(procedure.indexOf("Report the state")).replace("$ARGUMENTS", () => task).trim()]);
+  assert.match(h.sent[0], /- code review, dead code, duplication, complexity -> `code-evaluator`/);
+  assert.deepEqual(loadSessionIssues(project, S).map((issue) => [issue.id, issue.state, issue.ask]), [["i1", "open", task]]);
+  h.ctx.isIdle = () => false;
+  await h.workforce("constructor injection, or not? write the copy");
+  assert.equal(h.sent.length, 2, "during an answer it follows after it");
+  assert.match(h.sent[1], /The request:\n\nconstructor injection, or not\? write the copy$/);
+});
+
+test("without a window /workforce with a task waits for the answer, or Pi would end before it", alone, async (t) => {
+  const h = await host(t, isolated(t), "print");
+  const steps: string[] = [];
+  Object.assign(h.ctx, { hasUI: false, isIdle: () => steps.push("starting") < 3, waitForIdle: async () => { steps.push("answered"); } });
+  await h.workforce("review the code");
+  assert.equal(h.sent.length, 1);
+  assert.equal(steps.at(-1), "answered");
+});
+
+test("/workforce alone shows the work list, and its known words run their command", alone, async (t) => {
+  const project = isolated(t);
+  const h = await host(t, project);
+  await h.emit("input", { source: "interactive", text: WELL });
+  await h.workforce("");
+  assert.match(h.of("info").at(-1)!, /Repair the|well/i);
+  mkdirSync(join(project, ".pi/agents"), { recursive: true });
+  await h.workforce("lint");
+  assert.match(h.of("info").at(-1)!, /^lint .*project\nagents  0 checked\nlint: OK$/);
+  writeFileSync(join(project, ".pi/agents/own.md"), "---\nname: own\ndescription: d\n---\nWork.\n");
+  await h.workforce("lint");
+  assert.match(h.of("warning").at(-1)!, /finding +\.pi\/agents\/own\.md +no ## Verification section\nlint: FAILED/);
+  assert.deepEqual(h.sent, []);
+  await h.workforce("text-eval README.md");
+  await h.workforce("wrap minor");
+  assert.deepEqual(h.sent, ["/skill:text-eval README.md", "/wrap minor"]);
+});
+
+test("a prompt file of the user without a place for the request still gets it", alone, async (t) => {
+  const agent = join(isolated(t), "../agent");
+  execFileSync("python3", [join(ROOT, "pwf/bin/workforce_install.py"), "--user"], { stdio: ["ignore", "ignore", "inherit"] });
+  const { ownPrompt } = await import(join(agent, "extensions/workforce/config.ts"));
+  assert.match(ownPrompt("workforce", "review it"), /^Report the state[\s\S]*The request:\n\nreview it$/);
+  writeFileSync(join(agent, "prompts/workforce.md"), "My own text.\n");
+  assert.equal(ownPrompt("workforce", "review it"), "My own text.\n\nreview it");
 });

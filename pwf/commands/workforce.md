@@ -10,10 +10,11 @@ Run the installed launcher for every command below:
 PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
 ```
 
-If `$ARGUMENTS` starts with `audit`, `org`, `hire`, `roster`, `checksums`, `conform`,
-`companion`, `ratchet`, `stamp`, `legacy`, `ledger`, `issues`, `release`, or `handoff`, run that
-subcommand and report its output. Review is the default for audit and writes nothing; add
-`--execute` only when the user asked to write. Do not run status first and do not load a skill:
+The request is at the end of this text. If it starts with `audit`, `org`, `hire`, `roster`,
+`checksums`, `conform`, `companion`, `ratchet`, `stamp`, `lint`, `legacy`, `ledger`, `issues`,
+`release`, or `handoff`, run that subcommand and report its output. Review is the default for audit
+and writes nothing; add `--execute` only when the user asked to write. Do not run status first and
+do not load a skill:
 
 - `audit` -> `"$PWF" audit`. Review is the default and writes nothing; add `--execute` only when
   the user asked to write. A bare project gets the charter-first note, not an invented org.
@@ -35,10 +36,11 @@ subcommand and report its output. Review is the default for audit and writes not
 - `update` -> `/workforce update` (the extension runs the published installer). `--check`
   writes nothing and compares the install with the tree.
 
-For any other request, and with no arguments, inspect the current status with `"$PWF" doctor` and
-report the installed skills/agents count, any install warning and the subcommands above.
+When the request asks about the install, or is empty, inspect the current status with
+`"$PWF" doctor` and report the installed skills/agents count, any install warning and the
+subcommands above.
 
-If `$ARGUMENTS` names a task rather than asking for status, do not summarize further. Load the
+If the request names a task rather than asking for status, do not summarize further. Load the
 skill that owns it and follow that skill:
 
 - prose, copy, docs, AI-tells review -> `text-eval`
@@ -59,3 +61,7 @@ skill that owns it and follow that skill:
 
 If nothing matches, say what the install can do and stop. Do not invent a capability the manifest
 does not list.
+
+The request:
+
+$ARGUMENTS

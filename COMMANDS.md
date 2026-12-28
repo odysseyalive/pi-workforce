@@ -48,15 +48,17 @@ Equivalent to `./install --project DIR --uninstall`.
 
 Re-run the published installer for the existing install (never creates an install that was not there). Uses `PI_WORKFORCE_REPO_DIR` when set for a local checkout, otherwise fetches the published archive.
 
-## `/workforce` inside Pi
+## `/workforce [COMMAND|TEXT]` inside Pi
 
-Show the current Pi session's latest Workforce issue and open asks through the available UI carrier. In JSON/print mode, where Pi has no UI, status goes to stderr rather than protocol stdout.
+Without anything after it: show the current Pi session's latest Workforce issue and open asks through the available UI carrier. In JSON/print mode, where Pi has no UI, status goes to stderr rather than protocol stdout.
 
 The command reads persisted state and never waits for a model, child, queue, or lock. It does not close or transition asks.
 
+A known word as the first one runs that command: `update`, `audit`, `org`, `hire`, `roster`, `checksums`, `conform`, `companion`, `ratchet`, `stamp`, `lint`, `legacy`, `ledger`, `issues`, `release`, `handoff`, `wrap`, or the name of a skill such as `text-eval`. Any other text, for example `/workforce review the code`, becomes a request on the work list and goes to the model with the procedure in `prompts/workforce.md`, which names the skill for each kind of task.
+
 ## Source command templates (`/workforce`, `/wrap`, `/handoff`, `/blueprint`, and the work skills)
 
-The installer places 17 command markdown files under `.pi/prompts/` (project) or the agent dir's `prompts/` (user). They are Pi prompt templates: `/workforce`, `/wrap`, `/handoff`, `/blueprint`, `/code-eval`, `/text-eval`, `/security-evaluator`, `/ui-design`, `/app-demo`, `/build-as-you-go`, `/decompile`, `/notebooklm-prep`, `/reconcile-memory`, `/records-code-map`, `/shared-artifact`, `/timezone`, and `/working-files`. The extension also registers `/handoff`, `/blueprint`, `/workforce`, and `/org`; `/workforce` routes audit/org/hire/roster/checksums/conform/companion/ratchet/stamp/legacy/ledger/issues/release/handoff and named skills.
+The installer places 17 command markdown files under `.pi/prompts/` (project) or the agent dir's `prompts/` (user). They are Pi prompt templates: `/workforce`, `/wrap`, `/handoff`, `/blueprint`, `/code-eval`, `/text-eval`, `/security-evaluator`, `/ui-design`, `/app-demo`, `/build-as-you-go`, `/decompile`, `/notebooklm-prep`, `/reconcile-memory`, `/records-code-map`, `/shared-artifact`, `/timezone`, and `/working-files`. The extension also registers `/handoff`, `/blueprint`, `/workforce`, and `/org`; `/workforce` routes audit/org/hire/roster/checksums/conform/companion/ratchet/stamp/lint/legacy/ledger/issues/release/handoff, named skills and free text.
 
 The 15 source work skills (with references, templates, scripts, and evaluator catalogs) are installed alongside the 15 Pi support skills (30 total, including `convert-claude` and `model-mode`). `/wrap` uses `"$PWF" release`. Handoff has `"$PWF" handoff check|render|load`.
 

@@ -1,5 +1,5 @@
 /** Where Workforce files are: the Pi agent folder with the user's own, and this plugin's programs and data. */
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,9 @@ export function agentDir(): string {
 
 const PLUGIN = dirname(fileURLToPath(import.meta.url));
 // A checkout has the plugin in pwf/plugin, an install in extensions/workforce beside workforce/.
-const OWN = basename(PLUGIN) === "plugin" ? dirname(PLUGIN) : join(PLUGIN, "..", "..", "workforce");
+const CHECKOUT = basename(PLUGIN) === "plugin";
+const OWN = CHECKOUT ? dirname(PLUGIN) : join(PLUGIN, "..", "..", "workforce");
+const PROMPTS = CHECKOUT ? join(OWN, "commands") : join(PLUGIN, "..", "..", "prompts");
 
 /** A program or data file of the plugin itself. It comes from the install that is running and from
  * nowhere else: a cloned project can bring a .pi/workforce/bin of its own, and nobody approved that. */
@@ -27,4 +29,12 @@ export function ownPath(...parts: string[]): string {
 export function ownProgram(name: string): string | undefined {
   const path = ownPath("bin", name);
   return existsSync(path) ? path : undefined;
+}
+
+/** A prompt file of the plugin with the user's text in it. Pi expands these by itself, but not when
+ * an extension command has the same name. */
+export function ownPrompt(name: string, text: string): string {
+  const body = readFileSync(join(PROMPTS, `${name}.md`), "utf8").replace(/^---\r?\n[\s\S]*?\n---\r?\n/, "").trim();
+  const filled = body.replace(/\$ARGUMENTS|\$@/g, () => text);
+  return filled === body ? `${body}\n\n${text}` : filled;
 }
