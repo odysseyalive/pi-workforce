@@ -87,25 +87,109 @@ def inside_pi():
     return False
 
 
+class CannotShow(ValueError):
+    """The list cannot be shown in full, so nobody can approve it."""
+
+
+MAX_COMMAND_CHARS = 2000
+MAX_LIST_ROWS = 300
+
+
+def _visible(text):
+    """Text as it is: line breaks, long gaps and every character that is not plain ASCII show."""
+    out = []
+    for ch in re.sub(r"(?m) {5,}", lambda gap: " [%d spaces] " % len(gap.group(0)), text):
+        if ch == "\n":
+            out.append("\n      \\n ")
+        elif " " <= ch <= "~":
+            out.append(ch)
+        else:
+            out.append("\\u{%x}" % ord(ch))
+    return "".join(out)
+
+
+def _quoted(word):
+    return word if re.match(r"^[\w./:=@%+,$-]+\Z", word, re.ASCII) else json.dumps(word, ensure_ascii=False)
+
+
+def _event_of(hook):
+    text = _visible(("%s %s" % (hook.get("event", ""), hook.get("matcher") or "")).strip())
+    return text if len(text) <= 120 else "%s ... (%d more characters)" % (text[:120], len(text) - 120)
+
+
 def hook_lines(hooks):
-    """What the user is asked about: every command with the events it runs on. It shows the
-    command that will run, never the manifest's own `script` label for it."""
+    """What the user is asked about: every command in full with the events it runs on. It shows
+    the command that will run, never the manifest's own `script` label for it. The question in Pi
+    shows the same list (hooksToApprove in pwf/plugin/hooks.ts)."""
     events = {}
     order = []
     for hook in hooks:
         if not isinstance(hook, dict) or hook.get("carried") is False:
             continue
-        env = " ".join("%s=%s" % pair for pair in sorted((hook.get("env") or {}).items()))
-        command = " ".join([str(hook.get("command", ""))] + [str(arg) for arg in hook.get("args") or []])
-        script = None if env else PROJECT_SCRIPT_RX.match(command)
-        text = script.group(1) if script else (env + " " + command).strip()
-        text = "".join(ch if ch.isprintable() else "?" for ch in " ".join(text.split()))
-        if len(text) > 400:
-            text = "%s ... (%d more characters)" % (text[:400], len(text) - 400)
-        event = " ".join(("%s %s" % (hook.get("event", ""), hook.get("matcher") or "")).split())
-        if text not in events:
-            events[text] = []
-            order.append(text)
-        if event not in events[text]:
-            events[text].append(event)
-    return ["%s (%s)" % (text, ", ".join(events[text])) for text in order]
+        env = "".join("%s=%s " % (_quoted(str(key)), _quoted(str(value)))
+                      for key, value in sorted((hook.get("env") or {}).items()))
+        args = [str(arg) for arg in hook.get("args") or []]
+        whole = env + " ".join([str(hook.get("command", ""))] + [_quoted(arg) for arg in args])
+        if len(whole) > MAX_COMMAND_CHARS:
+            raise CannotShow("a command is longer than %d characters; put it into a script" % MAX_COMMAND_CHARS)
+        script = PROJECT_SCRIPT_RX.match(whole)
+        text = script.group(1) if script else _visible(whole)
+        event = _event_of(hook)
+        # Two commands that differ anywhere are two entries, also when they look alike.
+        if whole not in events:
+            events[whole] = (text, [])
+            order.append(whole)
+        if event not in events[whole][1]:
+            events[whole][1].append(event)
+    lines = ["%d. %s (%s)" % (index + 1, events[whole][0], ", ".join(events[whole][1]))
+             for index, whole in enumerate(order)]
+    if sum(len(line) // 70 + 1 + line.count("\n") for line in lines) > MAX_LIST_ROWS:
+        raise CannotShow("the list is longer than %d lines" % MAX_LIST_ROWS)
+    return lines
+
+
+def ask_on_terminal(project, lines):
+    """Show the list on the user's own terminal and wait for a typed yes. True or False is the
+    answer; None means that there is no terminal, as in a command that a model started."""
+    try:
+        handle = open("/dev/tty", "r+b", buffering=0)
+    except OSError:
+        return None
+    with handle:
+        try:
+            import termios
+            termios.tcflush(handle.fileno(), termios.TCIFLUSH)
+        except Exception:
+            pass
+        text = "Pi will run these commands by itself while you work in %s:\n%s\nType yes to allow it: " % (
+            _visible(os.path.realpath(str(project))), "\n".join("  " + line for line in lines))
+        handle.write(text.encode("ascii", "replace"))
+        return handle.readline().strip() == b"yes"
+
+
+def decision(project, digest):
+    entry = _load().get(os.path.realpath(str(project)))
+    return entry.get("decision") if isinstance(entry, dict) and entry.get("sha256") == digest else None
+
+
+def approve(project, digest, hooks):
+    """Ask for the approval of exactly this list and store it. Returns None when it is given,
+    else why not, in words for the user."""
+    if decision(project, digest) == "yes":
+        return None
+    if inside_pi():
+        return "Pi asks you itself, before these hooks run"
+    try:
+        lines = hook_lines(hooks)
+    except CannotShow as error:
+        return "the list cannot be shown in full: %s" % error
+    answer = ask_on_terminal(project, lines) if lines else True
+    if answer is None:
+        return "there is no terminal to ask you on; Pi asks before these hooks run"
+    if not answer:
+        return "you did not type yes; Pi asks before these hooks run"
+    try:
+        record(project, digest)
+    except OSError as error:
+        return "the approval could not be stored: %s" % (error.strerror or error)
+    return None

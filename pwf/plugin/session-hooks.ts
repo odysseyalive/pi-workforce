@@ -4,7 +4,7 @@
  * A juror is our own judge, not an agent of the project: no session hook runs in it.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { hooksToApprove, runEventHooks, type ClaudeHooksOptions, type InterpretedHookOutput } from "./hooks.ts";
+import { hooksToApprove, listRows, runEventHooks, type ClaudeHooksOptions, type InterpretedHookOutput } from "./hooks.ts";
 import { storeHookDecision } from "./hook-approval.ts";
 import { reportNotice } from "./report.ts";
 
@@ -74,13 +74,18 @@ export function registerClaudeSessionHooks(pi: ExtensionAPI, options: ClaudeHook
     const open = hooksToApprove(ctx);
     if (!open || asked.has(open.sha256)) return;
     asked.add(open.sha256);
+    if (open.cannotShow) {
+      warn(ctx, `The hooks of this project cannot be shown in full (${open.cannotShow}), so they cannot be approved: ` +
+        "none of them runs, and the calls they check are stopped.");
+      return;
+    }
     const intro = "This project has hooks: commands that run on this computer by themselves while you work here.";
     let list = open.lines.map((line) => `  ${line}`).join("\n");
-    if (open.lines.reduce((rows, line) => rows + Math.ceil(line.length / 70), 0) > QUESTION_ROWS) {
+    if (listRows(open.lines) > QUESTION_ROWS) {
       // Pi cuts a question that is higher than the window: the list then goes above it.
       try { reportNotice({ ctx, message: `${intro}\n${list}`, kind: "info" }); }
       catch { return; }
-      list = `  ${open.lines.length} commands, all listed above. Page Up shows them; read them before you answer.`;
+      list = `  ${open.lines.length} command${open.lines.length === 1 ? "" : "s"}, all listed above. Page Up shows them; read them before you answer.`;
     }
     const answer = await ctx.ui.select(`${intro}\n${list}\nRun them?`, [RUN_HOOKS, SKIP_HOOKS]);
     if (answer !== RUN_HOOKS && answer !== SKIP_HOOKS) return;

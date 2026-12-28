@@ -7,7 +7,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { agentDir } from "./config.ts";
+import { AGENT_DIR_VARIABLE, agentDir } from "./config.ts";
 import { realPath } from "./dispatch-guard.ts";
 import { atomicWriteJson, readJsonFile, utcNow } from "./state.ts";
 
@@ -70,9 +70,20 @@ export function approvalWriteReason(cwd: string, target: string): string | undef
   return basename(realPath(path)) === APPROVALS_NAME || basename(path) === APPROVALS_NAME ? APPROVAL_REASON : undefined;
 }
 
-/** `pwf convert --approve-hooks` in a shell command, abbreviated or quoted too. The command
- * itself also refuses to run inside Pi. */
+/** Parts of the workforce agent folder a shell command may name: programs and texts, no state. */
+const OPEN_PARTS = /^(?:(?:bin|references|agents|audit|data|skills)(?:\/|$)|(?:model-modes\.json|platform\.md|provenance\.md|installed\.tsv|VERSION)$)/;
+
+/** A shell command that gives the approval, or that names the folder where approvals are kept.
+ * A filter on text: it stops the ways a model writes by itself, not every way there is. */
 export function approvalBashReason(command: string): string | undefined {
-  const text = command.replace(/["'\\]/g, "");
-  return /convert/.test(text) && /--appr/.test(text) ? APPROVAL_REASON : undefined;
+  const text = command.replace(/\\\n/g, "").replace(/["'\\]/g, "").replace(/\/(?:\.?\/)+/g, "/");
+  if (/convert/.test(text) && /--appr/.test(text)) return APPROVAL_REASON;
+  const agent = `(?:${[agentDir(), projectKey(agentDir())].map((dir) => dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}|\\.pi/agent|${AGENT_DIR_VARIABLE})`;
+  if (!new RegExp(agent).test(text)) return undefined;
+  const folderReason = "the workforce folder of the agent holds the user's approvals; a shell command may only use its bin, references, agents, audit, data and skills";
+  for (const [, part] of text.matchAll(/(?<!\.pi\/)(?:(?<=\/)workforce|\bworkforce(?=\/))(?:\/([^\s;|&<>()]*))?/g)) {
+    if (!OPEN_PARTS.test(part ?? "") || part.includes("..")) return folderReason;
+  }
+  // The folder under a pattern or a variable: ~/.pi/agent/w*, ~/.pi/agent/$X.
+  return new RegExp(`${agent}\\}?/[^\\s;|&<>()/]*[*?\\[{$]`).test(text) ? folderReason : undefined;
 }

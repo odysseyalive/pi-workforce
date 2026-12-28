@@ -1081,23 +1081,49 @@ function notApproved(ctx: any): string {
     approveCommand(projectDir(ctx));
 }
 
-/** The manifest the user still has to answer for, with one line for each command it runs. It
- * shows the command, never the manifest's own `script` label for it. */
-export function hooksToApprove(ctx: any): { project: string; sha256: string; lines: string[] } | undefined {
+const MAX_COMMAND_CHARS = 2000;
+const MAX_LIST_ROWS = 300;
+
+/** Text as it is: line breaks, long gaps and every character that is not plain ASCII show. */
+function visible(text: string): string {
+  return text.replace(/ {5,}/g, (gap) => ` [${gap.length} spaces] `)
+    .replace(/[^ -~]/gu, (ch) => ch === "\n" ? "\n      \\n " : `\\u{${ch.codePointAt(0)!.toString(16)}}`);
+}
+
+function quoted(word: string): string {
+  return /^[\w./:=@%+,$-]+$/.test(word) ? word : JSON.stringify(word);
+}
+
+/** The manifest the user still has to answer for: every command in full with the events it runs
+ * on, or why it cannot be shown in full and so cannot be approved. It shows the command, never
+ * the manifest's own `script` label for it. The terminal shows the same list (hook_approvals.py). */
+export function hooksToApprove(ctx: any): { project: string; sha256: string; lines: string[]; cannotShow?: string } | undefined {
   const project = projectDir(ctx);
   const loaded = loadClaudeHooksManifest(project);
   if (loaded.state !== "ok" || hookAccess(ctx, loaded) !== "open") return undefined;
-  const events = new Map<string, Set<string>>();
+  const open = { project, sha256: loaded.sha256, lines: [] as string[] };
+  const commands = new Map<string, { text: string; events: Set<string> }>();
   for (const hook of loaded.hooks) {
-    const env = Object.entries(hook.env).map(([key, value]) => `${key}=${value} `).join("");
-    const command = [hook.command, ...hook.args].join(" ");
-    const script = env ? undefined : /^"?\$(?:CLAUDE_PROJECT_DIR|\{CLAUDE_PROJECT_DIR\})"?\/([\w./-]+)"?$/.exec(command)?.[1];
-    const text = (script ?? oneLine(env + command)).replace(/\p{C}/gu, "?");
-    const shown = text.length > 400 ? `${text.slice(0, 400)} ... (${text.length - 400} more characters)` : text;
-    const list = events.get(shown) ?? new Set<string>();
-    events.set(shown, list.add(oneLine(`${hook.event} ${hook.matcher}`).replace(/\p{C}/gu, "?")));
+    const env = Object.entries(hook.env).sort(([a], [b]) => a < b ? -1 : 1)
+      .map(([key, value]) => `${quoted(key)}=${quoted(value)} `).join("");
+    const whole = env + [hook.command, ...hook.args.map(quoted)].join(" ");
+    if (whole.length > MAX_COMMAND_CHARS) {
+      return { ...open, cannotShow: `a command is longer than ${MAX_COMMAND_CHARS} characters` };
+    }
+    const script = /^"?\$(?:CLAUDE_PROJECT_DIR|\{CLAUDE_PROJECT_DIR\})"?\/([\w./-]+)"?$/.exec(whole)?.[1];
+    const event = visible(`${hook.event} ${hook.matcher}`.trim());
+    // Two commands that differ anywhere are two entries, also when they look alike.
+    const entry = commands.get(whole) ?? { text: script ?? visible(whole), events: new Set<string>() };
+    entry.events.add(event.length > 120 ? `${event.slice(0, 120)} ... (${event.length - 120} more characters)` : event);
+    commands.set(whole, entry);
   }
-  return { project, sha256: loaded.sha256, lines: [...events].map(([command, on]) => `${command} (${[...on].join(", ")})`) };
+  open.lines = [...commands.values()].map(({ text, events }, index) => `${index + 1}. ${text} (${[...events].join(", ")})`);
+  return listRows(open.lines) > MAX_LIST_ROWS ? { ...open, cannotShow: `the list is longer than ${MAX_LIST_ROWS} lines` } : open;
+}
+
+/** Rows a list takes in a window that is not very wide. */
+export function listRows(lines: string[]): number {
+  return lines.reduce((rows, line) => rows + Math.floor(line.length / 70) + 1 + line.split("\n").length - 1, 0);
 }
 
 interface HookTask {

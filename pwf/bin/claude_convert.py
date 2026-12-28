@@ -5692,15 +5692,10 @@ class Converter(object):
 
     # -- apply / reports ---------------------------------------------------
     def _record_hook_approval(self, digest):
-        """--accept-hooks in the user's own terminal is the user's yes to run these hooks."""
-        if hook_approvals.inside_pi():
-            approval = "not recorded: Pi asks the user before these hooks run"
-        else:
-            try:
-                hook_approvals.record(self.project, digest)
-                approval = "recorded"
-            except OSError as error:
-                approval = "not recorded: %s" % (error.strerror or error)
+        """--accept-hooks brings the list; that these commands may run is asked on the terminal."""
+        refusal = hook_approvals.approve(
+            self.project, digest, self._manifest_data["hooks"])
+        approval = "not approved yet: %s" % refusal if refusal else "approved"
         self.report["manifest"]["approval"] = approval
 
     def apply_writes(self):
@@ -6289,7 +6284,7 @@ def convert(project, apply=False, **kwargs):
 
 
 def approve_hooks(project):
-    """pwf convert --approve-hooks: list the project's hooks and store the user's yes."""
+    """pwf convert --approve-hooks: show the project's hooks and ask for the user's yes."""
     if hook_approvals.inside_pi():
         print("Refused: this must be the user's own yes. Run it in a terminal outside Pi.")
         return 1
@@ -6299,15 +6294,16 @@ def approve_hooks(project):
             raise ValueError("it is a symlink")
         with open(path, "rb") as handle:
             data = handle.read()
-        lines = hook_approvals.hook_lines(json.loads(data.decode("utf-8"))["hooks"])
+        refusal = hook_approvals.approve(
+            project, sha_bytes(data), json.loads(data.decode("utf-8"))["hooks"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         print("No usable %s in this project: %s" % (CLAUDE_HOOKS_REL, error))
         return 1
-    for line in lines:
-        print("- " + line)
-    hook_approvals.record(project, sha_bytes(data))
-    print("Approved: Pi runs these %d commands in %s. A change to the list asks again; "
-          "--undo takes the approval back." % (len(lines), os.path.realpath(str(project))))
+    if refusal:
+        print("Not approved: %s." % refusal)
+        return 1
+    print("Approved: Pi runs the hooks of %s. A change to the list asks again; "
+          "--undo takes the approval back." % os.path.realpath(str(project)))
     return 0
 
 
@@ -6897,17 +6893,23 @@ def _hook_check_target_prepared(row):
 
 
 def check_carried_hooks(project):
-    """Validate and execute each carried hook once per dedupeKey.
+    """Validate each carried hook once per dedupeKey, and run it when the user approved it.
 
-    Invoking --check is the user's explicit consent to execute carried hook
-    scripts once with harmless synthetic payloads.  This function writes no
-    converter or project files.
+    A check is never consent: only the hooks of a list the user approved on this computer, byte
+    for byte, are run, with a harmless synthetic payload, and none from inside Pi, where a model
+    can start the check.  This function writes no converter or project files.
     """
     project = os.path.abspath(str(project))
     manifest, manifest_faults = _check_hook_manifest(project)
+    if hook_approvals.inside_pi():
+        not_run = "not run: a check inside Pi runs no hooks; run it in a terminal"
+    elif manifest is not None and hook_approvals.decision(
+            project, sha_file(os.path.join(project, CLAUDE_HOOKS_REL))) == "yes":
+        not_run = None
+    else:
+        not_run = "not run: you have not approved this list (pwf convert --approve-hooks)"
     result = {
-        "consent": ("--check executes each carried hook once (capped timeout); "
-                    "running --check is explicit user consent"),
+        "consent": not_run or "the user approved exactly this list; each hook ran once (capped timeout)",
         "entryCount": 0,
         "uniqueCommandCount": 0,
         "uniqueDedupeKeyCount": 0,
@@ -6956,7 +6958,7 @@ def check_carried_hooks(project):
     result["entryCount"] = len(carried)
     result["uniqueCommandCount"] = len(unique_commands)
     result["uniqueDedupeKeyCount"] = len(all_keys)
-    result["runCount"] = len(groups)
+    result["runCount"] = 0 if not_run else len(groups)
 
     runs = []
     rows = []
@@ -6999,6 +7001,11 @@ def check_carried_hooks(project):
                 "executed": False, "exitCode": None, "timedOut": False,
                 "shell": ("direct" if args else "sh -c"),
                 "reason": reason,
+            }
+        elif not_run:
+            outcome = {
+                "status": "not-run", "fault": False, "executed": False,
+                "exitCode": None, "timedOut": False, "shell": None, "reason": not_run,
             }
         else:
             env = _hook_check_environment(representative, project, payload)
@@ -7222,11 +7229,13 @@ def convert_cli(argv=None):
                              ".pi/workforce/model-modes.json (used only in anthropic mode; "
                              "existing rows and provider/mode are preserved)")
     parser.add_argument("--accept-hooks", action="store_true",
-                        help="explicit consent to carry project Claude hooks and permission "
-                             "deny rules into .pi/workforce/claude-hooks.json on --apply")
+                        help="on --apply, carry the project's Claude hooks and permission deny "
+                             "rules into .pi/workforce/claude-hooks.json, then ask on the terminal "
+                             "whether the hooks may run; without a terminal Pi asks")
     parser.add_argument("--approve-hooks", action="store_true",
-                        help="list the hook commands of a project that is already converted and "
-                             "approve them for this computer; refused inside a Pi session")
+                        help="show the hook commands of a project that is already converted and ask "
+                             "on the terminal whether they may run on this computer; needs a "
+                             "terminal outside Pi")
     parser.add_argument("--copy-handoff", action="append", default=[], metavar="NAME",
                         help="on --apply, copy the named open Claude handoff (repeatable; "
                              "open handoffs are not copied by default)")
@@ -7245,8 +7254,8 @@ def convert_cli(argv=None):
     parser.add_argument("--check", action="store_true",
                         help="validate converted skills/agents, paths named in bodies, and "
                              "the hook manifest; then run each carried hook once with a "
-                             "harmless synthetic payload (invoking --check is consent to run "
-                             "those scripts once; converter writes nothing); prints faults "
+                             "harmless synthetic payload, only when you approved exactly this "
+                             "list and not inside Pi (converter writes nothing); prints faults "
                              "and source-already-missing paths separately; exits nonzero only "
                              "on faults")
     parser.add_argument("--json", action="store_true",
