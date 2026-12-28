@@ -174,6 +174,7 @@ for (const [label, bad] of INVALID_FORMS) {
       "a repaired file emits no repair continuation");
     const loop = entries.find((entry: any) => entry.customType === "workforce-loop");
     assert.ok(loop, "loop continuation is emitted");
+    assert.equal(loop.display, false, "loop continuation stays model-only");
     assert.match(loop.content, /task two/);
     assert.equal(loadIssue(project, session, "i1").items.find((row: any) => row.ask === "task one")?.status, "done");
     await host.shutdown();
@@ -210,6 +211,7 @@ for (const [label, bad] of INVALID_FORMS) {
     const entries = (outcome?.entries ?? event.entries).filter((entry: any) => entry?.type === "custom_message");
     const repair = entries.find((entry: any) => entry.customType === "workforce-repair");
     assert.ok(repair, "the repair step is handed to main");
+    assert.equal(repair.display, false, "repair step stays model-only");
     assert.match(repair.content, /not valid JSON/);
     assert.match(repair.content, /write the whole file/);
     assert.doesNotThrow(() => JSON.parse(readFileSync(path, "utf8")));
@@ -223,8 +225,10 @@ for (const [label, bad] of INVALID_FORMS) {
     const resumed = await host.emit("turn_end", next);
     assert.equal(resumed?.continue, true);
     const resumedEntries = (resumed?.entries ?? next.entries).filter((entry: any) => entry?.type === "custom_message");
-    assert.ok(resumedEntries.find((entry: any) => entry.customType === "workforce-loop"));
-    assert.match(resumedEntries.find((entry: any) => entry.customType === "workforce-loop").content, /task two/);
+    const resumedLoop = resumedEntries.find((entry: any) => entry.customType === "workforce-loop");
+    assert.ok(resumedLoop);
+    assert.equal(resumedLoop.display, false, "resumed loop stays model-only");
+    assert.match(resumedLoop.content, /task two/);
     await host.shutdown();
   });
 }

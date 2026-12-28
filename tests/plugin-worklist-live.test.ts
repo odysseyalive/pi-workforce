@@ -164,8 +164,98 @@ test("work-list widget and loop continuation refresh live", { concurrency: false
     entry.type === "custom_message" &&
     (entry.customType === "workforce-loop" || entry.customType === "workforce-cap"));
   assert.ok(loopIndex > workListIndex, "fresh work list precedes the loop continuation");
+  assert.equal(entries[loopIndex].display, false, "loop prompt stays model-only");
   assert.match(entries[loopIndex].content, /PLAN THIS ASK AND DO NOT WORK IT YET/);
   assert.match(entries[loopIndex].content, /Wire the refreshed widget/);
+  const stopEntry = entries.find((entry) => entry.customType === "workforce-stop");
+  assert.ok(stopEntry, "turn_end emits the internal stop line");
+  assert.equal(stopEntry.display, false, "stop line stays model-only");
+  assert.match(stopEntry.content, /Stop says: GROUNDING/);
+});
+
+function turnEnd(text: string): any {
+  return {
+    message: { role: "assistant", content: [{ type: "text", text }] },
+    entries: [], toolResults: [],
+  };
+}
+
+function customEntries(result: any, event: any): any[] {
+  const entries = result?.entries ?? event.entries ?? [];
+  return entries.filter((entry: any) => entry?.type === "custom_message");
+}
+
+async function writeChecklistRows(host: any, project: string, session: string, issueId: string,
+  rows: Array<{ ask: string; status: string }>, toolCallId: string): Promise<void> {
+  const path = join(project, ".pi", "workforce", "asks", `${session}.${issueId}.json`);
+  const asks = JSON.parse(readFileSync(path, "utf8"));
+  asks.items = rows;
+  writeFileSync(path, JSON.stringify(asks, null, 2) + "\n");
+  await host.emit("tool_execution_end", {
+    toolName: "write", toolCallId, isError: false,
+    args: { path, file_path: path }, result: {},
+  });
+}
+
+test("internal stop, promise, asks, plan, and gate continuations stay model-only", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  const offHost = await createHost(t, project, "ses-hidden-off");
+
+  await offHost.emit("input", { source: "user", text: "Implement two things and report back clearly." });
+  const asksEvent = turnEnd("Done.");
+  const asksResult = await offHost.emit("turn_end", asksEvent);
+  assert.equal(asksResult?.continue, true);
+  const stop = customEntries(asksResult, asksEvent).find((entry) => entry.customType === "workforce-stop");
+  assert.ok(stop, "stop line is handed to the model");
+  assert.equal(stop.display, false, "stop line is hidden from the user");
+  assert.match(stop.content, /Stop says: GROUNDING/);
+  const asks = customEntries(asksResult, asksEvent).find((entry) => entry.customType === "workforce-asks");
+  assert.ok(asks, "asks continuation is handed to the model");
+  assert.equal(asks.display, false, "asks continuation is hidden from the user");
+  assert.match(asks.content, /Stop hook reported a problem:\nASKS/);
+
+  await offHost.emit("input", { source: "user", text: "Implement the promise feature." });
+  const promiseEvent = turnEnd("I'll now wire the ledger.");
+  const promiseResult = await offHost.emit("turn_end", promiseEvent);
+  assert.equal(promiseResult?.continue, true);
+  const promise = customEntries(promiseResult, promiseEvent)
+    .find((entry) => entry.customType === "workforce-promise");
+  assert.ok(promise, "promise continuation is handed to the model");
+  assert.equal(promise.display, false, "promise continuation is hidden from the user");
+  assert.match(promise.content, /You said you would/);
+
+  process.env.PI_WORKFORCE_GATE = "on";
+  const planHost = await createHost(t, project, "ses-hidden-plan");
+  await planHost.emit("input", { source: "user", text: "Implement the plan fixture." });
+  const planWork = loadLatestWork(project, "ses-hidden-plan")!;
+  await writeChecklistRows(planHost, project, "ses-hidden-plan", planWork.issue.id,
+    [{ ask: "Implement the plan fixture", status: "open" }], "hidden-plan-open");
+  const planStartEvent = turnEnd("Ready.");
+  const planStart = await planHost.emit("turn_end", planStartEvent);
+  assert.equal(planStart?.continue, true);
+  const loop = customEntries(planStart, planStartEvent).find((entry) => entry.customType === "workforce-loop");
+  assert.ok(loop, "loop prompt is handed to the model");
+  assert.equal(loop.display, false, "loop prompt is hidden from the user");
+  assert.match(loop.content, /PLAN THIS ASK AND DO NOT WORK IT YET/);
+  const planBadEvent = turnEnd("Planning the work now.");
+  const planBad = await planHost.emit("turn_end", planBadEvent);
+  assert.equal(planBad?.continue, true);
+  const planCorrection = customEntries(planBad, planBadEvent)
+    .find((entry) => entry.customType === "workforce-plan-correction");
+  assert.ok(planCorrection, "plan correction is handed to the model");
+  assert.equal(planCorrection.display, false, "plan correction is hidden from the user");
+  assert.match(planCorrection.content, /did not name the ask/);
+
+  const gateHost = await createHost(t, project, "ses-hidden-gate");
+  await gateHost.emit("input", { source: "user", text: "Verify the build." });
+  const gateEvent = turnEnd("It is done.");
+  const gateResult = await gateHost.emit("turn_end", gateEvent);
+  assert.equal(gateResult?.continue, true);
+  const gateCorrection = customEntries(gateResult, gateEvent)
+    .find((entry) => entry.customType === "workforce-gate-correction");
+  assert.ok(gateCorrection, "gate correction is handed to the model");
+  assert.equal(gateCorrection.display, false, "gate correction is hidden from the user");
+  assert.match(gateCorrection.content, /Stop hook reported a problem/);
 });
 
 test("work-list UI clears when there is no tracked work", { concurrency: false }, async (t) => {

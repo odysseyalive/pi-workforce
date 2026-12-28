@@ -143,16 +143,18 @@ async function createSubagentHost(project: string, session: string, options: { h
       messages.push({ message, options: sendOptions });
     };
   }
+  const notifications: string[] = [];
   const ctx: any = {
     cwd: project, hasUI: options.hasUI !== false, mode: "rpc",
     model: { provider: "stub", id: "model" }, thinkingLevel: "off",
     sessionManager: { getSessionId: () => session },
-    ui: { notify() {}, setWidget() {}, setStatus() {}, select: async () => undefined, input: async () => undefined },
+    ui: { notify(message: string) { notifications.push(message); }, setWidget() {}, setStatus() {},
+      select: async () => undefined, input: async () => undefined },
     abort: async () => {},
   };
   const { registerSubagentTool } = await import("../pwf/plugin/subagent.ts");
   registerSubagentTool(pi);
-  return { pi, ctx, tools, commands, messages, handlers };
+  return { pi, ctx, tools, commands, messages, notifications, handlers };
 }
 
 test("background subagent returns promptly, delivers result with steer, returns row, releases slot", { concurrency: false, timeout: 15000 }, async (t) => {
@@ -183,7 +185,7 @@ test("background subagent returns promptly, delivers result with steer, returns 
   await waitFor(() => host.messages.length === 1, 6000, "background result delivery");
   const delivered = host.messages[0];
   assert.equal(delivered.message.customType, "workforce-subagent-result");
-  assert.equal(delivered.message.display, true);
+  assert.equal(delivered.message.display, false, "full subagent result stays model-only");
   assert.match(delivered.message.content, /worker/);
   assert.match(delivered.message.content, new RegExp(spawnId));
   assert.match(delivered.message.content, /completed/);
@@ -193,6 +195,8 @@ test("background subagent returns promptly, delivers result with steer, returns 
   assert.equal(delivered.message.details.agent, "worker");
   assert.equal(delivered.options.triggerTurn, true);
   assert.equal(delivered.options.deliverAs, "steer");
+  assert.equal(host.notifications.some((line) => /BG_OUTPUT/.test(line)), false,
+    "background result output is not dumped to user notifications");
 
   const row = loadIssue(project, "session-bg", "i1").spawns.find((spawn) => spawn.id === spawnId);
   assert.equal(row?.state, "returned");
@@ -298,6 +302,7 @@ test("/subagent-stop lists and stops one child, and session_shutdown stops runni
   assert.equal(stoppedRow?.state, "handoff");
   assert.throws(() => process.kill(childPid, 0));
   assert.equal(host.messages.length, 1, "a stopped child delivers at most a short notice");
+  assert.equal(host.messages[0].message.display, false, "stopped result stays model-only");
   assert.equal(host.messages[0].options.triggerTurn, false);
   assert.match(host.messages[0].message.content, /stopped/i);
 

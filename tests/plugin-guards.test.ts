@@ -1537,7 +1537,7 @@ test("background job completion wakes the session with exit code and log tail, t
   const child = spawn("sh", ["-c", "sleep 0.12"]);
   const exited = new Promise<void>((resolve) => child.on("exit", () => resolve()));
   try {
-    const { handlers, ctx, messages } = guardHarness(root, session, true);
+    const { handlers, ctx, messages, notifications } = guardHarness(root, session, true);
     const input = { command: "sleep 0.12 &" };
     const result = await handlers.get("tool_call")!({
       toolName: "bash", toolCallId: "call-bg-wake", input,
@@ -1552,7 +1552,7 @@ test("background job completion wakes the session with exit code and log tail, t
     await waitFor(() => messages.length === 1, 4000);
     const delivered = messages[0];
     assert.equal(delivered.message.customType, "workforce-background");
-    assert.equal(delivered.message.display, true);
+    assert.equal(delivered.message.display, false, "full background notice stays model-only");
     assert.match(delivered.message.content, /exit code: 7/);
     assert.match(delivered.message.content, /marker-one/);
     assert.match(delivered.message.content, /marker-two/);
@@ -1560,6 +1560,9 @@ test("background job completion wakes the session with exit code and log tail, t
     assert.match(delivered.message.details.tail, /marker-two/);
     assert.equal(delivered.options.triggerTurn, true);
     assert.equal(delivered.options.deliverAs, "steer");
+    assert.equal(notifications.length, 1, "only a short nonzero-exit line reaches the user");
+    assert.match(notifications[0], /exit code 7/);
+    assert.doesNotMatch(notifications[0], /marker-one|marker-two|wake\.log|Last output/);
 
     // The timer stopped once no jobs remained: a later sidecar job is not sampled by this session.
     const sidecar = join(root, ".pi", "workforce", "bin", "wf-bg-watch");
@@ -1574,6 +1577,43 @@ test("background job completion wakes the session with exit code and log tail, t
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill();
   }
+});
+
+test("before_agent_start keeps full background notices in model context but notifies only a short nonzero line", { concurrency: false, timeout: 10000 }, async (t) => {
+  const root = isolated(t);
+  installSidecars(root);
+  const session = "session-bg-before-start";
+  const okLog = join(root, "ok-bg.log");
+  const badLog = join(root, "bad-bg.log");
+  writeFileSync(okLog, "ok-tail-marker\n");
+  writeFileSync(`${okLog}.status`, "0\n");
+  writeFileSync(badLog, "bad-tail-marker\n");
+  writeFileSync(`${badLog}.status`, "3\n");
+  const sidecar = join(root, ".pi", "workforce", "bin", "wf-bg-watch");
+  const addJob = (logPath: string, label: string) => new Promise<void>((resolve, reject) => {
+    const dead = spawn("sh", ["-c", "exit 0"]);
+    dead.on("error", reject);
+    dead.on("exit", () => {
+      const added = spawnSync("python3", [sidecar, "add", "--pid", String(dead.pid), "--session", session,
+        "--label", label, "--log", logPath, "--exit-file", `${logPath}.status`],
+      { cwd: root, env: process.env, encoding: "utf8", timeout: 2000 });
+      if (added.status !== 0) reject(new Error(added.stderr));
+      else resolve();
+    });
+  });
+  await addJob(okLog, "ok-job");
+  await addJob(badLog, "bad-job");
+  const { handlers, ctx, notifications } = guardHarness(root, session, true);
+  const event: any = { systemPromptOptions: { sections: {} }, systemPrompt: "base" };
+  await handlers.get("before_agent_start")!(event, ctx);
+  const section = event.systemPromptOptions.sections["workforce-bg"];
+  assert.match(section, /Background job ended/);
+  assert.match(section, /ok-tail-marker/);
+  assert.match(section, /bad-tail-marker/);
+  assert.match(section, /exit code: 3/);
+  assert.equal(notifications.length, 1, "the zero-exit job stays silent; the nonzero job gets one short line");
+  assert.match(notifications[0], /exit code 3/);
+  assert.doesNotMatch(notifications[0], /ok-tail-marker|bad-tail-marker|bad-bg\.log|Last output/);
 });
 
 test("session_shutdown clears the background wake timer", { concurrency: false, timeout: 10000 }, async (t) => {

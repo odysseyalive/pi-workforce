@@ -754,8 +754,20 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
     }
     return sample.running;
   };
+  const backgroundUserLine = (notice: any): string | undefined => {
+    const exitCode = notice?.exitCode;
+    if (exitCode === undefined || exitCode === null || Number(exitCode) === 0) return undefined;
+    return `Workforce background job ended with exit code ${exitCode}.`;
+  };
+  const notifyBackgroundUser = (ctx: any, notice: any) => {
+    const line = backgroundUserLine(notice);
+    if (!line) return;
+    if (ctx?.hasUI && typeof ctx.ui?.notify === "function") ctx.ui.notify(line, "warning");
+    else process.stderr.write(line + "\n");
+  };
   const deliverBackgroundNotice = (ctx: any, notice: any) => {
     const content = `Workforce background: ${formatBackgroundNotice(notice)}`;
+    notifyBackgroundUser(ctx, notice);
     const sendMessage = (pi as any).sendMessage;
     if (typeof sendMessage !== "function") {
       process.stderr.write("Workforce background delivery degraded: pi.sendMessage unavailable\n");
@@ -768,7 +780,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       const pending = sendMessage.call(pi, {
         customType: "workforce-background",
         content,
-        display: true,
+        display: false,
         details: notice,
       }, { triggerTurn: true, deliverAs: "steer" });
       if (pending && typeof pending.catch === "function") pending.catch(fail);
@@ -816,10 +828,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
     const current = event.systemPromptOptions.sections["workforce-bg"];
     const lines = messages.map((message) => `- ${message}`);
     event.systemPromptOptions.sections["workforce-bg"] = current ? `${current}\n${lines.join("\n")}` : lines.join("\n");
-    for (const message of messages) {
-      if (ctx.hasUI) ctx.ui.notify(`Workforce background: ${message}`, "info");
-      else process.stderr.write(`Workforce background: ${message}\n`);
-    }
+    for (const notice of notices) notifyBackgroundUser(ctx, notice);
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {

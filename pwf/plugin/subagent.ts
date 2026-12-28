@@ -989,7 +989,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       const pending = sendMessage.call(pi, {
         customType: SUBAGENT_RESULT_CUSTOM_TYPE,
         content,
-        display: true,
+        display: false,
         details,
       }, { triggerTurn: !stopped, deliverAs: "steer" });
       if (pending && typeof pending.catch === "function") pending.catch(fail);

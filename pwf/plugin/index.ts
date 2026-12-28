@@ -890,7 +890,7 @@ export default function workforce(pi: ExtensionAPI): void {
           withStateLock(ctx.cwd, () => appendOwnedJsonl(ctx.cwd, target, record, "pwf/plugin/jury.ts:runJury"));
           const juryText = renderJuryVisible(record);
           if (juryText) event.entries.push({ type: "custom_message", customType: "workforce-jury",
-            content: juryText, display: true });
+            content: juryText, display: false });
           if (result.verdict) notify(ctx, `Workforce jury ${targetId}: ${result.verdict.ok} — ${result.verdict.reason}`,
             result.verdict.ok === "yes" ? "info" : "warning");
           if (shouldContinue(result.verdict)) {
@@ -900,7 +900,7 @@ export default function workforce(pi: ExtensionAPI): void {
               return {
                 continue: true,
                 entries: [...event.entries, { type: "custom_message", customType: "workforce-jury-no",
-                  content: "Stop hook reported a problem:\n" + continuationReason(result.verdict!, [], undefined, numericCounts), display: true }],
+                  content: "Stop hook reported a problem:\n" + continuationReason(result.verdict!, [], undefined, numericCounts), display: false }],
               };
             }
           } else {
@@ -963,7 +963,7 @@ export default function workforce(pi: ExtensionAPI): void {
           sampled: false, asks: line || null,
         });
         event.entries.push({ type: "custom_message", customType: "workforce-stop",
-          content: stopLine, display: true });
+          content: stopLine, display: false });
         const gateSkipped = skipGateTurn.delete(session);
         const promise = unfinished(reply, { running });
         if (promise) {
@@ -972,7 +972,7 @@ export default function workforce(pi: ExtensionAPI): void {
           return {
             entries: [...event.entries, { type: "custom_message", customType: "workforce-promise",
               content: "You said you would " + promise + ", and the turn ended. Do it now, or present " +
-                "the user with the choice if the work cannot continue without one.", display: true }],
+                "the user with the choice if the work cannot continue without one.", display: false }],
             continue: true,
           };
         }
@@ -982,7 +982,7 @@ export default function workforce(pi: ExtensionAPI): void {
           refreshWorkforceUi(ctx, session, issueId);
           return {
             entries: [...event.entries, { type: "custom_message", customType: "workforce-asks",
-              content: "Stop hook reported a problem:\n" + line, display: true }], continue: true,
+              content: "Stop hook reported a problem:\n" + line, display: false }], continue: true,
           };
         }
         if (!gateDisabled && !gateSkipped) {
@@ -994,7 +994,7 @@ export default function workforce(pi: ExtensionAPI): void {
               refreshWorkforceUi(ctx, session, issueId);
               return {
                 entries: [...event.entries, { type: "custom_message", customType: "workforce-plan-correction",
-                  content: "Stop hook reported a problem:\n" + bad, display: true }],
+                  content: "Stop hook reported a problem:\n" + bad, display: false }],
                 continue: true,
               };
             }
@@ -1008,7 +1008,7 @@ export default function workforce(pi: ExtensionAPI): void {
             refreshWorkforceUi(ctx, session, issueId);
             return {
               entries: [...event.entries, { type: "custom_message", customType: "workforce-gate-correction",
-                content: "Stop hook reported a problem:\n" + (decision.reason || correctionText(issueId, decision.missing as any)), display: true }],
+                content: "Stop hook reported a problem:\n" + (decision.reason || correctionText(issueId, decision.missing as any)), display: false }],
               continue: true,
             };
           }
