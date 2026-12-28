@@ -303,7 +303,8 @@ scripts, non-starting (exit 126/127 or spawn error), timed-out hooks, and script
 timeout faults. `--check --json` prints the same result with entry/unique-command/dedupe counts.
 Settings give one decision per hook that matters. Apply writes `.pi/workforce/convert-report.json` and `.md`; `--undo`
 restores an unchanged `AGENTS.md` or `.pi/workforce/model-modes.json` and removes unchanged
-created files, the hook list included, so that no carried hook or deny rule works any more.
+created files, the hook list included, so that no carried hook or deny rule works any more. When the project
+has hooks or deny rules, it first asks for a typed `yes`, as `--forget-hooks` does.
 
 ### Claude hooks and deny rules in Pi
 
@@ -327,7 +328,8 @@ deny rules allow. The ways out, in this order:
 3. Accept a shorter list: answer the question that Pi asks with your next message, or use `--approve-hooks`.
 4. Give the guards up: `pwf convert --forget-hooks --project 'DIR'` in a terminal outside Pi. It lists
    the deny rules and the number of hooks that stop protecting the project and waits until you type `yes`.
-   It only drops the record and changes no file of the project; `--undo` also takes the converted agents and skills away.
+   It only drops the record and changes no file of the project; `--undo` asks the same and also takes the
+   converted agents and skills away.
 
 A new project in the folder of an old one needs none of this: when nothing of the conversion and no
 Claude hook is left, a new session in a window drops the record and says so in one line.

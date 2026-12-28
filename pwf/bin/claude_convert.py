@@ -6376,15 +6376,11 @@ def approve_hooks(project):
 def forget_hooks(project):
     """pwf convert --forget-hooks: on the user's typed yes, Pi no longer looks for the project's
     hooks and deny rules."""
-    if not hook_approvals.on_terminal():
-        # The model could switch the project's guards off with it.
-        print("Refused: only you can give the guards of a project up. Run it in a terminal outside Pi.")
+    refusal = hook_approvals.keep_guards(project) if hook_approvals.on_terminal() else hook_approvals.ONLY_YOU
+    if refusal:
+        print(refusal)
         return 1
     name = os.path.realpath(str(project))
-    guards = hook_approvals.known_guards(project)
-    if guards and not hook_approvals.ask_on_terminal(project, guards, give_up=True):
-        print("Nothing changed: you did not type yes.")
-        return 1
     try:
         known = hook_approvals.forget(project)
     except OSError as error:
@@ -6397,10 +6393,9 @@ def forget_hooks(project):
 
 def undo_project(project):
     project = os.path.abspath(str(project))
-    if hook_approvals.guards_known(project) and hook_approvals.inside_pi():
-        # The model could switch the project's guards off with it.
-        return {"version": 1, "tool": "pwf convert", "action": "undo", "project": project,
-                "error": "refused inside Pi: this project has hooks or deny rules; run --undo in a terminal"}
+    refusal = hook_approvals.keep_guards(project)
+    if refusal:
+        return {"version": 1, "tool": "pwf convert", "action": "undo", "project": project, "error": refusal}
     try:
         hook_approvals.forget(project)
     except OSError as error:
@@ -6423,9 +6418,6 @@ def undo_project(project):
         "conflicts": [],
         "reportRemoved": False,
     }
-    if hook_approvals.guards_known(project):
-        result["guards"] = ("still known: Pi stops the calls they would have checked, until you run "
-                            "--undo in a terminal")
     if os.path.islink(report_path) or not os.path.isfile(report_path):
         result["note"] = "no convert report found; nothing to undo"
         return result
@@ -7315,7 +7307,10 @@ def convert_cli(argv=None):
     parser = argparse.ArgumentParser(prog="pwf convert")
     parser.add_argument("--project", default=".")
     parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--undo", action="store_true")
+    parser.add_argument("--undo", action="store_true",
+                        help="take the conversion back; for a project with hooks or deny rules it "
+                             "says what stops being protected and waits for a typed yes, on a "
+                             "terminal outside Pi")
     parser.add_argument("--accept-instructions", action="store_true",
                         help="alias for --accept-agents-md")
     parser.add_argument("--accept-agents-md", action="store_true",

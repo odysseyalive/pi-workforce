@@ -205,9 +205,21 @@ def known_guards(project):
             + (["%d hook%s" % (hooks, "" if hooks == 1 else "s")] if hooks else []))
 
 
-def guards_known(project):
-    entry = _load()["guards"].get(os.path.realpath(str(project)))
-    return isinstance(entry, dict) and not entry.get("givenUp")
+ONLY_YOU = ("Refused: only you can give the guards of a project up. Run it in a terminal outside Pi "
+            "and type yes.")
+
+
+def keep_guards(project):
+    """Why the known guards of a project stay, in words for the user. None when it has none, or when
+    the user typed yes to go on without them. The model could switch them off otherwise."""
+    guards = known_guards(project)
+    if not guards:
+        return None
+    if not on_terminal():
+        return ONLY_YOU
+    if not ask_on_terminal(project, guards, give_up=True):
+        return "Nothing changed: you did not type yes."
+    return None
 
 
 def on_terminal():

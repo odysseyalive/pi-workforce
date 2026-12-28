@@ -1385,7 +1385,8 @@ class HooksManifestTests(ConvertTestBase):
         self.assertEqual(["1. echo changed (Stop)", "GONE or changed: 1 hook that the earlier list had"],
                          hook_approvals.ask_on_terminal.call_args[0][1])
         self.assertEqual(cc.sha_file(str(manifest)), self._approvals()[project]["sha256"])
-        cc.undo_project(str(self.project))
+        with mock.patch.object(hook_approvals, "on_terminal", return_value=True):
+            cc.undo_project(str(self.project))
         self.assertEqual({}, self._approvals())
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(1, cc.convert_cli(["--approve-hooks", "--project", str(self.root)]))
@@ -1504,10 +1505,11 @@ class HooksManifestTests(ConvertTestBase):
         self.assertEqual(["Read(.env)"], self._guards()["deny"])
 
         with mock.patch.object(hook_approvals, "inside_pi", return_value=True):
-            self.assertIn("refused inside Pi", cc.undo_project(str(self.project))["error"])
+            self.assertIn("in a terminal outside Pi and type yes", cc.undo_project(str(self.project))["error"])
         self.assertTrue((self.project / ".pi" / "workforce" / "claude-hooks.json").exists())
         with mock.patch.object(hook_approvals, "on_terminal", return_value=False):
-            self.assertIn("still known", cc.undo_project(str(self.project))["guards"])
+            self.assertIn("in a terminal outside Pi and type yes", cc.undo_project(str(self.project))["error"])
+        self.assertTrue((self.project / ".pi" / "workforce" / "claude-hooks.json").exists())
         self.assertEqual(["Read(.env)"], self._guards()["deny"])
         with mock.patch.object(hook_approvals, "on_terminal", return_value=True):
             cc.undo_project(str(self.project))
@@ -1533,6 +1535,41 @@ class HooksManifestTests(ConvertTestBase):
             with mock.patch.object(hook_approvals, "ask_on_terminal", side_effect=AssertionError("nothing to ask about")):
                 self.assertEqual(0, cc.convert_cli(["--forget-hooks", "--project", str(self.project)]))
         self.assertEqual(before, listed.read_bytes())
+
+    @unittest.skipIf(REAL_INSIDE_PI(), "these tests run inside Pi, where nobody can approve")
+    def test_undo_of_a_project_with_guards_needs_a_typed_yes(self):
+        write(self.claude("agents/helper.md"), "---\nname: helper\ndescription: Helps with the shop.\n---\nHelp.\n")
+        write(self.claude("settings.json"), json.dumps({"permissions": {"deny": ["Read(.env)"]}}))
+        self.convert(apply=True, accept_hooks=True)
+        made = [self.project / ".pi" / rel for rel in ("workforce/claude-hooks.json", "agents/helper.md")]
+        env = {key: value for key, value in self.env.items() if key not in ("PI_CODING_AGENT", "PI_SESSION_ID")}
+        for start, more in ((["setsid", "-w"], {}), ([], {"PI_CODING_AGENT": "true"})):
+            proc = subprocess.run(start + [self.pwf, "convert", "--undo", "--project", str(self.project)], input="yes\n",
+                                  env=dict(env, **more), stdout=subprocess.PIPE, universal_newlines=True)
+            self.assertEqual(1, proc.returncode, proc.stdout)
+            self.assertRegex(proc.stdout, r"\ARefused: [^\n]*in a terminal outside Pi and type yes\.\n\Z")
+        for answer in (b"\n", b"y\n"):
+            code, screen = self._on_terminal(answer, "--undo")
+            self.assertEqual(1, code, screen)
+            self.assertIn("Nothing changed", screen)
+        self.assertRegex(screen, r"no longer protected by these:\s+deny rule Read\(\.env\)\s")
+        self.assertEqual(["Read(.env)"], self._guards()["deny"])
+        self.assertEqual([True, True], [path.exists() for path in made])
+        code, screen = self._on_terminal(b"yes\n", "--undo")
+        self.assertEqual(0, code, screen)
+        self.assertTrue(self._guards()["givenUp"])
+        self.assertEqual([False, False], [path.exists() for path in made])
+
+    @unittest.skipIf(REAL_INSIDE_PI(), "these tests run inside Pi, where nobody can approve")
+    def test_undo_of_a_project_without_guards_asks_nothing(self):
+        write(self.claude("agents/helper.md"), "---\nname: helper\ndescription: Helps with the shop.\n---\nHelp.\n")
+        self.convert(apply=True)
+        code, screen = self._on_terminal(b"", "--undo")
+        self.assertEqual(0, code, screen)
+        self.assertNotIn("Type yes", screen)
+        self.convert(apply=True)
+        code, out, _err = self.run_cli("--undo", env=dict(self.env, PI_CODING_AGENT="true"))
+        self.assertEqual((0, True), (code, ".pi/agents/helper.md" in json.loads(out)["removed"]))
 
     @unittest.skipIf(REAL_INSIDE_PI(), "these tests run inside Pi, where nobody can approve")
     def test_giving_the_guards_up_needs_a_typed_yes_and_says_what_stops(self):
@@ -2047,9 +2084,8 @@ class HooksManifestTests(ConvertTestBase):
         self.assertEqual(report2["manifest"]["sha256"],
                          cc.sha_bytes(first_bytes))
         # Undo removes the unedited manifest but never user scripts/.claude.
-        code, undo_out, err3 = self.run_cli("--undo")
-        self.assertEqual(0, code, err3)
-        undo1 = json.loads(undo_out)
+        with mock.patch.object(hook_approvals, "on_terminal", return_value=True):
+            undo1 = cc.undo_project(str(self.project))
         self.assertIn(".pi/workforce/claude-hooks.json", undo1["removed"])
         self.assertFalse(manifest_path.exists())
         self.assertTrue((self.claude("hooks/guard.sh")).is_file())
@@ -2072,9 +2108,8 @@ class HooksManifestTests(ConvertTestBase):
         self.assertTrue(any(c.get("targetRelative") ==
                             ".pi/workforce/claude-hooks.json"
                             for c in report4["changedSince"]))
-        code, undo_out2, err6 = self.run_cli("--undo")
-        self.assertEqual(0, code, err6)
-        undo2 = json.loads(undo_out2)
+        with mock.patch.object(hook_approvals, "on_terminal", return_value=True):
+            undo2 = cc.undo_project(str(self.project))
         self.assertIn(".pi/workforce/claude-hooks.json", undo2["keptEdited"])
         self.assertIn(".pi/workforce/claude-hooks.json", undo2["kept"])
         self.assertTrue(any(c.get("target") == ".pi/workforce/claude-hooks.json"

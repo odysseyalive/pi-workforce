@@ -97,11 +97,6 @@ When the user looked at the project in Pi and did not trust it, its hooks do not
 
 Say that `.pi/workforce/claude-hooks.json` should be committed when hooks or deny rules were carried: a clone or another worktree has none without it. When the settings in `.claude` change later, Pi says so at the start of a session, and the conversion is run again.
 
-Give a short summary of what was converted, what was left as a decision or not carried over, and how to undo:
+Give a short summary of what was converted, what was left as a decision or not carried over, and how to undo: the user types `convert --undo --project '<path>'` in a terminal outside Pi. A session does not run it.
 
-```bash
-PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
-"$PWF" convert --project /path/to/claude-project --undo
-```
-
-`--undo` restores an unchanged `AGENTS.md` or `.pi/workforce/model-modes.json`, and removes unchanged files created by the converter (including an accepted model-modes file and the list of hooks: after that no hook and no deny rule works in Pi; the scripts and the Claude settings stay). When the project has hooks or deny rules, Pi refuses `--undo` from inside a session: the user runs it in a terminal. End by saying the Claude project keeps working unchanged beside the converted Pi project.
+`--undo` restores an unchanged `AGENTS.md` or `.pi/workforce/model-modes.json`, and removes unchanged files created by the converter (including an accepted model-modes file and the list of hooks: after that no hook and no deny rule works in Pi; the scripts and the Claude settings stay). When the project has hooks or deny rules, it first lists what stops protecting it and waits until the user types `yes`. End by saying the Claude project keeps working unchanged beside the converted Pi project.

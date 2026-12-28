@@ -1,5 +1,5 @@
-/** The shell commands that would answer for the user: `pwf convert --approve-hooks` and
- * `--forget-hooks`, and writes into the folder where the approvals are kept.
+/** The shell commands that would answer for the user: `pwf convert --approve-hooks`,
+ * `--forget-hooks` and `--undo`, and writes into the folder where the approvals are kept.
  *
  * A filter on text. It stops the ways a model writes by itself, not every way there is. Behind it
  * stand the typed yes, which needs a terminal, and `pwf`, which refuses both options inside Pi.
@@ -17,7 +17,7 @@ import { isWrapper, nestedShellCode, SHELLS, shellActions } from "./shell-words.
 const FOLDER_REASON = "the workforce folder of the agent holds the user's approvals; a shell command may read it, and " +
   "may change only its bin, references, agents, audit, data and skills";
 
-const USER_OPTIONS = ["--approve-hooks", "--forget-hooks"];
+const USER_OPTIONS = ["--approve-hooks", "--forget-hooks", "--undo"];
 const PWF = /(?:^|\/)(?:pwf|claude_convert(?:\.py)?)$/;
 
 /** Programs whose words are text or names to look at. */
@@ -36,10 +36,10 @@ const isDynamic = (word: string): boolean => /[$`]/.test(word);
 /** A program or file whose name the text does not show. */
 const hidesName = (word: string): boolean => /[$`*?{}]|\[.+\]/.test(basename(word));
 
-/** One of the two options. `pwf` takes them shortened as well; for any other program `--f`, `--for`,
- * `--forget` and `--approve` are options of its own. */
+/** One of these options. `pwf` takes them shortened as well; for any other program `--f`, `--for`,
+ * `--forget`, `--approve` and `--undo` are options of its own. */
 function isUserOption(word: string, forPwf: boolean): boolean {
-  return (forPwf ? /^--(?:appr|f)/ : /^--(?:approve|forget)-/).test(word) && USER_OPTIONS.some((option) => option.startsWith(word));
+  return (forPwf ? /^--(?:appr|f|u)/ : /^--(?:approve|forget)-/).test(word) && USER_OPTIONS.some((option) => option.startsWith(word));
 }
 
 /** Whether a text holds one of them, also shortened. */
@@ -54,7 +54,9 @@ export function approvalBashReason(command: string, cwd: string): string | undef
   const actions = shellActions(command);
   const scripts = ownScripts(command, actions);
   const code = [interpreterCode(command, actions), ...scripts.filter((script) => script.code).map(({ text }) => text)].join("\n");
-  if (answersForUser(command, actions, plainText(code))) return APPROVAL_REASON;
+  if (answersForUser(command, actions, plainText(code))) {
+    return `${APPROVAL_REASON}, and only the user takes a conversion back; ask the user to type the command in a terminal outside Pi`;
+  }
   if (writesApprovals(command, actions, code, cwd)) return FOLDER_REASON;
   for (const { text } of scripts.filter((script) => !script.code)) {
     const reason = approvalBashReason(text, cwd);
@@ -78,7 +80,9 @@ function answersForUser(command: string, actions: string[][], code: string): boo
     if (forPwf && namesUserOption(whole) && /convert/.test(whole) &&
       (/^(?:xargs|parallel)$/.test(name) || args.some(isDynamic))) return true;
   }
-  return /convert/.test(code) && namesUserOption(code) && STARTS_PROGRAM.test(code);
+  // Code often hides the program it starts, but --undo is a word that other programs know.
+  const inCode = /\bpwf\b|claude_convert/.test(code) ? code : code.replace(/--u\w*/g, "");
+  return /convert/.test(code) && namesUserOption(inCode) && STARTS_PROGRAM.test(code);
 }
 
 function writesApprovals(command: string, actions: string[][], code: string, start: string): boolean {

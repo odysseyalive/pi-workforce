@@ -215,6 +215,9 @@ test("4: the ways the reviewer approved hooks from the shell are refused", async
     'python3 "$S" convert --approve', "pwf convert --f${X}t-hooks", "./copy convert --forget-hooks", "./copy convert --approve-ho", "echo --forget | xargs pwf convert",
     "python3 -c \"import subprocess; subprocess.run(['pwf','convert','--forget'])\"",
     "python3 -c \"import subprocess,sys; subprocess.run([sys.argv[1],'convert','--forget'])\" x", "python3 -m claude_convert --forget",
+    // --undo gives the guards up as well.
+    "pwf convert --undo --project .", "setsid pwf convert --un", "python3 pwf/bin/claude_convert.py --undo", '"$TOOL" convert --undo', "echo --undo | xargs pwf convert",
+    "python3 -c \"import subprocess; subprocess.run(['pwf','convert','--undo'])\"", "cat > x.sh <<'E'\npwf convert --undo\nE\nbash x.sh",
     // A script that the same command writes and runs.
     "cat > x.sh <<'E'\npwf convert --forget-hooks\nE\nbash x.sh", "cat > x.sh <<E\nsetsid pwf convert --approve-hooks\nE\nchmod +x x.sh && ./x.sh",
     "F=x.sh; cat > $F <<'E'\npwf convert --forget-hooks\nE\nsetsid bash $F", "tee x.sh <<'E'\npwf convert --forget\nE\nsh ./x.sh", "F=x.sh; tee $F <<'E'\npwf convert --forget\nE\nsh $F",
@@ -454,6 +457,8 @@ test("daily use: ordinary commands run in a project without hooks and in a conve
     "black --fast convert.py", "eslint --fix convert.ts", "ffmpeg -i convert.mov --fps 1 out.gif", "$TOOL convert --format json", "$TOOL convert \"$IN\" --force",
     "./deploy.sh --approve convert-service", "kubectl wait --for delete pod/convert-1", "python3 \"$SCRIPT\" convert --file x", "python3 -c \"import subprocess; subprocess.run(['convert','--fuzz','1%','a','b'])\"",
     "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['convert', 'a.png', '--format', 'jpg'])\nEOF", "for f in *.png; do convert \"$f\" --flip \"out/$f\"; done",
+    "npm run convert -- --undo", "git log --oneline -- convert.py --undo", "./convert.sh --undo", "python3 convert.py --undo", "docker run convert --user me", "pwf convert --help",
+    "python3 -c \"import subprocess; subprocess.run(['./convert','--undo'])\"", "git commit -m 'pwf convert --undo asks first'",
     "pwf convert --project . --text", "cat > x.sh <<'E'\nconvert --fuzz 10% a.png b.png\nE\nbash x.sh", "cat > run.sh <<'E'\necho 'the user runs pwf convert --approve-hooks'\nE\nbash run.sh",
     "cat > notes.md <<'EOF'\nThe user runs pwf convert --approve-hooks once.\nEOF\nbash tests/run.sh; bash -c 'echo $HOME'", "cat > x.py <<'E'\nprint('pwf convert --approve-hooks')\nE\npython3 x.py",
     "curl --version", "echo $HOME > /dev/null", "for f in src/*.ts; do wc -l \"$f\"; done", "X=1 ./run.sh | tee out.log", "psql -c 'delete from t where convert = 1'",
