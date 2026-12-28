@@ -24,7 +24,8 @@ The dry run writes nothing. `--text` prints the readable report. Show the user i
 
 - **What converts**: skills and their folders, agents, commands, and `.mcp.json` to `.pi/` targets, with path rewrites listed.
 - **What needs a decision**: when both `CLAUDE.md` and `AGENTS.md` exist, whether to merge the proposed new text into `AGENTS.md`; `.claude/rules/*.md` text for `AGENTS.md`; the proposed Pi org chart `## Roles` table built from the converted agents; proposed project model-mode rows from converted agents that name an Anthropic model and effort/thinking (written only to `.pi/workforce/model-modes.json` and used only in `anthropic` mode; `single` mode is unchanged); open handoffs; any target conflicts; one decision per settings hook that matters; and one decision per project skill/agent whose name clashes with a Pi Workforce shipped name. Leftover `.claude/...` paths in converted bodies and `.claude/workforce` records are information with a count (details in `convert-report.json`), not decisions.
-- **What does not carry over**: hooks and deny rules are listed but nothing enforces them in Pi; secrets in `.mcp.json` are redacted to `${NAME}` placeholders and are never printed, and the user must set those variables in the environment; open handoffs are not copied by default; model and effort fields are dropped from handbooks by the one-model rule (the proposed model-mode rows are the opt-in alternative); `@path` imports, Claude shell-expansion `!` lines, and tool names Pi does not have are listed by file and line.
+- **Hooks and deny rules**: with the user's yes (`--accept-hooks`) the project's own hook commands and its `permissions.deny` rules work in Pi as well, for the main session and for its agents. They are plain code, not advice to the model: when the event and the matcher match, Pi waits, runs the hook, and then goes on. A block or a deny rule wins over everything else, and a hook that says "allow" lifts nothing. A guard before a tool call that cannot start or takes too long stops the call. The report names every hook with its event and script and every deny rule. Read out each line with `NOT PROTECTED IN PI`: that hook or rule does nothing in Pi, or less than in Claude Code. See "What hooks do in Pi" below.
+- **What does not carry over**: secrets in `.mcp.json` are redacted to `${NAME}` placeholders and are never printed, and the user must set those variables in the environment; open handoffs are not copied by default; model and effort fields are dropped from handbooks by the one-model rule (the proposed model-mode rows are the opt-in alternative); `@path` imports, Claude shell-expansion `!` lines, and tool names Pi does not have are listed by file and line.
 - **Name clashes**: for a project's own skill or agent clashing with a Pi Workforce shipped name, the dry run recommends `--project-wins NAME`: Pi gives trusted project `.pi/skills` and `.pi/agents` precedence over user/installed copies (verified on Pi 1.12), so converting to project `.pi/` replaces Pi's copy in this project only. The other choices are `--rename-clash NAME=NEW` and `--keep-clash NAME` (also the safe default with no flag). Clashes from claude-workforce itself stay "Pi Workforce has its own" and are not converted.
 - **Safety**: the Claude source tree is never changed, and the Claude project keeps working unchanged beside the Pi files.
 
@@ -47,7 +48,7 @@ Then handle the parts that need judgement one by one with the user:
 2. **Org chart proposal**: show the proposed `## Roles` table built from the converted agents, then run `--apply --accept-org-chart` only on yes. It never overwrites an existing `.pi/workforce/org-chart.md`.
 3. **Model-mode row proposal**: show the proposed per-agent rows for `.pi/workforce/model-modes.json` (used only in `anthropic` mode; `single` mode is unchanged), then run `--apply --accept-model-rows` only on yes. It merges with an existing file, preserving unrelated rows, provider, and mode; a conflicting existing row is reported and never silently overwritten.
 4. **Handoffs**: explain that open handoffs are decisions, not copied by default. Copy only handoffs the user names with `--apply --copy-handoff NAME`. Tell the user the Claude source handoff stays untouched and still counts as open in Claude.
-5. **Hooks and tool names**: walk through each hook decision, the deny rules, and the tool names in bodies that do not exist in Pi; rewrite or add a Pi extension guard only where the user chooses.
+5. **Hooks and deny rules**: show the hooks and deny rules with their script or text, say that these commands will run on this computer without a further question, then run `--apply --accept-hooks` only on yes. That one yes covers all of them. The scripts stay where they are; only the list `.pi/workforce/claude-hooks.json` is written. Tool names in bodies that do not exist in Pi: go through them, and rewrite only where the user chooses.
 6. **Name clashes**: for each project-origin skill/agent clash, choose with the user. Recommended: `--apply --project-wins NAME` (repeatable; `--project-wins all` chooses every project-origin clash; it writes project `.pi/` files only and never overwrites Pi's shipped/user copies). Or `--apply --rename-clash NAME=NEW` to convert under a new name, or `--apply --keep-clash NAME` to keep Pi's.
 
 ## Verify
@@ -59,7 +60,34 @@ PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
 "$PWF" convert --project /path/to/claude-project --check
 ```
 
-It prints one line per fault and nothing when clean; nonzero exit means faults to fix. Paths that were already missing in the Claude source are printed separately as "already missing in the Claude project" and do not fail the check. The check also validates and runs each carried hook/guard once per dedupe key in the project directory with `CLAUDE_PROJECT_DIR` set and a harmless synthetic event payload on stdin; running `--check` is your explicit consent to execute those project hook scripts once, and the converter writes nothing. It reports hook id, event/matcher, script or inline command, validation faults (missing, not executable, not regular, symlink, not readable), non-starting (exit 126/127 or spawn error), timed-out hooks, and script exit codes, and exits nonzero on any such fault.
+Say before you run it that it starts every carried hook once, with a made-up event. It prints one line per fault and nothing when clean; nonzero exit means faults to fix. Paths that were already missing in the Claude source are printed separately as "already missing in the Claude project" and do not fail the check. The check also validates and runs each carried hook/guard once per dedupe key in the project directory with `CLAUDE_PROJECT_DIR` set and a harmless synthetic event payload on stdin; running `--check` is your explicit consent to execute those project hook scripts once, and the converter writes nothing. It reports hook id, event/matcher, script or inline command, validation faults (missing, not executable, not regular, symlink, not readable), non-starting (exit 126/127 or spawn error), timed-out hooks, and script exit codes, and exits nonzero on any such fault.
+
+## What hooks do in Pi
+
+| Claude Code event | In Pi |
+|---|---|
+| `PreToolUse` | before a tool call; can stop it, or ask the user (without a window to ask in, it stops the call) |
+| `PostToolUse` | after a tool call; its text goes to the model with the result |
+| `UserPromptSubmit` | for a prompt that the user or another agent typed; can stop it, the user sees why; its text goes to the model |
+| `SessionStart` | `startup`, `resume`, `clear`, `fork`, and `compact` after a compaction; its text goes to the model with the next request |
+| `Stop` | when the main session would end its turn and the work list does not continue it; can make it go on, at most 8 times in a row |
+| `SubagentStop` | the same, inside an agent |
+| `PreCompact` | before a compaction, `manual` or `auto`; can cancel it |
+| `SessionEnd` | when the session ends; 1.5 seconds unless the hook sets a `timeout` |
+
+In an agent the tool hooks run as well; `UserPromptSubmit`, `SessionStart`, `SessionEnd` and `Stop` are for the main session only. A hook in a skill's own file is active from the moment the skill is started or its `SKILL.md` is read; one in an agent's own file, while that agent runs.
+
+Not protected in Pi. Tell the user when the report shows one of these:
+
+- events Pi does not have, such as `Notification`, `PostCompact`, `SubagentStart` and `PostToolUseFailure`
+- tools Pi does not have, such as `NotebookEdit`, and deny rules for them, such as `WebFetch`; a deny rule for a whole MCP server
+- hooks that are not a command: `prompt`, `agent`, `http` and `mcp_tool`
+- a background hook (`async`) before a tool call: it runs beside the call and cannot stop it, and what it prints is not passed on
+- the `if` field: the hook runs for every call its matcher fits
+- what a hook asks for beyond a block, a question or text: changed tool input or output, a session title, `CLAUDE_ENV_FILE`, instructions for a compaction summary
+- commands the user types with `!` and edits made outside Pi, as in Claude Code
+
+When a message says that `claude-hooks.json` is unusable, Pi stops every tool call until it is repaired. The user deletes that file and runs `convert --apply --accept-hooks` again; the converter leaves a changed file alone. When the user looked at the project in Pi and did not trust it, its hooks do not run; its deny rules do.
 
 ## Finish
 
@@ -70,4 +98,4 @@ PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
 "$PWF" convert --project /path/to/claude-project --undo
 ```
 
-`--undo` restores an unchanged `AGENTS.md` or `.pi/workforce/model-modes.json`, and removes unchanged files created by the converter (including an accepted model-modes file). End by saying the Claude project keeps working unchanged beside the converted Pi project.
+`--undo` restores an unchanged `AGENTS.md` or `.pi/workforce/model-modes.json`, and removes unchanged files created by the converter (including an accepted model-modes file and the list of hooks: after that no hook and no deny rule works in Pi; the scripts and the Claude settings stay). End by saying the Claude project keeps working unchanged beside the converted Pi project.

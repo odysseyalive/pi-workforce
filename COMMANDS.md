@@ -245,6 +245,7 @@ PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
 "$PWF" convert --project DIR --apply
 "$PWF" convert --project DIR --apply --accept-agents-md --accept-org-chart --accept-model-rows --copy-handoff NAME
 "$PWF" convert --project DIR --apply --project-wins NAME --rename-clash OLD=NEW --keep-clash NAME
+"$PWF" convert --project DIR --apply --accept-hooks
 "$PWF" convert --project DIR --undo
 "$PWF" convert --project DIR --check
 ```
@@ -253,7 +254,8 @@ Inside Pi, ask "convert this Claude project to Pi" or invoke `/skill:convert-cla
 run writes nothing and reports in plain words what converts, what needs a decision, and what does
 not carry over.
 Secrets in `.mcp.json` are redacted to `${NAME}` placeholders that must be set in the environment
-and are never printed. Hooks and deny rules are listed but not enforced in Pi. Open handoffs are
+and are never printed. With `--accept-hooks` the project's own
+hook commands and `permissions.deny` rules work in Pi too (see below). Open handoffs are
 decisions and are copied only when named with `--copy-handoff`; the Claude source stays unchanged
 and keeps working beside the converted files. Both `CLAUDE.md` and `AGENTS.md` is a decision:
 `--accept-agents-md` merges only the proposed new content into `AGENTS.md` and never writes
@@ -282,7 +284,37 @@ scripts, non-starting (exit 126/127 or spawn error), timed-out hooks, and script
 timeout faults. `--check --json` prints the same result with entry/unique-command/dedupe counts.
 Settings give one decision per hook that matters. Apply writes `.pi/workforce/convert-report.json` and `.md`; `--undo`
 restores an unchanged `AGENTS.md` or `.pi/workforce/model-modes.json` and removes unchanged
-created files.
+created files, the hook list included, so that no carried hook or deny rule works any more.
+
+### Claude hooks and deny rules in Pi
+
+`--apply --accept-hooks` writes `.pi/workforce/claude-hooks.json` (mode `0600`); the hook scripts
+stay where they are. No session can change that file: writes from tools and shell commands are
+refused, only `pwf convert` writes it. Without `--accept-hooks` nothing is carried.
+
+The hooks are code, not a rule for the model. When event and matcher match, Pi waits, runs all
+matching commands at the same time (`sh -c`, project folder, `CLAUDE_PROJECT_DIR` set, the event as
+JSON on stdin), and then goes on. A block wins over everything, an "allow" lifts nothing. A
+`PreToolUse` command that is missing, not executable or too slow stops the call; exit 2 or a JSON
+block stops it; any other exit code lets it go on and shows one line. Every line names the script.
+Timeouts when the hook sets none: 600 s, `UserPromptSubmit` 30 s, `SessionEnd` 1.5 s.
+
+- Carried: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`, `Stop`,
+  `SubagentStop`, `PreCompact`. Agents run the tool hooks, `SubagentStop` and `PreCompact`.
+- A `Stop` hook runs when the work list, the gate and the jury let the turn end. After 8
+  continuations in a row without a tool call the turn ends.
+- MCP names: Pi writes `mcp__my_server__x` for `mcp__my-server__x`; `-` and `_` count as equal in
+  matchers and deny rules, and the script gets the spelling of the settings.
+- Not protected in Pi: other events (`Notification`, `PostCompact`, `SubagentStart`, ...), tools Pi
+  does not have (`NotebookEdit`, `WebFetch`, ...), hooks of type `prompt`, `agent`, `http` or
+  `mcp_tool`, a background (`async`) guard, a deny rule for a whole MCP server, the `if` field,
+  changed tool input or output, and `CLAUDE_ENV_FILE`. Commands typed with `!` and edits outside
+  Pi are not checked, as in Claude Code. The report marks each such hook or rule of a project with
+  `NOT PROTECTED IN PI`.
+- A project the user did not trust in Pi runs no hook commands; deny rules always hold. Print,
+  JSON and RPC modes cannot ask and run them.
+- An unusable file stops every tool call. To repair it, delete `.pi/workforce/claude-hooks.json` and
+  run `pwf convert --apply --accept-hooks` again; the converter leaves a changed file alone.
 
 ## Release/census tooling
 

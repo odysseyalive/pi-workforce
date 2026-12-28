@@ -409,7 +409,8 @@ export function claudeHooksManifestExpected(cwd: string): boolean {
 
 export function manifestRepairSentence(reason: string): string {
   const detail = oneLineOf(reason, 400) || "missing";
-  return `The carried Claude hooks manifest .pi/workforce/claude-hooks.json is unusable (${detail}); run pwf convert again to repair it.`;
+  return `The carried Claude hooks manifest .pi/workforce/claude-hooks.json is unusable (${detail}). ` +
+    "To repair it, delete that file if it is there, then run pwf convert again with --apply --accept-hooks.";
 }
 
 export function loadClaudeHooksManifest(cwd: string): ManifestLoadResult {
