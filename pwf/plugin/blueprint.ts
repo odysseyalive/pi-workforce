@@ -1,8 +1,10 @@
 /** Living blueprint tracker parsing with a hard stop before human gates. */
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import type { AskItem } from "./asks.ts";
 import { askCut } from "./checklist.ts";
-import { screenText } from "./short-text.ts";
+import { screenText, splitQuoted } from "./short-text.ts";
 
 export interface BlueprintStep {
   section: string;
@@ -13,6 +15,16 @@ export interface BlueprintStep {
 }
 
 interface SectionState { open: BlueprintStep[]; gatedLine?: number }
+
+/** The path in `/blueprint load <path>`, "" when none was typed. Undefined for any other text, also
+ * for a plan about loading something: "load testing", "load balancer for the shop". */
+export function blueprintToLoad(cwd: string, text: string): string | undefined {
+  if (!/^load(?!\S)/.test(text)) return undefined;
+  const path = text.slice("load".length).trim();
+  if (!path || existsSync(resolve(cwd, path))) return path;
+  const [word, ...more] = splitQuoted(path);
+  return more.length || !(/[/.]/.test(word) || existsSync(resolve(cwd, word))) ? undefined : word;
+}
 
 export function currentBlueprintSteps(markdown: string): BlueprintStep[] {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");

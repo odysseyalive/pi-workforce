@@ -29,6 +29,7 @@ is followed.
 | `/blueprint <what to plan>` | A plan for one change you implement once. Dated filename. |
 | `/blueprint track <what to track>` | A living tracker for work that runs across many sessions: status block, checkboxes, resume procedure. Undated filename. |
 | `/blueprint revise <path> [what changed]` | Edit an existing plan or tracker in place, keeping its filename. On a tracker this is the per-session update. |
+| `/blueprint load <path>` | Not this skill: the plugin puts the open steps of that plan on the work list. |
 
 When the operator typed a mode, use it. Otherwise pick `track` when the request describes a
 module, a multi-stage build, or anything the operator says they will come back to. Don't ask

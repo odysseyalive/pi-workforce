@@ -3,7 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { activityCounts, listSessionScripts } from "./activity.ts";
 import { AGENT_LIST_WIDGET, MAIN_AGENT_ID, createAgentListState, createAgentListWidgetComponent, formatStoppedAgentLine, formatStoppedAgentsLine, renderAgentListLines, syncAgentListState, type AgentListState } from "./agents-ui.ts";
@@ -12,7 +12,7 @@ import { AgentViewComponent, agentOverlayOptions, withRetainedAgentSnapshots, ty
 import { discoverAgents } from "./agents.ts";
 import { openCount } from "./asks.ts";
 import { asksPathFor, captureAsks, checkAsksFile, recoverAsksFile, resolveAsksTarget } from "./asks-recovery.ts";
-import { blueprintAskItems, currentBlueprintSteps } from "./blueprint.ts";
+import { blueprintAskItems, blueprintToLoad, currentBlueprintSteps } from "./blueprint.ts";
 import { agentSpawnIdFor, asksLine, countAsks, isUserHeld, itemDone, opensIssue, sideQuestion } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
@@ -27,7 +27,7 @@ import { registerGuards } from "./guards.ts";
 import { registerClaudeHooks } from "./hooks.ts";
 import { registerClaudeSessionHooks, registerClaudeStopHooks } from "./session-hooks.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
-import { registerHandoffModel } from "./handoff-model.ts";
+import { handoffToLoad, registerHandoffModel } from "./handoff-model.ts";
 import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile, finishedReleasedRows, noteHeldTurn, settleReleased } from "./issues.ts";
 import { continuationReason, isJudged, judgeAndRecord, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
@@ -1487,6 +1487,27 @@ export default function workforce(pi: ExtensionAPI): void {
     },
   });
 
+  /** The next turns work on this request, asked for with this text: evidence and loop start afresh. */
+  function startRequest(ctx: ExtensionContext, session: string, work: { issue: any; asks: any }, text: string): void {
+    currentIssue.set(session, work.issue.id);
+    currentItemHints.set(session, issueAskFull(work.issue, work.asks) || work.issue.ask || work.asks.prompt || "");
+    issueInputText.set(session, { issueId: work.issue.id, text });
+    toolCounts.set(session, 0);
+    const failedJurors = restartEvidence(ctx, session);
+    rowEvidenceStarts.set(session, new Map());
+    failedAttempts.set(session, new Map());
+    askRowCalls.set(session, new Map());
+    askWidenRows.set(session, new Set());
+    changedTree.set(session, false);
+    clearJuryNotice(ctx, session);
+    asksSent.delete(session);
+    const loop = initialLoopState(work.issue.id,
+      Number(process.env.PI_WORKFORCE_LOOP_CAP ?? 25));
+    loop.prompt = text;
+    loop.unjudged = failedJurors;
+    loops.set(session, loop);
+  }
+
   pi.on("input", async (event, ctx) => {
     const session = sessionId(ctx);
     rememberTurnOrigin(session, {
@@ -1551,28 +1572,12 @@ export default function workforce(pi: ExtensionAPI): void {
         refreshWorkforceUi(ctx, session, previous.issue.id);
         return { action: "continue" };
       }
-      currentIssue.set(session, work.issue.id);
       if (question) {
         const pending = sideIssues.get(session) ?? new Set<string>();
         pending.add(work.issue.id);
         sideIssues.set(session, pending);
       }
-      currentItemHints.set(session, issueAskFull(work.issue, work.asks) || work.issue.ask || work.asks.prompt || "");
-      issueInputText.set(session, { issueId: work.issue.id, text: event.text });
-      toolCounts.set(session, 0);
-      const failedJurors = restartEvidence(ctx, session);
-      rowEvidenceStarts.set(session, new Map());
-      failedAttempts.set(session, new Map());
-      askRowCalls.set(session, new Map());
-      askWidenRows.set(session, new Set());
-      changedTree.set(session, false);
-      clearJuryNotice(ctx, session);
-      asksSent.delete(session);
-      const loop = initialLoopState(work.issue.id,
-        Number(process.env.PI_WORKFORCE_LOOP_CAP ?? 25));
-      loop.prompt = event.text;
-      loop.unjudged = failedJurors;
-      loops.set(session, loop);
+      startRequest(ctx, session, work, event.text);
       if (admitted) {
         try { writeQueueFile(ctx.cwd, session, work.issue.id); }
         catch (error) { degrade(ctx, "queue_file", error); }
@@ -2867,100 +2872,104 @@ export default function workforce(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerCommand("handoff", {
-    description: "Write or pick up a Workforce handoff through the handoff skill",
-    handler: async (args, ctx) => {
-      await handoffModel.typed(ctx, args);
-      const command = ("/skill:handoff" + (args.trim() ? " " + args.trim() : "")).trim();
-      await pi.sendUserMessage(command, { expandPromptTemplates: true });
-    },
-  });
-
-  pi.registerCommand("blueprint", {
-    description: "Author, track, or revise a blueprint through the blueprint skill",
-    handler: async (args) => {
-      const command = ("/skill:blueprint" + (args.trim() ? " " + args.trim() : "")).trim();
-      await pi.sendUserMessage(command, { expandPromptTemplates: true });
-    },
-  });
-
-  /** Run `load` with the request that a command puts rows on. A slash command opens none, as a typed
-   * message does: as the first input, or after a finished request, `prompt` opens one. */
-  async function withRequest(ctx: ExtensionContext, prompt: string, load: (issueId: string) => unknown): Promise<void> {
+  /** The request that a command puts rows on. A slash command opens none, as a typed message does:
+   * as the first input, or after a finished request, `prompt` opens one. */
+  function requestFor(ctx: ExtensionContext, prompt: string): { issueId: string; opened: boolean } {
     const session = sessionId(ctx);
     const work = loadLatestWork(ctx.cwd, session);
-    if (work && work.issue.state !== "closed") {
-      await load(work.issue.id);
-      return;
-    }
-    const opened = createIssue(ctx.cwd, session, prompt).issue.id;
-    currentIssue.set(session, opened);
-    try { await load(opened); }
+    if (work && work.issue.state !== "closed") return { issueId: work.issue.id, opened: false };
+    const issueId = createIssue(ctx.cwd, session, prompt).issue.id;
+    currentIssue.set(session, issueId);
+    return { issueId, opened: true };
+  }
+
+  async function withRequest(ctx: ExtensionContext, prompt: string, load: (issueId: string) => unknown): Promise<void> {
+    const { issueId, opened } = requestFor(ctx, prompt);
+    try { await load(issueId); }
     finally {
       // Nothing was loaded: the request opened for it is no work that is left.
-      const { items } = loadIssue(ctx.cwd, session, opened);
-      if (items.every((item) => item.fallback)) {
-        markAskRow(ctx.cwd, session, opened, { item: items[0].ask, status: "dropped" });
+      const session = sessionId(ctx);
+      const { items } = loadIssue(ctx.cwd, session, issueId);
+      if (opened && items.every((item) => item.fallback)) {
+        markAskRow(ctx.cwd, session, issueId, { item: items[0].ask, status: "dropped" });
         refreshWorkforceUi(ctx, session);
       }
     }
   }
 
-  pi.registerCommand("workforce-handoff", {
-    description: "Load a versioned handoff into the current work list",
+  /** Put the rows of a handoff on the work list, show the result and select the handoff's model. */
+  async function loadHandoffRows(ctx: ExtensionContext, prompt: string, folder: string, options: string[]): Promise<void> {
+    const helper = ownProgram("handoff_engine.py");
+    if (!helper) throw new Error("handoff helper unavailable; re-run the installer");
+    await withRequest(ctx, prompt, async (issueId) => {
+      const session = sessionId(ctx);
+      const asksPath = join(paths(ctx.cwd).asks, `${session}.${issueId}.json`);
+      const output = execFileSync("python3", [helper, "load", folder, "--asks", asksPath, ...options],
+        { cwd: ctx.cwd, env: process.env, encoding: "utf8", timeout: 60000,
+          stdio: ["ignore", "pipe", "pipe"] });
+      absorbSessionChecklist(ctx.cwd, session, issueId);
+      refreshWorkforceUi(ctx, session, issueId);
+      // Pi replaces a notice by the next one, so the line about the model would hide this one.
+      if (tuiMode(ctx)) appendTuiEntry(ctx, HANDOFF_ENTRY_TYPE, { version: 1, kind: "handoff", text: output.trim() });
+      else notify(ctx, output.trim() || "Workforce handoff loaded");
+      await handoffModel.loaded(ctx, output);
+    });
+  }
+
+  pi.registerCommand("handoff", {
+    description: "Write or pick up a handoff; with the path of one, load its rows onto the work list and go on with it",
     handler: async (args, ctx) => {
+      const text = args.trim();
+      let note = "";
+      // During an answer the rows join the list that is worked on, and Pi queues plain text only.
+      let busy = false;
       try {
-        const session = sessionId(ctx);
-        const jobs = resolve(paths(ctx.cwd).jobs);
-        const tokens = splitQuoted(args.trim());
-        const rawPath = resolve(ctx.cwd, tokens[0] ?? "");
-        const folder = ["items.json", "JOB.md"].includes(basename(rawPath)) ? dirname(rawPath) : rawPath;
-        const rel = relative(jobs, folder);
-        const inside = Boolean(rel) && !rel.startsWith("..") && !isAbsolute(rel);
-        const named = relative(ctx.cwd, folder);
-        if (!inside || !["items.json", "JOB.md"].some((name) => existsSync(join(folder, name)))) {
-          notify(ctx, `${tokens.length ? `There is no handoff at ${tokens[0]}; type` : "Type"} ` +
-            "/workforce-handoff and the path of a handoff folder in .pi/workforce/jobs.", "warning");
+        const handoff = handoffToLoad(ctx.cwd, text);
+        if (handoff?.missing) {
+          notify(ctx, `There is no handoff at ${handoff.missing}; type ` +
+            "/handoff and the path of a handoff folder in .pi/workforce/jobs.", "warning");
           return;
         }
-        if (!existsSync(join(folder, "items.json"))) {
-          notify(ctx, `The handoff in ${named} has no items.json to load; ` +
-            `type "continue from the handoff in ${named}" to pick it up.`, "warning");
-          return;
+        const hasRows = Boolean(handoff?.folder && existsSync(join(handoff.folder, "items.json")));
+        if (!hasRows) await handoffModel.typed(ctx, args);
+        if (handoff?.folder) {
+          const prompt = handoff.more ? text : `Continue from the handoff in ${relative(ctx.cwd, handoff.folder)}`;
+          if (hasRows) {
+            await loadHandoffRows(ctx, prompt, handoff.folder, splitQuoted(text).filter((word) => word === "--tracked-ok"));
+            note = "\n\nIts rows are on the work list already: do not load them again.";
+          } else requestFor(ctx, prompt);
+          busy = ctx.isIdle?.() === false;
+          const session = sessionId(ctx);
+          const work = loadLatestWork(ctx.cwd, session);
+          if (!busy && work && work.issue.state !== "closed") startRequest(ctx, session, work, text);
+          refreshWorkforceUi(ctx, session);
         }
-        const helper = ownProgram("handoff_engine.py");
-        if (!helper) throw new Error("handoff helper unavailable; re-run the installer");
-        await withRequest(ctx, `Continue from the handoff in ${named}`, async (issueId) => {
-          const asksPath = join(paths(ctx.cwd).asks, `${session}.${issueId}.json`);
-          const output = execFileSync("python3", [helper, "load", folder, "--asks", asksPath, ...tokens.slice(1)],
-            { cwd: ctx.cwd, env: process.env, encoding: "utf8", timeout: 60000,
-              stdio: ["ignore", "pipe", "pipe"] });
-          absorbSessionChecklist(ctx.cwd, session, issueId);
-          refreshWorkforceUi(ctx, session, issueId);
-          // Pi replaces a notice by the next one, so the line about the model would hide this one.
-          if (tuiMode(ctx)) appendTuiEntry(ctx, HANDOFF_ENTRY_TYPE, { version: 1, kind: "handoff", text: output.trim() });
-          else notify(ctx, output.trim() || "Workforce handoff loaded");
-          await handoffModel.loaded(ctx, output);
-        });
       } catch (error: any) {
         const detail = error?.stderr ? String(error.stderr).trim() : "";
         if (detail) notify(ctx, detail, "warning"); else degrade(ctx, "workforce_handoff", error);
+        return;
       }
+      if (busy) await pi.sendUserMessage(`Pick this up with the handoff skill: ${text}${note}`, { deliverAs: "followUp" });
+      else await pi.sendUserMessage(`/skill:handoff ${text}`.trim() + note, { expandPromptTemplates: true });
     },
   });
 
-  pi.registerCommand("workforce-blueprint", {
-    description: "Load the current blueprint section's open steps before any human gate",
+  pi.registerCommand("blueprint", {
+    description: "Author, track, or revise a blueprint through the blueprint skill; load PATH puts its open steps on the work list",
     handler: async (args, ctx) => {
+      const path = blueprintToLoad(ctx.cwd, args.trim());
+      if (path === undefined) {
+        await pi.sendUserMessage(`/skill:blueprint ${args.trim()}`.trim(), { expandPromptTemplates: true });
+        return;
+      }
       try {
         const session = sessionId(ctx);
-        const root = resolve(ctx.cwd);
-        const file = resolve(ctx.cwd, args.trim());
-        const rel = relative(root, file);
+        const file = resolve(ctx.cwd, path);
+        const rel = relative(resolve(ctx.cwd), file);
         const inside = Boolean(rel) && !rel.startsWith("..") && !isAbsolute(rel);
         if (!inside || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
-          notify(ctx, `${args.trim() ? `There is no blueprint at ${args.trim()}; type` : "Type"} ` +
-            "/workforce-blueprint and the path of a blueprint file in this project.", "warning");
+          notify(ctx, `${path ? `There is no blueprint at ${path}; type` : "Type"} ` +
+            "/blueprint load and the path of a blueprint file in this project.", "warning");
           return;
         }
         const steps = currentBlueprintSteps(readBytesNoFollow(file).toString("utf8"));

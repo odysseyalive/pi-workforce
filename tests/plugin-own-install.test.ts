@@ -97,7 +97,7 @@ async function useAll(t: any, plugin: string, project: string): Promise<void> {
   await emit("session_start", { reason: "new" });
   t.after(() => emit("session_shutdown"));
   for (const args of ["update --check", "audit", "release --review", `handoff check ${JOB}`]) await commands.get("workforce")(args, ctx);
-  await commands.get("workforce-handoff")(JOB, ctx);
+  await commands.get("handoff")(JOB, ctx);
 }
 
 test("with a personal install no program of a cloned project runs", alone, async (t) => {

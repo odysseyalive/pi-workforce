@@ -1,4 +1,4 @@
-// /workforce-handoff and /workforce-blueprint as the user types them: also as the first thing in a
+// /handoff with a path and /blueprint load as the user types them: also as the first thing in a
 // session, and with a wrong path.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -39,10 +39,6 @@ function isolated(t: any): string {
   }
   Object.assign(process.env, { PI_WORKFORCE_GATE: "off", PI_WORKFORCE_JURY: "off", PI_WORKFORCE_LOOP: "off" });
   const project = join(root, "project");
-  mkdirSync(join(project, ".pi", "workforce", "bin"), { recursive: true });
-  writeFileSync(join(project, ".pi", "workforce", "bin", "handoff_engine.py"),
-    `import runpy, sys\nsys.path.insert(0, ${JSON.stringify(ROOT)})\nsys.path.insert(0, ${JSON.stringify(join(ROOT, "pwf"))})\n` +
-    `runpy.run_path(${JSON.stringify(join(ROOT, "pwf", "bin", "handoff_engine.py"))}, run_name="__main__")\n`);
   mkdirSync(join(project, JOB), { recursive: true });
   writeFileSync(join(project, JOB, "JOB.md"), "goal: g\nsession: old\naccount: a\nmodel: beta/steps\nhandoff: open\n\n## Committed\n- none\n");
   writeFileSync(join(project, JOB, "items.json"), JSON.stringify({ version: 1, items: [
@@ -63,6 +59,8 @@ async function host(t: any, project: string, mode = "tui") {
   const commands = new Map<string, any>();
   /** What the user sees, in order: notices, lines in the transcript and the work list. */
   const shown: Array<{ kind: string; text: string }> = [];
+  /** What the model is sent. */
+  const sent: string[] = [];
   const ctx: any = { cwd: project, hasUI: true, mode, model: { provider: "alpha", id: "steps" },
     modelRegistry: { find: (provider: string, id: string) => ({ provider, id }) },
     sessionManager: { getSessionId: () => S, getEntries: () => [], getBranch: () => [] },
@@ -73,7 +71,7 @@ async function host(t: any, project: string, mode = "tui") {
   const pi: any = {
     on: (name: string, handler: any) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
     registerCommand: (name: string, options: any) => commands.set(name, options.handler),
-    registerTool() {}, registerEntryRenderer() {}, getActiveTools: () => [], sendUserMessage: async () => {}, sendMessage() {},
+    registerTool() {}, registerEntryRenderer() {}, getActiveTools: () => [], sendUserMessage: async (text: string) => { sent.push(text); }, sendMessage() {},
     appendEntry: (kind: string, data: any) => shown.push({ kind, text: String(data?.text ?? "") }),
     getThinkingLevel: () => "medium", setThinkingLevel() {},
     setModel: async (model: any) => { ctx.model = model; return true; },
@@ -81,12 +79,18 @@ async function host(t: any, project: string, mode = "tui") {
   const { default: workforce } = await import("../pwf/plugin/index.ts");
   workforce(pi);
   const emit = async (name: string, event: any = {}) => { for (const handler of handlers.get(name) ?? []) await handler(event, ctx); };
+  const results = async (name: string, event: any) => {
+    const out: any[] = [];
+    for (const handler of handlers.get(name) ?? []) out.push(await handler(event, ctx));
+    return out;
+  };
   await emit("session_start", { reason: "new" });
   t.after(() => emit("session_shutdown"));
-  return { shown, emit,
+  return { ctx, results, shown, sent, emit, commands: [...commands.keys()],
     of: (kind: string) => shown.filter((entry) => entry.kind === kind).map((entry) => entry.text),
-    load: (args: string) => commands.get("workforce-handoff")(args, ctx),
-    blueprint: (args: string) => commands.get("workforce-blueprint")(args, ctx) };
+    load: (args: string) => commands.get("handoff")(args, ctx),
+    blueprint: (args: string) => commands.get("blueprint")(`load ${args}`, ctx),
+    plan: (args: string) => commands.get("blueprint")(args, ctx) };
 }
 const openRows = (project: string, issue: string): string[] => loadIssue(project, S, issue).items
   .filter((item: any) => item.status === "open" || item.status === "decision").map((item: any) => item.ask);
@@ -104,6 +108,7 @@ for (const path of [JOB, JOB + "/", JOB + "/JOB.md", JOB + "/items.json"]) {
     // A line in the transcript stays; Pi replaces a notice by the next one.
     assert.match(h.of(HANDOFF_ENTRY_TYPE).join(), /^handoff: 2 row\(s\) added/);
     assert.match(h.of("info").join(), /^Model from the handoff: beta\/steps/);
+    assert.deepEqual(h.sent, [`/skill:handoff ${path}\n\nIts rows are on the work list already: do not load them again.`]);
     await h.emit("input", { source: "interactive", text: "Now paint the fence as well, and tell me the colour" });
     assert.deepEqual(openRows(project, "i1"), ROWS);
   });
@@ -138,21 +143,103 @@ test("the rows go into the open request, and into a new one after a finished req
   assert.deepEqual(loadSessionIssues(other, S).filter((issue) => issue.state === "open"), []);
 });
 
+test("words round the path that ask to go on load the handoff too", alone, async (t) => {
+  for (const text of [`continue from ${JOB}`, `Please pick up the work from "${JOB}/JOB.md".`, `resume ${JOB}, then paint the door`]) {
+    const project = isolated(t);
+    const h = await host(t, project);
+    await h.load(text);
+    assert.deepEqual(h.of("warning"), [], text);
+    // What the text asks for besides is a row of its own.
+    assert.deepEqual(openRows(project, "i1"), /paint/.test(text) ? [text, ...ROWS] : ROWS, text);
+    assert.match(h.of("info").join(), /^Model from the handoff: beta\/steps/);
+    assert.deepEqual(h.sent, [`/skill:handoff ${text}\n\nIts rows are on the work list already: do not load them again.`]);
+  }
+});
+
+test("any other /handoff goes to the skill as it is", alone, async (t) => {
+  const project = isolated(t);
+  const h = await host(t, project);
+  const texts = ["", "write one, the plan is in docs/plan.md", `update ${JOB}`, `what is in ${JOB}?`, "docs"];
+  for (const text of texts) await h.load(text);
+  assert.deepEqual(h.sent, texts.map((text) => `/skill:handoff ${text}`.trim()));
+  assert.deepEqual([h.of("warning"), h.of("info"), loadSessionIssues(project, S)], [[], [], []]);
+});
+
+test("a handoff without items.json opens a request and is picked up by the skill", alone, async (t) => {
+  const project = isolated(t);
+  rmSync(join(project, JOB, "items.json"));
+  const h = await host(t, project);
+  await h.load(JOB);
+  assert.deepEqual([h.of("warning"), h.sent], [[], [`/skill:handoff ${JOB}`]]);
+  assert.deepEqual(loadSessionIssues(project, S).map((issue) => [issue.state, issue.ask]), [["open", `Continue from the handoff in ${JOB}`]]);
+  assert.match(h.of("info").join(), /^Model from the handoff: beta\/steps/);
+});
+
+test("a handoff that came with the repository is refused, and loads when the user says so", alone, async (t) => {
+  const project = isolated(t);
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: project, stdio: "ignore" });
+  git("init", "-q");
+  git("add", "-A", "-f");
+  git("commit", "-qm", "i");
+  const h = await host(t, project);
+  for (const text of [JOB, `continue from ${JOB}`]) {
+    await h.load(text);
+    assert.match(h.of("warning").at(-1)!, /^pwf handoff: git tracks this handoff/);
+  }
+  assert.deepEqual(loadSessionIssues(project, S).filter((issue) => issue.state === "open"), []);
+  assert.deepEqual(h.sent, []);
+  await h.load(`${JOB} --tracked-ok`);
+  assert.deepEqual(openRows(project, "i3"), ROWS);
+  assert.match(h.of("info").at(-1)!, /came with the repository, so alpha\/steps stays/);
+  assert.equal(h.sent.length, 1);
+});
+
+test("the work list goes on with the loaded rows after the first answer", alone, async (t) => {
+  const project = isolated(t);
+  delete process.env.PI_WORKFORCE_LOOP;
+  const h = await host(t, project);
+  await h.load(JOB);
+  await h.emit("input", { source: "extension", text: h.sent[0] });
+  const [answer] = (await h.results("turn_end", { message: { role: "assistant", content: [{ type: "text", text: "Read it." }] },
+    toolResults: [], entries: [] })).filter(Boolean);
+  assert.equal(answer.continue, true);
+  assert.match(JSON.stringify(answer.entries), /Repair the pump/);
+});
+
+test("during an answer the rows join the open request, and the skill follows after it", alone, async (t) => {
+  const project = isolated(t);
+  const h = await host(t, project);
+  await h.emit("input", { source: "interactive", text: WELL });
+  h.ctx.isIdle = () => false;
+  await h.load(JOB);
+  assert.deepEqual(openRows(project, "i1").sort(), [WELL, ...ROWS].sort());
+  assert.deepEqual(h.sent, [`Pick this up with the handoff skill: ${JOB}\n\nIts rows are on the work list already: do not load them again.`]);
+});
+
+test("the old names of the two commands are gone", alone, async (t) => {
+  const h = await host(t, isolated(t));
+  assert.deepEqual(h.commands.filter((name) => /handoff|blueprint/.test(name)).sort(), ["blueprint", "handoff"]);
+});
+
+test("any other /blueprint goes to the skill as it is", alone, async (t) => {
+  const project = isolated(t);
+  const h = await host(t, project);
+  const texts = ["", "a new fence", "load testing", "load balancer for docs/api.md", "track the fence", "revise plan/fence.md"];
+  for (const text of texts) await h.plan(text);
+  assert.deepEqual(h.sent, texts.map((text) => `/skill:blueprint ${text}`.trim()));
+  assert.deepEqual(h.of("warning"), []);
+});
+
 test("a wrong path is answered with one sentence that says what to type", alone, async (t) => {
   const project = isolated(t);
-  mkdirSync(join(project, ".pi/workforce/jobs/handoff-old"));
-  writeFileSync(join(project, ".pi/workforce/jobs/handoff-old/JOB.md"), "goal: g\n");
   mkdirSync(join(project, ".pi/workforce/jobs/empty"));
   mkdirSync(join(project, "docs"));
-  const usage = "/workforce-handoff and the path of a handoff folder in .pi/workforce/jobs.";
+  const usage = "/handoff and the path of a handoff folder in .pi/workforce/jobs.";
   const missing = (path: string) => `There is no handoff at ${path}; type ${usage}`;
-  const cases: Array<[string, string]> = [["", `Type ${usage}`]];
-  for (const path of [".pi/workforce/jobs/handoff-9", ".pi/workforce/jobs/empty", ".pi/workforce/jobs", "docs", "../x"]) {
+  const cases: Array<[string, string]> = [["continue from .pi/workforce/jobs/handoff-9.", missing(".pi/workforce/jobs/handoff-9")],
+    ["resume the handoff in docs/x", missing("docs/x")]];
+  for (const path of [".pi/workforce/jobs/handoff-9", ".pi/workforce/jobs/empty", ".pi/workforce/jobs", "docs/", "../x"]) {
     cases.push([path, missing(path)]);
-  }
-  for (const path of ["handoff-old", "handoff-old/JOB.md", "handoff-old/items.json"]) {
-    cases.push([`.pi/workforce/jobs/${path}`, "The handoff in .pi/workforce/jobs/handoff-old has no items.json to load; " +
-      'type "continue from the handoff in .pi/workforce/jobs/handoff-old" to pick it up.']);
   }
   const h = await host(t, project);
   for (const [path, sentence] of cases) {
@@ -161,6 +248,7 @@ test("a wrong path is answered with one sentence that says what to type", alone,
   }
   assert.equal(h.of("warning").length, cases.length);
   assert.equal(existsSync(join(project, ".pi/workforce/index.json")), false, "no request was opened");
+  assert.deepEqual(h.sent, [], "and the model was asked nothing");
 });
 
 test("a handoff that the helper refuses leaves no open request", alone, async (t) => {
@@ -170,6 +258,7 @@ test("a handoff that the helper refuses leaves no open request", alone, async (t
   await h.load(JOB);
   assert.match(h.of("warning").join(), /^pwf handoff: item 1 \(x\)/);
   assert.deepEqual(loadSessionIssues(project, S).filter((issue) => issue.state === "open"), []);
+  assert.deepEqual(h.sent, [], "the skill does not go on with it");
 });
 
 test("a blueprint loads as the first input of a session and after a finished request", alone, async (t) => {
@@ -248,27 +337,28 @@ test("a wrong blueprint path is answered with one sentence that says what to typ
   const project = isolated(t);
   mkdirSync(join(project, "plan"));
   const h = await host(t, project);
-  const usage = "/workforce-blueprint and the path of a blueprint file in this project.";
+  const usage = "/blueprint load and the path of a blueprint file in this project.";
   for (const path of ["", "plan/none.md", "plan", "../other.md"]) {
     await h.blueprint(path);
     assert.equal(h.of("warning").at(-1), path ? `There is no blueprint at ${path}; type ${usage}` : `Type ${usage}`);
   }
   assert.equal(h.of("warning").length, 4);
   assert.deepEqual(loadSessionIssues(project, S), []);
+  assert.deepEqual(h.sent, []);
 });
 
 const WELL = "Look at the well and report";
 const asksOf = (project: string) => join(project, ".pi/workforce/asks", `${S}.i1.json`);
 /** The three ways rows are loaded into the request that is open. */
 const ways: Record<string, { rows: string[]; load: (h: any, project: string) => Promise<void> }> = {
-  "/workforce-handoff": { rows: ROWS, load: (h) => h.load(JOB) },
-  "/workforce-blueprint": { rows: ["Order the wood", "Set the posts"], load: async (h, project) => {
+  "/handoff": { rows: ROWS, load: (h) => h.load(JOB) },
+  "/blueprint load": { rows: ["Order the wood", "Set the posts"], load: async (h, project) => {
     writeFileSync(join(project, "fence.md"), "## Now\n- [ ] Order the wood\n- [ ] Set the posts\n");
     await h.blueprint("fence.md");
   } },
   "the model's load command": { rows: ROWS, load: async (h, project) => {
     const command = `pwf handoff load ${JOB} --asks ${asksOf(project)}`;
-    const text = execFileSync("python3", [join(project, ".pi/workforce/bin/handoff_engine.py"), "load", JOB, "--asks", asksOf(project)],
+    const text = execFileSync("python3", [join(ROOT, "pwf/bin/handoff_engine.py"), "load", JOB, "--asks", asksOf(project)],
       { cwd: project, encoding: "utf8" });
     await h.emit("tool_execution_end", { toolCallId: "c1", toolName: "bash", isError: false, args: { command },
       result: { content: [{ type: "text", text }], details: { exitCode: 0 } } });
@@ -321,7 +411,7 @@ for (const [way, { rows, load }] of Object.entries(ways)) {
   });
 
   test(`${way}: a request that only asks to go on from there leaves no row`, alone, async (t) => {
-    const source = way === "/workforce-blueprint" ? "fence.md" : JOB;
+    const source = way === "/blueprint load" ? "fence.md" : JOB;
     for (const text of [`continue from ${source}`, `Please pick up the work from "${source}".`]) {
       const project = isolated(t);
       const h = await host(t, project);

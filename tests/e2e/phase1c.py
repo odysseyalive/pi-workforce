@@ -117,9 +117,9 @@ def main():
         workflow = harness.Rpc(args_for("phase1c-workflow"), project, workflow_env, "rpc-workflow")
         try:
             workflow.prompt("Initial task")
-            workflow.command_until("/workforce-handoff .pi/workforce/jobs/handoff-e2e/items.json",
+            workflow.command_until("/handoff .pi/workforce/jobs/handoff-e2e/items.json",
                 lambda row: "1 row(s) added" in row.get("message", ""))
-            workflow.command_until("/workforce-blueprint plan/tracker.md",
+            workflow.command_until("/blueprint load plan/tracker.md",
                 lambda row: "2 row(s) added" in row.get("message", ""))
             update_notice = workflow.command_until("/workforce update",
                 lambda row: row.get("method") == "notify"

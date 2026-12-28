@@ -60,15 +60,17 @@ The installer places all 18 OpenCode command markdown files under `.pi/prompts/`
 
 The 15 source work skills (with references, templates, scripts, and evaluator catalogs) are installed alongside the 15 Pi support skills (30 total, including `convert-claude` and `model-mode`). `/wrap` uses `"$PWF" release`. Handoff has `"$PWF" handoff check|render|load`.
 
-## `/workforce-handoff PATH`
+## `/handoff [PATH]`
 
-Load a versioned `.pi/workforce/jobs/**/items.json` into the current issue. Source rows are deduplicated. It also works as the first thing you type in a session. PATH is the handoff's folder, its `items.json` or its `JOB.md`, and the loaded rows show on the work list at once.
+With the path of a handoff: load its rows onto the work list, switch to its model, and go on with the handoff skill. It also works as the first thing you type in a session. PATH is the handoff's folder in `.pi/workforce/jobs`, its `items.json` or its `JOB.md`; words round it that ask to go on, such as `continue from PATH`, are fine. Loading twice adds nothing. A path without a handoff gets one sentence and nothing else happens. A handoff that came with the repository is refused; after you have read it, `/handoff PATH --tracked-ok` loads it.
+
+Without a path, or with another wish (`/handoff update PATH`), the text goes to the handoff skill: it writes a handoff, or picks up the newest one.
 
 ### The model of a handoff
 
 At the end of each turn the extension writes two key lines into an open handoff that this session wrote or changed, after `account:`: `model: <provider>/<model id>` and `thinking: <level>`. Pi's session model at that moment is what they say.
 
-Picking the handoff up switches the main session to that model and thinking level, once per handoff and session. This happens before the first request when your message, or the text after `/handoff`, names the handoff's folder or `JOB.md` by path and asks to go on with it (continue, resume, pick up). Asking to see a handoff does not switch. Otherwise it happens when `"$PWF" handoff load` or `/workforce-handoff` loads it, and the next request uses the model. One line says so: `Model from the handoff: anthropic/claude-opus-5-6, thinking high (was openrouter/some/model)`. Pi's default model for new sessions does not change.
+Picking the handoff up switches the main session to that model and thinking level, once per handoff and session. This happens before the first request when your message, or the text after `/handoff`, names the handoff's folder or `JOB.md` by path and asks to go on with it (continue, resume, pick up). Asking to see a handoff does not switch. Otherwise it happens when `"$PWF" handoff load` or `/handoff PATH` loads it, and the next request uses the model. One line says so: `Model from the handoff: anthropic/claude-opus-5-6, thinking high (was openrouter/some/model)`. Pi's default model for new sessions does not change.
 
 The session keeps its model, and one line says why, when:
 
@@ -81,9 +83,9 @@ A handoff that came with the repository never switches the model. One copied in 
 
 A handoff without a `model:` line changes nothing. Agents never switch, and `/model-mode` is separate.
 
-## `/workforce-blueprint PATH`
+## `/blueprint load PATH`
 
-Load the current section's open Markdown checklist rows from a project file, stopping before `HUMAN GATE`.
+Load the current section's open Markdown checklist rows from a project file, stopping before `HUMAN GATE`. Loading the file again adds only steps that are new. Any other `/blueprint` text goes to the blueprint skill, which writes or revises a plan.
 
 ## `/subagent-stop [spawnId]` inside Pi
 

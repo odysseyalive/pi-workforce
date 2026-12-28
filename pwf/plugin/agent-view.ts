@@ -33,8 +33,7 @@ const PI_CORE_COMMANDS = [
 ];
 /** Workforce extension commands registered in plugin/index.ts and subagent.ts. */
 const WORKFORCE_EXTENSION_COMMANDS = [
-  "workforce", "handoff", "blueprint", "workforce-handoff", "workforce-blueprint",
-  "org", "model-mode", "subagent-stop",
+  "workforce", "handoff", "blueprint", "org", "model-mode", "subagent-stop",
 ];
 /** Workforce prompt templates installed from pwf/commands/*.md. */
 const WORKFORCE_PROMPT_COMMANDS = [

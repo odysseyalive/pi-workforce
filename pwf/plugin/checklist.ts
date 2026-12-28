@@ -342,7 +342,7 @@ export function onlyPicksUp(prompt: unknown, from: string): boolean {
   const source = from.split("#")[0];
   const words = String(prompt || "").trim().split(/\s+/).filter(Boolean)
     .map((word) => word.replace(/^[@"'`(\[]+/, "").replace(/[/"'`)\].,:;!?]+$/, ""));
-  const command = /^\/(?:skill:|workforce-)?(?:handoff|blueprint)$/.test(words[0] ?? "");
+  const command = /^\/(?:skill:)?(?:handoff|blueprint)$/.test(words[0] ?? "");
   if (command) words.shift();
   const left = words.filter((word) => {
     const path = word.replace(/\/(?:JOB\.md|items\.json)$/, "");

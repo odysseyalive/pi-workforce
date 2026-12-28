@@ -1,12 +1,14 @@
 /** The model a handoff was written with: written into JOB.md, and selected again at pick-up. */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { execFileSync } from "node:child_process";
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { onlyPicksUp } from "./checklist.ts";
 import { jobState } from "./heal.ts";
 import { THINKING_LEVELS } from "./model-modes.ts";
 import { reportDegrade, reportNotice } from "./report.ts";
+import { splitQuoted } from "./short-text.ts";
 import { atomicBytes, paths, readBytesNoFollow } from "./state.ts";
 
 export const HANDOFF_MODEL_ENTRY = "workforce-handoff-model";
@@ -92,6 +94,40 @@ const PICK_UP_RX = /\b(?:continue|continuing|resume|resuming|pick(?:ing)?\s+(?:\
 export function asksToPickUp(text: string): boolean {
   const words = text.replace(/\S*\/\S*/g, " ").replace(/[^\p{L}]+/gu, " ").trim();
   return !words || PICK_UP_RX.test(words);
+}
+
+export interface NamedHandoff {
+  /** The handoff's folder, or the path as typed when there is no handoff at it. */
+  folder?: string;
+  missing?: string;
+  /** The text asks for something else as well. */
+  more: boolean;
+}
+
+/** The handoff that `/handoff <text>` is to go on with. Undefined when the text names no path, or
+ * wants something else with it, such as an update of the handoff: that is for the skill. */
+export function handoffToLoad(cwd: string, text: string): NamedHandoff | undefined {
+  const words = splitQuoted(text).filter((word) => !word.startsWith("--"));
+  const rest = words.filter((word) => !word.includes("/")).join(" ");
+  if (!asksToPickUp(rest)) return undefined;
+  const jobs = paths(cwd).jobs;
+  const inJobs = (path: string): boolean => {
+    const rel = relative(jobs, path);
+    return !rel.startsWith("..") && !isAbsolute(rel);
+  };
+  const more = Boolean(rest) && !onlyPicksUp(`${rest} PATH`, "PATH#");
+  const [named] = namedHandoffs(cwd, text);
+  if (named) return { folder: dirname(named.path), more };
+  for (const word of words.filter((word) => word.includes("/"))) {
+    const typed = word.replace(/(?<=[^./])[.,:;!?)]+$/, "");
+    const path = resolve(cwd, typed);
+    const folder = ["items.json", "JOB.md"].includes(basename(path)) ? dirname(path) : path;
+    if (inJobs(folder) && folder !== jobs && ["items.json", "JOB.md"].some((name) => existsSync(join(folder, name)))) {
+      return { folder, more };
+    }
+    if (inJobs(path) || !more) return { missing: typed, more: false };
+  }
+  return undefined;
 }
 
 /** The nearest folder at or above this one with a .git. A clone cannot bring a .git, but it can bring

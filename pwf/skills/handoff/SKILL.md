@@ -279,7 +279,8 @@ copied.
    the next step. Put each decision under `## Waiting on the user` to them before doing anything
    that depends on it.
 4. Put the handoff on this session's Work list, before marking it picked up, so a load that fails
-   leaves the handoff open. The checklist file is the one named in the line
+   leaves the handoff open. When the message says that the rows are on the work list already,
+   `/handoff <path>` has loaded them: go on with step 5. The checklist file is the one named in the line
    that starts `Asks checklist for this message:`
 
    ```bash

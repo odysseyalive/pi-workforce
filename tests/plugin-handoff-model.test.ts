@@ -37,10 +37,7 @@ function isolated(t: any): string {
     process.env[key] = join(root, name);
   }
   Object.assign(process.env, { PI_WORKFORCE_GATE: "off", PI_WORKFORCE_JURY: "off", PI_WORKFORCE_LOOP: "off" });
-  mkdirSync(join(project, ".pi", "workforce", "bin"), { recursive: true });
-  writeFileSync(join(project, ".pi", "workforce", "bin", "handoff_engine.py"),
-    `import runpy, sys\nsys.path.insert(0, ${JSON.stringify(ROOT)})\nsys.path.insert(0, ${JSON.stringify(join(ROOT, "pwf"))})\n` +
-    `runpy.run_path(${JSON.stringify(join(ROOT, "pwf", "bin", "handoff_engine.py"))}, run_name="__main__")\n`);
+  mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
   t.after(() => {
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);
@@ -225,7 +222,7 @@ test("the text after /handoff counts as typed", { concurrency: false }, async (t
   const h = await host(project);
   await h.commands.get("handoff")(`pick up ${path}`, h.ctx);
   assert.equal(h.now(), `${B} medium`);
-  assert.deepEqual(h.sent, [`/skill:handoff pick up ${path}`]);
+  assert.deepEqual(h.sent, [`/skill:handoff pick up ${path}\n\nIts rows are on the work list already: do not load them again.`]);
 });
 
 test("loading a handoff switches, through the tool and through both commands", { concurrency: false }, async (t) => {
@@ -249,7 +246,7 @@ test("loading a handoff switches, through the tool and through both commands", {
   await marked.ran(load + " && sed -i ...", `handoff: loaded ${two}`);
   assert.deepEqual(marked.switches, [B]);
 
-  for (const command of ["workforce-handoff", "workforce"]) {
+  for (const command of ["handoff", "workforce"]) {
     const h = await host(project, { session: command });
     await h.type("Fix the report and send it");
     const asks = `.pi/workforce/asks/${command}.i1.json`;
