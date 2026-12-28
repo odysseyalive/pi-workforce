@@ -55,7 +55,7 @@ The command reads persisted state and never waits for a model, child, queue, or 
 
 The installer places all 18 OpenCode command markdown files under `.pi/prompts/` (project) or the agent dir's `prompts/` (user). They are Pi prompt templates: `/owf`, `/workforce`, `/wrap`, `/handoff`, `/blueprint`, `/code-eval`, `/text-eval`, `/security-evaluator`, `/ui-design`, `/app-demo`, `/build-as-you-go`, `/decompile`, `/notebooklm-prep`, `/reconcile-memory`, `/records-code-map`, `/shared-artifact`, `/timezone`, and `/working-files`. The extension also registers `/handoff`, `/blueprint`, `/workforce`, and `/org`; `/workforce` routes audit/org/hire/roster/checksums/conform/companion/ratchet/stamp/legacy/ledger/issues/release/handoff and named skills.
 
-The 15 source work skills (with references, templates, scripts, and evaluator catalogs) are installed alongside the 13 Pi support skills (28 total). `/wrap` uses `pwf release`. Handoff has `pwf handoff check|render|load`.
+The 15 source work skills (with references, templates, scripts, and evaluator catalogs) are installed alongside the 14 Pi support skills (29 total, including `convert-claude`). `/wrap` uses `pwf release`. Handoff has `pwf handoff check|render|load`.
 
 ## `/workforce-handoff PATH`
 
@@ -140,12 +140,40 @@ Gate, ledger, and jury records live under `.pi/workforce/gate/`, `.pi/workforce/
 ./bin/pwf stamp [--force] --project DIR
 ./bin/pwf hire --name NAME --description TEXT [--tools read,bash] [--steps 5] [--spawn] [--readonly] --project DIR
 ./bin/pwf legacy [--apply] --project DIR
+./bin/pwf convert [--apply] [--accept-agents-md] [--accept-org-chart] [--copy-handoff NAME] [--text] --project DIR
+./bin/pwf convert --undo --project DIR
 ./bin/pwf release --review --bump patch|minor|major
 ./bin/pwf handoff check|render <folder>
 ./bin/pwf handoff load <folder> --asks <file> [--tracked-ok]
 ```
 
 `legacy` is dry-run by default and reads only project `.claude/`; `--apply` writes non-conflicting `.pi/` targets and a report. `stamp` refuses differing overwrite without `--force`. `ratchet` refuses recorded count regressions. `hire` never overwrites an existing handbook and rejects model/thinking fields. `release` cuts `VERSION` from commit subjects without rewriting an existing note; `handoff` validates/render/loads versioned `items.json`.
+
+## Convert a Claude project (`pwf convert` / `/skill:convert-claude`)
+
+From a checkout (`bin/pwf`) or an installed `pwf`, preview without writing, apply only on the
+user's yes, then undo if needed:
+
+```sh
+./bin/pwf convert --project DIR
+./bin/pwf convert --project DIR --apply
+./bin/pwf convert --project DIR --apply --accept-agents-md --accept-org-chart --copy-handoff NAME
+./bin/pwf convert --project DIR --undo
+./bin/pwf convert --project DIR --check
+```
+
+Inside Pi, ask "convert this Claude project to Pi" or invoke `/skill:convert-claude DIR`. The dry
+run writes nothing and reports in plain words what converts, what needs a decision, and what does
+not carry over.
+Secrets in `.mcp.json` are redacted to `${NAME}` placeholders that must be set in the environment
+and are never printed. Hooks and deny rules are listed but not enforced in Pi. Open handoffs are
+decisions and are copied only when named with `--copy-handoff`; the Claude source stays unchanged
+and keeps working beside the converted files. Both `CLAUDE.md` and `AGENTS.md` is a decision:
+`--accept-agents-md` merges only the proposed new content into `AGENTS.md` and never writes
+`CLAUDE.md`. The org chart `## Roles` table is proposed from converted agents and
+`--accept-org-chart` never overwrites an existing chart. Apply writes
+`.pi/workforce/convert-report.json` and `.md`; `--undo` restores an unchanged `AGENTS.md` and
+removes unchanged created files.
 
 ## Release/census tooling
 

@@ -64,12 +64,12 @@ pi-workforce/bin/pwf audit --project /path/to/your/project
 After a `--user` install, verify with `pi-workforce/bin/pwf verify --user`. From inside the
 clone itself, `--project .` works too.
 
-The install ships 28 skills: the 15 OpenCode Workforce work skills (app-demo, blueprint,
+The install ships 29 skills: the 15 OpenCode Workforce work skills (app-demo, blueprint,
 build-as-you-go, code-evaluator, decompile, handoff, notebooklm-prep, reconcile-memory,
 records-code-map, security-evaluator, shared-artifact, text-eval, timezone, ui-design,
 working-files) and the Pi support skills (workforce, worktree, evidence, subagent, jury,
-guards, heavy-queue, peer-message, memory, org, audit, verify, provenance). It also adds 13
-general-purpose agents (lead, worker, juror, coder, designer, writer, advisor, researcher,
+guards, heavy-queue, peer-message, memory, org, audit, verify, provenance, convert-claude). It
+also adds 13 general-purpose agents (lead, worker, juror, coder, designer, writer, advisor, researcher,
 reviewer, tester, code-design-advisor, deadcode-gardener, and doctrine-auditor) for a project
 that has not hired anyone yet. None of them names a model or thinking level; all inherit the Pi session. If you
 already have an agent with one of those names, or you edit one of these, yours is kept and the
@@ -87,6 +87,32 @@ pi-workforce/bin/pwf hire --name release-notes --description "Draft release note
 Inside Pi, `/workforce` shows the current session's issue and open asks, `/workforce-handoff`
 loads versioned handoff items, `/workforce-blueprint` loads pre-gate tracker rows, and `/org`
 shows the discovered roles.
+
+### Convert a Claude project
+
+`pwf convert` converts a Claude project's `.claude/` skills, agents, commands, and `.mcp.json`
+into `.pi/` files while leaving the Claude source untouched. Dry run is the default and writes
+nothing. Inside Pi, ask "convert this Claude project to Pi" or run `/skill:convert-claude`.
+
+```bash
+bin/pwf convert --project /path/to/claude-project
+bin/pwf convert --project /path/to/claude-project --apply
+bin/pwf convert --project /path/to/claude-project --apply --accept-agents-md --accept-org-chart --copy-handoff handoff-NAME
+bin/pwf convert --project /path/to/claude-project --undo
+bin/pwf convert --project /path/to/claude-project --check
+```
+
+Use the installed `pwf` instead of `bin/pwf` outside a checkout. The dry run shows in plain words
+what converts, what needs a decision, and what does not carry over. Secrets in `.mcp.json` are
+redacted to `${NAME}` placeholders and never printed; set those variables in the environment.
+Hooks and deny rules are listed but not enforced in Pi. Open handoffs are decisions and are copied
+only when named with `--copy-handoff`. When both `CLAUDE.md` and `AGENTS.md` exist the merge is a
+decision: `--accept-agents-md` writes only the proposed new text into `AGENTS.md`, never
+`CLAUDE.md`. The org chart `## Roles` table is proposed from the converted agents and
+`--accept-org-chart` never overwrites an existing chart. Apply writes
+`.pi/workforce/convert-report.json` and `.md`; `--undo` restores an unchanged `AGENTS.md` and
+removes unchanged files created by the converter. The Claude project keeps working unchanged
+beside it.
 
 ## Uninstall
 

@@ -521,11 +521,14 @@ def command_cli(argv=None):
                              "conform", "companion", "stamp", "hire", "legacy", "retire"}:
         import org_engine
         return org_engine.org_cli(argv)
-    if argv and argv[0] in {"bridge", "convert"}:
+    if argv and argv[0] == "convert":
+        import legacy_bridge
+        return legacy_bridge.convert_cli(argv[1:])
+    if argv and argv[0] == "bridge":
         import org_engine
         return org_engine.org_cli(["legacy"] + argv[1:])
     parser = argparse.ArgumentParser(prog="pwf", description="Pi Workforce project utility",
-                                             epilog="commands: version verify install uninstall update doctor release handoff roster org issues ledger flags jury checksums audit conform companion ratchet stamp hire retire lint preflight hooks map personnel checkrun skill-match passages census legacy")
+                                             epilog="commands: version verify install uninstall update doctor release handoff roster org issues ledger flags jury checksums audit conform companion ratchet stamp hire retire lint preflight hooks map personnel checkrun skill-match passages census legacy convert")
     subparsers = parser.add_subparsers(dest="command")
     for name in ["verify", "install", "uninstall"]:
         sub = subparsers.add_parser(name)

@@ -44,6 +44,7 @@ pwf/audit/survey.py	0644
 pwf/audit/verdicts.py	0644
 pwf/bin/handoff_engine.py	0644
 pwf/bin/host_engine.py	0644
+pwf/bin/claude_convert.py	0644
 pwf/bin/legacy_bridge.py	0644
 pwf/bin/org_engine.py	0644
 pwf/bin/release_engine.py	0644
@@ -144,6 +145,7 @@ pwf/skills/code-evaluator/references/guards.md	0644
 pwf/skills/code-evaluator/references/mistake-taxonomy.md	0644
 pwf/skills/code-evaluator/references/native-tool-map.md	0644
 pwf/skills/code-evaluator/references/version.md	0644
+pwf/skills/convert-claude/SKILL.md	0644
 pwf/skills/decompile/SKILL.md	0644
 pwf/skills/decompile/bin/wf-decompile-id	0755
 pwf/skills/decompile/references/fingerprints.md	0644

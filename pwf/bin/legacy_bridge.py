@@ -179,6 +179,45 @@ def legacy_cli(project, apply=False):
     return 0
 
 
+# ---------------------------------------------------------------------------
+# New Claude -> Pi converter entry points (engine lives in claude_convert.py).
+# `pwf legacy` keeps its old Phase 5 behavior above; `pwf convert` uses the new
+# full converter with dry-run default and --undo.
+def parse_frontmatter(text):
+    import claude_convert
+    return claude_convert.parse_frontmatter(text)
+
+
+def dump_frontmatter(fields, flatten_keys=()):
+    import claude_convert
+    return claude_convert.dump_frontmatter(fields, flatten_keys=flatten_keys)
+
+
+def convert_project(project, apply=False, accept_instructions=False,
+                    accept_org_chart=False, accept_agents_md=False,
+                    copy_handoffs=None, copy_handoff=None, rename_clashes=None):
+    import claude_convert
+    return claude_convert.convert_project(
+        project, apply=apply, accept_instructions=accept_instructions,
+        accept_org_chart=accept_org_chart, accept_agents_md=accept_agents_md,
+        copy_handoffs=copy_handoffs, copy_handoff=copy_handoff,
+        rename_clashes=rename_clashes)
+
+
+def convert(project, apply=False, **kwargs):
+    return convert_project(project, apply=apply, **kwargs)
+
+
+def undo_project(project):
+    import claude_convert
+    return claude_convert.undo_project(project)
+
+
+def convert_cli(argv=None):
+    import claude_convert
+    return claude_convert.convert_cli(argv)
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(prog="pwf legacy")

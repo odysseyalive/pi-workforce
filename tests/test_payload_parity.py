@@ -84,10 +84,43 @@ class PayloadParityTests(unittest.TestCase):
             prompts = list((root / "project" / ".pi" / "prompts").glob("*.md"))
             self.assertEqual(len(prompts), len(COMMANDS))
             skills = list((root / "project" / ".pi" / "skills").glob("*/SKILL.md"))
-            self.assertEqual(len(skills), 28)
+            self.assertEqual(len(skills), 29)
             self.assertTrue((root / "project" / ".pi" / "prompts" / "wrap.md").is_file())
             self.assertTrue((root / "project" / ".pi" / "prompts" / "code-eval.md").is_file())
             self.assertTrue((root / "project" / ".pi" / "skills" / "text-eval" / "references" / "text-tells.md").is_file())
+            self.assertTrue((root / "project" / ".pi" / "skills" / "convert-claude" / "SKILL.md").is_file())
+
+    def test_convert_claude_skill_is_shipped_in_manifest_and_docs(self):
+        skill = ROOT / "pwf" / "skills" / "convert-claude" / "SKILL.md"
+        self.assertTrue(skill.is_file())
+        text = skill.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("---\nname: convert-claude\ndescription: "))
+        frontmatter = text.split("\n---\n", 1)[0]
+        description = [line for line in frontmatter.splitlines()
+                       if line.startswith("description:")][0]
+        self.assertIn("convert this Claude project to Pi", description)
+        manifest = dict(workforce_install.read_manifest())
+        self.assertEqual(manifest.get("pwf/skills/convert-claude/SKILL.md"), 0o644)
+        body = text.split("\n---\n", 1)[1]
+        for needle in (
+                "convert --project", "--text", "--apply", "--accept-agents-md",
+                "--accept-org-chart", "--copy-handoff NAME", "--undo",
+                "plain words", "secrets", "hooks and deny rules", "open handoffs",
+                "never writes or edits", "CLAUDE.md", "org chart", "## Roles",
+                "keeps working unchanged", "loads in Pi", "path named"):
+            self.assertIn(needle, body, needle)
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        commands = (ROOT / "COMMANDS.md").read_text(encoding="utf-8")
+        for name, doc in (("README.md", readme), ("COMMANDS.md", commands)):
+            lowered = doc.lower()
+            for needle in (
+                    "pwf convert --project", "--apply", "--accept-agents-md",
+                    "--accept-org-chart", "--copy-handoff", "--undo",
+                    "/skill:convert-claude", "secrets", "never printed",
+                    "not enforced", "source", "proposed from", "converted agents"):
+                self.assertIn(needle, lowered, "%s missing %r" % (name, needle))
+        self.assertIn("plain words", readme)
+        self.assertIn("plain words", commands)
 
     def test_thresholds_and_task_kinds_carry_the_source_tables(self):
         thresholds = json.loads((ROOT / "pwf" / "data" / "thresholds.json").read_text(encoding="utf-8"))
