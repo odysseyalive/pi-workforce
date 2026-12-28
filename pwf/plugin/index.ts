@@ -13,7 +13,7 @@ import { discoverAgents } from "./agents.ts";
 import { openCount } from "./asks.ts";
 import { asksPathFor, captureLastGood, checkAsksFile, recoverAsksFile, resolveAsksTarget, saveLastGood } from "./asks-recovery.ts";
 import { blueprintAskItems, currentBlueprintSteps } from "./blueprint.ts";
-import { agentSpawnIdFor, asksLine, itemDone, opensIssue, sideQuestion } from "./checklist.ts";
+import { agentSpawnIdFor, asksLine, countAsks, itemDone, opensIssue, sideQuestion } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
 import { agentDir } from "./config.ts";
@@ -25,13 +25,13 @@ import { registerBashToolOverride } from "./bash-tool.ts";
 import { registerGuards } from "./guards.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
 import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedFor, checklistPrompt, createIssue, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
-import { composePrompt, continuationReason, runJuror, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
+import { continuationReason, isJudged, judgeAndRecord, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
 import { registerQuestionTool } from "./question.ts";
 import { bindReportContext, currentReportContext, reportDegrade, reportNotice } from "./report.ts";
 import { DELEGATION_GUIDANCE, registerNestedStepCap, registerSubagentTool, type LiveAgentSnapshot } from "./subagent.ts";
-import { appendOwnedJsonl, paths, readBytesNoFollow, safeId, withStateLock } from "./state.ts";
+import { appendOwnedJsonl, paths, readBytesNoFollow, readJsonFile, safeId, sha256, withStateLock, writeOwnedJson } from "./state.ts";
 import { claimTrips, evidenceHearing, failedAttempt, gateTrips, hasLimitText, loadThresholds, seat, sampleRate } from "./seating.ts";
 import { unfinished } from "./stop.ts";
 import { initialLoopState, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
@@ -204,7 +204,7 @@ export default function workforce(pi: ExtensionAPI): void {
   registerNestedStepCap(pi);
   const subagentRuntime = registerSubagentTool(pi, {
     onActivityChange: reportActivityChange, onAgentsChange: reportAgentsChange,
-    onResultArrived: (session) => clearPassedFor(session),
+    onResultArrived: (session) => { clearPassedFor(session); scheduleIdleJuryDrain(session); },
     onResultDelivered: (session, agent, result, background) => {
       if (!background) return; // sync results are recorded by tool_execution_end
       const senses = channelsForTool("subagent", { agent });
@@ -246,7 +246,7 @@ export default function workforce(pi: ExtensionAPI): void {
   });
   registerGuards(pi, {
     onActivityChange: reportActivityChange,
-    onResultArrived: (session) => clearPassedFor(session),
+    onResultArrived: (session) => { clearPassedFor(session); scheduleIdleJuryDrain(session); },
     getLiveAgentPids: () => subagentRuntime.liveAgentPids(),
     getLiveAgents: () => subagentRuntime.liveAgents(),
   });
@@ -280,6 +280,12 @@ export default function workforce(pi: ExtensionAPI): void {
   const juryRounds = new Map<string, number>();
   const juryRowKeys = new Map<string, string>();
   const juryNotices = new Map<string, { issueId: string; rowAsk?: string; message: string }>();
+  const pendingJury = new Map<string, any>();
+  const pendingJuryLoaded = new Set<string>();
+  const juryDrainChains = new Map<string, Promise<void>>();
+  const closedThisTurn = new Map<string, Set<string>>();
+  const unjudgedRows = new Map<string, Set<string>>();
+  const MAX_PENDING_JURY = 16;
   const guardStates = new Map<string, WorkItemGuardState>();
   const currentItemHints = new Map<string, string>();
   const seenAnswers = new Map<string, Map<string, string | null>>();
@@ -506,15 +512,13 @@ export default function workforce(pi: ExtensionAPI): void {
 
   function clearJuryNotice(ctx: ExtensionContext, session: string): void {
     const notice = juryNotices.get(session);
+    if (ctx.hasUI) ctx.ui.setStatus("workforce-jury", undefined);
     if (!notice) return;
     juryNotices.delete(session);
     juryRowKeys.delete(session);
     juryRounds.set(session, 0);
-    if (ctx.hasUI) {
-      ctx.ui.setStatus("workforce-jury", undefined);
-      if (ctx.mode !== "tui") {
-        notify(ctx, `Workforce jury ${notice.issueId}: cap notice cleared.`, "info");
-      }
+    if (ctx.hasUI && ctx.mode !== "tui") {
+      notify(ctx, `Workforce jury ${notice.issueId}: cap notice cleared.`, "info");
     }
   }
 
@@ -536,23 +540,39 @@ export default function workforce(pi: ExtensionAPI): void {
     if (ctx.mode !== "tui") notify(ctx, message, "warning");
   }
 
+  function noteClosedIssue(session: string, issueId: string): void {
+    if (!issueId) return;
+    const set = closedThisTurn.get(session) ?? new Set<string>();
+    set.add(issueId);
+    closedThisTurn.set(session, set);
+  }
+
   function observeTurnAnswers(cwd: string, session: string, reply: string): Map<string, string> {
     const seen = seenAnswers.get(session) ?? new Map<string, string | null>();
     const recorded = new Map<string, string>();
+    const closed = closedThisTurn.get(session);
     let issues: any[] = [];
     try { issues = loadSessionIssues(cwd, session); } catch { issues = []; }
     for (const issue of issues) {
       if (!issue || !issue.id) continue;
       if (issueIsAnswered(issue)) {
         const prior = seen.get(issue.id);
-        if (!issue.answerDigest && (prior === undefined || prior !== null)) {
+        const closedNow = Boolean(closed && closed.has(issue.id));
+        if (closedNow || (!issue.answerDigest && (prior === undefined || prior !== null))) {
           try {
             if (recordAnswerReply(cwd, session, issue.id, reply)) {
               issue.answerReply = String(reply ?? "").trim();
               issue.answerDigest = replyDigest(reply);
               recorded.set(issue.id, issue.answerDigest);
+            } else if (closedNow && !issue.answerDigest && String(reply ?? "").trim()) {
+              issue.answerDigest = replyDigest(reply);
+              recorded.set(issue.id, issue.answerDigest);
             }
           } catch (error) { degrade(ctx, "answer_reply", error); }
+        }
+        if (closedNow && closed) {
+          closed.delete(issue.id);
+          if (!closed.size) closedThisTurn.delete(session);
         }
         seen.set(issue.id, issue.answerDigest ?? null);
       } else if (issue.state === "open") {
@@ -738,6 +758,205 @@ export default function workforce(pi: ExtensionAPI): void {
     try { return activityCounts(ctx.cwd, session).runningScripts > 0; } catch { return false; }
   }
 
+  function pendingJuryPath(cwd: string, session: string): string {
+    return join(paths(cwd).jury, `${safeId(session)}.pending.json`);
+  }
+  function pendingSessionEntries(session: string): any[] {
+    const out: any[] = [];
+    for (const entry of pendingJury.values()) {
+      if (entry && entry.session === session) out.push(entry);
+    }
+    return out;
+  }
+  function persistPendingJury(cwd: string, session: string): void {
+    try {
+      const file = pendingJuryPath(cwd, session);
+      const entries = pendingSessionEntries(session);
+      if (!entries.length && !existsSync(file)) return;
+      const data = { version: 1, session, entries };
+      withStateLock(cwd, () => writeOwnedJson(cwd, file, data, "pwf/plugin/index.ts:pendingJury"));
+    } catch (error) {
+      reportDegrade({ ctx: currentReportContext(), where: "pending_jury", error });
+    }
+  }
+  function loadPendingJury(ctx: ExtensionContext, session: string): void {
+    if (pendingJuryLoaded.has(session)) return;
+    pendingJuryLoaded.add(session);
+    const file = pendingJuryPath(ctx.cwd, session);
+    if (!existsSync(file)) return;
+    try {
+      const data = readJsonFile<any>(file);
+      for (const entry of Array.isArray(data?.entries) ? data.entries : []) {
+        if (!entry || typeof entry !== "object" || entry.session !== session || !entry.key) continue;
+        if (!pendingJury.has(entry.key)) pendingJury.set(entry.key, entry);
+      }
+    } catch (error) { degrade(ctx, "pending_jury_load", error); }
+  }
+  function unjudgedNotice(ctx: ExtensionContext, session: string, issueId: string,
+    rowKey: string, diagnostic: string): void {
+    const message = `Workforce jury ${issueId}: unjudged verdict (${diagnostic}); row stays open.`;
+    if (ctx?.hasUI) {
+      try { ctx.ui.setStatus("workforce-jury", message); } catch { /* status advisory */ }
+    }
+    notify(ctx, message, "warning");
+    const keys = unjudgedRows.get(session) ?? new Set<string>();
+    keys.add([issueId, rowKey || ""].join("\0"));
+    unjudgedRows.set(session, keys);
+  }
+  function appendUnjudgedRecord(ctx: ExtensionContext, session: string, issueId: string,
+    snapshot: any, diagnostic: string, attempt = 0): any {
+    const record = verdictRecord({
+      sessionID: session, turn: snapshot?.turn ?? null, agent: "juror",
+      docket: snapshot?.seats || [], trips: snapshot?.trips || [], seats: snapshot?.seats || [],
+      sampled: Boolean(snapshot?.sampled), verdict: null, diagnostic,
+      attempt, promptChars: snapshot?.promptChars ?? null,
+    });
+    try {
+      const target = join(paths(ctx.cwd).jury, `${safeId(session)}.${safeId(issueId)}.jsonl`);
+      withStateLock(ctx.cwd, () => appendOwnedJsonl(ctx.cwd, target, record, "pwf/plugin/index.ts:unjudged"));
+    } catch (error) { degrade(ctx, "jury_unjudged_record", error); }
+    return record;
+  }
+  function addPendingJury(ctx: ExtensionContext, snapshot: any): void {
+    if (pendingJury.has(snapshot.key)) pendingJury.delete(snapshot.key);
+    pendingJury.set(snapshot.key, snapshot);
+    while (pendingJury.size > MAX_PENDING_JURY) {
+      const oldestKey = pendingJury.keys().next().value as string;
+      const evicted = pendingJury.get(oldestKey);
+      pendingJury.delete(oldestKey);
+      if (!evicted) continue;
+      const diagnostic = "pending jury snapshot evicted (bound " + MAX_PENDING_JURY + " reached)";
+      appendUnjudgedRecord(ctx, evicted.session, evicted.issueId, evicted, diagnostic, 0);
+      unjudgedNotice(ctx, evicted.session, evicted.issueId, evicted.rowKey || "", diagnostic);
+      persistPendingJury(ctx.cwd, evicted.session);
+    }
+    persistPendingJury(ctx.cwd, snapshot.session);
+  }
+  function enqueueJuryDrain<T>(session: string, task: () => Promise<T>): Promise<T> {
+    const prior = juryDrainChains.get(session) ?? Promise.resolve();
+    const run = prior.catch(() => undefined).then(task);
+    juryDrainChains.set(session, run.then(() => undefined, () => undefined));
+    return run;
+  }
+  function sendJuryWake(ctx: ExtensionContext, content: string): boolean {
+    if (!ctx || ctx.mode === "print") return false;
+    const sendMessage = (pi as any).sendMessage;
+    if (typeof sendMessage !== "function") {
+      notify(ctx, "Workforce jury continuation could not wake the session: pi.sendMessage unavailable; row stays open.", "warning");
+      return false;
+    }
+    try {
+      const pending = sendMessage.call(pi, { customType: "workforce-jury-no", content, display: false },
+        { triggerTurn: true, deliverAs: "steer" });
+      if (pending && typeof pending.catch === "function") {
+        pending.catch((error: unknown) => degrade(ctx, "jury_wake", error));
+      }
+      return true;
+    } catch (error) {
+      degrade(ctx, "jury_wake", error);
+      notify(ctx, "Workforce jury continuation could not wake the session; row stays open.", "warning");
+      return false;
+    }
+  }
+  async function drainPendingEntries(ctx: ExtensionContext, session: string, mode: "turn" | "idle"):
+    Promise<{ continue: boolean; entries: any[] }> {
+    if (ownSessionBusy(ctx, session)) return { continue: false, entries: [] };
+    const entries = pendingSessionEntries(session);
+    const outEntries: any[] = [];
+    let continuation = false;
+    for (const snapshot of entries) {
+      pendingJury.delete(snapshot.key);
+      persistPendingJury(ctx.cwd, session);
+      let issue: any;
+      try { issue = loadIssue(ctx.cwd, snapshot.session, snapshot.issueId); }
+      catch { issue = undefined; }
+      if (!issue) {
+        const diagnostic = "jury snapshot unreachable: issue " + snapshot.issueId + " not found";
+        appendUnjudgedRecord(ctx, session, snapshot.issueId, snapshot, diagnostic, 0);
+        unjudgedNotice(ctx, session, snapshot.issueId, snapshot.rowKey || "", diagnostic);
+        continue;
+      }
+      try {
+        const outcome = await judgeAndRecord({
+          cwd: ctx.cwd, sessionId: session,
+          issue: { ...issue, id: snapshot.issueId,
+            kinds: Array.isArray(snapshot.useKinds) ? snapshot.useKinds : issue.kinds,
+            senses: Array.isArray(snapshot.useSenses) ? snapshot.useSenses : issue.senses },
+          ask: snapshot.askText || issue.ask || "", reply: snapshot.reply || "",
+          evidence: Array.isArray(snapshot.evidence) ? snapshot.evidence : [],
+          docket: { senses: Array.isArray(snapshot.seats) ? snapshot.seats : [],
+            asks: Array.isArray(snapshot.asks) ? snapshot.asks : [] },
+          missing: Array.isArray(snapshot.missing) ? snapshot.missing : [],
+          trips: Array.isArray(snapshot.trips) ? snapshot.trips : [],
+          sampled: Boolean(snapshot.sampled), model: `${ctx.model.provider}/${ctx.model.id}`,
+          thinking: ctx.thinkingLevel, agentDir: agentDir(),
+          sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR, modelRegistry: ctx.modelRegistry,
+          turn: snapshot.turn ?? null,
+        });
+        if (!isJudged(outcome.record) || !outcome.verdict) {
+          unjudgedNotice(ctx, session, snapshot.issueId, snapshot.rowKey || "",
+            outcome.diagnostic || outcome.record.diagnostic || "no verdict");
+          continue;
+        }
+        if (ctx.hasUI) { try { ctx.ui.setStatus("workforce-jury", undefined); } catch { /* status advisory */ } }
+        const juryText = renderJuryVisible(outcome.record);
+        if (juryText) outEntries.push({ type: "custom_message", customType: "workforce-jury",
+          content: juryText, display: false });
+        if (shouldContinue(outcome.record)) {
+          const rounds = Number(snapshot.rounds ?? 0);
+          const nextRounds = rounds + 1;
+          juryRounds.set(session, nextRounds);
+          if (nextRounds < 3) {
+            const content = "Stop hook reported a problem:\n" + continuationReason(outcome.verdict,
+              Array.isArray(snapshot.missing) ? snapshot.missing : [], snapshot.unused, snapshot.counts);
+            if (mode === "turn") {
+              outEntries.push({ type: "custom_message", customType: "workforce-jury-no",
+                content, display: false });
+              continuation = true;
+            } else {
+              sendJuryWake(ctx, content);
+            }
+          } else {
+            const message = `Workforce jury ${snapshot.issueId}: cap 3 reached; ask remains open.`;
+            setJuryCapNotice(ctx, session, snapshot.issueId, message, snapshot.rowAsk);
+          }
+        } else {
+          juryRounds.set(session, 0);
+        }
+      } catch (error) {
+        const diagnostic = "deferred jury failed: " + (error instanceof Error ? error.message : String(error));
+        appendUnjudgedRecord(ctx, session, snapshot.issueId, snapshot, diagnostic, 0);
+        unjudgedNotice(ctx, session, snapshot.issueId, snapshot.rowKey || "", diagnostic);
+      }
+    }
+    persistPendingJury(ctx.cwd, session);
+    return { continue: continuation, entries: outEntries };
+  }
+  function drainPendingJury(ctx: ExtensionContext, session: string, mode: "turn" | "idle"):
+    Promise<{ continue: boolean; entries: any[] }> {
+    return enqueueJuryDrain(session, async () => {
+      loadPendingJury(ctx, session);
+      return drainPendingEntries(ctx, session, mode);
+    });
+  }
+  function scheduleIdleJuryDrain(session: string): void {
+    const ctx = sessionContexts.get(session);
+    if (!ctx || ctx.mode === "print") return;
+    loadPendingJury(ctx, session);
+    if (!pendingSessionEntries(session).length) return;
+    if (ownSessionBusy(ctx, session)) return;
+    void drainPendingJury(ctx, session, "idle").catch((error) => degrade(ctx, "jury_drain", error));
+  }
+  function finalizeSessionPending(ctx: ExtensionContext, session: string, diagnostic: string): void {
+    loadPendingJury(ctx, session);
+    for (const snapshot of pendingSessionEntries(session)) {
+      pendingJury.delete(snapshot.key);
+      appendUnjudgedRecord(ctx, session, snapshot.issueId, snapshot, diagnostic, 0);
+      unjudgedNotice(ctx, session, snapshot.issueId, snapshot.rowKey || "", diagnostic);
+    }
+    persistPendingJury(ctx.cwd, session);
+  }
+
   function hasLiveActivity(session: string): boolean {
     const tools = activeTools.get(session);
     if (tools && tools.size > 0) return true;
@@ -775,7 +994,10 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       subagentRuntime.refreshAgents(ctx, session, "timer");
       refreshWorkforceUi(ctx, session, currentIssue.get(session));
-      if (!hasTimerActivity(session)) stopActivityTimer(session);
+      if (!hasTimerActivity(session)) {
+        stopActivityTimer(session);
+        scheduleIdleJuryDrain(session);
+      }
     }, activityRefreshMs());
     if (typeof (timer as any).unref === "function") (timer as any).unref();
     activityTimers.set(session, timer);
@@ -791,6 +1013,7 @@ export default function workforce(pi: ExtensionAPI): void {
     sessionContexts.set(session, ctx);
     refreshWorkforceUi(ctx, session, currentIssue.get(session));
     syncActivityTimer(session);
+    if (!ownSessionBusy(ctx, session)) scheduleIdleJuryDrain(session);
   };
 
   agentsChanged = (ctx, session, agents) => {
@@ -879,6 +1102,7 @@ export default function workforce(pi: ExtensionAPI): void {
           item: params.item, status: params.status,
           ...(params.proof !== undefined ? { proof: params.proof } : {}),
         });
+        if (result.closed) noteClosedIssue(session, result.targetIssue || issueId);
         currentIssue.set(session, issueId);
         clearAskRepair(session, result.path);
         try {
@@ -927,6 +1151,7 @@ export default function workforce(pi: ExtensionAPI): void {
     sessionContexts.set(session, ctx);
     process.env.PI_WORKFORCE_SESSION_ID = session;
     process.env.PI_WORKFORCE_PROJECT_DIR = ctx.cwd;
+    closedThisTurn.delete(session);
     try {
       checklistSynced.delete(session);
       absorbAllSessionChecklists(ctx.cwd, session);
@@ -1012,6 +1237,8 @@ export default function workforce(pi: ExtensionAPI): void {
         rememberSkillMessage(session, { role: "user", content: (_event as any).prompt });
       }
       if ((_event as any)?.message) rememberSkillMessage(session, (_event as any).message);
+      loadPendingJury(ctx, session);
+      if (!ownSessionBusy(ctx, session)) scheduleIdleJuryDrain(session);
       const preId = currentIssue.get(session);
       if (preId) checkAndRecoverAsks(ctx, session, preId);
       const view = refreshWorkforceUi(ctx, session, currentIssue.get(session));
@@ -1274,8 +1501,15 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       ledgerTurnEnd(ctx.cwd, session, issueId, reply, toolCounts.get(session) ?? 0, sessionChannels);
       if (!issueId) return;
+      let closedBefore = new Set<string>();
+      try { closedBefore = new Set(loadSessionIssues(ctx.cwd, session).filter((row: any) => row?.state === "closed").map((row: any) => row.id)); } catch { closedBefore = new Set(); }
       if (!checklistSynced.has(session)) absorbAllSessionChecklists(ctx.cwd, session);
       checklistSynced.delete(session);
+      try {
+        for (const row of loadSessionIssues(ctx.cwd, session)) {
+          if (row && row.state === "closed" && !closedBefore.has(row.id)) noteClosedIssue(session, row.id);
+        }
+      } catch { /* closure bookkeeping is advisory */ }
       const active = resolveCurrentWork(ctx.cwd, session, issueId);
       if (!active) return;
       issueId = active.issue.id;
@@ -1285,6 +1519,9 @@ export default function workforce(pi: ExtensionAPI): void {
       refreshWorkforceUi(ctx, session, issueId);
       // Pi fires turn_end after every model response; only a finished reply is judged.
       if (Array.isArray((event as any).toolResults) && (event as any).toolResults.length > 0) return;
+      const drained = await drainPendingJury(ctx, session, "turn");
+      if (drained.entries.length) event.entries = [...(event.entries ?? []), ...drained.entries];
+      if (drained.continue) return { entries: event.entries, continue: true };
       const repair = consumeAskRepair(session, issueId);
       if (repair) {
         refreshWorkforceUi(ctx, session, issueId);
@@ -1387,9 +1624,8 @@ export default function workforce(pi: ExtensionAPI): void {
       const tryJury = async (targetWork: { issue: any; asks: any }, targetId: string,
         rowOptions: { rowAsk?: string; rowStatus?: string; rowKinds?: any[]; rowSenses?: any[] } = {},
         passedUnused?: any):
-        Promise<{ continue: boolean; entries: any[] }> => {
+        Promise<{ continue: boolean; entries: any[]; unjudged?: boolean }> => {
         if (juryDisabled) return { continue: false, entries: event.entries };
-        if (ownSessionBusy(ctx, session)) return { continue: false, entries: event.entries };
         const targetIssue = targetWork.issue;
         if (!rowOptions.rowAsk && issueIsAnswered(targetIssue) &&
             (!targetIssue.answerDigest || targetIssue.answerDigest !== replyDigest(reply))) {
@@ -1401,10 +1637,27 @@ export default function workforce(pi: ExtensionAPI): void {
           const audit = sampleRate("OWF_AUDIT_SAMPLE", thresholds?.samples?.audit ?? 5);
           const useKinds = Array.isArray(rowOptions.rowKinds) && rowOptions.rowKinds.length
             ? rowOptions.rowKinds : (targetIssue.kinds || []);
-          const useSenses = Array.isArray(rowOptions.rowSenses) && rowOptions.rowSenses.length
-            ? rowOptions.rowSenses : (targetIssue.senses || []);
+          const useSenses: any[] = Array.isArray(rowOptions.rowSenses) && rowOptions.rowSenses.length
+            ? rowOptions.rowSenses.slice() : (Array.isArray(targetIssue.senses) ? targetIssue.senses.slice() : []);
           const gateKinds = useKinds.map((kind: any) =>
             typeof kind === "string" ? hitForKind(kind) : kind).filter(Boolean) as any[];
+          for (const hit of gateKinds) {
+            if (hit && hit.sense && (SENSES as readonly string[]).includes(hit.sense) && !useSenses.includes(hit.sense)) {
+              useSenses.push(hit.sense);
+            }
+          }
+          const recordItemsEarly = Array.isArray(targetIssue.items) ? targetIssue.items : [];
+          const allItemsEarly = Array.isArray(targetWork.asks?.items) ? targetWork.asks.items : [];
+          const askTextEarly = rowOptions.rowAsk || targetWork.asks?.prompt || targetIssue.ask || "";
+          const uniqueRows = (items: any[]) => [...new Map(items.map((item) => [String(item.ask), item])).values()];
+          const checklistRowsEarly = uniqueRows([...recordItemsEarly, ...allItemsEarly].filter((item: any) =>
+            item && !item.channel && item.ask &&
+            (rowOptions.rowAsk ? sameRowAsk(item.ask, rowOptions.rowAsk) : !item.fallback)));
+          const peerChecklistRows = uniqueRows([...recordItemsEarly, ...allItemsEarly].filter((item: any) =>
+            item && !item.channel && item.ask));
+          const wantsAsks = countAsks(askTextEarly).count >= 2 || checklistRowsEarly.length >= 2 ||
+            (Boolean(targetIssue.peer) && peerChecklistRows.length > 0);
+          if (wantsAsks && !useSenses.includes("asks")) useSenses.push("asks");
           const decision = seat({
             ask: { injected: Boolean(targetIssue.injected), senses: useSenses, kinds: gateKinds },
             reply, testimony: targetIssue.injected ? (targetWork.asks?.prompt || "") : "",
@@ -1445,34 +1698,61 @@ export default function workforce(pi: ExtensionAPI): void {
             .map((item: any) => ({ ask: item.ask, short: shortRowText(item.short, item.ask), status: item.status }));
           const docket = { senses: decision.seats,
             asks: rowOptions.rowAsk ? asksList : (asksList.length > 1 ? asksList : []) };
-          const askText = rowOptions.rowAsk || targetWork.asks?.prompt || targetIssue.ask || "";
+          const askText = askTextEarly;
           const unused = passedUnused ?? unusedForAsk(askText);
-          const missingChannels = useSenses.filter((sense: any) => (numericCounts[sense] ?? 0) <= 0);
-          const prompt = composePrompt({ ask: { prompt: askText, kinds: useKinds,
-            senses: useSenses }, reply, evidence: evidenceRows, docket });
-          const result = await runJuror({ cwd: ctx.cwd,
+          const missingChannels = SENSES.filter((sense: string) =>
+            useSenses.includes(sense) && (numericCounts[sense] ?? 0) <= 0);
+          const rowKeyNow = rowOptions.rowAsk || "";
+          const pendingKey = [session, targetId, rowKeyNow].join("\0");
+          let evidenceDigest = "";
+          try { evidenceDigest = sha256(JSON.stringify(evidenceRows ?? [])); }
+          catch { evidenceDigest = sha256(String(evidenceRows?.length ?? 0)); }
+          const snapshot = {
+            version: 1, key: pendingKey, session, issueId: targetId, rowKey: rowKeyNow,
+            rowAsk: rowOptions.rowAsk, rowStatus: rowOptions.rowStatus,
+            rowKinds: rowOptions.rowKinds, rowSenses: rowOptions.rowSenses,
+            askText, useKinds, useSenses, reply, replyDigest: replyDigest(reply),
+            evidence: evidenceRows, evidenceDigest, seats: decision.seats,
+            trips: decision.trips, sampled: decision.sampled, docket, asks: docket.asks,
+            missing: missingChannels, counts: { ...numericCounts }, unused, rounds,
+            turn: (event as any).turnIndex ?? (event as any).turn ?? null,
+          };
+          if (ownSessionBusy(ctx, session)) {
+            addPendingJury(ctx, snapshot);
+            return { continue: false, entries: event.entries };
+          }
+          const outcome = await judgeAndRecord({
+            cwd: ctx.cwd, sessionId: session,
+            issue: { ...targetIssue, id: targetId, kinds: useKinds, senses: useSenses },
+            ask: askText, reply, evidence: evidenceRows, docket, missing: missingChannels,
+            trips: decision.trips, sampled: decision.sampled,
+            model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel,
             agentDir: agentDir(), sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
-            model: `${ctx.model.provider}/${ctx.model.id}`, thinking: ctx.thinkingLevel, prompt,
-            modelRegistry: ctx.modelRegistry });
-          const record = verdictRecord({ sessionID: session, agent: "juror",
-            docket: decision.seats, trips: decision.trips, seats: decision.seats,
-            sampled: decision.sampled, verdict: result.verdict, diagnostic: result.diagnostic,
-            exit: result.exit ?? undefined, promptChars: prompt.length });
-          const target = join(paths(ctx.cwd).jury, `${session}.${targetId}.jsonl`);
-          withStateLock(ctx.cwd, () => appendOwnedJsonl(ctx.cwd, target, record, "pwf/plugin/jury.ts:runJury"));
-          const juryText = renderJuryVisible(record);
+            modelRegistry: ctx.modelRegistry,
+            turn: (event as any).turnIndex ?? (event as any).turn ?? null,
+          });
+          if (!isJudged(outcome.record) || !outcome.verdict) {
+            unjudgedNotice(ctx, session, targetId, rowKeyNow,
+              outcome.diagnostic || outcome.record.diagnostic || "no verdict");
+            const keys = unjudgedRows.get(session) ?? new Set<string>();
+            keys.add([targetId, rowKeyNow].join("\0"));
+            unjudgedRows.set(session, keys);
+            return { continue: false, entries: event.entries, unjudged: true };
+          }
+          if (ctx.hasUI) { try { ctx.ui.setStatus("workforce-jury", undefined); } catch { /* status advisory */ } }
+          const juryText = renderJuryVisible(outcome.record);
           if (juryText) event.entries.push({ type: "custom_message", customType: "workforce-jury",
             content: juryText, display: false });
           // Routine verdicts stay in the model-only jury line and record; only the cap-3
           // user-action notice (setJuryCapNotice) reaches the user.
-          if (shouldContinue(result.verdict)) {
+          if (shouldContinue(outcome.record)) {
             juryRounds.set(session, rounds + 1);
             if (rounds + 1 < 3) {
               refreshWorkforceUi(ctx, session, issueId);
               return {
                 continue: true,
                 entries: [...event.entries, { type: "custom_message", customType: "workforce-jury-no",
-                  content: "Stop hook reported a problem:\n" + continuationReason(result.verdict!, missingChannels, unused, numericCounts), display: false }],
+                  content: "Stop hook reported a problem:\n" + continuationReason(outcome.verdict, missingChannels, unused, numericCounts), display: false }],
               };
             }
           } else {
@@ -1666,6 +1946,18 @@ export default function workforce(pi: ExtensionAPI): void {
         refreshWorkforceUi(ctx, session, issueId);
       } else if (loop.worked) {
         const workedKey = loop.worked.key;
+        const workedParts = String(workedKey).split("\n");
+        const unjudgedKey = workedParts.length >= 3
+          ? [workedParts[1] || issueId, workedParts.slice(2).join("\n")].join("\0") : "";
+        const unjudgedSet = unjudgedRows.get(session);
+        if (unjudgedSet && unjudgedSet.has(unjudgedKey)) {
+          unjudgedSet.delete(unjudgedKey);
+          if (!unjudgedSet.size) unjudgedRows.delete(session);
+          loop.still = 0;
+          loop.worked = null;
+          refreshWorkforceUi(ctx, session, issueId);
+          return { entries: finishEntries() };
+        }
         const markedWaiting = Boolean(waitingMarked.get(session)?.has(workedKey));
         const moved = markedWaiting || signature(rows) !== loop.worked.before;
         loop.still = moved || busy ? 0 : (loop.still || 0) + 1;
@@ -2214,6 +2506,11 @@ export default function workforce(pi: ExtensionAPI): void {
     waitingMarked.delete(session);
     guardStates.delete(session);
     currentItemHints.delete(session);
+    finalizeSessionPending(ctx, session, "session shut down before deferred jury could run");
+    pendingJuryLoaded.delete(session);
+    juryDrainChains.delete(session);
+    closedThisTurn.delete(session);
+    unjudgedRows.delete(session);
     juryRowKeys.delete(session);
     juryNotices.delete(session);
     if (ctx.hasUI) {

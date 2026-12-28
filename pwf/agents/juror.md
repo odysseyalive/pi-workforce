@@ -25,7 +25,12 @@ Exactly one verdict, in this shape:
 ok: yes | no | abstain
 reason: <one sentence, required for every verdict including yes>
 notes: <what you could not check, or none>
+category: missing-evidence | contradicting-claim | other
 ```
+
+`category` is a field, never inferred from the reason wording. Use `missing-evidence` when the
+reply claims something the turn's evidence does not show, `contradicting-claim` when the
+evidence shows the claim is false, and `other` otherwise.
 
 **A reason is required for `yes` too.** A verdict with no reason is not a verdict, it is a guess
 with a nicer word.

@@ -239,8 +239,8 @@ test("a running script of this session suppresses jury seating; another session'
   writeHeavy(heavy, "other-session");
   const idleEvent = turnEnd("72");
   const idleResult = await host.emit("turn_end", idleEvent);
-  assert.equal(jurorCalls(starts).length, 1,
-    "another session's script does not suppress this session's jury once idle");
+  assert.equal(jurorCalls(starts).length, 2,
+    "the deferred busy turn and the idle answering turn are each judged once when idle");
   assert.ok(customEntries(idleResult, idleEvent).some((entry: any) =>
     entry.customType === "workforce-jury"), "the idle answering turn is still judged");
   assert.equal(host.notifications.filter((entry) =>
