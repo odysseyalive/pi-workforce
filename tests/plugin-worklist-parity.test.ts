@@ -25,6 +25,36 @@ test("a standing row never continues, because it cannot close", () => {
 
 test("a reply that asks the user is a handoff, not a stop", () => {
   assert.equal(shouldContinue({ issue: issue([OPEN]), reply: "Should I wire the gate now?" }).continue, false);
+  assert.equal(shouldContinue({ issue: issue([OPEN]), reply: "The tests pass. Should I wire the gate now?" }).continue, false);
+});
+
+test("a question mark mid-sentence does not hand off the reply", () => {
+  const live = "It printed `LONG-RESULT 7379`? Wait, the actual output was ...";
+  assert.equal(shouldContinue({ issue: issue([OPEN]), reply: live }).continue, true);
+  const rows = [{ ask: "wire the gate", status: "open" }];
+  assert.equal(shouldContinue({ rows, reply: live }).continue, true);
+});
+
+test("question marks inside code and quotes do not count as a closing question", () => {
+  const replies = [
+    "I checked the error text `why?` and it matches. Next I will write the tests.",
+    "The script printed:\n```\nWhy?\n```",
+    "The note said \"which file?\" and then I fixed it.",
+    "The note said \"which file?\"",
+  ];
+  for (const reply of replies) {
+    assert.equal(shouldContinue({ issue: issue([OPEN]), reply }).continue, true, reply);
+  }
+});
+
+test("handoff phrases count only in the closing sentence", () => {
+  assert.equal(shouldContinue({ issue: issue([OPEN]), reply: "Tests are green. Your call." }).continue, false);
+  assert.equal(shouldContinue({ issue: issue([OPEN]), reply: "The build is green. Should I proceed" }).continue, false);
+  assert.equal(shouldContinue({ issue: issue([OPEN]), reply: "Should I worry about the old flake? The suite passed." }).continue, true);
+  assert.equal(shouldContinue({ issue: issue([OPEN]), reply: "I can do that if you want me to. The build is green." }).continue, true);
+  assert.equal(shouldContinue({ issue: issue([OPEN]), reply: "The note says `your call`." }).continue, true);
+  const rows = [{ ask: "wire the gate", status: "open" }];
+  assert.equal(shouldContinue({ rows, reply: "Tests are green. Your call." }).continue, false);
 });
 
 test("a running child does not stop it: the next row is taken, the dependency named", () => {

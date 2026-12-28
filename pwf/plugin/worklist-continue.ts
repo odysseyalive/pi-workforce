@@ -32,8 +32,36 @@ export function openRows(issue: WorklistIssue | null | undefined): WorklistRow[]
 }
 
 export const HANDOFF = new RegExp(
-  "\\?|\\byour call\\b|\\bunless you\\b|\\bsay the word\\b|\\blet me know\\b|\\bwant me to\\b" +
+  "\\byour call\\b|\\bunless you\\b|\\bsay the word\\b|\\blet me know\\b|\\bwant me to\\b" +
   "|\\bwhich (?:one|way)\\b|\\bdo you want\\b|\\bshould i\\b", "i");
+
+const CLOSING_QUESTION = /\?[\s*_`)\]]*$/;
+const FENCED_CODE = /```[\s\S]*?```/g;
+const INLINE_CODE = /`[^`\n]*`/g;
+const QUOTED = /"[^"\n]*"|\u201c[^\u201d\n]*\u201d/g;
+const SENTENCE = /(?<=[.!?:])\s+|\n+/;
+
+function blank(match: string): string { return " ".repeat(match.length); }
+
+/** Blank code and quoted spans so a question inside them is not the reply asking one. */
+export function maskProse(reply: string): string {
+  return String(reply || "")
+    .replace(FENCED_CODE, blank)
+    .replace(INLINE_CODE, blank)
+    .replace(QUOTED, blank);
+}
+
+/** The reply's last sentence, with code and quotes removed. */
+export function closingSentence(reply: string): string {
+  const sentences = maskProse(reply).split(SENTENCE).map((line) => line.trim()).filter(Boolean);
+  return sentences.length ? sentences[sentences.length - 1] : "";
+}
+
+/** A question mark stops only at the very end; phrases stop only in the closing sentence. */
+export function isHandoff(reply: string): boolean {
+  const closing = closingSentence(reply);
+  return CLOSING_QUESTION.test(closing) || HANDOFF.test(closing);
+}
 
 export function effectiveIssue(issue: WorklistIssue, file?: WorklistIssue | null): WorklistIssue {
   if (file && Array.isArray(file.items) && file.items.length) return { items: file.items };
@@ -88,7 +116,7 @@ export function shouldContinue(options: ContinuationOptions & any): SourceContin
   if (Array.isArray(opts.rows)) {
     const queue = opts.rows as QueueRow[];
     if (!queue.length && !opts.stuck) return { continue: false };
-    if (HANDOFF.test(String(opts.reply || "").slice(-400))) return { continue: false };
+    if (isHandoff(String(opts.reply || ""))) return { continue: false };
     const cap = Number(opts.cap) > 0 ? Number(opts.cap) : MAX_CONTINUES;
     const fullNames = queue.map((item) => String(item.ask));
     const names = queue.map((item) => modelRowName(item));
@@ -156,7 +184,7 @@ export function shouldContinue(options: ContinuationOptions & any): SourceContin
   }
   const rows = openRows(opts.issue);
   if (!rows.length) return { continue: false };
-  if (HANDOFF.test(String(opts.reply || "").slice(-400))) return { continue: false };
+  if (isHandoff(String(opts.reply || ""))) return { continue: false };
   const cap = Number(opts.cap) > 0 ? Number(opts.cap) : MAX_CONTINUES;
   const fullNames = rows.map((item) => String(item.ask));
   const names = rows.map((item) => modelRowName(item));
