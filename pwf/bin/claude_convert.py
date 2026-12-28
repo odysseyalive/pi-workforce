@@ -74,6 +74,7 @@ MODEL_RULE_FIELDS = ("model", "effort", "thinking")
 MODEL_MODES_REL = os.path.join(".pi", "workforce", "model-modes.json")
 THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 ANTHROPIC_MODEL_RX = re.compile(r"^(?:anthropic/)?claude-[A-Za-z0-9][A-Za-z0-9._-]*$", re.I)
+SHORT_MODEL_FAMILIES = ("opus", "sonnet", "fable")
 
 EXCLUDED_SKILL_DIRS = frozenset([".git", "node_modules", "__pycache__"])
 MAX_SKILL_FILE = 5 * 1024 * 1024
@@ -1535,6 +1536,81 @@ def agent_model_row(fields, agent_name, source_rel):
             "sourceRelative": str(source_rel)}
 
 
+def _numeric_version(text):
+    return tuple(int(part) for part in re.findall(r"\d+", str(text or "")))
+
+
+def load_agent_model_families():
+    """Return (family -> newest model from the agent model map, error string)."""
+    explicit = os.environ.get("PWF_AGENT_MODELS_FILE")
+    if explicit:
+        path = Path(explicit)
+    else:
+        path = Path(__file__).resolve().parents[1] / "data" / "agent-models.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as error:
+        return {}, "agent model map %s is unreadable: %s" % (path, error)
+    if not isinstance(data, dict):
+        return {}, "agent model map %s is not a JSON object" % path
+    model_values = []
+    agents = data.get("agents")
+    if isinstance(agents, dict):
+        for row in agents.values():
+            if isinstance(row, dict) and isinstance(row.get("model"), str):
+                model_values.append(row["model"].strip())
+    default_agent = data.get("defaultAgent")
+    if isinstance(default_agent, dict) and isinstance(default_agent.get("model"), str):
+        model_values.append(default_agent["model"].strip())
+    families = {}
+    for family in SHORT_MODEL_FAMILIES:
+        rx = re.compile(r"^(?:anthropic/)?claude-%s-(.+)$" % re.escape(family), re.I)
+        best = None
+        for model in model_values:
+            match = rx.match(model)
+            if not match:
+                continue
+            version = _numeric_version(match.group(1))
+            if not version:
+                continue
+            if best is None or version > best[0]:
+                best = (version, model)
+        if best is not None:
+            families[family] = best[1]
+    return families, None
+
+
+def newest_pi_haiku_model(output):
+    """Pick the newest Claude Haiku model from `pi --list-models` output."""
+    best = None
+    for line in str(output or "").splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        if parts[0].strip().lower() == "provider" and parts[1].strip().lower() == "model":
+            continue
+        model_token = parts[1].strip().lower()
+        if "claude-haiku" not in model_token:
+            continue
+        base = model_token.rsplit("/", 1)[-1].lstrip("~")
+        match = re.match(r"^claude-haiku[-._](.+)$", base)
+        if not match:
+            continue
+        suffix = match.group(1)
+        if "latest" in suffix or ":" in suffix:
+            continue
+        numbers = [int(part) for part in re.findall(r"\d+", suffix)]
+        if not numbers:
+            continue
+        version = tuple(numbers)
+        major = numbers[0]
+        minor = numbers[1] if len(numbers) > 1 else 0
+        normalized = "claude-haiku-%d-%d" % (major, minor)
+        if best is None or version > best[0]:
+            best = (version, normalized)
+    return best[1] if best is not None else None
+
+
 def _choice_names(value):
     """Normalize a repeated CLI/API choice option to a set of names."""
     names = set()
@@ -1636,6 +1712,13 @@ class Converter(object):
         self._proposed_agents_addition = ""
         self._agent_profiles = []
         self._model_row_candidates = []
+        self._model_row_skipped = []
+        self._agent_model_families = None
+        self._agent_model_families_error = None
+        self._agent_model_families_loaded = False
+        self._pi_haiku_loaded = False
+        self._pi_haiku_model = None
+        self._pi_haiku_error = None
         self._handoff_names_seen = set()
         self._converted_skills = set()
         self._converted_agents = set()
@@ -1651,6 +1734,105 @@ class Converter(object):
     # -- classification helpers -------------------------------------------
     def _rel(self, path):
         return rel_to(path, self.project)
+
+    def _short_alias_model(self, alias):
+        if not self._agent_model_families_loaded:
+            self._agent_model_families_loaded = True
+            self._agent_model_families, self._agent_model_families_error = (
+                load_agent_model_families())
+        if self._agent_model_families_error:
+            return None, self._agent_model_families_error
+        model = self._agent_model_families.get(alias)
+        if not model:
+            return None, "no %s family model in the agent model map" % alias
+        return model, None
+
+    def _pi_haiku(self):
+        if self._pi_haiku_loaded:
+            return self._pi_haiku_model, self._pi_haiku_error
+        self._pi_haiku_loaded = True
+        try:
+            proc = subprocess.Popen(
+                ["pi", "--list-models"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                universal_newlines=True)
+        except Exception as error:
+            self._pi_haiku_error = "could not run pi --list-models: %s" % error
+            return None, self._pi_haiku_error
+        try:
+            try:
+                output, error_output = proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                self._pi_haiku_error = "pi --list-models timed out"
+                return None, self._pi_haiku_error
+        except Exception as error:
+            self._pi_haiku_error = "could not read pi --list-models output: %s" % error
+            return None, self._pi_haiku_error
+        if proc.returncode != 0:
+            detail = (error_output or "").strip().splitlines()
+            self._pi_haiku_error = "pi --list-models failed (%s)" % (
+                detail[0] if detail else "exit code %d" % proc.returncode)
+            return None, self._pi_haiku_error
+        model = newest_pi_haiku_model(output)
+        if not model:
+            self._pi_haiku_error = "Pi's model list has no Claude Haiku model"
+            return None, self._pi_haiku_error
+        self._pi_haiku_model = model
+        return model, None
+
+    def _agent_model_row_and_skip(self, fields, agent_name, source_rel):
+        if not isinstance(fields, dict):
+            return None, None
+        model_raw = fields.get("model")
+        if model_raw is None:
+            return None, None
+        raw_model = str(model_raw).strip()
+        if not raw_model:
+            return None, None
+        lower = raw_model.lower()
+        if lower == "inherit":
+            return None, None
+        source_rel = str(source_rel)
+
+        def skipped(reason):
+            return None, OrderedDict([
+                ("agent", str(agent_name)),
+                ("model", raw_model),
+                ("reason", reason),
+                ("sourceRelative", source_rel),
+            ])
+
+        resolved = raw_model
+        if lower in SHORT_MODEL_FAMILIES:
+            model, error = self._short_alias_model(lower)
+            if error:
+                return skipped("could not map short model name %s: %s; no model row" % (
+                    raw_model, error))
+            resolved = model
+        elif lower == "haiku":
+            model, error = self._pi_haiku()
+            if error:
+                return skipped("could not resolve haiku from Pi's model list: %s; no model row" % error)
+            resolved = model
+        elif not ANTHROPIC_MODEL_RX.match(raw_model):
+            return skipped(
+                "unrecognized model %s; expected a claude-* or anthropic/claude-* name, "
+                "or opus/sonnet/haiku/fable/inherit; no model row" % raw_model)
+        thinking_raw = fields.get("effort")
+        if thinking_raw is None:
+            thinking_raw = fields.get("thinking")
+        if thinking_raw is None:
+            extra = "" if resolved == raw_model else " (resolved to %s)" % resolved
+            return skipped("model %s%s has no effort/thinking field; no model row" % (
+                raw_model, extra))
+        thinking = str(thinking_raw).strip().lower()
+        if thinking not in THINKING_LEVELS:
+            return skipped(
+                "thinking level %s is invalid for model %s (expected one of %s); no model row" % (
+                    thinking_raw, raw_model, ", ".join(THINKING_LEVELS)))
+        return {"agent": str(agent_name), "model": resolved, "thinking": thinking,
+                "sourceRelative": source_rel}, None
 
     def _load_prior_created(self):
         path = os.path.join(self.project, REPORT_JSON)
@@ -2466,11 +2648,14 @@ class Converter(object):
         planned = self.plan_write("agent", source, target, front + full_body,
                                   mode_of(actual_source), entry)
         if planned or (entry.get("converterOwned") and not entry.get("conflict")):
-            model_row = agent_model_row(fields, profile["name"], self._rel(source))
+            model_row, model_skipped = self._agent_model_row_and_skip(
+                fields, profile["name"], self._rel(source))
             if model_row:
                 self._model_row_candidates.append(model_row)
                 entry["proposedModelRow"] = {
                     "model": model_row["model"], "thinking": model_row["thinking"]}
+            elif model_skipped:
+                self._model_row_skipped.append(model_skipped)
         if planned:
             self._pending_text.append({
                 "entry": entry, "source": source, "target": target,
@@ -3503,9 +3688,10 @@ class Converter(object):
         return raw, agents, None
 
     def build_model_rows_proposal(self):
-        if not self._model_row_candidates:
+        if not self._model_row_candidates and not self._model_row_skipped:
             return
         target_rel = MODEL_MODES_REL.replace(os.sep, "/")
+        skipped = list(self._model_row_skipped)
         target = self._model_modes_target()
         raw, existing_agents, error = self._read_model_modes_override(target)
         rows = OrderedDict()
@@ -3551,6 +3737,8 @@ class Converter(object):
                             "%d row(s) (used only in anthropic mode; single mode unchanged)" % len(new_rows))
         elif conflicts:
             decision = "existing rows conflict; kept existing rows unchanged; nothing new written"
+        elif not rows and skipped:
+            decision = "no model-mode rows proposed; %d agent model setting(s) skipped (see skipped reasons)" % len(skipped)
         else:
             decision = "all proposed rows already exist in %s; nothing to write" % target_rel
         if conflicts and new_rows and not error:
@@ -3563,6 +3751,7 @@ class Converter(object):
             ("new", new_rows),
             ("existing", existing_rows),
             ("conflicts", conflicts),
+            ("skipped", skipped),
             ("blocked", error or ""),
             ("added", OrderedDict()),
             ("decision", decision),
@@ -3981,11 +4170,14 @@ class Converter(object):
                 for item in dropped))
         model_rows = report.get("proposedModelRows")
         if model_rows:
-            lines.append(
+            summary = (
                 "Model-mode rows proposed: %d (new %d | existing %d | conflicts %d); "
                 "used only in anthropic mode, single mode unchanged" % (
                     len(model_rows.get("rows", {})), len(model_rows.get("new", {})),
                     len(model_rows.get("existing", {})), len(model_rows.get("conflicts", []))))
+            if model_rows.get("skipped"):
+                summary += "; skipped %d" % len(model_rows["skipped"])
+            lines.append(summary)
         if report.get("hooks") or report.get("denyRules"):
             lines.append("Not enforced in Pi: hooks %d | deny rules %d" % (
                 len(report.get("hooks", [])), len(report.get("denyRules", []))))
@@ -4095,6 +4287,10 @@ class Converter(object):
                 lines.append("- %s: %s, thinking %s (%s; from %s)" % (
                     agent, row.get("model"), row.get("thinking"), status,
                     proposal.get("sources", {}).get(agent, "")))
+            for item in proposal.get("skipped", []):
+                lines.append("- skipped %s: model %s; no row made (%s; from %s)" % (
+                    item.get("agent"), item.get("model"), item.get("reason"),
+                    item.get("sourceRelative", "")))
             for conflict in proposal.get("conflicts", []):
                 lines.append("- conflict for %s: existing %s, proposed %s; %s" % (
                     conflict.get("agent"), json.dumps(conflict.get("existing")),

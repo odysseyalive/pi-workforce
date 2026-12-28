@@ -349,6 +349,19 @@ class AgentTests(ConvertTestBase):
 
 
 class ModelRowsTests(ConvertTestBase):
+    def _write_pi_models(self, model_ids):
+        agent_dir = self.root / "agent"
+        agent_dir.mkdir(parents=True, exist_ok=True)
+        write(agent_dir / "models.json", json.dumps({
+            "providers": {"custom": {
+                "baseUrl": "http://127.0.0.1:9/v1",
+                "api": "openai-completions",
+                "apiKey": "local",
+                "models": [{"id": model_id, "name": model_id}
+                            for model_id in model_ids],
+            }}
+        }))
+
     def _write_agents(self):
         write(self.claude("agents/shop-coder.md"),
               "---\nname: shop-coder\ndescription: Codes the shop\n"
@@ -359,7 +372,7 @@ class ModelRowsTests(ConvertTestBase):
         write(self.claude("agents/analyst.md"),
               "---\nname: analyst\ndescription: Analyzes data\n"
               "model: claude-fable-5-2\neffort: high\n---\nBody.\n")
-        # Not offered: short alias, missing effort/thinking, or invalid thinking level.
+        # Short alias is offered; missing effort/thinking or invalid thinking is skipped.
         write(self.claude("agents/helper.md"),
               "---\nname: helper\ndescription: Helps\n"
               "model: opus\neffort: high\n---\nBody.\n")
@@ -386,9 +399,14 @@ class ModelRowsTests(ConvertTestBase):
                          {"model": "claude-sonnet-5-6", "thinking": "medium"})
         self.assertEqual(proposal["rows"]["analyst"],
                          {"model": "claude-fable-5-2", "thinking": "high"})
-        for name in ("helper", "no-effort", "bad-thinking"):
+        self.assertEqual(proposal["rows"]["helper"],
+                         {"model": "claude-opus-5-6", "thinking": "high"})
+        for name in ("no-effort", "bad-thinking"):
             self.assertNotIn(name, proposal["rows"])
-        self.assertEqual(set(proposal["new"]), {"shop-coder", "report-writer", "analyst"})
+        self.assertEqual({x["agent"] for x in proposal["skipped"]},
+                         {"no-effort", "bad-thinking"})
+        self.assertEqual(set(proposal["new"]),
+                         {"shop-coder", "report-writer", "analyst", "helper"})
         self.assertEqual(proposal["existing"], {})
         self.assertEqual(proposal["conflicts"], [])
         self.assertEqual(proposal["added"], {})
@@ -431,13 +449,15 @@ class ModelRowsTests(ConvertTestBase):
             "shop-coder": {"model": "claude-opus-5-6", "thinking": "high"},
             "report-writer": {"model": "claude-sonnet-5-6", "thinking": "medium"},
             "analyst": {"model": "claude-fable-5-2", "thinking": "high"},
+            "helper": {"model": "claude-opus-5-6", "thinking": "high"},
         }})
         self.assertNotIn("mode", saved)
         self.assertNotIn("provider", saved)
         report = json.loads(out)
         proposal = report["proposedModelRows"]
-        self.assertEqual(set(proposal["added"]), {"shop-coder", "report-writer", "analyst"})
-        self.assertIn("added 3 row(s)", proposal["decision"])
+        self.assertEqual(set(proposal["added"]),
+                         {"shop-coder", "report-writer", "analyst", "helper"})
+        self.assertIn("added 4 row(s)", proposal["decision"])
         self.assertIn("anthropic mode", proposal["decision"])
         self.assertTrue(any(c.get("kind") == "model-modes"
                             and c.get("target") == ".pi/workforce/model-modes.json"
@@ -472,8 +492,10 @@ class ModelRowsTests(ConvertTestBase):
         code, out, err = self.run_cli()
         self.assertEqual(0, code, err)
         proposal = json.loads(out)["proposedModelRows"]
-        self.assertEqual(proposal["new"],
-                         {"analyst": {"model": "claude-fable-5-2", "thinking": "high"}})
+        self.assertEqual(proposal["new"], {
+            "analyst": {"model": "claude-fable-5-2", "thinking": "high"},
+            "helper": {"model": "claude-opus-5-6", "thinking": "high"},
+        })
         self.assertEqual(proposal["existing"],
                          {"report-writer": {"model": "claude-sonnet-5-6", "thinking": "medium"}})
         self.assertEqual(len(proposal["conflicts"]), 1)
@@ -503,9 +525,13 @@ class ModelRowsTests(ConvertTestBase):
                          {"model": "claude-sonnet-5-6", "thinking": "medium"})
         self.assertEqual(saved["agents"]["analyst"],
                          {"model": "claude-fable-5-2", "thinking": "high"})
+        self.assertEqual(saved["agents"]["helper"],
+                         {"model": "claude-opus-5-6", "thinking": "high"})
         report = json.loads(out)
-        self.assertEqual(report["proposedModelRows"]["added"],
-                         {"analyst": {"model": "claude-fable-5-2", "thinking": "high"}})
+        self.assertEqual(report["proposedModelRows"]["added"], {
+            "analyst": {"model": "claude-fable-5-2", "thinking": "high"},
+            "helper": {"model": "claude-opus-5-6", "thinking": "high"},
+        })
         self.assertIn("1 conflicting existing row(s) kept unchanged",
                       report["proposedModelRows"]["decision"])
         self.assertTrue(any(m.get("target") == ".pi/workforce/model-modes.json"
@@ -554,6 +580,149 @@ class ModelRowsTests(ConvertTestBase):
         self.assertIn(".pi/workforce/model-modes.json", undo["keptEdited"])
         self.assertEqual(target.read_text(), edited)
         self.assertIn(".pi/workforce/model-modes.json", undo["keptEdited"])
+
+    def test_short_aliases_opus_sonnet_fable_map_to_family_models(self):
+        cases = {
+            "opus-agent": "OPUS",
+            "sonnet-agent": " Sonnet ",
+            "fable-agent": "fable",
+        }
+        expected = {
+            "opus-agent": "claude-opus-5-6",
+            "sonnet-agent": "claude-sonnet-5-6",
+            "fable-agent": "claude-fable-5-2",
+        }
+        for name, alias in cases.items():
+            write(self.claude("agents/%s.md" % name),
+                  "---\nname: %s\ndescription: %s\n"
+                  "model: '%s'\neffort: high\n---\nBody.\n" % (
+                      name, name, alias))
+        code, out, err = self.run_cli()
+        self.assertEqual(0, code, err)
+        proposal = json.loads(out)["proposedModelRows"]
+        for name in cases:
+            self.assertEqual(proposal["rows"][name],
+                             {"model": expected[name], "thinking": "high"})
+        self.assertEqual(proposal["skipped"], [])
+
+    def test_short_alias_picks_newest_numeric_family_model_and_honors_map_env(self):
+        map_path = self.root / "agent-models.json"
+        write(map_path, json.dumps({"agents": {
+            "a": {"model": "claude-opus-5-9", "thinking": "high"},
+            "b": {"model": "claude-opus-5-10", "thinking": "high"},
+            "c": {"model": "claude-sonnet-4-5", "thinking": "high"},
+            "d": {"model": "claude-fable-5-2", "thinking": "high"},
+        }}))
+        env = dict(self.env)
+        env["PWF_AGENT_MODELS_FILE"] = str(map_path)
+        write(self.claude("agents/opus-agent.md"),
+              "---\nname: opus-agent\ndescription: Opus\n"
+              "model: opus\neffort: high\n---\nBody.\n")
+        code, out, err = self.run_cli(env=env)
+        self.assertEqual(0, code, err)
+        proposal = json.loads(out)["proposedModelRows"]
+        self.assertEqual(proposal["rows"]["opus-agent"],
+                         {"model": "claude-opus-5-10", "thinking": "high"})
+
+    def test_haiku_takes_newest_from_pi_model_list(self):
+        self._write_pi_models([
+            "claude-haiku-4-5",
+            "claude-haiku-5-9",
+            "claude-haiku-5-10",
+            "claude-haiku-5-10:batch",
+            "claude-haiku-latest",
+            "claude-opus-5-6",
+        ])
+        write(self.claude("agents/haiku-agent.md"),
+              "---\nname: haiku-agent\ndescription: Fast\n"
+              "model: HAIKU\neffort: medium\n---\nBody.\n")
+        code, out, err = self.run_cli()
+        self.assertEqual(0, code, err)
+        proposal = json.loads(out)["proposedModelRows"]
+        self.assertEqual(proposal["rows"]["haiku-agent"],
+                         {"model": "claude-haiku-5-10", "thinking": "medium"})
+        self.assertEqual(proposal["skipped"], [])
+
+    def test_haiku_with_no_pi_haiku_model_is_skipped_with_reason(self):
+        self._write_pi_models(["claude-opus-5-6"])
+        write(self.claude("agents/haiku-agent.md"),
+              "---\nname: haiku-agent\ndescription: Fast\n"
+              "model: haiku\neffort: high\n---\nBody.\n")
+        code, out, err = self.run_cli()
+        self.assertEqual(0, code, err)
+        proposal = json.loads(out)["proposedModelRows"]
+        self.assertEqual(proposal["rows"], {})
+        self.assertEqual(len(proposal["skipped"]), 1)
+        skipped = proposal["skipped"][0]
+        self.assertEqual(skipped["agent"], "haiku-agent")
+        self.assertEqual(skipped["model"], "haiku")
+        self.assertIn("no Claude Haiku", skipped["reason"])
+        self.assertEqual(skipped["sourceRelative"], ".claude/agents/haiku-agent.md")
+        self.assertNotIn("all proposed rows already exist", proposal["decision"])
+        code, text_out, err = self.run_cli("--text")
+        self.assertEqual(0, code, err)
+        self.assertIn("skipped haiku-agent", text_out)
+        self.assertIn("no Claude Haiku", text_out)
+
+    def test_inherit_and_no_model_produce_no_row_or_skipped_entry(self):
+        write(self.claude("agents/inherit-agent.md"),
+              "---\nname: inherit-agent\ndescription: Inherits\n"
+              "model: Inherit\n---\nBody.\n")
+        write(self.claude("agents/no-model.md"),
+              "---\nname: no-model\ndescription: No model\n---\nBody.\n")
+        write(self.claude("agents/empty-model.md"),
+              "---\nname: empty-model\ndescription: Empty\n"
+              "model: ''\n---\nBody.\n")
+        code, out, err = self.run_cli()
+        self.assertEqual(0, code, err)
+        report = json.loads(out)
+        self.assertNotIn("proposedModelRows", report)
+
+    def test_unknown_model_is_skipped_in_json_and_text(self):
+        write(self.claude("agents/weird-agent.md"),
+              "---\nname: weird-agent\ndescription: Weird\n"
+              "model: gpt-4o\neffort: high\n---\nBody.\n")
+        code, out, err = self.run_cli()
+        self.assertEqual(0, code, err)
+        proposal = json.loads(out)["proposedModelRows"]
+        self.assertEqual(proposal["rows"], {})
+        self.assertIn("no model-mode rows proposed", proposal["decision"])
+        self.assertNotIn("all proposed rows already exist", proposal["decision"])
+        skipped = proposal["skipped"][0]
+        self.assertEqual(skipped["agent"], "weird-agent")
+        self.assertEqual(skipped["model"], "gpt-4o")
+        self.assertIn("unrecognized model", skipped["reason"])
+        self.assertIn("no model row", skipped["reason"])
+        self.assertEqual(skipped["sourceRelative"], ".claude/agents/weird-agent.md")
+        code, text_out, err = self.run_cli("--text")
+        self.assertEqual(0, code, err)
+        self.assertIn("Proposed model-mode rows", text_out)
+        self.assertIn("skipped weird-agent", text_out)
+        self.assertIn("unrecognized model", text_out)
+        self.assertIn("from .claude/agents/weird-agent.md", text_out)
+
+    def test_missing_or_invalid_effort_is_skipped_with_reason(self):
+        write(self.claude("agents/no-effort.md"),
+              "---\nname: no-effort\ndescription: No effort\n"
+              "model: claude-opus-5-6\n---\nBody.\n")
+        write(self.claude("agents/bad-thinking.md"),
+              "---\nname: bad-thinking\ndescription: Bad thinking\n"
+              "model: claude-opus-5-6\neffort: extreme\n---\nBody.\n")
+        code, out, err = self.run_cli()
+        self.assertEqual(0, code, err)
+        proposal = json.loads(out)["proposedModelRows"]
+        self.assertEqual(proposal["rows"], {})
+        skipped = {x["agent"]: x for x in proposal["skipped"]}
+        self.assertEqual(set(skipped), {"no-effort", "bad-thinking"})
+        self.assertIn("no effort/thinking", skipped["no-effort"]["reason"])
+        self.assertIn("invalid", skipped["bad-thinking"]["reason"])
+        self.assertIn("extreme", skipped["bad-thinking"]["reason"])
+        self.assertIn("no model row", skipped["no-effort"]["reason"])
+        self.assertIn("no model row", skipped["bad-thinking"]["reason"])
+        code, text_out, err = self.run_cli("--text")
+        self.assertEqual(0, code, err)
+        self.assertIn("skipped no-effort", text_out)
+        self.assertIn("skipped bad-thinking", text_out)
 
 
 class CommandTests(ConvertTestBase):
