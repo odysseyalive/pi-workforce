@@ -27,7 +27,8 @@ function isolated(t: any) {
   const saved = new Map<string, string | undefined>();
   for (const key of Object.keys(process.env)) {
     if (key.startsWith("PI_WORKFORCE_") || key === "PWF_WORKFORCE_EXTENSION" ||
-        key === "WORKFORCE_BG_DIR" || key === "WORKFORCE_SUBAGENTS_DIR") {
+        key === "WORKFORCE_BG_DIR" || key === "WORKFORCE_SUBAGENTS_DIR" ||
+        key === "WORKFORCE_HEAVY_DIR") {
       saved.set(key, process.env[key]);
     }
   }
@@ -41,11 +42,13 @@ function isolated(t: any) {
   const project = join(root, "project");
   const subagents = join(root, "subagents");
   const bg = join(root, "bg");
-  for (const directory of [home, agent, project, subagents, bg]) mkdirSync(directory, { recursive: true });
+  const heavy = join(root, "heavy");
+  for (const directory of [home, agent, project, subagents, bg, heavy]) mkdirSync(directory, { recursive: true });
   process.env.HOME = home;
   process.env.PI_CODING_AGENT_DIR = agent;
   process.env.WORKFORCE_SUBAGENTS_DIR = subagents;
   process.env.WORKFORCE_BG_DIR = bg;
+  process.env.WORKFORCE_HEAVY_DIR = heavy;
   process.env.PI_WORKFORCE_GATE = "off";
   process.env.PI_WORKFORCE_JURY = "off";
   process.env.PI_WORKFORCE_BG = "off";
@@ -53,7 +56,7 @@ function isolated(t: any) {
     for (const [key, value] of saved) restoreEnv(key, value);
     rmSync(root, { recursive: true, force: true });
   });
-  return { root, home, agent, project, subagents, bg };
+  return { root, home, agent, project, subagents, bg, heavy };
 }
 
 async function createHost(project: string, session: string) {
@@ -172,8 +175,10 @@ test("closing the final row closes the issue and emits no loop, cap, or settle c
     "no workforce-loop, cap, or settle continuation is emitted");
   assert.equal(loadIssue(project, session, "i1").state, "closed");
   assertNoTrackedRows(project, session, "i1");
-  assert.match(host.lastStatus(), /^i1: 0 open/);
-  assert.doesNotMatch(host.lastWidget(), /tracked/i, "the widget does not show a tracked row");
+  assert.deepEqual(host.statuses.at(-1), { name: "workforce", value: undefined },
+    "the panel status is cleared when the issue is closed and idle");
+  assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined },
+    "the panel widget is cleared when the issue is closed and idle");
   const index = JSON.parse(readFileSync(join(project, ".pi", "workforce", "issues", "index.json"), "utf8"));
   const summary = index.sessions[session].issues.find((row: any) => row.id === "i1");
   assert.equal(summary.state, "closed");
@@ -215,8 +220,8 @@ test("an earlier answered question and the final issue done leave no settle cont
   }
   assert.deepEqual(queueForSession(project, session).rows, [], "no tracked rows remain");
   for (const id of ["i1", "i2", "i3"]) assertNoTrackedRows(project, session, id);
-  assert.match(host.lastStatus(), /^i2: 0 open/);
-  assert.doesNotMatch(host.lastWidget(), /tracked/i);
+  assert.deepEqual(host.statuses.at(-1), { name: "workforce", value: undefined });
+  assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined });
   await host.shutdown();
 });
 
@@ -246,7 +251,43 @@ test("a multi-open-row issue still continues and then closes cleanly on the fina
   assert.deepEqual(continuationEntries(end, endEvent), []);
   assert.equal(loadIssue(project, session, "i1").state, "closed");
   assertNoTrackedRows(project, session, "i1");
+  assert.deepEqual(host.statuses.at(-1), { name: "workforce", value: undefined });
+  assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined });
+  await host.shutdown();
+});
+
+test("the panel returns while an own-session script runs and hides again once idle", { concurrency: false }, async (t) => {
+  const { project, heavy } = isolated(t);
+  const session = "ses-final-running";
+  const host = await createHost(project, session);
+  await host.emit("input", { source: "user", text: "Implement one short panel job and report back." });
+  assert.match(host.lastStatus(), /^i1: 1 open/, "an open row shows the panel");
+  await checklistWrite(host, project, session, "i1",
+    [{ ask: "the one final job", status: "done", proof: "one edit" }], "c-done");
+  assert.equal(loadIssue(project, session, "i1").state, "closed");
+  assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined });
+  assert.deepEqual(host.statuses.at(-1), { name: "workforce", value: undefined });
+
+  writeFileSync(join(heavy, "state.json"), JSON.stringify({
+    version: 1, active: [{ id: "h-own", pid: process.pid, session, state: "active" }],
+    queue: [], notices: [],
+  }, null, 2) + "\n");
+  await host.emit("tool_execution_end", {
+    toolCallId: "refresh-own-script", toolName: "read", isError: false, result: "ok", durationMs: 1,
+  });
+  assert.match(host.lastWidget(), /Running: 0 subagents, 1 script/,
+    "the panel returns while this session's own script runs");
   assert.match(host.lastStatus(), /^i1: 0 open/);
-  assert.doesNotMatch(host.lastWidget(), /tracked/i);
+
+  writeFileSync(join(heavy, "state.json"), JSON.stringify({
+    version: 1, active: [{ id: "h-other", pid: process.pid, session: "other-session", state: "active" }],
+    queue: [], notices: [],
+  }, null, 2) + "\n");
+  await host.emit("tool_execution_end", {
+    toolCallId: "refresh-other-script", toolName: "read", isError: false, result: "ok", durationMs: 1,
+  });
+  assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined },
+    "another session's script does not keep this panel visible");
+  assert.deepEqual(host.statuses.at(-1), { name: "workforce", value: undefined });
   await host.shutdown();
 });

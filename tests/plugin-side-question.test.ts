@@ -407,9 +407,9 @@ test("a question answered while no earlier work is open closes without a tracked
   assertSideClosed(project, session, "i1");
   assert.equal(loadIssue(project, session, "i1").answerReply, "391");
   assert.deepEqual(queueForSession(project, session).rows, [], "no tracked row remains");
-  assert.match(host.lastStatus(), /^i1: 0 open/);
-  const widget = JSON.stringify(host.widgets[host.widgets.length - 1]?.value ?? []);
-  assert.doesNotMatch(widget, /tracked/i, "the widget does not show a tracked row");
+  assert.deepEqual(host.statuses.at(-1), { name: "workforce", value: undefined });
+  assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined },
+    "the panel is cleared when the final question is closed and idle");
 });
 
 test("an already-closed side issue with an unfinished asks row is normalized", { concurrency: false }, (t) => {

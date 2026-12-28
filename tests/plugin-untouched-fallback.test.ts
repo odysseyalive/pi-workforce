@@ -211,8 +211,8 @@ function assertJobsDone(host: any, project: string, session: string, issueId: st
   }
   assert.deepEqual(queueForSession(project, session, issueId).rows
     .filter((row: any) => row.issue === issueId && !row.session), []);
-  assert.match(host.lastStatus(), new RegExp(`^${issueId}: 0 open`));
-  assert.doesNotMatch(host.lastWidget(), /tracked/i);
+  assert.deepEqual(host.statuses.at(-1), { name: "workforce", value: undefined });
+  assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined });
 }
 
 async function startingSideHost(t: any, session: string) {

@@ -356,6 +356,26 @@ export default function workforce(pi: ExtensionAPI): void {
     return { ...work, carried: carriedFor(cwd, session, id), queueRows: queue.rows, activity, agents };
   }
 
+  function hasOpenWorkRows(view: any): boolean {
+    if (!view) return false;
+    if (openCountFor(view.issue, view.asks) > 0) return true;
+    if (Array.isArray(view.queueRows) && view.queueRows.length > 0) return true;
+    const closed = new Set(["done", "answered", "dropped", "standing", "superseded"]);
+    if (Array.isArray(view.carried) && view.carried.some((row: any) =>
+      row && !closed.has(String(row.status || "").trim().toLowerCase()))) return true;
+    const items = Array.isArray(view.asks?.items) ? view.asks.items : [];
+    return items.some((item: any) => item && !item.channel && item.fallback !== true &&
+      !closed.has(String(item.status || "").trim().toLowerCase()));
+  }
+
+  function panelHasWork(view: any, session: string, agents: any[]): boolean {
+    if (hasOpenWorkRows(view)) return true;
+    if (agents.length > 0) return true;
+    if ((view?.activity?.runningScripts ?? 0) > 0) return true;
+    const tools = activeTools.get(session);
+    return Boolean(tools && tools.size > 0);
+  }
+
   function refreshWorkforceUi(ctx: ExtensionContext, session: string, issueId?: string) {
     try {
       const preferredId = issueId ?? currentIssue.get(session);
@@ -380,7 +400,7 @@ export default function workforce(pi: ExtensionAPI): void {
         } else {
           ctx.ui.setWidget(AGENT_LIST_WIDGET, undefined);
         }
-        if (!view) {
+        if (!view || (!panelHasWork(view, session, agents) && !notice)) {
           ctx.ui.setWidget("workforce", undefined);
           ctx.ui.setStatus("workforce", undefined);
         } else {
