@@ -1402,15 +1402,16 @@ export default function workforce(pi: ExtensionAPI): void {
       const queueNow = queueForSession(ctx.cwd, session, issueId, { liveSpawnIds });
       const rows = queueNow.rows;
       const passed = loop.passed ?? (loop.passed = []);
+      const busy = running > 0 || ownSessionBusy(ctx, session);
       if (loop.worked && answeredSide) {
         refreshWorkforceUi(ctx, session, issueId);
       } else if (loop.worked) {
         const workedKey = loop.worked.key;
         const markedWaiting = Boolean(waitingMarked.get(session)?.has(workedKey));
         const moved = markedWaiting || signature(rows) !== loop.worked.before;
-        loop.still = moved || running ? 0 : (loop.still || 0) + 1;
+        loop.still = moved || busy ? 0 : (loop.still || 0) + 1;
         const workRow = rows.find((entry: any) => rowKey(entry) === workedKey);
-        if (!moved && workRow && running) {
+        if (!moved && workRow && busy) {
           if (!heldByAgent(workRow)) passed.push(workedKey);
         }
         else if (!moved && workRow) {
@@ -1446,13 +1447,13 @@ export default function workforce(pi: ExtensionAPI): void {
         row.status === "blocked");
       const blockedKeys = new Set(blockedOwn.map((row: any) => rowKey(row)));
       loop.blockedHandled = (loop.blockedHandled ?? []).filter((key) => blockedKeys.has(key));
-      const freshBlocked = running ? [] : blockedOwn.filter((row: any) =>
+      const freshBlocked = busy ? [] : blockedOwn.filter((row: any) =>
         loop.blockedHandled!.indexOf(rowKey(row)) === -1);
       const passedKeys = new Set(passed);
       const openRemaining = rows.filter((row: any) => !heldByAgent(row) && row.rank !== WAITING);
       const passedRemaining = openRemaining.filter((row: any) => passedKeys.has(rowKey(row)));
       loop.passedHandled = (loop.passedHandled ?? []).filter((key) => passedKeys.has(key));
-      const freshPassed = !running && !queueWork.length && openRemaining.length > 0 &&
+      const freshPassed = !busy && !queueWork.length && openRemaining.length > 0 &&
         passedRemaining.length === openRemaining.length
         ? passedRemaining.filter((row: any) => loop.passedHandled!.indexOf(rowKey(row)) === -1)
         : [];
@@ -1467,7 +1468,7 @@ export default function workforce(pi: ExtensionAPI): void {
         reply, running, done: loop.count, cap: loop.cap, enabled: true, planned: loop.planned,
         resumePrompt: loop.prompt || work.asks?.prompt || issue.ask || "",
       });
-      if (!closedWithNoWork && !wl.continue && !running && !queueWork.length && freshBlocked.length) {
+      if (!closedWithNoWork && !wl.continue && !busy && !queueWork.length && freshBlocked.length) {
         // Hand a blocked row out once more before the session ends; if it still waits on the
         // user or the outside world, main must say so plainly to the user.
         for (const row of freshBlocked) loop.blockedHandled!.push(rowKey(row));
@@ -1485,7 +1486,7 @@ export default function workforce(pi: ExtensionAPI): void {
             "Do not mark it done unless it is done.",
         };
       }
-      if (!closedWithNoWork && !running && !queueWork.length && freshPassed.length) {
+      if (!closedWithNoWork && !busy && !queueWork.length && freshPassed.length) {
         // Every remaining open row was already marked passed. Hand each out once more; if a
         // row still does not move, main must name it and why to the user, then the loop stops.
         for (const row of freshPassed) loop.passedHandled!.push(rowKey(row));
