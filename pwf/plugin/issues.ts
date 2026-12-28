@@ -3,9 +3,9 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ASK_STATUSES, clipAskText, type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
 import { classifyPrompt, hitForKind, SENSES, type Sense, type TaskKind } from "./classify.ts";
-import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, isUserHeld, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, promptHoldSpec, pruneFile, readFile as readChecklist, reminderLine, tagRow, untitledIssues, wantsChecklist } from "./checklist.ts";
+import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, isUserHeld, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, promptHoldSpec, pruneFile, readFile as readChecklist, reminderLine, tagRow, untitledIssues, wantsChecklist, countAsks } from "./checklist.ts";
 import { asksPathFor, readLastGood, reconstructAskFile, saveLastGood } from "./asks-recovery.ts";
-import { fileRows, queueRows, quiet } from "./queue.ts";
+import { fileRows, queueRows, quiet, carriedRow } from "./queue.ts";
 import { SHORT_ROW_MAX, requestShortText, shortRowText } from "./short-text.ts";
 import { peerFrom, peerShownWords, peerWords, shownPeerBody, type PeerInfo } from "./peer.ts";
 import {
@@ -1937,6 +1937,21 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
       row = data.carried.find(exactAsk);
       if (row) location = "carried";
     }
+    // The checklist file shows only the first rows of the queue. A job left out of it is still open
+    // on its own issue: tick that one, never a finished copy here. Its exact text wins over a
+    // partial match on a shown row.
+    let queued: any[] | undefined;
+    const hiddenRow = (matches: (entry: any) => boolean): any => {
+      queued ??= queueForSession(cwd, session, id).rows
+        .filter((entry: any) => entry?.item && (entry.session || entry.issue !== id));
+      const hits = queued.filter(matches);
+      if (hits.length !== 1) return undefined;
+      const found = carriedRow(hits[0]);
+      data.carried.push(found);
+      location = "carried";
+      return found;
+    };
+    if (!row) row = hiddenRow(exactAsk);
     if (!row) {
       const matches = [
         ...data.items.filter(exactShort).map((entry: any) => ({ entry, location: "items" as const })),
@@ -1951,6 +1966,7 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
           `use the full ask text instead: ${asks.join(" | ")}`);
       }
     }
+    if (!row) row = hiddenRow((entry) => exactShort({ ...entry.item, ask: entry.ask }));
     if (!row) {
       const matches = data.items.filter(partialAsk);
       if (matches.length === 1) row = matches[0];
@@ -1973,6 +1989,10 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
         if (candidates.length === 1) row = candidates[0];
       }
     }
+    // A row that still holds a whole message with several jobs is never closed by a part of it.
+    if (!row) row = hiddenRow((entry) => partialAsk({ ...entry.item, ask: entry.ask,
+      fallback: entry.item.fallback === true &&
+        (countAsks(entry.ask).count >= 2 || /(?:^|\s)2[.)]\s/.test(String(entry.ask))) }));
     let targetIssue = id;
     let targetSession = session;
     if (!row) {
