@@ -1932,6 +1932,7 @@ class HooksManifestTests(ConvertTestBase):
                             ".claude/hooks/guard.sh" in x.get("reason", "")
                             for x in hook_decisions))
 
+    @unittest.skipIf(REAL_INSIDE_PI(), "this test runs inside Pi, where --undo is refused")
     def test_apply_accept_hooks_idempotent_conflict_undo_and_mode(self):
         write(self.claude("hooks/guard.sh"), "#!/bin/sh\nexit 0\n", 0o755)
         write(self.claude("settings.json"), json.dumps({
@@ -2190,6 +2191,7 @@ class ConvertCheckHookExecutionTests(ConvertTestBase):
         return json.loads((self.project / ".pi" / "workforce" /
                            "claude-hooks.json").read_text())
 
+    @unittest.skipIf(REAL_INSIDE_PI(), "this test runs inside Pi, where --check runs no hook")
     def test_check_runs_carried_hooks_once_dedupes_and_payload_options(self):
         out = self.root / "hook-out"
         out.mkdir()
@@ -2294,6 +2296,7 @@ class ConvertCheckHookExecutionTests(ConvertTestBase):
         self.assertEqual(["run", "run"],
                          (out / "runs.log").read_text().splitlines())
 
+    @unittest.skipIf(REAL_INSIDE_PI(), "this test runs inside Pi, where --check runs no hook")
     def test_check_executes_interpreter_scripts_that_are_only_readable(self):
         out_file = self.root / "interp-runs.log"
         write(self.claude("hooks/x.py"), (
@@ -2323,6 +2326,7 @@ class ConvertCheckHookExecutionTests(ConvertTestBase):
                             for row in rows))
         self.assertEqual(["py", "sh"], out_file.read_text().splitlines())
 
+    @unittest.skipIf(REAL_INSIDE_PI(), "this test runs inside Pi, where --check runs no hook")
     def test_check_reports_faults_exit_codes_inline_shell_and_timeout(self):
         write(self.claude("hooks/ok.sh"),
               "#!/bin/sh\ncat >/dev/null\nexit 0\n", 0o755)
@@ -2433,6 +2437,7 @@ class ConvertCheckHookExecutionTests(ConvertTestBase):
         self.assertIn(absent_row["hookId"], plain)
         self.assertIn("script=.claude/hooks/absent.sh", plain)
 
+    @unittest.skipIf(REAL_INSIDE_PI(), "this test runs inside Pi, where --check runs no hook")
     def test_check_synthetic_payloads_cover_event_fields(self):
         out = self.root / "event-out"
         out.mkdir()
