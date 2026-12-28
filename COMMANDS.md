@@ -155,16 +155,17 @@ result adds context to main without starting a turn unless main has a row waitin
 While an agent view is open, a main question/select/confirm/input/editor dialog is announced in
 the overlay title line (custom extension dialogs are not intercepted).
 
-## `/model-mode [single|anthropic [--provider <name>]|provider <name>|status] [--project|--all]` and `model_mode` tool inside Pi
+## `/model-mode [single|anthropic [--provider <name>]|multi [choose]|provider <name>|status] [--project|--all]` and `model_mode` tool inside Pi
 
 Switch all agents between the default `single` mode (every agent inherits the session model and
-thinking level) and the opt-in `anthropic` mode (default agents use the shared map in
-`pwf/data/agent-models.json`; the main session and `/model` never change). The command works
+thinking level), the opt-in `anthropic` mode (default agents use the shared map in
+`pwf/data/agent-models.json`), and the opt-in `multi` mode (you pick one model for coding, one for
+design and web UI, and one for general work). The main session and `/model` never change. The command works
 without a model turn, and the `model-mode` skill tells the model to call the `model_mode` tool
-(`{ action: "status"|"single"|"anthropic"|"provider", provider?: "<name>", scope?: "all"|"project" }`),
+(`{ action: "status"|"single"|"anthropic"|"multi"|"provider", provider?: "<name>", scope?: "all"|"project" }`),
 which works in UI, RPC, and print sessions and calls the same code for natural-language asks
 ("switch the agents to Anthropic models", "Use radius for the Anthropic models", "back to one
-model", "which login do my agents use?", "which models do my agents use?").
+model", "use my three models", "which login do my agents use?", "which models do my agents use?").
 
 - `/model-mode status` (also the no-argument form) starts with `Agents use Anthropic models
   through your <provider> login`, then shows each agent's model and thinking level, the
@@ -179,6 +180,31 @@ model", "which login do my agents use?", "which models do my agents use?").
   choice, or `--all` to store all projects. The tool takes the same optional `scope` (`all`
   default, or `project`). Each successful status or switch first lines read exactly `Agents use
   Anthropic models through your <provider> login`.
+- `/model-mode multi` asks three questions the first time: Coding, Design and web UI, General work.
+  Each lists the models of the logins you have in Pi, one row per model and login, with a search
+  field; the session's model stands first. Esc on any question stops, and nothing changes. After that
+  `/model-mode multi` switches at once with the saved picks and says which they are.
+  `/model-mode multi choose` asks again with the saved pick preselected, so Enter keeps it; the
+  result is the new default. The summary and `status` name the three picks, the agents on each and
+  who bills them.
+- The picks lie in your own `<agent-dir>/workforce/model-modes.json` (`picks`) and serve all projects.
+  `/model-mode multi --project` switches only this project to the mode and uses the same picks. A
+  project's file can say `"mode": "multi"`, which asks for your yes like its other choices; picks, a
+  provider or agent rows in it count for nothing then, and one line says so. A project that says
+  multi while you have no picks leaves your agents on your own settings.
+- In multi mode coder, tester, code-design-advisor and deadcode-gardener use the coding pick,
+  designer the design pick, and lead, worker, writer, researcher, reviewer and advisor the general
+  pick (`work` in `pwf/data/agent-models.json`); the juror and the doctrine-auditor stay on the
+  session's model. An agent you hired does general work unless its handbook says `work: coding`,
+  `work: design` or `work: general` (`"$PWF" hire --work`). The thinking level is the agent's row, or the next
+  lower one that the picked model has; of the rows in your own file only `thinking` counts.
+- A picked model that is gone (logged out, or no longer offered) stops the switch and the start of
+  the agent, never with another model instead: one line names the model, the login and
+  `/model-mode multi choose`.
+- Only you pick. The tool switches to saved picks; without any it opens the three questions for you,
+  and without a window it says to type `/model-mode multi` in Pi's window. The model's own edits of
+  `picks` are refused, and while the file holds picks its bash writes to it are refused too: it
+  changes other rows with the edit tool.
 - Provider model ids differ: anthropic and radius use `claude-opus-5-6`, openrouter uses
   `anthropic/claude-opus-5.6`. Each non-session map row resolves per provider from Pi's model
   registry list by model family and version (never `:batch` or `*-latest` aliases, preferring
@@ -232,7 +258,7 @@ model", "which login do my agents use?", "which models do my agents use?").
   choose the model, and press `Ctrl+S` to save it for new sessions; `model-mode` never changes
   the main session's selection.
 - Running agents and resumed finished agents keep the model/thinking they started with.
-  Agent view titles name the model in `anthropic` mode. If login is gone or a model is refused
+  Agent view titles name the model in `anthropic` and `multi` mode. If login is gone or a model is refused
   when an agent starts, that agent fails naming the model with two ways out: `/login <provider>`
   or `/model-mode single --project` when the project choice holds, otherwise
   `/model-mode single --all` or `/model-mode single` as appropriate; runtime never falls back
@@ -264,7 +290,7 @@ PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
 "$PWF" companion [--json] --project DIR
 "$PWF" ratchet --project DIR
 "$PWF" stamp [--force] --project DIR
-"$PWF" hire --name NAME --description TEXT [--tools read,bash] [--steps 5] [--spawn] [--readonly] --project DIR
+"$PWF" hire --name NAME --description TEXT [--tools read,bash] [--steps 5] [--spawn] [--readonly] [--work coding|design|general] --project DIR
 "$PWF" legacy [--apply] --project DIR
 "$PWF" convert [--apply] [--accept-agents-md] [--accept-org-chart] [--accept-model-rows] [--copy-handoff NAME] [--project-wins NAME] [--rename-clash OLD=NEW] [--keep-clash NAME] [--text] --project DIR
 "$PWF" convert --undo --project DIR
@@ -273,7 +299,7 @@ PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
 "$PWF" handoff load <folder> --asks <file> [--tracked-ok]
 ```
 
-`legacy` is dry-run by default and reads only project `.claude/`; `--apply` writes non-conflicting `.pi/` targets and a report. `stamp` refuses differing overwrite without `--force`. `ratchet` refuses recorded count regressions. `hire` never overwrites an existing handbook and rejects model/thinking fields. `release` cuts `VERSION` from commit subjects without rewriting an existing note; `handoff` validates/render/loads versioned `items.json`.
+`legacy` is dry-run by default and reads only project `.claude/`; `--apply` writes non-conflicting `.pi/` targets and a report. `stamp` refuses differing overwrite without `--force`. `ratchet` refuses recorded count regressions. `hire` never overwrites an existing handbook and rejects model/thinking fields; `--work` says which of your picks the agent uses in multi mode. `release` cuts `VERSION` from commit subjects without rewriting an existing note; `handoff` validates/render/loads versioned `items.json`.
 
 ## Convert a Claude project (`pwf convert` / `/skill:convert-claude`)
 

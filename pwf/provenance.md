@@ -31,6 +31,7 @@ No runtime code was imported from the semantic source or runtime donor. Phase 1a
 | Deterministic evaluator/browser-proof helpers | Native Phase 2/4 finish | Unsupported browser-proof claims | `tests/plugin-guards.test.ts` |
 | Release census and assets | Native Phase 4 finish | Missing license/docs/assets or forbidden model fields/paths | `tests/test_release.py`; `tools/audit_rules.py` |
 | Model modes (`single` default, opt-in `anthropic` map) | claude-workforce per-agent model table carried in MODES.md (2026-12-28) | Model drift, silent fallback, handbooks hard-coding models, updates clobbering overrides | `tests/plugin-model-modes.test.ts`; `tests/e2e/model_modes.py`; override preservation in `tests/test_update.py` |
+| Model mode `multi` (three models the user picks: coding, design and web UI, general work) | the user's request (2026-12-28) | Agents on models or logins the user did not pick: picks from a cloned project or from the model itself, another model started when a pick is gone | `tests/plugin-model-modes.test.ts` from "multi mode, the first time" on; `hire --work` in `tests/test_org.py`; the `work` check in `tests/test_host_commands.py` |
 
 The `/workforce` RPC command-response behavior remains an open observation recorded in `COMMANDS.md` and `tests/e2e/evidence/failures.jsonl`; it is not used as an enforcement assumption.
 
