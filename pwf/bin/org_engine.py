@@ -623,8 +623,10 @@ def cmd_hire(args):
     lines = ["---", "name: %s" % name, "description: %s" % args.description,
              "tools: [%s]" % tools, "steps: %d" % args.steps,
              "spawn: %s" % ("true" if args.spawn else "false"),
-             "readonly: %s" % ("true" if args.readonly else "false"), "---", "",
-             args.description, "", "## Verification", ""]
+             "readonly: %s" % ("true" if args.readonly else "false")]
+    if args.work:
+        lines.append("work: %s" % args.work)
+    lines.extend(["---", "", args.description, "", "## Verification", ""])
     if args.check:
         lines.append("- Check: `%s` - expect exit 0." % args.check)
         if args.regression:
@@ -687,6 +689,8 @@ def org_cli(argv):
     hire.add_argument("--steps", type=int, default=5)
     hire.add_argument("--spawn", action="store_true")
     hire.add_argument("--readonly", action="store_true")
+    hire.add_argument("--work", choices=["coding", "design", "general"],
+                      help="Which of the user's picks the agent runs on in multi mode (default: general)")
     hire.add_argument("--check", help="Literal verification command")
     hire.add_argument("--regression", help="Literal negative regression command")
     retire = add("retire")

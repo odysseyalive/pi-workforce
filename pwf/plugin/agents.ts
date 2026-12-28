@@ -4,9 +4,15 @@ import { join } from "node:path";
 import { agentDir } from "./config.ts";
 import { readBytesNoFollow } from "./state.ts";
 
+/** The kinds of work the user picks a model for in multi mode. */
+export const WORK_KINDS = ["coding", "design", "general"] as const;
+export type WorkKind = typeof WORK_KINDS[number];
+
 export interface AgentDefinition {
   name: string;
   description: string;
+  /** Which of the user's three picks the agent runs on in multi mode; general work when not set. */
+  work?: WorkKind;
   tools: string[];
   steps?: number;
   spawn: boolean;
@@ -35,6 +41,7 @@ export function parseAgent(filePath: string): AgentDefinition {
   return {
     name: fields.name,
     description: fields.description,
+    work: WORK_KINDS.find((kind) => kind === fields.work),
     tools: fields.tools ? parseList(fields.tools) : ["read"],
     steps,
     spawn: fields.spawn === "true",

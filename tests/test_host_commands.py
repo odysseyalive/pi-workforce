@@ -171,11 +171,14 @@ Stay scoped.
         write(self.project, ".pi/settings.json", "{not json\n")
         write(self.project, ".pi/skills/empty/.keep", "x\n")
         path = self.project / ".pi" / "agents" / "engineering.md"
-        path.write_text(path.read_text().replace("tools: [read, bash]", "tools: read"))
+        path.write_text(path.read_text().replace("tools: [read, bash]", "tools: read\nwork: poetry"))
         code, out, _ = self.pwf("preflight")
         self.assertEqual(code, 1)
         self.assertIn("not valid JSON", out)
         self.assertIn("inline list", out)
+        self.assertIn("work must be coding, design or general", out)
+        path.write_text(path.read_text().replace("work: poetry", "work: design"))
+        self.assertNotIn("work must be", self.pwf("preflight")[1])
         self.assertIn("empty", out)
 
 

@@ -501,6 +501,8 @@ def check_agents(root):
         for key in ("spawn", "readonly"):
             if key in data and data[key] not in ("true", "false"):
                 findings.append("%s: %s must be true or false" % (path.name, key))
+        if data.get("work", "general") not in ("coding", "design", "general"):
+            findings.append("%s: work must be coding, design or general" % path.name)
         for key in ("model", "thinking", "effort"):
             if key in data:
                 findings.append("%s: forbidden inherited-model field %s" % (path.name, key))
