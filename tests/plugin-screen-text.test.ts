@@ -2,6 +2,7 @@
 // control characters: the work list, the transcript lines, the notices, the status and the agents.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { renderAgentListLines } from "../pwf/plugin/agents-ui.ts";
 import { renderTranscriptLines } from "../pwf/plugin/agent-view.ts";
 import { blueprintAskItems, currentBlueprintSteps } from "../pwf/plugin/blueprint.ts";
@@ -9,6 +10,16 @@ import { reportNotice, resetReportState } from "../pwf/plugin/report.ts";
 import { screenText } from "../pwf/plugin/short-text.ts";
 import { lineSpecsFor, verdictEntryData } from "../pwf/plugin/tui-lines.ts";
 import { renderCommand, renderVisibleList, renderWidget } from "../pwf/plugin/worklist.ts";
+
+const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "typebox") {
+      return { url: "data:text/javascript," + encodeURIComponent(TYPEBOX_STUB), shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
 
 const UNSAFE = /[\x00-\x1f\x7f-\x9f]/;
 /** Colour, window title, clear screen, 8-bit CSI, bell, backspace, carriage return, an unfinished sequence. */
@@ -81,4 +92,24 @@ test("notices keep their lines and lose the rest, with and without a screen", (t
 test("the steps of a blueprint are loaded clean", () => {
   const steps = currentBlueprintSteps(`## Now ${BAD}\n- [ ] ${BAD}\n`);
   for (const row of blueprintAskItems(steps, "plan/x.md")) clean([row.ask, String(row.from)]);
+});
+
+test("the question dialog shows its question and options clean, and still gives the answer back", async () => {
+  const { registerQuestionTool } = await import("../pwf/plugin/question.ts");
+  const shown: string[] = [];
+  const picks = [1, 2];
+  const ctx: any = { hasUI: true, mode: "tui", sessionManager: { getSessionId: () => "s" }, ui: {
+    select: async (question: string, options: string[]) => { shown.push(...question.split("\n"), ...options); return options[picks.shift()!]; },
+    input: async (question: string) => { shown.push(...question.split("\n")); return "Both"; },
+  } };
+  let tool: any;
+  registerQuestionTool({ registerTool: (value: any) => { tool = value; } } as any, () => {});
+  const params = { question: `Which one?\n${BAD}`, options: ["Red \u{1F534}", BAD] };
+  const picked = await tool.execute("c", params, undefined, undefined, ctx);
+  assert.deepEqual(shown.slice(0, 1), ["Which one?"], "the lines of a question stay");
+  assert.ok(shown.includes("Red \u{1F534}"));
+  assert.match(clean([picked.content[0].text]), /^User answered: Repair the pump/);
+  const typed = await tool.execute("c", params, undefined, undefined, ctx);
+  assert.deepEqual([typed.content[0].text, typed.details.custom], ["User answered: Both", true]);
+  clean(shown);
 });

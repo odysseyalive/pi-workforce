@@ -1,6 +1,7 @@
 /** Pi-native question tool: RPC/TUI dialogs, explicit headless UNAVAILABLE. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { screenLines, screenText } from "./short-text.ts";
 
 export interface QuestionActivity {
   phase: "start" | "end";
@@ -39,11 +40,13 @@ export function registerQuestionTool(
           };
         }
         const other = "Type something...";
-        const choices = params.allowInput === false ? [...params.options] : [...params.options, other];
-        let answer = await ctx.ui.select(params.question, choices);
+        const question = screenLines(params.question);
+        const options = params.options.map(screenText);
+        const choices = params.allowInput === false ? options : [...options, other];
+        let answer = await ctx.ui.select(question, choices);
         let custom = false;
         if (answer === other) {
-          answer = await ctx.ui.input(params.question, "Your answer");
+          answer = await ctx.ui.input(question, "Your answer");
           custom = true;
         }
         const details = {
