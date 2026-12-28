@@ -237,15 +237,142 @@ const NEGATIVE_ORDER = /^(?:do not|don't|never|avoid|no)\b.*\b(?:web|search|rese
 const TRANSPORT_PLACEHOLDER = /\bnot read yet\b|\bagent-say show\s+[0-9]+-[0-9]+\b/i;
 const READ_MESSAGE_PLACEHOLDER = /^(?:please\s+)?(?:read|open|view|check|handle|process|review)\b(?:\s+and\s+[a-z]+)?\s+(?:(?:the|a|an|new|this|unread|pending)\s+)*(?:[a-z0-9_.-]+\s+){0,2}(?:message|msg|mail|mailbox)\b/i;
 
-function requestSentences(raw: string): string[] {
-  const out: string[] = [];
-  const lines = String(raw ?? "").replace(/\r\n?/g, "\n").split(/\n+/);
-  for (const line of lines) {
-    const cleaned = line.replace(/^\s*(?:[-*\u2022]|\d+[.)])\s+/, "").trim();
-    if (!cleaned) continue;
-    for (const part of cleaned.split(/(?<=[.!?])\s+|(?<=;)\s+/)) {
-      const text = part.trim();
-      if (text) out.push(text);
+/** Blank brackets, quotes and backticks/fences while keeping every index in place. */
+function maskProtectedText(raw: string): string {
+  const text = String(raw ?? "").replace(/\r\n?/g, "\n");
+  const chars = text.split("");
+  const mask = text.split("");
+  const hide = (start: number, end: number): void => {
+    for (let index = start; index < end && index < mask.length; index += 1) {
+      if (mask[index] !== "\n") mask[index] = " ";
+    }
+  };
+  let index = 0;
+  while (index < chars.length) {
+    const char = chars[index];
+    if (char === "`" || char === "~") {
+      let run = 1;
+      while (index + run < chars.length && chars[index + run] === char) run += 1;
+      if (run >= 3) {
+        const marker = char.repeat(run);
+        const close = text.indexOf(marker, index + run);
+        const end = close === -1 ? text.length : close + run;
+        hide(index, end);
+        index = end;
+        continue;
+      }
+      if (char === "`") {
+        const marker = "`".repeat(run);
+        const close = text.indexOf(marker, index + run);
+        if (close !== -1) {
+          hide(index, close + run);
+          index = close + run;
+          continue;
+        }
+        hide(index, Math.min(text.length, index + run));
+        index += run;
+        continue;
+      }
+    }
+    if (char === '"' || char === "'" || char === "\u201c" || char === "\u201d" ||
+        char === "\u2018" || char === "\u2019") {
+      const closing = char === "\u201c" ? "\u201d" : char === "\u2018" ? "\u2019"
+        : char === "\u201d" ? "\u201c" : char === "\u2019" ? "\u2018" : char;
+      const prev = index > 0 ? chars[index - 1] : "";
+      const next = index + 1 < chars.length ? chars[index + 1] : "";
+      const apostrophe = (char === "'" || char === "\u2019") &&
+        /[A-Za-z0-9]/.test(prev) && /[A-Za-z0-9]/.test(next || "");
+      const closesCurly = (char === "\u201d" || char === "\u2019") && Boolean(prev);
+      if (!apostrophe && !closesCurly) {
+        let cursor = index + 1;
+        let found = -1;
+        while (cursor < chars.length && chars[cursor] !== "\n") {
+          if (chars[cursor] === "\\" && (char === '"' || char === "'")) { cursor += 2; continue; }
+          if (chars[cursor] === closing) { found = cursor; break; }
+          cursor += 1;
+        }
+        if (found !== -1) {
+          hide(index, found + 1);
+          index = found + 1;
+          continue;
+        }
+      }
+    }
+    if (char === "(" || char === "[" || char === "{") {
+      let depth = 0;
+      let cursor = index;
+      for (; cursor < chars.length; cursor += 1) {
+        const part = chars[cursor];
+        if (part === "(" || part === "[" || part === "{") depth += 1;
+        else if (part === ")" || part === "]" || part === "}") {
+          depth -= 1;
+          if (depth <= 0) { cursor += 1; break; }
+        }
+      }
+      hide(index, cursor);
+      index = cursor;
+      continue;
+    }
+    index += 1;
+  }
+  return mask.join("");
+}
+
+interface RequestSegment { text: string; listed: boolean; group: number; }
+
+function requestSegments(raw: string): RequestSegment[] {
+  const text = String(raw ?? "").replace(/\r\n?/g, "\n");
+  const masked = maskProtectedText(text);
+  const out: RequestSegment[] = [];
+  let offset = 0;
+  let group = 0;
+  for (const line of text.split("\n")) {
+    const lineMask = masked.slice(offset, offset + line.length);
+    offset += line.length + 1;
+    if (!line.trim()) continue;
+    if (!lineMask.trim()) continue;
+    const marker = /^\s*(?:[-*\u2022]|\d+[.)])\s+/.exec(line);
+    const content = marker ? line.slice(marker[0].length) : line;
+    const contentMask = marker ? lineMask.slice(marker[0].length) : lineMask;
+    if (!content.trim()) continue;
+    const listed = Boolean(marker);
+    let pendingListed = listed;
+    let currentGroup = listed ? (group += 1) : -1;
+    const chunks: Array<{ text: string; mask: string; listed: boolean; group: number }> = [];
+    const inlineMarker = /(\s)(\d+[.)])\s+/g;
+    let chunkStart = 0;
+    let markerMatch: RegExpExecArray | null;
+    while ((markerMatch = inlineMarker.exec(contentMask)) !== null) {
+      const at = markerMatch.index + markerMatch[1].length;
+      const beforeText = content.slice(chunkStart, at);
+      const beforeMask = contentMask.slice(chunkStart, at);
+      if (beforeText.trim()) {
+        chunks.push({ text: beforeText, mask: beforeMask, listed: pendingListed, group: currentGroup });
+      }
+      chunkStart = markerMatch.index + markerMatch[0].length;
+      pendingListed = true;
+      currentGroup = (group += 1);
+    }
+    const tailText = content.slice(chunkStart);
+    const tailMask = contentMask.slice(chunkStart);
+    if (tailText.trim()) {
+      chunks.push({ text: tailText, mask: tailMask, listed: pendingListed, group: currentGroup });
+    }
+    for (const chunk of chunks) {
+      const parts: string[] = [];
+      const splitPattern = /(?<=[.!?;])\s+/g;
+      let start = 0;
+      let match: RegExpExecArray | null;
+      splitPattern.lastIndex = 0;
+      while ((match = splitPattern.exec(chunk.mask)) !== null) {
+        parts.push(chunk.text.slice(start, match.index));
+        start = match.index + match[0].length;
+      }
+      parts.push(chunk.text.slice(start));
+      for (const part of parts) {
+        const clean = part.trim();
+        if (clean) out.push({ text: clean, listed: chunk.listed, group: chunk.group });
+      }
     }
   }
   return out;
@@ -287,7 +414,7 @@ function stripRequestLead(sentence: string): { text: string; explicit: boolean }
 }
 
 function requestCandidate(sentence: string): { text: string; score: number } | undefined {
-  const raw = sentence.trim();
+  const raw = stripLeadingItemCode(sentence.trim());
   if (!raw || LIMIT_OR_NOTE.test(raw) || NEGATIVE_ORDER.test(raw) || TRANSPORT_PLACEHOLDER.test(raw) ||
       READ_MESSAGE_PLACEHOLDER.test(raw)) {
     return undefined;
@@ -307,16 +434,18 @@ function shapeRequestShort(value: string, max: number): string {
   let text = stripLeadingItemCode(value).replace(/\s+/g, " ").trim();
   text = text.replace(/^please[,\s]+/i, "").trim();
   if (!text) return "";
+  const masked = maskProtectedText(text);
   const boundaries = [
     /\s+(?:and(?:\s+then)?|then|but|so(?:\s+that)?)\s+/gi,
     /[,;]\s+/g,
-    /\s+(?:\u2014|\u2013|--)\s+/g,
+    /\s+(?:\u2014|\u2013|--)\s+/gi,
     /:\s+/g,
   ];
   let cut = text.length;
   for (const pattern of boundaries) {
+    pattern.lastIndex = 0;
     let match: RegExpExecArray | null;
-    while ((match = pattern.exec(text)) !== null) {
+    while ((match = pattern.exec(masked)) !== null) {
       const left = text.slice(0, match.index).trim();
       const words = left.split(/\s+/).filter(Boolean);
       if (words.length >= 3 && visibleWidth(left) >= 10) {
@@ -333,19 +462,36 @@ function shapeRequestShort(value: string, max: number): string {
 }
 
 /** A short row phrase drawn from a request body itself: its request sentence, never transport text. */
-export function requestShortText(value: unknown, max = SHORT_ROW_MAX): string {
-  const sentences = requestSentences(String(value ?? ""));
+export function requestShortText(value: unknown, max = SHORT_ROW_MAX, from?: string): string {
+  const raw = String(value ?? "");
+  const segments = requestSegments(raw);
+  const limit = Math.max(4, Math.floor(Number(max) || SHORT_ROW_MAX));
   let best: { text: string; score: number } | undefined;
   let fallback = "";
-  for (const sentence of sentences) {
+  let proseRequests = 0;
+  const listedRequests = new Set<number>();
+  for (const segment of segments) {
+    const sentence = segment.text;
     const usable = !LIMIT_OR_NOTE.test(sentence) && !NEGATIVE_ORDER.test(sentence) &&
       !TRANSPORT_PLACEHOLDER.test(sentence) && !READ_MESSAGE_PLACEHOLDER.test(sentence);
     if (!fallback && usable) fallback = sentence;
     const candidate = requestCandidate(sentence);
     if (candidate && (!best || candidate.score > best.score)) best = candidate;
+    if (segment.listed) {
+      if (usable) listedRequests.add(segment.group);
+    } else if (candidate) {
+      proseRequests += 1;
+    }
+  }
+  const requestCount = listedRequests.size + proseRequests;
+  if (requestCount >= 2) {
+    const peer = String(from ?? "").trim() ||
+      /^(?:from|message from)\s+([A-Za-z0-9_.-]+)\b/i.exec(raw)?.[1] || "";
+    const phrase = peer ? `Do ${requestCount} jobs from ${peer}` : `Do ${requestCount} jobs`;
+    return normalizeAgentDescription(phrase, limit);
   }
   const chosen = best?.text ?? fallback;
-  return chosen ? shapeRequestShort(chosen, max) : "";
+  return chosen ? shapeRequestShort(chosen, limit) : "";
 }
 
 /** Resolve one row's short text: explicit short when present, else the ask's first sentence. */

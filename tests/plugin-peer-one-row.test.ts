@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   absorbSessionChecklist, createIssue, loadAskFile, loadIssue, loadLatestWork,
-  markAskRow, queueForSession, resolvePeerShow,
+  markAskRow, peerPlaceholderText, queueForSession, resolvePeerShow,
 } from "../pwf/plugin/issues.ts";
 import { modelRowName, requestShortText, shortRowText } from "../pwf/plugin/short-text.ts";
 import { renderVisibleList } from "../pwf/plugin/worklist.ts";
@@ -329,5 +329,141 @@ test("show during the plan updates the planned row instead of planning it again"
   const finalResult = await host.emit("turn_end", finalEvent);
   assert.notEqual(finalResult?.continue, true);
   assert.equal(loadIssue(project, session, issueId).items.length, 1);
+  await host.shutdown();
+});
+
+test("multi-request short names the peer and never cuts inside brackets, quotes or code", () => {
+  assert.equal(requestShortText(
+    "Add a function sub(a, b) to calc.py. Fix the caller in text.py. Update the docs.",
+    60, "ops"), "Do 3 jobs from ops");
+  assert.equal(requestShortText(
+    "1) Add a function sub(a, b)\n2) Fix the \"foo, bar\" parser\n3) Update `baz, qux` docs",
+    60, "ops"), "Do 3 jobs from ops");
+  assert.equal(requestShortText(
+    "Three jobs: 1) add multiplication to calc.py; 2) fix slug in text.py; 3) run the checks.",
+    60, "ops"), "Do 3 jobs from ops");
+  assert.equal(requestShortText("Add a function sub(a, b) to calc"),
+    "Add a function sub(a, b) to calc");
+  assert.equal(requestShortText('Add "foo, bar" to config'),
+    'Add "foo, bar" to config');
+  assert.equal(requestShortText("Update `foo, bar` in parser"),
+    "Update `foo, bar` in parser");
+  assert.equal(requestShortText("Fix the parser\n```js\nconst a = foo(1, 2);\n```"),
+    "Fix the parser");
+});
+
+test("peer placeholder predicate needs the peer or show id, not just message words", () => {
+  const id = "20260101090000-42";
+  assert.equal(peerPlaceholderText("New message type for the worker protocol", id, "ops"), false);
+  assert.equal(peerPlaceholderText("Message from the server is not translated, fix it", id, "ops"), false);
+  assert.equal(peerPlaceholderText("Read message from another-peer", id, "ops"), false);
+  assert.equal(peerPlaceholderText(`Message from ops, not read yet (agent-say show ${id})`, id, "ops"), true);
+  assert.equal(peerPlaceholderText("Read message from ops", id, "ops"), true);
+  assert.equal(peerPlaceholderText("Read and handle ops message", id, "ops"), true);
+  assert.equal(peerPlaceholderText(`Pointer for the unread item (agent-say show ${id})`, id, "ops"), true);
+});
+
+const MULTI_ID = "20260101093000-77";
+const MULTI_ENVELOPE = "[agent-msg from=ops 09:30Z] Long message, read it by running: " +
+  `agent-say show ${MULTI_ID}. If you answer, run the shell command: agent-say --from pi ops "<your reply>"`;
+const MULTI_JOBS = [
+  "Add a function sub(a, b) to calc.py",
+  "Fix the parser in text.py",
+  "Update the docs in README.md",
+];
+const MULTI_OUTPUT = `## [ops -> pi 2026-01-01T09:30:00Z] #${MULTI_ID}\n` +
+  "Add a function sub(a, b) to calc.py. Fix the parser in text.py. Update the docs in README.md.\n\n";
+
+test("a multi-request peer message drops the whole-message row once asks rows cover it", { concurrency: false, timeout: 20000 }, async (t) => {
+  const { project } = isolated(t, "w1b-multi");
+  const session = "ses-w1b-multi";
+  const host = await createHost(project, session);
+  await host.emit("input", { source: "user", text: MULTI_ENVELOPE });
+  const issueId = loadLatestWork(project, session)!.issue.id;
+  assert.match(loadIssue(project, session, issueId).ask ?? "", /not read yet/);
+
+  await host.emit("tool_execution_end", {
+    toolName: "bash", toolCallId: "call-show-multi", isError: false,
+    args: { command: `agent-say show ${MULTI_ID}` },
+    result: { content: [{ type: "text", text: MULTI_OUTPUT }], details: { exitCode: 0 } },
+    durationMs: 1,
+  });
+  const shown = loadIssue(project, session, issueId);
+  assert.equal(shown.items.length, 1);
+  assert.equal(shown.items[0].short, "Do 3 jobs from ops");
+
+  const path = asksPath(project, session, issueId);
+  const asks = JSON.parse(readFileSync(path, "utf8"));
+  assert.equal(asks.items.length, 1, "show adds the whole-message row to the asks file");
+  asks.items = [
+    { ask: shown.ask, short: "Do 3 jobs from ops", status: "open" },
+    ...MULTI_JOBS.map((ask) => ({ ask, status: "open" })),
+  ];
+  writeFileSync(path, JSON.stringify(asks, null, 2) + "\n");
+  await host.emit("tool_execution_end", {
+    toolName: "write", toolCallId: "call-write-multi", isError: false,
+    args: { path, file_path: path }, result: {},
+  });
+
+  const issue = loadIssue(project, session, issueId);
+  assert.deepEqual(issue.items.map((row: any) => row.ask), MULTI_JOBS);
+  assert.equal(issue.items.some((row: any) => row.fallback === true), false);
+  assert.equal(loadAskFile(project, session, issueId).items.length, 3);
+  assert.deepEqual(loadAskFile(project, session, issueId).items.map((row: any) => row.ask), MULTI_JOBS);
+  assert.deepEqual(queueForSession(project, session, issueId).rows.map((row: any) => row.ask), MULTI_JOBS);
+
+  const planOrders: string[] = [];
+  let event = turnEnd("I will start with the add function request.");
+  let result = await host.emit("turn_end", event);
+  assert.equal(result?.continue, true);
+  assert.match(loopText(result, event), /PLAN THIS ASK AND DO NOT WORK IT YET/);
+  assert.doesNotMatch(loopText(result, event), /From ops:/);
+  planOrders.push(loopText(result, event));
+  const doneTool = host.tools.get("workforce_done");
+  for (let index = 0; index < MULTI_JOBS.length; index += 1) {
+    const done = await doneTool.execute("done-" + index,
+      { item: MULTI_JOBS[index], status: "done", proof: "finished job " + (index + 1) },
+      undefined, undefined, host.ctx);
+    assert.equal(done.isError, undefined);
+    event = turnEnd("Finished job " + (index + 1) + ".");
+    result = await host.emit("turn_end", event);
+    if (index < MULTI_JOBS.length - 1) {
+      assert.equal(result?.continue, true, "the next request is planned");
+      assert.match(loopText(result, event), /PLAN THIS ASK AND DO NOT WORK IT YET/);
+      assert.doesNotMatch(loopText(result, event), /From ops:/);
+      planOrders.push(loopText(result, event));
+    } else {
+      assert.notEqual(result?.continue, true, "finished rows leave no fourth plan order");
+      assert.doesNotMatch(loopText(result, event), /PLAN THIS ASK/);
+    }
+  }
+  assert.equal(planOrders.length, 3, "one plan order per request row");
+  assert.equal(loadIssue(project, session, issueId).state, "closed");
+  assert.equal(queueForSession(project, session, issueId).rows.length, 0);
+  await host.shutdown();
+});
+
+test("Q1 keeps the peer whole-message row when only workforce_done acts", { concurrency: false, timeout: 20000 }, async (t) => {
+  const { project } = isolated(t, "w1b-q1");
+  const session = "ses-w1b-q1";
+  const host = await createHost(project, session);
+  await host.emit("input", { source: "user", text: MULTI_ENVELOPE });
+  const issueId = loadLatestWork(project, session)!.issue.id;
+  await host.emit("tool_execution_end", {
+    toolName: "bash", toolCallId: "call-show-q1", isError: false,
+    args: { command: `agent-say show ${MULTI_ID}` },
+    result: { content: [{ type: "text", text: MULTI_OUTPUT }], details: { exitCode: 0 } },
+    durationMs: 1,
+  });
+  const wholeAsk = loadIssue(project, session, issueId).ask!;
+  const done = await host.tools.get("workforce_done").execute("q1-add",
+    { item: MULTI_JOBS[0], status: "done", proof: "did job one" },
+    undefined, undefined, host.ctx);
+  assert.equal(done.isError, undefined);
+  const issue = loadIssue(project, session, issueId);
+  assert.equal(issue.state, "open");
+  assert.ok(issue.items.some((row: any) => row.ask === wholeAsk && row.status === "open"),
+    "workforce_done alone does not remove the whole-message row");
+  assert.ok(issue.items.some((row: any) => row.ask === MULTI_JOBS[0] && row.status === "done"));
   await host.shutdown();
 });

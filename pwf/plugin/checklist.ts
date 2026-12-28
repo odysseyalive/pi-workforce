@@ -27,6 +27,7 @@ export interface ChecklistRow {
   session?: string | null;
   fallback?: boolean;
   from?: string | null;
+  toolAdded?: boolean;
   channel?: string;
   continues?: string;
   kinds?: string[];
@@ -282,6 +283,7 @@ export function readFile(text: string): ChecklistFile | null {
       status: String(item.status || "open").trim().toLowerCase() || "open",
       issue: typeof item.issue === "string" ? bareID(item.issue) : null,
       fallback: item.fallback === true,
+      ...(item.toolAdded === true ? { toolAdded: true } : {}),
       from: typeof item.from === "string" ? item.from.slice(0, CARRY_ASK) : null,
       proof: typeof item.proof === "string" ? askCut(item.proof) : null,
       ...(typeof item.reason === "string" && item.reason.trim() ? { reason: askCut(item.reason) } : {}),
@@ -479,6 +481,7 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
       if (nextWaitingOn) entry.waitingOn = nextWaitingOn;
       if (opts.at) entry.at = opts.at;
       if (row.fallback === true && fallbacks.has(row.ask)) entry.fallback = true;
+      if (row.toolAdded === true) entry.toolAdded = true;
       if (link) entry.continues = link;
       if (Array.isArray(row.kinds)) entry.kinds = row.kinds.slice();
       if (Array.isArray(row.senses)) entry.senses = row.senses.slice();

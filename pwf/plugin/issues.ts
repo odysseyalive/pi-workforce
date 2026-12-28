@@ -6,7 +6,7 @@ import { classifyPrompt, type Sense, type TaskKind } from "./classify.ts";
 import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, pruneFile, readFile as readChecklist, reminderLine, tagRow, untitledIssues, wantsChecklist } from "./checklist.ts";
 import { asksPathFor, readLastGood, reconstructAskFile, saveLastGood } from "./asks-recovery.ts";
 import { fileRows, queueRows, quiet } from "./queue.ts";
-import { requestShortText, shortRowText } from "./short-text.ts";
+import { SHORT_ROW_MAX, requestShortText, shortRowText } from "./short-text.ts";
 import { peerFrom, peerShownWords, peerWords, shownPeerBody, type PeerInfo } from "./peer.ts";
 import {
   assertOwnedWritable,
@@ -351,7 +351,11 @@ export function writeQueueFile(cwd: string, sessionId: string, issueId?: string 
   let existing: any = null;
   try { if (existsSync(asksPath)) existing = readChecklist(readBytesNoFollow(asksPath).toString("utf8")); }
   catch { existing = null; }
-  const preservedFallback = (Array.isArray(existing?.items) ? existing.items : [])
+  const forms = wholeMessageAskForms(issue, existing);
+  const hasModelRows = (Array.isArray(existing?.items) ? existing.items : [])
+    .some((row: any) => row && !row.channel && row.ask && row.toolAdded !== true &&
+      !isWholeMessageAsk(row.ask, forms));
+  const preservedFallback = hasModelRows ? [] : (Array.isArray(existing?.items) ? existing.items : [])
     .filter((item: any) => item && item.fallback === true && item.ask && !itemDone(item) &&
       !file.items.some((row: any) => askCut(row.ask) === askCut(item.ask)));
   const next = {
@@ -458,6 +462,11 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
     const carried = options.carry === false ? [] : carriedFor(cwd, session, id);
     const asks = createAskFile(id, fullAsk || words, carried);
     const ask = oneLine(words);
+    const peerBodyText = peer && !peer.show
+      ? peerWords(prompt).replace(/^From\s+[^:]{1,60}:\s*/i, "") : "";
+    const peerShort = peer && !peer.show
+      ? requestShortText(peerBodyText || words || prompt, SHORT_ROW_MAX, peer.from) : "";
+    const multiPeerShort = /^Do \d+ jobs\b/.test(peerShort) ? peerShort : "";
     const issue: IssueRecord = {
       version: STATE_VERSION,
       id,
@@ -474,6 +483,7 @@ export function createIssue(cwd: string, sessionId: string, prompt: string,
       senses: classification.senses,
       state: "open",
       items: ask ? [{ ask, status: "open", fallback: true,
+        ...(multiPeerShort ? { short: multiPeerShort } : {}),
         ...(classification.kinds.length ? { kinds: classification.kinds.map((hit) => hit.kind) } : {}),
         ...(classification.senses.length ? { senses: classification.senses.slice() } : {}) }] : [],
       spawns: [],
@@ -502,26 +512,58 @@ function statusKey(row: any): string {
   return String(row?.status || "").trim().toLowerCase().replace(/\.+$/, "");
 }
 
-/** True for a peer pointer, transport line, or generic "read a message" placeholder row. */
-function peerPlaceholderText(text: unknown, showId: string, from?: string, oldAsk?: string): boolean {
+/** True for a peer pointer, transport line, or generic "read a message" placeholder row.
+ * A placeholder must name this issue's peer or show id, or be exactly the words we generate;
+ * ordinary request text that merely says "message ... new/from/for" is not a placeholder. */
+export function peerPlaceholderText(text: unknown, showId: string, from?: string, oldAsk?: string): boolean {
   const value = normText(text);
   if (!value) return false;
   if (oldAsk && value === normText(oldAsk)) return true;
+  const peer = String(from ?? "").trim();
+  const id = String(showId ?? "").trim();
+  const generated = peer && id
+    ? `Message from ${peer}, not read yet (agent-say show ${id})` : "";
+  if (generated && value.toLowerCase() === normText(generated).toLowerCase()) return true;
+  const namesPeer = Boolean(peer) && new RegExp(
+    "(^|[^A-Za-z0-9_.-])" + peer.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?=$|[^A-Za-z0-9_.-])",
+    "i").test(value);
+  const namesShow = Boolean(id) && new RegExp(
+    "\\bagent-say show\\s+" + id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "i").test(value);
+  if (namesShow) return true;
+  if (!namesPeer) return false;
   if (/\bnot read yet\b/i.test(value)) return true;
-  if (/\bagent-say show\b/i.test(value)) {
-    const id = String(showId || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    if (!id || new RegExp("\\bagent-say show\\s+" + id + "\\b").test(value)) return true;
-  }
-  if (/^from\s+[^:]{1,60}:/i.test(value)) return false;
   const readMessage = /^(?:please\s+)?(?:read|open|view|check|handle|process|review|respond(?:\s+to)?|reply(?:\s+to)?|answer|deal\s+with|act\s+on)\b(?:\s+and\s+(?:handle|respond(?:\s+to)?|answer|process|review|act\s+on|deal\s+with))?\s+(?:(?:the|a|an|new|this|unread|pending|peer(?:'s)?|[A-Za-z0-9_.-]+\s+){0,4})?(?:message|msg|mail|mailbox)\b(?:\s+(?:from|for|by|with)\s+[A-Za-z0-9_.-]+)?(?:\s+(?:and|then)\s+(?:handle|respond(?:\s+to)?|reply|answer|process|act|deal(?:\s+with)?|do)(?:\s+.*)?)?\s*[.!?]?$/i;
   if (readMessage.test(value)) return true;
-  if (/^(?:new\s+|unread\s+|pending\s+)?(?:peer\s+)?(?:message|msg|mail)\b/i.test(value) &&
-      /\b(?:read|unread|new|pending|handle|open|check|from|for)\b/i.test(value)) return true;
-  if (from) {
-    const esc = from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    if (new RegExp("\\b" + esc + "\\b", "i").test(value) &&
-        /^(?:please\s+)?(?:read|open|check|handle|process|review|respond|reply|deal)\b/i.test(value) &&
-        /\b(?:message|msg|mail|note)\b/i.test(value)) return true;
+  if (/^(?:please\s+)?(?:read|open|view|check|handle|process|review|respond|reply|deal)\b/i.test(value) &&
+      /\b(?:message|msg|mail|note)\b/i.test(value)) return true;
+  return false;
+}
+
+/** Rows that hold the whole message rather than one split request. */
+function wholeMessageAskForms(issue: any, raw: any): string[] {
+  const values: string[] = [];
+  const add = (value: unknown): void => {
+    const text = normText(value).toLowerCase();
+    if (text) values.push(text);
+  };
+  add(issue?.ask);
+  add(issue?.askFull);
+  add(raw?.prompt);
+  add(raw?.promptFull);
+  for (const row of [...(Array.isArray(issue?.items) ? issue.items : []),
+    ...(Array.isArray(raw?.items) ? raw.items : [])]) {
+    if (row && !row.channel && row.fallback === true) add(row.ask);
+  }
+  return [...new Set(values)];
+}
+
+function isWholeMessageAsk(ask: unknown, forms: string[]): boolean {
+  const text = normText(ask).toLowerCase();
+  if (!text) return false;
+  for (const form of forms) {
+    if (text === form) return true;
+    if (text.length >= 190 && form.startsWith(text)) return true;
+    if (form.length >= 190 && text.startsWith(form.slice(0, Math.min(text.length, 200)))) return true;
   }
   return false;
 }
@@ -540,6 +582,7 @@ function reconcilePeerRows(rows: any[], options: {
   from: string;
   oldAsk: string;
   addIfEmpty?: boolean;
+  fallbackWhenEmpty?: boolean;
 }): PeerRowReconcile {
   const list = Array.isArray(rows) ? rows : [];
   const norm = (value: unknown) => normText(value).toLowerCase();
@@ -633,6 +676,7 @@ function reconcilePeerRows(rows: any[], options: {
       ask: options.ask,
       short: options.short,
       status: "open",
+      ...(options.fallbackWhenEmpty ? { fallback: true } : {}),
       kinds: options.tags.kinds.slice(),
       senses: options.tags.senses.slice(),
     };
@@ -665,7 +709,7 @@ export function resolvePeerShow(cwd: string, sessionId: string, showId: string, 
     const sessionIndex = index.sessions[session];
     if (!sessionIndex) return false;
     let changed = false;
-    const askShort = requestShortText(shown.body);
+    const bodyShort = requestShortText(shown.body);
     for (const summary of sessionIndex.issues) {
       const issuePath = join(p.issues, `${session}.${safeId(summary.id)}.json`);
       if (!existsSync(issuePath)) continue;
@@ -680,7 +724,8 @@ export function resolvePeerShow(cwd: string, sessionId: string, showId: string, 
       const ask = oneLine(shownText);
       if (!ask) continue;
       const oldAsk = String(issue.ask || "");
-      const short = askShort || requestShortText(shownText) ||
+      const askShort = requestShortText(shown.body, SHORT_ROW_MAX, from) || bodyShort;
+      const short = askShort || requestShortText(shownText, SHORT_ROW_MAX, from) ||
         shortRowText(undefined, shown.body);
       const shownTags = tagIssueText(fullAsk);
       const replacedAsks: string[] = [];
@@ -697,6 +742,8 @@ export function resolvePeerShow(cwd: string, sessionId: string, showId: string, 
       if (issueRows.changed) { issue.items = issueRows.rows; issueChanged = true; }
       replacedAsks.push(...issueRows.replacedAsks);
       const hasOpenRow = (issue.items ?? []).some((item) => item && !item.channel && item.ask && !itemDone(item));
+      const wholeFallback = (issue.items ?? []).some((item) => item && !item.channel &&
+        normText(item.ask).toLowerCase() === ask.toLowerCase() && item.fallback === true);
       if (hasOpenRow && issue.state !== "open") {
         issue.state = "open";
         delete issue.closed_at;
@@ -719,6 +766,7 @@ export function resolvePeerShow(cwd: string, sessionId: string, showId: string, 
         const asksRows = reconcilePeerRows(asks.items ?? [], {
           ask, short, tags: shownTags, showId: id, from, oldAsk,
           addIfEmpty: !hadShownRow && hasOpenRow,
+          fallbackWhenEmpty: wholeFallback,
         });
         if (asksRows.changed) { asks.items = asksRows.rows; asksChanged = true; }
         replacedAsks.push(...asksRows.replacedAsks);
@@ -1182,7 +1230,26 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
     const before = new Map(issues.map((row) => [row.id, JSON.stringify(row)]));
     const ledger: any = { sessionID: session, issues };
     const at = utcNow();
-    const changed = absorbFile(ledger, id, raw, { at });
+    const forms = wholeMessageAskForms(issue, raw);
+    const peerFromName = String(issue?.peer?.from || "");
+    const peerShowId = String(issue?.peer?.show || "").trim() ||
+      (/\bagent-say show ([0-9]+-[0-9]+)\b/.exec(String(issue?.ask || ""))?.[1] ?? "");
+    const isPlaceholderRow = (row: any) => Boolean(row && issue?.peer && (
+      peerPlaceholderText(row.ask, peerShowId, peerFromName) ||
+      (row.short && peerPlaceholderText(row.short, peerShowId, peerFromName))));
+    const isWholeRow = (row: any) => Boolean(row && !row.channel && row.ask &&
+      row.toolAdded !== true && isWholeMessageAsk(row.ask, forms));
+    const modelRowsPresent = raw.items.some((row: any) => row && !row.channel && row.ask &&
+      row.toolAdded !== true && !isWholeMessageAsk(row.ask, forms) && !isPlaceholderRow(row));
+    let droppedRawWhole = false;
+    let droppedIssueWhole = false;
+    if (modelRowsPresent) {
+      const keptRaw = raw.items.filter((row: any) => !isWholeRow(row));
+      if (keptRaw.length !== raw.items.length) { raw.items = keptRaw; droppedRawWhole = true; }
+      const keptIssue = (issue.items ?? []).filter((row: any) => !isWholeRow(row));
+      if (keptIssue.length !== (issue.items ?? []).length) { issue.items = keptIssue; droppedIssueWhole = true; }
+    }
+    const changed = absorbFile(ledger, id, raw, { at }) || droppedRawWhole || droppedIssueWhole;
     let closed = 0;
     for (const row of issues) {
       if (closeIfFinished(row, at)) closed += 1;
@@ -1226,7 +1293,7 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
       } catch { /* a missing foreign record is not a reason to fail this turn */ }
     }
     const pruned = pruneFile(raw);
-    if (pruned !== raw) {
+    if (pruned !== raw || droppedRawWhole) {
       writeOwnedJsonAdopting(cwd, asksPath, {
         version: 1, issue: pruned.issue || id, prompt: pruned.prompt,
         ...(pruned.promptFull ? { promptFull: pruned.promptFull } : {}), title: pruned.title,
@@ -1427,7 +1494,7 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
     let targetIssue = id;
     let targetSession = session;
     if (!row) {
-      row = tagRow({ ask: itemText, status });
+      row = tagRow({ ask: itemText, status, toolAdded: true });
       data.items.push(row);
       location = "added";
     } else if (location === "carried") {

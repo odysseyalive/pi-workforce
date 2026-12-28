@@ -203,6 +203,7 @@ export function fileRows(rows: QueueRow[], issueID: string | null | undefined): 
     items: head.filter((row) => own(row) && row.status !== TRACKED && !row.untouched).map((row) => ({
       ask: row.ask, ...(explicitShort(row) ? { short: explicitShort(row) } : {}),
       status: row.status, ...(row.item.from ? { from: row.item.from } : {}),
+      ...(row.item.toolAdded === true ? { toolAdded: true } : {}),
       ...(row.status === "waiting" && row.item.waitingOn ? { waitingOn: row.item.waitingOn } : {}),
       ...rowTags(row.item),
     })),

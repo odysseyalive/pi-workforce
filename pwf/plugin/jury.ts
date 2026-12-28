@@ -53,6 +53,10 @@ export function incidentJurors(kinds: any[]): string[] {
 export const REPLY_LIMIT = 20000;
 export const EVIDENCE_LIMIT = 40000;
 export const EVIDENCE_OUTPUT_LIMIT = 1500;
+export const EVIDENCE_NEWEST_WEB_CALLS = 8;
+export const EVIDENCE_NEEDED_OUTPUT_LIMIT = 800;
+export const EVIDENCE_NEWEST_OUTPUT_LIMIT = 400;
+export const EVIDENCE_MIN_OUTPUT = 200;
 export const EVIDENCE_INPUT_LIMIT = 2000;
 export const EVIDENCE_OLD_INPUT_LIMIT = 160;
 export const EVIDENCE_NEWEST_CALLS = 40;
@@ -99,9 +103,12 @@ function clipEvidenceInput(text: string, limit: number): string {
 }
 
 const SHORT_OUTPUT_CUT = "... (output cut; cut does not mean not done) ...";
+function evidenceCutMarker(textLength: number): string {
+  return "\n... (output cut: " + textLength + " chars total; cut does not mean not done) ...\n";
+}
 function cutEvidenceOutput(text: string, limit: number): string {
   if (text.length <= limit) return text;
-  const marker = "\n... (output cut: " + text.length + " chars total; cut does not mean not done) ...\n";
+  const marker = evidenceCutMarker(text.length);
   if (limit <= marker.length + 2) {
     if (limit <= 0) return "";
     if (limit <= SHORT_OUTPUT_CUT.length) return SHORT_OUTPUT_CUT.slice(0, limit);
@@ -289,10 +296,10 @@ export function composePrompt(input: any): string {
       }
       const noteLines = summaryLines.length ? [
         "List not complete: older plain reads/listings were summarised in one line per tool below.",
-        "Every other tool call of this turn is listed below with its name, status and input. An output of (none) means the transcript did not carry it, not that the call did nothing. Outputs marked cut or left out are shortened only for this prompt; cut does not mean not done, and left out does not mean not done. Verify in the tree itself: read, grep and list the files the claim is about before judging it.",
+        "Every other tool call of this turn is listed below with its name, status and input. An output of (none) means the transcript did not carry it, not that the call did nothing. A call with no output line, or an output marked cut, is shortened only for this prompt: cut does not mean not done, and left out does not mean not done. Verify in the tree itself: read, grep and list the files the claim is about before judging it.",
       ] : [
         "Every tool call of this turn is listed below with its name, status and input.",
-        "An output of (none) means the transcript did not carry it, not that the call did nothing. Outputs marked cut or left out are shortened only for this prompt; cut does not mean not done, and left out does not mean not done. Verify in the tree itself: read, grep and list the files the claim is about before judging it.",
+        "An output of (none) means the transcript did not carry it, not that the call did nothing. A call with no output line, or an output marked cut, is shortened only for this prompt: cut does not mean not done, and left out does not mean not done. Verify in the tree itself: read, grep and list the files the claim is about before judging it.",
       ];
       const baseEntries = listed.map((item) =>
         metaFor(item) + "\n   output: " + (item.output.length ? "" : "(none)"));
@@ -329,56 +336,50 @@ export function composePrompt(input: any): string {
     }
     const outputBudget = Math.max(0, evidenceBudget - state.baseLength);
     const outputItems = state.listed.filter((item) => item.output.length > 0);
-    const leftOutText = "(left out; cut does not mean not done)";
-    let reserveText = leftOutText;
-    if (outputBudget < outputItems.length * reserveText.length) reserveText = "(left out)";
-    if (outputBudget < outputItems.length * reserveText.length) reserveText = "";
+    const newestWeb = new Set<number>(
+      prepared.filter((item) => item.isWeb)
+        .sort((a, b) => b.index - a.index)
+        .slice(0, EVIDENCE_NEWEST_WEB_CALLS)
+        .map((item) => item.index));
+    const tierOf = (item: any): number => {
+      if (newestWeb.has(item.index)) return 1;
+      if (item.newest) return item.failed || item.matchesSense ? 2 : 3;
+      return 4;
+    };
+    const capForTier = (tier: number, item: any): number => {
+      if (tier === 1) return EVIDENCE_OUTPUT_LIMIT;
+      if (tier === 2) return EVIDENCE_NEEDED_OUTPUT_LIMIT;
+      if (tier === 3) return EVIDENCE_NEWEST_OUTPUT_LIMIT;
+      return item.isWeb ? EVIDENCE_NEWEST_OUTPUT_LIMIT : EVIDENCE_OUTPUT_LIMIT;
+    };
     const allocations = new Map<number, number>();
     if (outputItems.length) {
-      let remaining = outputBudget - outputItems.length * reserveText.length;
+      let remaining = outputBudget;
       const priority = outputItems.slice().sort((a, b) => {
-        if (a.matchesSense !== b.matchesSense) return a.matchesSense ? -1 : 1;
-        if (a.isWeb !== b.isWeb) return a.isWeb ? -1 : 1;
-        if (a.failed !== b.failed) return a.failed ? -1 : 1;
+        const tierA = tierOf(a);
+        const tierB = tierOf(b);
+        if (tierA !== tierB) return tierA - tierB;
         return b.index - a.index;
       });
-      for (const item of outputItems) {
-        const desired = Math.min(item.output.length, EVIDENCE_OUTPUT_LIMIT);
-        if (desired <= reserveText.length) {
-          allocations.set(item.index, desired);
-          remaining += reserveText.length - desired;
-        }
-      }
       for (const item of priority) {
-        if (allocations.has(item.index)) continue;
-        const desired = Math.min(item.output.length, EVIDENCE_OUTPUT_LIMIT);
-        const base = Math.min(desired, Math.max(SHORT_OUTPUT_CUT.length, reserveText.length));
-        const extra = Math.max(0, base - reserveText.length);
-        if (base > 0 && remaining >= extra) {
-          allocations.set(item.index, base);
-          remaining -= extra;
+        if (remaining <= 0) break;
+        const desired = Math.min(item.output.length, capForTier(tierOf(item), item));
+        if (desired <= 0) continue;
+        const allocation = Math.min(desired, remaining);
+        if (allocation < item.output.length) {
+          const minCut = evidenceCutMarker(item.output.length).length + EVIDENCE_MIN_OUTPUT;
+          if (allocation < minCut) continue;
         }
-      }
-      for (const item of priority) {
-        const allocation = allocations.get(item.index) ?? 0;
-        if (!allocation || remaining <= 0) continue;
-        const desired = Math.min(item.output.length, EVIDENCE_OUTPUT_LIMIT);
-        const room = desired - allocation;
-        if (room <= 0) continue;
-        const add = Math.min(room, remaining);
-        allocations.set(item.index, allocation + add);
-        remaining -= add;
+        allocations.set(item.index, allocation);
+        remaining -= allocation;
       }
     }
     const entryLines = state.listed.map((item) => {
-      let outputText: string;
-      if (!item.output.length) outputText = "(none)";
-      else {
-        const allocation = allocations.get(item.index) ?? 0;
-        if (!allocation) outputText = reserveText;
-        else if (item.output.length <= allocation) outputText = item.output;
-        else outputText = cutEvidenceOutput(item.output, allocation);
-      }
+      if (!item.output.length) return metaFor(item) + "\n   output: (none)";
+      const allocation = allocations.get(item.index) ?? 0;
+      if (!allocation) return metaFor(item);
+      const outputText = item.output.length <= allocation
+        ? item.output : cutEvidenceOutput(item.output, allocation);
       return metaFor(item) + "\n   output: " + outputText;
     });
     body = [...state.noteLines, ...state.summaryLines, ...entryLines].join("\n");
