@@ -119,7 +119,7 @@ test("heavy active tickets and background running jobs count live processes only
   });
   assert.deepEqual(activityCounts(project), {
     runningSubagents: 0,
-    runningScripts: 4,
+    runningScripts: 5,
     heavy: 2,
     background: 2,
     waitingHeavy: 1,

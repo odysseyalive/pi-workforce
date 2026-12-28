@@ -3,8 +3,9 @@ import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { agentDir } from "./config.ts";
+import { normalizeAgentDescription } from "./short-text.ts";
 
 const GPU_COMMAND_PATTERN = /\b(?:blender|cuda|vulkan\w*|rocm\w*|nvcc|torchrun|nvidia-smi)\b/i;
 const GPU_TOKEN_PATTERN = /(?:^|[\s"'=:(])(?:--?gpu|gpu)(?:[\s"'=:,)]|$)/i;
@@ -531,6 +532,149 @@ export function shellScriptTargets(command: string): string[] {
   return targets;
 }
 
+export const SCRIPT_DESCRIPTION_GUIDANCE =
+  "For any bash command that may run in the background or wait for the heavy queue, put a first line comment " +
+  "\"# <three to six plain words starting with a verb>\" (no codes, ids, hashes, paths or flags), " +
+  "such as \"# Run the parser tests\".";
+
+const SCRIPT_FILE_EXT = /\.(?:py|pyw|js|mjs|cjs|ts|mts|cts|rb|pl|php|lua|r|jl|sh|bash|zsh|dash|ksh|fish)$/i;
+const PYTHON_PROGRAM = /^python(?:\d+(?:\.\d+)?)?$/;
+const NODE_PROGRAM = /^node(?:js)?$/;
+const NON_PROGRAM_COMMANDS = new Set(["cd", "export", "set", "unset", "source", ".", "true", ":"]);
+
+function scriptTargetFromInvocation(name: string, raw: string, args: string[]): string | undefined {
+  if (SHELL_INTERPRETERS.has(name)) {
+    if (shellCodeArgument(args) !== undefined) return undefined;
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      if (arg === "--") return args[i + 1];
+      if (arg === "-o" || arg === "+o" || arg === "--rcfile") { i++; continue; }
+      if (arg.startsWith("-") || arg.startsWith("+")) continue;
+      return arg;
+    }
+    return undefined;
+  }
+  if (PYTHON_PROGRAM.test(name)) {
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      if (arg === "--") return args[i + 1];
+      if (arg === "-c" || /^-[A-Za-z]*c[A-Za-z]*$/.test(arg)) return undefined;
+      if (arg === "-m" || arg.startsWith("-m")) return undefined;
+      if (arg === "-W" || arg === "-X" || arg === "--check-hash-based-pycs") { i++; continue; }
+      if (arg.startsWith("-")) continue;
+      return arg;
+    }
+    return undefined;
+  }
+  if (NODE_PROGRAM.test(name)) {
+    const valueOptions = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader",
+      "-C", "--conditions", "--input-type", "--env-file", "--env-file-if-exists", "--title"]);
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      if (arg === "--") return args[i + 1];
+      if (arg === "-e" || arg === "--eval" || arg === "--print" || arg === "-p" ||
+          arg.startsWith("--eval=") || (arg.startsWith("-p") && arg.length > 2)) return undefined;
+      if (valueOptions.has(arg)) { i++; continue; }
+      if (arg.startsWith("-")) continue;
+      return arg;
+    }
+    return undefined;
+  }
+  if (SCRIPT_FILE_EXT.test(name) || SCRIPT_FILE_EXT.test(raw)) return raw;
+  return undefined;
+}
+
+function scriptFileTarget(command: string): string | undefined {
+  const shellTargets = shellScriptTargets(command);
+  if (shellTargets.length) return shellTargets[0];
+  for (const invocation of commandInvocations(command)) {
+    const target = scriptTargetFromInvocation(invocation.name, invocation.raw, invocation.args);
+    if (target) return target;
+  }
+  return undefined;
+}
+
+function buildSegment(tokens: string[]): boolean {
+  const start = commandStart(tokens);
+  if (start >= tokens.length) return false;
+  const name = commandName(tokens[start]);
+  const args = tokens.slice(start + 1).map((token) => token.toLowerCase());
+  if (["tsc", "webpack", "rollup", "esbuild", "parcel", "ninja", "gradle", "mvn", "xcodebuild"].includes(name)) return true;
+  if (name === "make") return !args.includes("test") && !args.includes("check");
+  if (name === "cmake") return true;
+  if (name === "npm" || name === "pnpm" || name === "yarn" || name === "bun") {
+    return args[0] === "build" || (args[0] === "run" && args[1] === "build");
+  }
+  if (name === "cargo" || name === "go" || name === "dotnet") return args[0] === "build";
+  if (name === "docker") return args[0] === "build" || (args[0] === "buildx" && args[1] === "build");
+  if (name === "vite") return args[0] === "build";
+  if (SHELL_INTERPRETERS.has(name)) {
+    const code = shellCodeArgument(tokens.slice(start + 1));
+    if (code !== undefined) return parseShellCommands(code).some((part) => buildSegment(part));
+  }
+  return false;
+}
+
+export function isBuildCommand(command: string): boolean {
+  return parseShellCommands(command).some((tokens) => buildSegment(tokens));
+}
+
+/** Explicit first-line `# ...` comment as the short script description. */
+export function extractScriptDescription(command: string): string {
+  const firstLine = String(command ?? "").replace(/\r\n?/g, "\n").trimStart().split("\n")[0] ?? "";
+  if (!firstLine.startsWith("#") || firstLine.startsWith("#!")) return "";
+  return normalizeAgentDescription(firstLine.replace(/^#\s?/, ""));
+}
+
+/** Fallback description from the command; never returns the raw command. */
+export function deriveScriptDescription(command: string): string {
+  const text = String(command ?? "").trim();
+  if (!text) return "Run a command";
+  if (isTestCommand(text)) return "Run the tests";
+  const script = scriptFileTarget(text);
+  if (script) {
+    const name = basename(script.replace(/\\/g, "/")) || script;
+    return normalizeAgentDescription(`Run ${name}`) || "Run a script";
+  }
+  if (isBuildCommand(text)) return "Build the project";
+  const invocations = commandInvocations(text);
+  const program = invocations.find((invocation) => !NON_PROGRAM_COMMANDS.has(invocation.name))?.name
+    ?? invocations[0]?.name ?? "";
+  const cleaned = program.replace(/[^A-Za-z0-9._+-]/g, "");
+  return normalizeAgentDescription(cleaned ? `Run a ${cleaned} command` : "Run a command") || "Run a command";
+}
+
+/** Leading `# description` comment, else the command fallback. */
+export function describeScriptCommand(command: string): string {
+  const explicit = extractScriptDescription(command);
+  if (explicit) return explicit;
+  return deriveScriptDescription(command);
+}
+
+function storedLabelDescription(label: string): string {
+  const cleaned = label.trim();
+  if (!cleaned) return "";
+  if (/^bash-[0-9a-f]{6,}$/i.test(cleaned)) return "";
+  if (cleaned === "test") return "Run the tests";
+  if (cleaned === "heavy" || cleaned === "shell-heavy") return "Run a heavy command";
+  if (cleaned === "script") return "Run a script";
+  const derived = deriveScriptDescription(cleaned);
+  return derived === "Run a command" ? "" : derived;
+}
+
+/** Description for a stored sidecar job/ticket, falling back to its command or label. */
+export function scriptDescriptionFromStored(record: any): string {
+  const given = normalizeAgentDescription(record?.description);
+  if (given) return given;
+  const command = typeof record?.command === "string" ? record.command : "";
+  if (command.trim()) {
+    const described = describeScriptCommand(command);
+    if (described) return described;
+  }
+  const label = typeof record?.label === "string" ? record.label : "";
+  return storedLabelDescription(label) || "Run a command";
+}
+
 export function heavyLane(command: string): "cpu" | "gpu" {
   const actual = parseShellCommands(command).map((tokens) => tokens.join(" ")).join("\n");
   if (GPU_COMMAND_PATTERN.test(actual)) return "gpu";
@@ -581,6 +725,7 @@ export interface HeavyTicket {
   session: string;
   digest: string;
   label: string;
+  description?: string;
   lane: string;
   pid: number;
   startTime?: number | null;
@@ -625,11 +770,12 @@ function noticeText(parsed: any, fallback: string): string {
 }
 
 /** Synchronous single attempt, kept for compatibility and status/test helpers. */
-export function heavyAdvisory(cwd: string, session: string, command: string, pid: number, requestId?: string): HeavyAdvisory {
+export function heavyAdvisory(cwd: string, session: string, command: string, pid: number, requestId?: string, description?: string): HeavyAdvisory {
   const sidecar = sidecarPath(cwd);
   if (!sidecar) return { notice: "Workforce heavy sidecar unavailable; continuing without heavy queue.", degraded: true };
   const args = [sidecar, "acquire", "--session", session, "--digest", commandDigest(command),
-    "--label", "shell-heavy", "--lane", heavyLane(command), "--pid", String(pid)];
+    "--label", "shell-heavy", "--lane", heavyLane(command), "--pid", String(pid),
+    "--description", description || describeScriptCommand(command)];
   if (requestId) args.push("--request-id", requestId);
   try {
     const output = execFileSync("python3", args, { cwd, env: process.env, encoding: "utf8", timeout: 1500 });
@@ -667,6 +813,7 @@ export interface HeavyAcquireRequest {
   pid: number;
   requestId?: string;
   label?: string;
+  description?: string;
   lane?: "cpu" | "gpu";
   signal?: AbortSignal;
 }
@@ -677,6 +824,7 @@ function acquireArgs(request: HeavyAcquireRequest): string[] {
     "--session", request.session,
     "--digest", commandDigest(request.command),
     "--label", request.label ?? "shell-heavy",
+    "--description", request.description || describeScriptCommand(request.command),
     "--lane", request.lane ?? heavyLane(request.command),
     "--pid", String(request.pid),
   ];

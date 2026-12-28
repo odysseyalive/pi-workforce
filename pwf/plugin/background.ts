@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentDir } from "./config.ts";
-import { commandInvocations } from "./heavy.ts";
+import { commandInvocations, describeScriptCommand } from "./heavy.ts";
+import { normalizeAgentDescription } from "./short-text.ts";
 
 const LIGHT_COMMANDS = new Set([
   "printf", "echo", "pwd", "true", "false", "test", "[", "[[", ":", "cd",
@@ -113,6 +114,7 @@ export interface HeavyBackgroundOptions {
   session: string;
   digest: string;
   label?: string;
+  description?: string;
   lane: "cpu" | "gpu";
   requestId: string;
   graceMs?: number;
@@ -122,11 +124,13 @@ export interface HeavyBackgroundOptions {
 /** Build the wf-heavy run invocation that waits for a slot and runs the command with output to the log. */
 export function heavyRunCommand(options: HeavyBackgroundOptions): string {
   const quotedLog = quoteShellArg(options.logPath);
+  const description = options.description || describeScriptCommand(options.command);
   const args = [
     "python3", quoteShellArg(options.sidecar), "run",
     "--session", quoteShellArg(options.session),
     "--digest", quoteShellArg(options.digest),
     "--label", quoteShellArg(options.label ?? "test"),
+    "--description", quoteShellArg(description),
     "--lane", quoteShellArg(options.lane),
     "--log", quotedLog,
     "--request-id", quoteShellArg(options.requestId),
@@ -142,10 +146,11 @@ export function heavyRunCommand(options: HeavyBackgroundOptions): string {
  */
 export function wrapHeavyForegroundCommand(options: HeavyBackgroundOptions): string {
   const timeoutSeconds = options.timeoutSeconds;
+  const description = options.description || describeScriptCommand(options.command);
   const command = typeof timeoutSeconds === "number" && Number.isFinite(timeoutSeconds) && timeoutSeconds > 0
     ? `timeout ${timeoutSeconds} /bin/sh -c ${quoteShellArg(options.command)}`
     : options.command;
-  const run = heavyRunCommand({ ...options, command });
+  const run = heavyRunCommand({ ...options, command, description });
   const quotedLog = quoteShellArg(options.logPath);
   return `( ${run} >> ${quotedLog} 2>&1; ec=$?; cat ${quotedLog}; exit "$ec" )`;
 }
@@ -185,11 +190,14 @@ export function backgroundSidecar(cwd: string): string | undefined {
   return candidates.find((path) => existsSync(path));
 }
 
-export function registerBackgroundJob(cwd: string, session: string, pid: number, command: string, logPath?: string): string {
+export function registerBackgroundJob(cwd: string, session: string, pid: number, command: string,
+  logPath?: string, description?: string): string {
   const sidecar = backgroundSidecar(cwd);
   if (!sidecar) return "Workforce background watcher unavailable; continuing.";
   const label = `bash-${createHash("sha256").update(command).digest("hex").slice(0, 10)}`;
-  const args = [sidecar, "add", "--pid", String(pid), "--session", session, "--label", label];
+  const scriptDescription = normalizeAgentDescription(description) || describeScriptCommand(command);
+  const args = [sidecar, "add", "--pid", String(pid), "--session", session, "--label", label,
+    "--description", scriptDescription];
   if (logPath) args.push("--log", logPath, "--exit-file", `${logPath}.status`);
   try {
     const output = execFileSync("python3", args,

@@ -10,7 +10,7 @@ import { Type } from "typebox";
 import { agentSlotsSidecar, waitForAgentSlot } from "./agent-slots.ts";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
 import { agentDir } from "./config.ts";
-import { heavyQueuedSessions } from "./heavy.ts";
+import { heavyQueuedSessions, SCRIPT_DESCRIPTION_GUIDANCE } from "./heavy.ts";
 import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice, type ModelMode, type ModelModeSource, type ResolvedModelChoice } from "./model-modes.ts";
 import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, resumeSpawn, spawnHasWaitingRow, startSpawn } from "./issues.ts";
 import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";

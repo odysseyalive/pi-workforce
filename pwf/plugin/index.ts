@@ -661,7 +661,7 @@ export default function workforce(pi: ExtensionAPI): void {
     if (agents && agents.length > 0) return true;
     const ctx = sessionContexts.get(session);
     if (!ctx) return false;
-    try { return activityCounts(ctx.cwd, session).background > 0; } catch { return false; }
+    try { return activityCounts(ctx.cwd, session).runningScripts > 0; } catch { return false; }
   }
 
   function hasListedAgents(session: string): boolean {

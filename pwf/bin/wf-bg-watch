@@ -94,6 +94,9 @@ def cmd_add(args):
         exit_file = getattr(args, "exit_file", None)
         if exit_file:
             job["exitFile"] = exit_file
+        description = getattr(args, "description", None)
+        if description:
+            job["description"] = description
         state["jobs"].append(job)
         return {"job": job}
     return with_lock(operation)
@@ -157,6 +160,7 @@ def main():
     add.add_argument("--label", default="background")
     add.add_argument("--log")
     add.add_argument("--exit-file")
+    add.add_argument("--description")
     sub.add_parser("sample")
     sub.add_parser("status")
     args = parser.parse_args()

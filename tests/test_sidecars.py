@@ -612,6 +612,74 @@ class SidecarTests(unittest.TestCase):
                 child.kill()
             child.wait()
 
+    def test_bg_watch_add_persists_optional_description(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.2)"])
+        try:
+            added = run_cli([sys.executable, str(BG), "add", "--pid", str(child.pid),
+                             "--session", "s-desc", "--label", "fixture",
+                             "--description", "Run the fixture"], self.env)
+            self.assertEqual(added["job"]["description"], "Run the fixture")
+            status = run_cli([sys.executable, str(BG), "status"], self.env)
+            self.assertEqual(status["jobs"][0]["description"], "Run the fixture")
+            child.wait()
+            plain = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.2)"])
+            try:
+                added_plain = run_cli([sys.executable, str(BG), "add", "--pid", str(plain.pid),
+                                       "--session", "s-desc", "--label", "plain"], self.env)
+                self.assertNotIn("description", added_plain["job"])
+            finally:
+                if plain.poll() is None:
+                    plain.kill()
+                plain.wait()
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+
+    def test_heavy_acquire_and_run_persist_optional_description(self):
+        acquired = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "s-desc",
+                            "--digest", "d-desc", "--label", "test", "--description",
+                            "Run the heavy tests", "--pid", str(os.getpid())], self.env)
+        self.assertTrue(acquired["acquired"])
+        self.assertEqual(acquired["ticket"]["description"], "Run the heavy tests")
+        status = run_cli([sys.executable, str(HEAVY), "status"], self.env)
+        self.assertEqual(status["active"][0]["description"], "Run the heavy tests")
+        run_cli([sys.executable, str(HEAVY), "release", "--id", acquired["ticket"]["id"]], self.env)
+        plain = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "s-desc",
+                         "--digest", "d-plain", "--label", "test", "--pid", str(os.getpid())], self.env)
+        self.assertNotIn("description", plain["ticket"])
+        run_cli([sys.executable, str(HEAVY), "release", "--id", plain["ticket"]["id"]], self.env)
+
+        holder = run_cli([sys.executable, str(HEAVY), "acquire", "--session", "holder-desc",
+                          "--digest", "dh-desc", "--pid", str(os.getpid())], self.env)
+        log_path = self.root / "logs" / "desc-run.log"
+        cmd = [sys.executable, str(HEAVY), "run", "--session", "run-desc",
+               "--digest", "dr-desc", "--label", "test", "--lane", "cpu", "--log", str(log_path),
+               "--request-id", "req-run-desc", "--description", "Run the description test",
+               "--command", "printf run-desc"]
+        proc = subprocess.Popen(cmd, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            deadline = time.time() + 5
+            saw = False
+            while time.time() < deadline:
+                status = run_cli([sys.executable, str(HEAVY), "status"], self.env)
+                rows = [row for row in status["queue"] if row.get("requestId") == "req-run-desc"]
+                if rows:
+                    self.assertEqual(rows[0]["description"], "Run the description test")
+                    saw = True
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.05)
+            self.assertTrue(saw, "queued run ticket should persist its description")
+            run_cli([sys.executable, str(HEAVY), "release", "--id", holder["ticket"]["id"]], self.env)
+            proc.communicate(timeout=5)
+            self.assertEqual(proc.returncode, 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
 
 if __name__ == "__main__":
     unittest.main()

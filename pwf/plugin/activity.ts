@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentSlotsSidecar } from "./agent-slots.ts";
+import { scriptDescriptionFromStored } from "./heavy.ts";
 import { loadAllSessionLedgers } from "./issues.ts";
 
 export interface ActivityCounts {
@@ -116,56 +117,118 @@ function backgroundDirectory(): string {
   return process.env.WORKFORCE_BG_DIR || join(tmpdir(), "workforce-bg");
 }
 
-function activeHeavyTickets(session?: string): number {
-  try {
-    const state = readState(join(heavyDirectory(), "state.json"));
-    const active = Array.isArray(state?.active) ? state.active : [];
-    return active.filter((ticket: any) =>
-      ticket && typeof ticket === "object" &&
-      (ticket.state === undefined || ticket.state === "active") &&
-      (!session || ticket.session === session) &&
-      pidAlive(ticket.pid)).length;
-  } catch {
-    return 0;
-  }
+export interface SessionScript {
+  id: string;
+  description: string;
+  state: "running" | "waiting-heavy";
+  elapsedSeconds: number;
+  live: boolean;
 }
 
-function waitingHeavyTickets(session?: string): number {
-  try {
-    const state = readState(join(heavyDirectory(), "state.json"));
-    const queue = Array.isArray(state?.queue) ? state.queue : [];
-    return queue.filter((ticket: any) =>
-      ticket && typeof ticket === "object" &&
-      (ticket.state === undefined || ticket.state === "queued") &&
-      (!session || ticket.session === session) &&
-      (pidNumber(ticket.pid) === undefined || pidAlive(ticket.pid))).length;
-  } catch {
-    return 0;
-  }
+interface CollectedScript {
+  row: SessionScript;
+  kind: "heavy" | "background";
 }
 
-function runningBackgroundJobs(session?: string): number {
-  try {
-    const state = readState(join(backgroundDirectory(), "state.json"));
-    const jobs = Array.isArray(state?.jobs) ? state.jobs : [];
-    return jobs.filter((job: any) =>
-      job && typeof job === "object" && job.state === "running" &&
-      (!session || job.session === session) && backgroundAlive(job)).length;
-  } catch {
-    return 0;
+function scriptElapsedSeconds(record: any): number {
+  let startedMs: number | undefined;
+  const startedAt = Number(record?.startedAt);
+  if (Number.isFinite(startedAt) && startedAt > 0) startedMs = startedAt;
+  else if (typeof record?.started === "number" && Number.isFinite(record.started)) startedMs = record.started;
+  else if (typeof record?.started === "string" && record.started) {
+    const parsed = Date.parse(record.started);
+    if (Number.isFinite(parsed)) startedMs = parsed;
   }
+  if (startedMs === undefined) return 0;
+  return Math.max(0, Math.floor((Date.now() - startedMs) / 1000));
+}
+
+function scriptId(record: any, prefix: string): string {
+  const id = record?.id;
+  if (typeof id === "string" && id) return id;
+  const pid = pidNumber(record?.pid);
+  return pid !== undefined ? `${prefix}-${pid}` : prefix;
+}
+
+function collectSessionScripts(cwd: string, session?: string): CollectedScript[] {
+  const ownSession = typeof session === "string" && session.length > 0 ? session : undefined;
+  const collected: CollectedScript[] = [];
+  try {
+    const bgState = readState(join(backgroundDirectory(), "state.json"));
+    const jobs = Array.isArray(bgState?.jobs) ? bgState.jobs : [];
+    for (const job of jobs) {
+      if (!job || typeof job !== "object" || job.state !== "running") continue;
+      if (ownSession && job.session !== ownSession) continue;
+      if (!backgroundAlive(job)) continue;
+      collected.push({
+        kind: "background",
+        row: {
+          id: scriptId(job, "job"),
+          description: scriptDescriptionFromStored(job),
+          state: "running",
+          elapsedSeconds: scriptElapsedSeconds(job),
+          live: true,
+        },
+      });
+    }
+  } catch { /* missing or malformed background state means no scripts */ }
+  try {
+    const heavyState = readState(join(heavyDirectory(), "state.json"));
+    const active = Array.isArray(heavyState?.active) ? heavyState.active : [];
+    for (const ticket of active) {
+      if (!ticket || typeof ticket !== "object") continue;
+      if (!(ticket.state === undefined || ticket.state === "active")) continue;
+      if (ownSession && ticket.session !== ownSession) continue;
+      if (!pidAlive(ticket.pid)) continue;
+      collected.push({
+        kind: "heavy",
+        row: {
+          id: scriptId(ticket, "heavy"),
+          description: scriptDescriptionFromStored(ticket),
+          state: "running",
+          elapsedSeconds: scriptElapsedSeconds(ticket),
+          live: true,
+        },
+      });
+    }
+    const queue = Array.isArray(heavyState?.queue) ? heavyState.queue : [];
+    for (const ticket of queue) {
+      if (!ticket || typeof ticket !== "object") continue;
+      if (!(ticket.state === undefined || ticket.state === "queued")) continue;
+      if (ownSession && ticket.session !== ownSession) continue;
+      const queuedPid = pidNumber(ticket.pid);
+      if (queuedPid !== undefined && !pidAlive(queuedPid)) continue;
+      collected.push({
+        kind: "heavy",
+        row: {
+          id: scriptId(ticket, "heavy"),
+          description: scriptDescriptionFromStored(ticket),
+          state: "waiting-heavy",
+          elapsedSeconds: scriptElapsedSeconds(ticket),
+          live: true,
+        },
+      });
+    }
+  } catch { /* missing or malformed heavy state means no scripts */ }
+  return collected;
+}
+
+export function listSessionScripts(cwd: string, session?: string): SessionScript[] {
+  return collectSessionScripts(cwd, session).map((entry) => entry.row);
 }
 
 export function activityCounts(cwd: string, session?: string): ActivityCounts {
   const ownSession = typeof session === "string" && session.length > 0 ? session : undefined;
-  const heavy = activeHeavyTickets(ownSession);
-  const background = runningBackgroundJobs(ownSession);
+  const scripts = collectSessionScripts(cwd, ownSession);
+  const heavy = scripts.filter((entry) => entry.kind === "heavy" && entry.row.state === "running").length;
+  const background = scripts.filter((entry) => entry.kind === "background").length;
+  const waitingHeavy = scripts.filter((entry) => entry.kind === "heavy" && entry.row.state === "waiting-heavy").length;
   return {
     runningSubagents: runningSubagents(cwd),
-    runningScripts: heavy + background,
+    runningScripts: scripts.length,
     heavy,
     background,
-    waitingHeavy: waitingHeavyTickets(ownSession),
+    waitingHeavy,
   };
 }
 

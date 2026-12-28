@@ -241,6 +241,9 @@ def new_ticket(args, state_name, request_id=None):
               "started": now_iso(), "state": state_name}
     if request_id:
         ticket["requestId"] = request_id
+    description = getattr(args, "description", None)
+    if description:
+        ticket["description"] = description
     return ticket
 
 
@@ -365,6 +368,7 @@ def command_run(args):
         lane=getattr(args, "lane", "cpu"),
         pid=os.getpid(),
         request_id=request_id,
+        description=getattr(args, "description", None),
     )
 
     def acquire_once(state):
@@ -518,6 +522,7 @@ def main():
     acquire.add_argument("--lane", choices=["cpu", "gpu"], default="cpu")
     acquire.add_argument("--pid", type=int)
     acquire.add_argument("--request-id")
+    acquire.add_argument("--description")
     release = sub.add_parser("release")
     release.add_argument("--id", required=True)
     reown = sub.add_parser("reown")
@@ -530,6 +535,7 @@ def main():
     run.add_argument("--lane", choices=["cpu", "gpu"], default="cpu")
     run.add_argument("--log", required=True)
     run.add_argument("--request-id")
+    run.add_argument("--description")
     run.add_argument("--command", dest="run_command", required=True)
     sub.add_parser("status")
     sub.add_parser("sample")

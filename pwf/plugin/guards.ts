@@ -6,7 +6,7 @@ import { agentDir } from "./config.ts";
 import { backgroundGraceMs, backgroundNotifyMs, createBackgroundLogPath, extractBackgroundLog, extractBackgroundPid, formatBackgroundNotice, isBackgroundCommand, isLongScriptCommand, registerBackgroundJob, sampleBackgroundState, stripBackgroundSuffix, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand, wrapHeavyDetachedQueueCommand, wrapHeavyForegroundCommand } from "./background.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
 import { inPlaceEditTargets, nodeWriteTargets, pythonWriteTargets } from "./dispatch-guard.ts";
-import { commandDigest, commandInvocations, heavyLane, heavyRequestId, isHeavyBypassCommand, isHeavyCommand, isHeavyReleaseCommand, isManualChildPiCommand, isTestCommand, shellScriptTargets, sidecarPath } from "./heavy.ts";
+import { commandDigest, commandInvocations, describeScriptCommand, heavyLane, heavyRequestId, isHeavyBypassCommand, isHeavyCommand, isHeavyReleaseCommand, isManualChildPiCommand, isTestCommand, shellScriptTargets, sidecarPath } from "./heavy.ts";
 import { applyZoneCommand } from "./timezone.ts";
 
 export { isTestCommand };
@@ -993,6 +993,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
   const backgroundCalls = new Set<string>();
   const autoBackgroundLabels = new Map<string, string>();
   const autoBackgroundLogs = new Map<string, string>();
+  const autoBackgroundDescriptions = new Map<string, string>();
   const backgroundWakeTimers = new Map<string, ReturnType<typeof setInterval>>();
   const backgroundWakeContexts = new Map<string, any>();
 
@@ -1229,6 +1230,8 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
         return { block: true, reason: "P03_FETCH_GUARD: use e2e-proof-mcp web_fetch for HTTP(S) page fetches, not curl/wget." };
       }
       if (needsStdinWarning(command)) stdinWarnings.add(event.toolCallId);
+      const scriptDescription = describeScriptCommand(command);
+      if (event.toolCallId) autoBackgroundDescriptions.set(event.toolCallId, scriptDescription);
       const bgEnabled = process.env.PI_WORKFORCE_BG !== "off";
       const depth = Number(process.env.PI_WORKFORCE_DEPTH ?? "0");
       const inChild = (Number.isFinite(depth) && depth > 0) || Boolean(process.env.PI_WORKFORCE_CHILD || process.env.PI_WORKFORCE_JUROR);
@@ -1258,6 +1261,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
           session,
           digest: commandDigest(source),
           label,
+          description: scriptDescription,
           lane: heavyLane(laneSource),
           requestId: heavyRequestId(session, event.toolCallId, source),
         };
@@ -1339,6 +1343,8 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
   pi.on("tool_result", async (event, ctx) => {
     const originalContent = Array.isArray(event.content) ? event.content : [];
     const additions: any[] = [];
+    const autoDescription = event.toolCallId ? autoBackgroundDescriptions.get(event.toolCallId) : undefined;
+    if (event.toolCallId) autoBackgroundDescriptions.delete(event.toolCallId);
     if (stdinWarnings.delete(event.toolCallId)) {
       additions.push({ type: "text", text: "[workforce] This bash command reads stdin; pass a heredoc or file instead." });
     }
@@ -1357,7 +1363,7 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       if (pid) {
         const command = String((event.input as any)?.command ?? "");
         const session = ctx.sessionManager.getSessionId();
-        const message = registerBackgroundJob(ctx.cwd, session, pid, command, logPath);
+        const message = registerBackgroundJob(ctx.cwd, session, pid, command, logPath, autoDescription);
         if (message.startsWith("tracked")) ensureBackgroundWakeTimer(ctx, session);
         notifyActivity(ctx, session, "background-registered");
         const detail = autoLabel
