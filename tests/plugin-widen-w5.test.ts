@@ -169,6 +169,18 @@ function juryRecords(project: string, session: string): any[] {
   } catch { /* none */ }
   return out;
 }
+function pendingEntries(project: string, session: string): any[] {
+  const file = join(project, ".pi", "workforce", "jury", `${session}.pending.json`);
+  try { return JSON.parse(readFileSync(file, "utf8")).entries ?? []; }
+  catch { return []; }
+}
+function writeHeavy(heavy: string, session: string, active: boolean): void {
+  writeFileSync(join(heavy, "state.json"), JSON.stringify({
+    version: 1,
+    active: active ? [{ id: "h-" + session, pid: process.pid, session, state: "active" }] : [],
+    queue: [], notices: [],
+  }, null, 2) + "\n");
+}
 
 test("verdict category parses explicitly and continuation wording follows it", async () => {
   const { continuationReason } = await import("../pwf/plugin/jury.ts");
@@ -189,6 +201,49 @@ test("verdict category parses explicitly and continuation wording follows it", a
   assert.match(claimText, /Correct the claim/);
   const channelText = continuationReason(missing, ["hearing"], unused, { hearing: 0, taste: 1 });
   assert.match(channelText, /The ask named hearing/);
+  const noCategoryText = continuationReason(noCategory, [], unused, { hearing: 1, taste: 1 });
+  assert.match(noCategoryText, /Fetch the evidence first/, "a no without category still asks for evidence first");
+  assert.match(noCategoryText, /web search — unused/);
+  assert.doesNotMatch(noCategoryText, /Correct the claim/);
+  const other = parseVerdict("ok: no\nreason: unsupported\nnotes: none\ncategory: other")!;
+  assert.equal(other.category, "other");
+  const otherText = continuationReason(other, [], unused, { hearing: 1, taste: 1 });
+  assert.match(otherText, /Fetch the evidence first/, "category other is treated like missing-evidence");
+  assert.match(otherText, /web search — unused/);
+  assert.doesNotMatch(otherText, /Correct the claim/);
+});
+
+test("evidence budget lists every call, cuts long outputs on their own, and keeps a later web search", async () => {
+  const { composePrompt } = await import("../pwf/plugin/jury.ts");
+  const big = "L".repeat(20000);
+  const wrapped = "export PWF_JOB_TOKEN='secret-token'\n" +
+    "git log -p -1\n" +
+    "__pwf_obs_ec=$?\n" +
+    "for __pwf_obs_pid in $(jobs -p 2>/dev/null); do\n" +
+    "  if kill -0 \"$__pwf_obs_pid\" 2>/dev/null; then printf '\\nPWF_OBS_JOB=%s PWF_JOB_TOKEN=secret-token\\n' \"$__pwf_obs_pid\"; fi\n" +
+    "done\n" +
+    "exit \"$__pwf_obs_ec\"";
+  const prompt = composePrompt({
+    ask: { prompt: "Find who caused the lantern crash", kinds: ["cause"], senses: ["hearing"] },
+    reply: "The lantern crash came from the timeout.",
+    docket: { senses: ["hearing"], asks: [] },
+    evidence: [
+      { name: "bash", status: "completed", input: { command: wrapped }, output: big },
+      { name: "web_search", status: "completed", input: { query: "lantern crash timeout" },
+        output: "WEB-HEAD " + "w".repeat(5000) + " WEB-TAIL" },
+    ],
+  });
+  assert.match(prompt, /1\. bash \(completed\)/);
+  assert.match(prompt, /2\. web_search \(completed\)/);
+  assert.match(prompt, /lantern crash timeout/, "web_search input is listed");
+  assert.match(prompt, /WEB-HEAD/);
+  assert.match(prompt, /WEB-TAIL/, "web_search output is not dropped or head-only");
+  assert.match(prompt, /output cut:/, "the 20000 char listing is cut explicitly");
+  assert.match(prompt, /cut does not mean not done/i);
+  assert.doesNotMatch(prompt, /PWF_JOB_TOKEN|PWF_OBS_JOB|secret-token/, "wrapper env markers leave the shown input");
+  assert.match(prompt, /git log -p -1/, "the real command is still shown");
+  assert.equal(prompt.includes(big), false, "long output is cut on its own");
+  assert.ok(prompt.length < 60000);
 });
 
 test("unjudged records never satisfy shouldContinue, pass, or close", async () => {
@@ -380,4 +435,104 @@ test("shutdown with a pending snapshot records unjudged visibly instead of dropp
   assert.equal(records.at(-1).status, "unjudged");
   assert.match(records.at(-1).diagnostic, /shut down/);
   assert.ok(host.notifications.some((entry) => /unjudged/.test(entry.message)));
+});
+
+test("an interim running reply with the row open is not judged; the final reply after the script ends is judged once", { concurrency: false }, async (t) => {
+  const { root, agent, project, heavy } = isolated(t);
+  installAgent(agent, "juror");
+  installFakePi(root);
+  const starts = join(root, "starts.jsonl");
+  process.env.PWF_TEST_STARTS = starts;
+  const session = "ses-w5-interim-running";
+  const host = await createHost(project, session);
+  await host.emit("input", { source: "user", text: "Run the report script and explain its result: what is 17 times 23?" });
+  await host.emit("tool_execution_end", { toolName: "bash", toolCallId: "c-report-1", isError: false,
+    args: { command: "python3 report.py" }, result: { content: [{ type: "text", text: "tick 10" }] } });
+  writeHeavy(heavy, session, true);
+  await host.emit("turn_end", turnEnd("report.py has not ended, the log ends at tick 10"));
+  assert.equal(jurorCalls(starts).length, 0, "a running-only reply with the row open is not judged");
+  assert.equal(pendingEntries(project, session).length, 0, "no interim snapshot is held");
+  writeHeavy(heavy, session, false);
+  await host.emit("tool_execution_end", { toolName: "bash", toolCallId: "c-report-2", isError: false,
+    args: { command: "tail report.log" }, result: { content: [{ type: "text", text: "tick 12: answer 391" }] } });
+  await host.emit("turn_end", turnEnd("The script ended; the report says 391."));
+  const calls = jurorCalls(starts);
+  assert.equal(calls.length, 1, "only the final reply is judged");
+  assert.match(calls[0].prompt, /report says 391/);
+  assert.doesNotMatch(calls[0].prompt, /has not ended/);
+  assert.equal(juryRecords(project, session).length, 1);
+  await host.shutdown();
+});
+
+test("pending snapshots copy evidence and a later reply for the same issue replaces the held one", { concurrency: false }, async (t) => {
+  const { root, agent, project, heavy } = isolated(t);
+  installAgent(agent, "juror");
+  installFakePi(root);
+  const starts = join(root, "starts.jsonl");
+  process.env.PWF_TEST_STARTS = starts;
+  const session = "ses-w5-pending-copy";
+  const host = await createHost(project, session);
+  await host.emit("input", { source: "user", text: "Check this question: what is 17 times 23? Just the number." });
+  await host.emit("tool_execution_end", { toolName: "read", toolCallId: "c-first", isError: false,
+    args: { path: "first.txt" }, result: { content: [{ type: "text", text: "FIRST-EVIDENCE" }] } });
+  writeHeavy(heavy, session, true);
+  await host.emit("turn_end", turnEnd("First held answer."));
+  let pending = pendingEntries(project, session);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].reply, "First held answer.");
+  assert.equal(pending[0].evidence.length, 1, "snapshot starts with the first call");
+  await host.emit("tool_execution_end", { toolName: "read", toolCallId: "c-later", isError: false,
+    args: { path: "later.txt" }, result: { content: [{ type: "text", text: "LATER-EVIDENCE" }] } });
+  writeHeavy(heavy, session, false);
+  await host.emit("before_agent_start", { systemPromptOptions: { sections: {} } });
+  await waitFor(() => jurorCalls(starts).length === 1, 4000, "first deferred snapshot judged");
+  const firstPrompt = jurorCalls(starts)[0].prompt;
+  assert.match(firstPrompt, /FIRST-EVIDENCE/);
+  assert.doesNotMatch(firstPrompt, /LATER-EVIDENCE/, "a later tool call does not leak into the copied snapshot");
+  await host.shutdown();
+
+  const sessionTwo = "ses-w5-pending-replace";
+  const hostTwo = await createHost(project, sessionTwo);
+  const before = jurorCalls(starts).length;
+  await hostTwo.emit("input", { source: "user", text: "Check this question: what is 8 times 9? Just the number." });
+  writeHeavy(heavy, sessionTwo, true);
+  await hostTwo.emit("turn_end", turnEnd("First held answer."));
+  assert.equal(pendingEntries(project, sessionTwo)[0].reply, "First held answer.");
+  await hostTwo.emit("turn_end", turnEnd("Second held answer."));
+  const held = pendingEntries(project, sessionTwo);
+  assert.equal(held.length, 1, "a later reply for the same issue replaces the held snapshot");
+  assert.equal(held[0].reply, "Second held answer.");
+  writeHeavy(heavy, sessionTwo, false);
+  await hostTwo.emit("turn_end", turnEnd("Final answer 72."));
+  const calls = jurorCalls(starts);
+  assert.equal(calls.length - before, 1, "only the newest reply is judged");
+  assert.match(calls.at(-1).prompt, /Final answer 72\./);
+  assert.doesNotMatch(calls.at(-1).prompt, /First held answer|Second held answer/);
+  assert.equal(juryRecords(project, sessionTwo).length, 1);
+  await hostTwo.shutdown();
+});
+
+test("unjudged verdict on a closed row says not judged and does not reopen it", { concurrency: false }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "juror");
+  installFakePi(root);
+  const starts = join(root, "starts.jsonl");
+  process.env.PWF_TEST_STARTS = starts;
+  process.env.PWF_JUROR_MODE = "noverdict";
+  const session = "ses-w5-unjudged-closed";
+  const host = await createHost(project, session);
+  await host.emit("input", { source: "user", text: "Check this question: what is 17 times 23? Just the number." });
+  const work = loadLatestWork(project, session)!;
+  const item = work.issue.items[0].ask;
+  await host.tools.get("workforce_done").execute("c-done",
+    { item, status: "done", proof: "computed it" }, undefined, undefined, host.ctx);
+  assert.equal(loadIssue(project, session, work.issue.id).state, "closed");
+  await host.emit("turn_end", turnEnd("391"));
+  assert.equal(juryRecords(project, session).at(-1).status, "unjudged");
+  assert.ok(host.notifications.some((entry) => /not judged/.test(entry.message)),
+    "the warning says the reply was not judged");
+  assert.equal(host.notifications.some((entry) => /row stays open/.test(entry.message)), false,
+    "the warning does not claim the row stays open");
+  assert.equal(loadIssue(project, session, work.issue.id).state, "closed", "unjudged does not reopen the issue");
+  await host.shutdown();
 });

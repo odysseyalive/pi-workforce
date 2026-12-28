@@ -33,7 +33,7 @@ import { bindReportContext, currentReportContext, reportDegrade, reportNotice } 
 import { DELEGATION_GUIDANCE, registerNestedStepCap, registerSubagentTool, type LiveAgentSnapshot } from "./subagent.ts";
 import { appendOwnedJsonl, paths, readBytesNoFollow, readJsonFile, safeId, sha256, withStateLock, writeOwnedJson } from "./state.ts";
 import { causeAskBlocker, claimTrips, evidenceHearing, failedAttempt, gateTrips, hasLimitText, hasWebSearchTool, loadThresholds, seat, sampleRate } from "./seating.ts";
-import { unfinished } from "./stop.ts";
+import { declaredHold, unfinished } from "./stop.ts";
 import { initialLoopState, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
 import { HEAD, WAITING, fileRows, heldByAgent, rowKey, signature, workable } from "./queue.ts";
 import { agentSayShowIds } from "./peer.ts";
@@ -49,6 +49,15 @@ function assistantText(message: any): string {
 
 function oneLine(value: unknown): string {
   return String(value ?? "").replace(/\s+/g, " ").trim();
+}
+
+const RUNNING_STATUS_RX = /\b(?:still\s+(?:running|working|going|in\s+progress|at\s+it)|has\s+not\s+(?:ended|finished|completed|returned)|hasn['’]t\s+(?:ended|finished|completed|returned)|not\s+yet\s+(?:ended|finished|completed|done|returned)|is\s+not\s+(?:done|finished|complete|completed)|in\s+progress|under\s*way|waiting\s+(?:on|for)|holding\s+(?:for|until|on)|logs?\s+ends?\s+at|tick\s+\d+)\b/i;
+
+function replyOnlyReportsRunning(reply: string): boolean {
+  const text = String(reply || "").trim();
+  if (!text) return false;
+  if (declaredHold(text, { running: 1 })) return true;
+  return RUNNING_STATUS_RX.test(text);
 }
 
 interface AsksRepairInfo {
@@ -830,6 +839,22 @@ export default function workforce(pi: ExtensionAPI): void {
     }
     return out;
   }
+  function cloneEvidenceRows(rows: EvidenceRow[]): EvidenceRow[] {
+    return (Array.isArray(rows) ? rows : []).map((row) => {
+      try { return structuredClone(row); } catch { return { ...row }; }
+    });
+  }
+  function dropPendingJuryForIssue(ctx: ExtensionContext, session: string, issueId: string): void {
+    loadPendingJury(ctx, session);
+    let changed = false;
+    for (const [key, entry] of [...pendingJury.entries()]) {
+      if (entry && entry.session === session && entry.issueId === issueId) {
+        pendingJury.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) persistPendingJury(ctx.cwd, session);
+  }
   function persistPendingJury(cwd: string, session: string): void {
     try {
       const file = pendingJuryPath(cwd, session);
@@ -856,7 +881,7 @@ export default function workforce(pi: ExtensionAPI): void {
   }
   function unjudgedNotice(ctx: ExtensionContext, session: string, issueId: string,
     rowKey: string, diagnostic: string): void {
-    const message = `Workforce jury ${issueId}: unjudged verdict (${diagnostic}); row stays open.`;
+    const message = `Workforce jury ${issueId}: unjudged verdict (${diagnostic}); not judged.`;
     if (ctx?.hasUI) {
       try { ctx.ui.setStatus("workforce-jury", message); } catch { /* status advisory */ }
     }
@@ -880,7 +905,11 @@ export default function workforce(pi: ExtensionAPI): void {
     return record;
   }
   function addPendingJury(ctx: ExtensionContext, snapshot: any): void {
-    if (pendingJury.has(snapshot.key)) pendingJury.delete(snapshot.key);
+    for (const [key, entry] of [...pendingJury.entries()]) {
+      if (entry && entry.session === snapshot.session && entry.issueId === snapshot.issueId) {
+        pendingJury.delete(key);
+      }
+    }
     pendingJury.set(snapshot.key, snapshot);
     while (pendingJury.size > MAX_PENDING_JURY) {
       const oldestKey = pendingJury.keys().next().value as string;
@@ -1618,6 +1647,7 @@ export default function workforce(pi: ExtensionAPI): void {
       refreshWorkforceUi(ctx, session, issueId);
       // Pi fires turn_end after every model response; only a finished reply is judged.
       if (Array.isArray((event as any).toolResults) && (event as any).toolResults.length > 0) return;
+      if (reply.trim()) dropPendingJuryForIssue(ctx, session, issueId);
       const drained = await drainPendingJury(ctx, session, "turn");
       if (drained.entries.length) event.entries = [...(event.entries ?? []), ...drained.entries];
       if (drained.continue) return { entries: event.entries, continue: true };
@@ -1731,6 +1761,20 @@ export default function workforce(pi: ExtensionAPI): void {
             (!targetIssue.answerDigest || targetIssue.answerDigest !== replyDigest(reply))) {
           return { continue: false, entries: event.entries };
         }
+        const rowStillOpen = (() => {
+          if (!targetIssue || targetIssue.state === "closed" || issueIsAnswered(targetIssue)) return false;
+          if (rowOptions.rowAsk) {
+            if (rowOptions.rowStatus && itemDone({ ask: rowOptions.rowAsk, status: rowOptions.rowStatus })) return false;
+            const items = [...(Array.isArray(targetIssue.items) ? targetIssue.items : []),
+              ...(Array.isArray(targetWork.asks?.items) ? targetWork.asks.items : [])];
+            const match = items.find((item: any) => item && !item.channel && sameRowAsk(item.ask, rowOptions.rowAsk));
+            return match ? !itemDone(match) : true;
+          }
+          return true;
+        })();
+        if (rowStillOpen && ownSessionBusy(ctx, session) && replyOnlyReportsRunning(reply)) {
+          return { continue: false, entries: event.entries };
+        }
         try {
           const thresholds = loadThresholds();
           const blind = sampleRate("OWF_BLIND_SAMPLE", thresholds?.samples?.blind ?? 20);
@@ -1812,7 +1856,7 @@ export default function workforce(pi: ExtensionAPI): void {
             rowAsk: rowOptions.rowAsk, rowStatus: rowOptions.rowStatus,
             rowKinds: rowOptions.rowKinds, rowSenses: rowOptions.rowSenses,
             askText, useKinds, useSenses, reply, replyDigest: replyDigest(reply),
-            evidence: evidenceRows, evidenceDigest, seats: decision.seats,
+            evidence: cloneEvidenceRows(evidenceRows), evidenceDigest, seats: decision.seats,
             trips: decision.trips, sampled: decision.sampled, docket, asks: docket.asks,
             missing: missingChannels, counts: { ...numericCounts }, unused, rounds,
             turn: (event as any).turnIndex ?? (event as any).turn ?? null,

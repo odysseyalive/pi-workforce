@@ -7,6 +7,7 @@ import { runChild } from "./subagent.ts";
 import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice } from "./model-modes.ts";
 import { normalizeVerdictCategory, parseVerdict, type Verdict } from "./verdict.ts";
 import { appendUnused } from "./instruments.ts";
+import { toolSources } from "./classify.ts";
 
 export const JUROR_AGENT = "juror";
 export const DEFAULT_JURY_ROUNDS = 3;
@@ -50,6 +51,8 @@ export function incidentJurors(kinds: any[]): string[] {
 export const ASK_LIMIT = 8000;
 export const REPLY_LIMIT = 20000;
 export const EVIDENCE_LIMIT = 24000;
+export const EVIDENCE_OUTPUT_LIMIT = 1500;
+export const EVIDENCE_INPUT_LIMIT = 2000;
 export const PROMPT_LIMIT = 60000;
 
 function clip(text: string, limit: number): string {
@@ -64,6 +67,47 @@ function jsonish(value: any): string {
 }
 
 export interface EvidenceRow { name: string; status?: string; input?: any; output?: any }
+
+const WRAPPER_MARKER_RX = /\b(?:PWF_JOB_TOKEN|PWF_OBS_JOB|PWF_BG_PID|PWF_BG_TOKEN|PWF_BG_LOG|PI_WORKFORCE_HEAVY)\b\s*=|__pwf_obs_/;
+const WRAPPER_TOKEN_RX = /\b(?:PWF_JOB_TOKEN|PWF_OBS_JOB|PWF_BG_PID|PWF_BG_TOKEN|PWF_BG_LOG|PI_WORKFORCE_HEAVY)=\S+/g;
+
+function cleanShownInput(value: any): any {
+  if (typeof value === "string") {
+    return value.split(/\r?\n/).filter((line) => !WRAPPER_MARKER_RX.test(line)).join("\n")
+      .replace(WRAPPER_TOKEN_RX, "").trim();
+  }
+  if (Array.isArray(value)) return value.map(cleanShownInput);
+  if (value && typeof value === "object") {
+    const out: Record<string, any> = {};
+    for (const [key, item] of Object.entries(value)) out[key] = cleanShownInput(item);
+    return out;
+  }
+  return value;
+}
+
+function clipEvidenceInput(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const marker = "\n... (input cut: " + text.length + " chars total) ...\n";
+  if (limit <= marker.length + 2) return text.slice(0, Math.max(0, limit));
+  const keep = limit - marker.length;
+  const head = Math.ceil(keep / 2);
+  const tail = keep - head;
+  return text.slice(0, head) + marker + (tail > 0 ? text.slice(text.length - tail) : "");
+}
+
+function cutEvidenceOutput(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const marker = "\n... (output cut: " + text.length + " chars total; cut does not mean not done) ...\n";
+  if (limit <= marker.length + 2) {
+    const short = "... (output cut; cut does not mean not done) ...";
+    const keep = Math.max(0, limit - short.length);
+    return text.slice(0, keep) + short;
+  }
+  const keep = limit - marker.length;
+  const head = Math.ceil(keep / 2);
+  const tail = keep - head;
+  return text.slice(0, head) + marker + (tail > 0 ? text.slice(text.length - tail) : "");
+}
 
 export function collectTurn(messages: any[]): { reply: string; prompt: string; evidence: EvidenceRow[] } {
   const list = Array.isArray(messages) ? messages : [];
@@ -139,19 +183,54 @@ export function composePrompt(input: any): string {
   if (!evidence.length) {
     lines.push("none: the turn's own record carries no tool call.");
   } else {
-    lines.push("An output of (none) means the transcript did not carry it, not that the call did nothing. Verify in the tree itself: read, grep and list the files the claim is about before judging it.");
-    let budget = EVIDENCE_LIMIT;
-    evidence.forEach((entry, index) => {
-      const head = `${index + 1}. ${String(entry.name || "tool")} (${String(entry.status || "unknown")})`;
-      const body = [head, "   input: " + (jsonish(entry.input) || "(none)"),
-        "   output: " + (jsonish(entry.output) || "(none)")].join("\n");
-      if (budget <= 0) { lines.push("evidence truncated at " + EVIDENCE_LIMIT + " chars."); return; }
-      if (body.length > budget) {
-        lines.push(clip(body, budget));
-        lines.push("evidence truncated at " + EVIDENCE_LIMIT + " chars.");
-        budget = 0;
-      } else { lines.push(body); budget -= body.length; }
+    lines.push("Every tool call of this turn is listed below with its name, status and input.");
+    lines.push("An output of (none) means the transcript did not carry it, not that the call did nothing. Outputs marked cut or left out are shortened only for this prompt; cut does not mean not done. Verify in the tree itself: read, grep and list the files the claim is about before judging it.");
+    const needed = new Set(senseList);
+    const prepared = evidence.map((entry, index) => {
+      const name = String(entry.name || "tool");
+      const cleanInput = cleanShownInput(entry.input);
+      const inputText = jsonish(cleanInput) || "(none)";
+      const inputShown = inputText.length > EVIDENCE_INPUT_LIMIT
+        ? clipEvidenceInput(inputText, EVIDENCE_INPUT_LIMIT) : inputText;
+      const head = `${index + 1}. ${name} (${String(entry.status || "unknown")})`;
+      const meta = head + "\n   input: " + inputShown;
+      let sources: any[] = [];
+      try { sources = toolSources(name, cleanInput); } catch { sources = []; }
+      const matchesSense = sources.some((source) => source.sense && needed.has(String(source.sense)));
+      const isWeb = sources.some((source) => source.source === "web_search" || source.source === "web_fetch") ||
+        /(?:web[_-]?(?:search|fetch)|webfetch|websearch)/i.test(name);
+      const output = jsonish(entry.output);
+      return { meta, output, matchesSense, isWeb, allocation: 0, leftOut: false };
     });
+    const fixedCost = prepared.reduce((sum, item) =>
+      sum + item.meta.length + "\n   output: ".length + 1, 0);
+    let remaining = Math.max(0, EVIDENCE_LIMIT - fixedCost);
+    const priority = prepared.map((_, index) => index).sort((left, right) => {
+      const a = prepared[left];
+      const b = prepared[right];
+      if (a.matchesSense !== b.matchesSense) return a.matchesSense ? -1 : 1;
+      if (a.isWeb !== b.isWeb) return a.isWeb ? -1 : 1;
+      return right - left;
+    });
+    for (const index of priority) {
+      const item = prepared[index];
+      if (!item.output.length) continue;
+      const cap = Math.min(item.output.length, EVIDENCE_OUTPUT_LIMIT);
+      if (remaining < 120) { item.leftOut = true; continue; }
+      const allowance = Math.min(cap, remaining);
+      item.allocation = allowance;
+      remaining -= allowance;
+    }
+    for (const item of prepared) {
+      let outputText: string;
+      if (!item.output.length) outputText = "(none)";
+      else if (item.leftOut) {
+        outputText = "(left out: evidence budget of " + EVIDENCE_LIMIT +
+          " chars reached; call listed but output not shown; cut does not mean not done)";
+      } else if (item.allocation >= item.output.length) outputText = item.output;
+      else outputText = cutEvidenceOutput(item.output, item.allocation);
+      lines.push(item.meta + "\n   output: " + outputText);
+    }
   }
   lines.push("", "## docket", "senses: " + (senseList.length ? senseList.join(", ") : "none"));
   for (const sense of senseList) {
@@ -192,15 +271,13 @@ export function continuationReason(verdict: any, missing: string[], unused?: any
   let next: string;
   if (channels) {
     next = " The ask named " + channels + " and this turn recorded no call that opens it. Open the channel, or state in one line why it does not apply.";
-  } else if (category === "missing-evidence") {
+  } else if (category === "contradicting-claim") {
+    next = " The evidence contradicts the reply's claim. Correct the claim, or state in one line why the verdict does not apply.";
+  } else {
     next = " The reply claims what the turn's evidence does not show. Fetch the evidence first " +
       "(open an unused source or read/run what proves it); only after that was tried may you " +
       "reword the claim. Say what you checked and what it showed, or state in one line why the " +
       "verdict does not apply.";
-  } else if (category === "contradicting-claim") {
-    next = " The evidence contradicts the reply's claim. Correct the claim, or state in one line why the verdict does not apply.";
-  } else {
-    next = " The evidence does not support the reply's claim. Correct the claim, or state in one line why the verdict does not apply.";
   }
   const text = "A jury check, not a new request. An outside reader judged this turn's claims and " +
     "returned no" + (said ? ": " + said + punctuation : ".") + note + next +
