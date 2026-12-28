@@ -14,6 +14,7 @@ import { isRefusedResult } from "./bash-refusal.ts";
 import { agentDir } from "./config.ts";
 import { jurorGitSettings } from "./guards.ts";
 import { heavyQueuedSessions, SCRIPT_DESCRIPTION_GUIDANCE } from "./heavy.ts";
+import { reportIgnoredChoice } from "./model-consent.ts";
 import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice, type ModelMode, type ModelModeSource, type ResolvedModelChoice } from "./model-modes.ts";
 import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, resumeSpawn, spawnHasWaitingRow, startSpawn } from "./issues.ts";
 import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
@@ -2274,6 +2275,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         return { content: [{ type: "text", text: `SUBAGENT_UNAVAILABLE: model mode configuration failed: ${reason}` }],
           details: { status: "failed", agent: agent.name, error: reason }, isError: true };
       }
+      reportIgnoredChoice({ ctx }, modelModeResolution);
       const modelChoice = await resolveAgentModelChoiceWithRegistry(modelModeResolution, agent.name, sessionModel, sessionThinking, ctx.modelRegistry);
       if (modelChoice.mode === "anthropic" && !modelChoice.usesSessionModel) {
         const problems = await validateAgentModelChoice(ctx.modelRegistry, modelChoice);

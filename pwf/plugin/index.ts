@@ -17,7 +17,8 @@ import { agentSpawnIdFor, asksLine, countAsks, isUserHeld, itemDone, opensIssue,
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
 import { agentDir, ownProgram } from "./config.ts";
-import { renderModelModeStatus, setModelMode, type ModelMode, type ModelModeScope } from "./model-modes.ts";
+import { confirmModelChoice, startedInsidePi } from "./model-consent.ts";
+import { renderModelModeStatus, setModelMode, type ModelMode, type ModelModeScope, type ModelModesResolution } from "./model-modes.ts";
 import { delegationReminder, file_change, inChildSession, isCountedTool, isSubagentTool, INLINE_REASON, REMINDER_EVERY, workItemIdentity, type WorkItemGuardState } from "./dispatch-guard.ts";
 import { blockerScope, blockingSenses, claimWidenFire, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck, reasonFor, widenFireKey } from "./gate.ts";
 import { listInstruments, unusedInstruments, usedSources } from "./instruments.ts";
@@ -110,6 +111,7 @@ interface AgentOverlayController {
 
 export default function workforce(pi: ExtensionAPI): void {
   process.env.PWF_WORKFORCE_EXTENSION = fileURLToPath(import.meta.url);
+  const insidePi = startedInsidePi();
   registerTuiLineRenderers(pi);
   let activityChanged: ((ctx: ExtensionContext, session: string, reason?: string) => void) | undefined;
   const reportActivityChange = (ctx: any, session: string, reason?: string) => {
@@ -3008,7 +3010,7 @@ export default function workforce(pi: ExtensionAPI): void {
     'model_mode { action: "status"|"single"|"anthropic"|"provider", provider?: "<name>", scope?: "all"|"project" }';
 
   async function executeModelMode(actionInput: unknown, scopeInput: unknown,
-    providerInput: unknown, ctx: ExtensionContext): Promise<ModelModeOutcome> {
+    providerInput: unknown, ctx: ExtensionContext, byModel: boolean): Promise<ModelModeOutcome> {
     const action = String(actionInput ?? "status").trim().toLowerCase() || "status";
     const rawScope = scopeInput === undefined || scopeInput === null ? "" : String(scopeInput).trim().toLowerCase();
     const rawProvider = providerInput === undefined || providerInput === null ? "" : String(providerInput).trim();
@@ -3029,6 +3031,9 @@ export default function workforce(pi: ExtensionAPI): void {
       return { ok: true, kind: "info", text, details: { status: "ok", action } };
     }
     const scope: ModelModeScope = rawScope === "project" || rawScope === "--project" ? "project" : "all";
+    // A Pi that a shell command of the model started has the model's words too, not the user's.
+    const confirm = byModel || insidePi
+      ? (resolution: ModelModesResolution) => confirmModelChoice(ctx, resolution) : undefined;
     if (action === "provider") {
       if (!rawProvider) {
         return {
@@ -3038,7 +3043,7 @@ export default function workforce(pi: ExtensionAPI): void {
       }
       const result = await setModelMode({
         cwd: ctx.cwd, agentDir: agentDir(), scope, provider: rawProvider, sessionModel,
-        registry: ctx.modelRegistry,
+        registry: ctx.modelRegistry, confirm,
       });
       return {
         ok: result.ok, text: result.message, kind: result.ok ? "info" : "warning",
@@ -3061,7 +3066,7 @@ export default function workforce(pi: ExtensionAPI): void {
       cwd: ctx.cwd, agentDir: agentDir(), scope, mode: action as ModelMode,
       ...(rawProvider ? { provider: rawProvider } : {}),
       sessionModel,
-      registry: ctx.modelRegistry,
+      registry: ctx.modelRegistry, confirm,
     });
     return {
       ok: result.ok, text: result.message, kind: result.ok ? "info" : "warning",
@@ -3094,7 +3099,7 @@ export default function workforce(pi: ExtensionAPI): void {
     executionMode: "sequential",
     async execute(_id, params, _signal, _onUpdate, ctx) {
       try {
-        const outcome = await executeModelMode(params.action, params.scope, params.provider, ctx);
+        const outcome = await executeModelMode(params.action, params.scope, params.provider, ctx, true);
         return {
           content: [{ type: "text", text: outcome.text }],
           details: outcome.details,
@@ -3118,7 +3123,7 @@ export default function workforce(pi: ExtensionAPI): void {
         const tokens = String(args ?? "").trim().split(/\s+/).filter(Boolean);
         const first = (tokens[0] ?? "status").toLowerCase();
         if (first === "status") {
-          const outcome = await executeModelMode("status", undefined, undefined, ctx);
+          const outcome = await executeModelMode("status", undefined, undefined, ctx, false);
           notify(ctx, outcome.text, outcome.kind);
           return;
         }
@@ -3164,7 +3169,7 @@ export default function workforce(pi: ExtensionAPI): void {
           notify(ctx, `--provider is only for anthropic or provider mode. ${MODEL_MODE_USAGE}`, "warning");
           return;
         }
-        const outcome = await executeModelMode(first, scope, provider, ctx);
+        const outcome = await executeModelMode(first, scope, provider, ctx, false);
         notify(ctx, outcome.text, outcome.kind);
       } catch (error) { degrade(ctx, "model_mode_command", error); }
     },

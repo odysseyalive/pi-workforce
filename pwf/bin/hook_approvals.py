@@ -1,5 +1,8 @@
 """The user's yes or no to the hook commands of a project (approved-hooks.json).
 
+The table "models" of that file, the user's answers to a project's model choices, is the extension's;
+it is only kept here.
+
 One small file in the Pi agent folder, outside every project: a cloned project cannot bring
 its own approval. An entry holds for the exact bytes of .pi/workforce/claude-hooks.json. The
 extension reads and writes the same file (pwf/plugin/hook-approval.ts).
@@ -35,7 +38,7 @@ def _load():
     except (OSError, ValueError):
         pass
     tables = {}
-    for name in ("projects", "guards"):
+    for name in ("projects", "guards", "models"):
         value = data.get(name) if isinstance(data, dict) else None
         tables[name] = value if isinstance(value, dict) else {}
     return tables
@@ -101,7 +104,7 @@ def _owner(path):
 
 @contextlib.contextmanager
 def _changing():
-    """The two tables, read and written back while nobody else changes the file."""
+    """The tables, read and written back while nobody else changes the file."""
     with _lock(approvals_path() + ".lock"):
         tables = _load()
         before = json.dumps(tables, sort_keys=True)

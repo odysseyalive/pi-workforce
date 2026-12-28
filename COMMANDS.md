@@ -193,6 +193,21 @@ model", "which login do my agents use?", "which models do my agents use?").
   Change `mode` only with the tool or command: direct edits and bash writes to a
   `model-modes.json` `mode` field are refused with a pointer to `model_mode`, while provider
   and agent-row edits with no mode change remain allowed when the user asks.
+- The choices in a project's file (mode, provider, and each agent's model and thinking) are used
+  only when you agreed to exactly these on this computer. Anything else, such as the text of a
+  handbook, is not part of them, and choices that leave your agents as your own settings have them
+  ask nothing. `/model-mode ... --project` typed by you is your yes, also to the rows the file
+  already has; it names them. Otherwise Pi asks before the first prompt: it lists each agent with
+  its model, the login that pays and the billing line, and offers `Not now` and
+  `Use these models`. Both answers are kept, by project path and a hash of the choices, in
+  `<agent-dir>/workforce/approved-hooks.json`; changed choices ask again, and Esc is no answer.
+  After a conversion with `--accept-model-rows`, or an edit of the file, one such question is normal.
+- Without your yes the project's choices are ignored and the agents run as your own settings say.
+  Print, JSON and RPC modes and agents cannot ask. One line in the session says so and names the
+  command that agrees; `/model-mode status` also shows what the project would use.
+- The model cannot agree for you: when it calls `model_mode` with scope `project`, or starts
+  another Pi that types the command, Pi asks you first, and without a window nothing changes. Its
+  writes to the file with the answers are refused, as described under the Claude hooks below.
 - Switching to `anthropic` or changing provider validates through Pi's model registry only that
   the chosen provider has a credential and every mapped model resolves (with the checked
   anthropic fallback above); it makes no model call or token-spending network request. If not,
@@ -284,7 +299,7 @@ and keeps working beside the converted files. Both `CLAUDE.md` and `AGENTS.md` i
 `--accept-org-chart` never overwrites an existing chart. Converted agents that name an Anthropic
 model and effort/thinking are offered as project rows in `.pi/workforce/model-modes.json` (shown
 in the dry run; used only in `anthropic` mode, with `single` mode unchanged). Writing them needs
-`--accept-model-rows`; `--accept-model-rows` merges with unrelated rows, provider, and mode,
+`--accept-model-rows` (Pi asks once before it uses them); `--accept-model-rows` merges with unrelated rows, provider, and mode,
 preserves any existing row that conflicts, and reports it. A project's own skill or agent whose
 name clashes with a Pi Workforce shipped name is one decision with three choices: recommended
 `--project-wins NAME` (project `.pi/` wins over user/installed copies in Pi 1.12; conversion

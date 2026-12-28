@@ -4,6 +4,7 @@ import { fullAskFor, normalizeEarlierReplies, type IssueRecord } from "./issues.
 import { discoverAgents } from "./agents.ts";
 import { appendOwnedJsonl, paths, safeId, utcNow, withStateLock } from "./state.ts";
 import { runChild } from "./subagent.ts";
+import { reportIgnoredChoice } from "./model-consent.ts";
 import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice } from "./model-modes.ts";
 import { normalizeVerdictCategory, parseVerdict, type Verdict } from "./verdict.ts";
 import { appendUnused } from "./instruments.ts";
@@ -543,6 +544,7 @@ export async function runJuror(request: {
   let modeSource: ReturnType<typeof loadModelModes>["modeSource"];
   try {
     const resolution = loadModelModes({ cwd: request.cwd, agentDir: request.agentDir });
+    reportIgnoredChoice({ cwd: request.cwd }, resolution);
     modeSource = resolution.modeSource;
     choice = await resolveAgentModelChoiceWithRegistry(resolution, agent.name, request.model, request.thinking, request.modelRegistry);
   } catch (error) {

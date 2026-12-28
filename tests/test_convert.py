@@ -1361,6 +1361,17 @@ class HooksManifestTests(ConvertTestBase):
         self.assertEqual(0o600, path.stat().st_mode & 0o777)
         return json.loads(path.read_text())["projects"]
 
+    def test_the_answers_about_models_in_the_same_file_stay(self):
+        write(self.claude("settings.json"), json.dumps({"hooks": {"Stop": [
+            {"hooks": [{"type": "command", "command": "echo one"}]}]}}))
+        models = {"/some/project": {"sha256": "x", "decision": "yes", "date": "d"}}
+        path = self.root / "agent" / "workforce" / "approved-hooks.json"
+        write(path, json.dumps({"version": 1, "models": models}))
+        path.chmod(0o600)
+        self.convert(apply=True, accept_hooks=True)
+        self.assertEqual(1, len(self._approvals()))
+        self.assertEqual(models, json.loads(path.read_text())["models"])
+
     def test_the_users_yes_is_recorded_and_taken_back(self):
         def settings(command):
             write(self.claude("settings.json"), json.dumps({"hooks": {"Stop": [

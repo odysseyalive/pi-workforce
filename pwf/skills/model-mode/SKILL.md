@@ -32,7 +32,9 @@ The same commands work from the prompt: `/model-mode status`,
 `/model-mode single --project`.
 
 `scope` is optional and defaults to `all` for a switch. A project choice wins over the
-all-projects choice. Provider-only (`provider`) changes only the provider login and preserves the
+all-projects choice, once the user agreed to it: with scope `project` the tool asks them in the
+window. Without a window, or after a no, nothing changes; then tell the user to type the
+`/model-mode ... --project` command from the message themselves. Never type it for them. Provider-only (`provider`) changes only the provider login and preserves the
 mode and agent rows; switching `anthropic` may also choose a provider. Status and every successful
 switch start with the exact line `Agents use Anthropic models through your <provider> login`, then
 show the mode, choice, provider detail, and per-agent models and thinking. `status` in `single`

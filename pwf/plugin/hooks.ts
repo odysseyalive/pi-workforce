@@ -1138,10 +1138,10 @@ function notApproved(ctx: any): string {
     approveCommand(projectDir(ctx));
 }
 
-const MAX_LIST_ROWS = 300;
+export const MAX_LIST_ROWS = 300;
 
 /** Text as it is: line breaks, long gaps and every character that is not plain ASCII show. */
-function visible(text: string): string {
+export function visible(text: string): string {
   return text.replace(/ {5,}/g, (gap) => ` [${gap.length} spaces] `)
     .replace(/[^ -~]/gu, (ch) => ch === "\n" ? "\n      \\n " : asCode(ch));
 }
@@ -1176,6 +1176,21 @@ export function hooksToApprove(ctx: any):
   open.lines.push(...(lost?.deny ?? []).map((raw) => `GONE: deny rule ${visible(raw)}`));
   if (lost?.hooks) open.lines.push(`GONE or changed: ${lost.hooks} hook${lost.hooks === 1 ? "" : "s"} that the earlier list had`);
   return listRows(open.lines) > MAX_LIST_ROWS ? { ...open, cannotShow: `the list is longer than ${MAX_LIST_ROWS} lines` } : open;
+}
+
+const QUESTION_ROWS = 12;
+
+/** Ask the user about a list, in the window. Undefined: no answer. */
+export async function askAboutList(ctx: any, { intro, lines, noun, question, answers }:
+  { intro: string; lines: string[]; noun: string; question: string; answers: string[] }): Promise<string | undefined> {
+  let list = lines.map((line) => `  ${line}`).join("\n");
+  if (listRows(lines) > QUESTION_ROWS) {
+    // Pi cuts a question that is higher than the window: the list then goes above it.
+    try { reportNotice({ ctx, message: `${intro}\n${list}`, kind: "info" }); }
+    catch { return undefined; }
+    list = `  ${lines.length} ${noun}${lines.length === 1 ? "" : "s"}, all listed above. Page Up shows them; read them before you answer.`;
+  }
+  return ctx.ui.select(`${intro}\n${list}\n${question}`, answers);
 }
 
 /** Rows a list takes in a window that is not very wide. */

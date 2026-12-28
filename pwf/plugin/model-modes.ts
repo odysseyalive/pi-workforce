@@ -1,8 +1,16 @@
-/** Model modes: single inherited session model (default) or the opt-in Anthropic agent map. */
+/** Model modes: single inherited session model (default) or the opt-in Anthropic agent map.
+ *
+ * A project can bring choices of its own (.pi/workforce/model-modes.json), and a cloned one can
+ * bring anybody's. They count only when the user agreed to exactly these on this computer
+ * (approved-hooks.json, hook-approval.ts); until then they are in `ignored` and change nothing.
+ */
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { agentDir, ownPath } from "./config.ts";
+import { modelDecision, storeModelDecision } from "./hook-approval.ts";
+import { visible } from "./hooks.ts";
+import { sha256 } from "./state.ts";
 
 export type ModelMode = "single" | "anthropic";
 export type ModelModeSource = "default" | "user" | "project";
@@ -52,6 +60,8 @@ export interface ModelModesResolution {
   projectPath: string;
   userOverride: ModelModesOverride;
   projectOverride: ModelModesOverride;
+  /** The project's choices that are not in effect, because the user has not agreed to them. */
+  ignored?: { sha256: string; refused: boolean; wanted: ModelModesResolution };
 }
 
 export interface ResolvedModelChoice {
@@ -271,8 +281,63 @@ function buildResolution(cwd: string, agentRoot: string, env: NodeJS.ProcessEnv,
   const { base, dataPath } = loadBase(env);
   const user = userOverride ?? readOverride(paths.user);
   const project = projectOverride ?? readOverride(paths.project);
-  const merged = mergeOverrides(base, user, project, paths, dataPath);
-  return { ...merged, dataPath, userPath: paths.user, projectPath: paths.project, userOverride: user, projectOverride: project };
+  return agreedResolution(cwd, agentRoot, assembleResolution(base, user, project, paths, dataPath),
+    assembleResolution(base, user, {}, paths, dataPath));
+}
+
+/** `wanted` with the project's choices when they count, else `own`, the user's settings alone. */
+function agreedResolution(cwd: string, agentRoot: string, wanted: ModelModesResolution,
+  own: ModelModesResolution): ModelModesResolution {
+  if (!changedAgents(wanted, own).length) return wanted;
+  const key = projectChoiceKey(wanted.projectOverride);
+  const decision = modelDecision(cwd, key, agentRoot);
+  return decision === "yes" ? wanted : { ...own, ignored: { sha256: key, refused: decision === "no", wanted } };
+}
+
+/** What the user agrees to: mode, provider and the rows as the project writes them. The rest of the
+ * file, and what the shipped map or the user's own settings make of it, is not part of it. */
+function projectChoiceKey(project: ModelModesOverride): string {
+  const rows = Object.entries(project.agents ?? {}).sort(([a], [b]) => a < b ? -1 : 1)
+    .map(([name, row]) => [name, row.model ?? null, row.thinking ?? null]);
+  return sha256(JSON.stringify([project.mode ?? null, project.provider ?? null, rows]));
+}
+
+/** The agents that start on another model or thinking level; "*" stands for those without a row. */
+function changedAgents(a: ModelModesResolution, b: ModelModesResolution): string[] {
+  const start = (resolution: ModelModesResolution, name: string): string => {
+    const choice = resolveAgentModelChoice(resolution, name, SESSION_CHOICE, SESSION_CHOICE);
+    return `${choice.model} ${choice.thinking}`;
+  };
+  return [...new Set([...Object.keys(a.agents), ...Object.keys(b.agents), "*"])].filter((name) => start(a, name) !== start(b, name));
+}
+
+/** The one line for a project whose choices are not in effect. */
+export function ignoredChoiceLine({ refused, wanted }: NonNullable<ModelModesResolution["ignored"]>): string {
+  return `This project chooses models for your agents. They are not used, because you ${refused ? "said not now" : "have not agreed to them"}: ` +
+    `your agents run as your own settings say. To agree, type ${scopedModeCommand(wanted.mode, "project")}.`;
+}
+
+/** What the project's choices make of the agents, for the question and for status: one line for
+ * the agents with the same model, thinking level and login, and who bills it. */
+export async function describeProjectChoice(wanted: ModelModesResolution, own: ModelModesResolution, sessionModel: string,
+  registry?: ModelRegistryLike): Promise<{ lines: string[]; billing: string[] }> {
+  // Whatever stands out as no plain name is quoted, so that a name cannot pass for a line of ours.
+  const shown = (word: string, plain = /^[\w./:@+-]+$/): string => plain.test(word) ? word : visible(JSON.stringify(word));
+  const names = wanted.mode === "single" ? ["*"]
+    : [...new Set([...changedAgents(wanted, own), ...Object.keys(wanted.projectOverride.agents ?? {})])];
+  const plan = await buildProviderModelPlan(wanted, wanted.provider, await createRegistryContext(registry), { allowNoRegistry: true });
+  const groups = new Map<string, string[]>();
+  const providers: string[] = [];
+  for (const name of names) {
+    const choice = withPlan(resolveAgentModelChoice(wanted, name, sessionModel, ""), plan);
+    const provider = shown(choice.provider ?? "");
+    const model = choice.usesSessionModel ? `your session's model (${shown(sessionModel)})` : shown(choice.providerModelId!);
+    const text = `${model} through your ${provider} login, ${choice.usesSessionThinking ? "your session's thinking level" : `thinking ${choice.thinking}`}`;
+    const label = name !== "*" ? shown(name, /^[\w.-]+$/) : names.length > 1 ? "every other agent" : "every agent";
+    groups.set(text, [...(groups.get(text) ?? []), label]);
+    providers.push(provider);
+  }
+  return { lines: [...groups].map(([text, agents]) => `${agents.join(", ")}: ${text}`), billing: billingLinesForProviders(providers) };
 }
 
 export function loadModelModes(input: string | { cwd: string; agentDir?: string; env?: NodeJS.ProcessEnv }): ModelModesResolution {
@@ -900,19 +965,13 @@ export async function resolveAgentModelChoiceWithRegistry(resolution: ModelModes
   if (sync.mode !== "anthropic" || sync.usesSessionModel || !registry) return sync;
   const context = await createRegistryContext(registry);
   const plan = await buildProviderModelPlan(resolution, resolution.provider, context, { allowNoRegistry: true });
-  const planned = plan.choices.get(agentName);
-  if (!planned) return sync;
-  return {
-    mode: "anthropic", agent: agentName,
-    model: planned.model,
-    thinking: sync.thinking,
-    provider: planned.provider,
-    providerModelId: planned.modelId,
-    usesSessionModel: false,
-    usesSessionThinking: sync.usesSessionThinking,
-    usesSession: false,
-    mapped: true,
-  };
+  return withPlan(sync, plan);
+}
+
+/** The choice with the login and model id that the registry has for it. */
+function withPlan(sync: ResolvedModelChoice, plan: ProviderModelPlan): ResolvedModelChoice {
+  const planned = sync.mode === "anthropic" && !sync.usesSessionModel ? plan.choices.get(sync.agent) : undefined;
+  return planned ? { ...sync, model: planned.model, provider: planned.provider, providerModelId: planned.modelId } : sync;
 }
 
 export const resolveAgentModelChoiceAsync = resolveAgentModelChoiceWithRegistry;
@@ -1013,6 +1072,9 @@ export interface SetModelModeOptions {
   sessionModel?: string;
   registry?: ModelRegistryLike;
   env?: NodeJS.ProcessEnv;
+  /** Set when not the user but the model asked: whether the user agrees to choices of the project
+   * that are not in effect yet. Without it the call itself is the user's yes. */
+  confirm?: (resolution: ModelModesResolution) => Promise<boolean>;
 }
 
 export interface SetModelModeResult {
@@ -1095,7 +1157,9 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   if (requestedProvider !== undefined) prospectiveRaw.provider = requestedProvider;
   const prospectiveOverride = parseOverrideObject(prospectiveRaw, targetPath);
   const provisionalUser = scope === "all" ? prospectiveOverride : userRead.override;
-  const provisionalProject = scope === "project" ? prospectiveOverride : projectRead.override;
+  // The user's own file never takes over a provider of a project they have not agreed to.
+  const agreedBefore = modelDecision(cwd, projectChoiceKey(projectRead.override), agentRoot) === "yes";
+  const provisionalProject = scope === "project" ? prospectiveOverride : agreedBefore ? projectRead.override : {};
   const provisional = assembleResolution(base, provisionalUser, provisionalProject, paths, dataPath);
   const targetProvider = requestedProvider ?? provisional.provider;
   const rewriteRows = requestedMode === "anthropic" || requestedProvider !== undefined;
@@ -1114,6 +1178,13 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
         providerPlace, providerModeFlag));
     }
   }
+  const nextOverride = parseOverrideObject(prospectiveRaw, targetPath);
+  const next = scope === "project" ? buildResolution(cwd, agentRoot, env, userRead.override, nextOverride) : undefined;
+  if (!errors.length && next?.ignored && options.confirm && !await options.confirm(next)) {
+    const command = requestedProvider !== undefined ? scopedProviderCommand(requestedProvider, scope, requestedMode)
+      : scopedModeCommand(requestedMode!, scope);
+    errors.push(`Only the user can agree to models for the agents of a project, and has not: they can type ${command}.`);
+  }
   if (errors.length) {
     const current = buildResolution(cwd, agentRoot, env, userRead.override, projectRead.override);
     return {
@@ -1123,11 +1194,11 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
       errors, message: `${errors.join("\n")}\nNothing changed; the mode is still ${current.mode}.`,
     };
   }
-  parseOverrideObject(prospectiveRaw, targetPath);
   const changed = !existsSync(targetPath) || !deepEqualJson(raw, prospectiveRaw);
   if (changed) {
     writeOverrideRaw(targetPath, prospectiveRaw);
   }
+  if (next && (next.ignored || !options.confirm)) storeModelDecision(cwd, projectChoiceKey(nextOverride), "yes", agentRoot);
   const final = buildResolution(cwd, agentRoot, env);
   const effectiveScope: "project" | "all" = final.modeSource === "project" ? "project" : "all";
   const where = scope === "project"
@@ -1162,6 +1233,14 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
       if (otherLines.length) lines.push(...otherLines);
     }
     lines.push(...formatFallbackLines(plan));
+  }
+  if (final.ignored) lines.push(ignoredChoiceLine(final.ignored));
+  if (next && !options.confirm && !agreedBefore && nextOverride.agents && nextOverride.mode !== "single") {
+    // The user's yes covers rows the project already had: name them, also when single mode uses none yet.
+    const own = assembleResolution(base, userRead.override, {}, paths, dataPath);
+    const wanted: ModelModesResolution = { ...assembleResolution(base, userRead.override, nextOverride, paths, dataPath), mode: "anthropic" };
+    lines.push("In anthropic mode the agents of this project start on:",
+      ...(await describeProjectChoice(wanted, own, options.sessionModel ?? "", options.registry)).lines.map((line) => `- ${line}`));
   }
   const billingLines = final.mode === "anthropic"
     ? billingLinesForProviders(plan?.providersInUse ?? [final.provider])
@@ -1223,6 +1302,10 @@ export async function renderModelModeStatus(options: {
   ];
   if (resolution.mode === "anthropic") {
     lines.push(...billingLinesForProviders(plan.providersInUse));
+  }
+  if (resolution.ignored) {
+    const project = await describeProjectChoice(resolution.ignored.wanted, resolution, options.sessionModel, options.registry);
+    lines.push(ignoredChoiceLine(resolution.ignored), "The project would use:", ...[...project.lines, ...project.billing].map((line) => `- ${line}`));
   }
   lines.push(
     "Running and resumed agents keep the model they started with; changes apply to agents started after the switch.",

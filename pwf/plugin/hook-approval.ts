@@ -1,8 +1,10 @@
-/** The user's yes or no to the hook commands of a project (approved-hooks.json).
+/** The user's yes or no to the hook commands and to the model choices of a project
+ * (approved-hooks.json).
  *
  * The file lies in the Pi agent folder, outside every project: a cloned project cannot bring its
- * own approval. An entry holds for the exact bytes of .pi/workforce/claude-hooks.json. `pwf
- * convert` writes the same file (pwf/bin/hook_approvals.py).
+ * own approval. A hook entry holds for the exact bytes of .pi/workforce/claude-hooks.json, a model
+ * entry for the choices themselves (model-modes.ts). `pwf convert` writes the same file
+ * (pwf/bin/hook_approvals.py).
  */
 import { existsSync, realpathSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -15,6 +17,7 @@ import { atomicWriteJson, readJsonFile, utcNow, withFileLock } from "./state.ts"
 const APPROVALS_NAME = "approved-hooks.json";
 
 export type HookDecision = "yes" | "no";
+type Answers = Record<string, { sha256: string; decision: HookDecision; date: string }>;
 
 /** What a project is known to have: its deny rules as written and a key for each hook. When one
  * of them is gone, somebody took a guard away. */
@@ -25,13 +28,14 @@ export interface GuardRecord {
 
 interface ApprovalFile {
   version: 1;
-  projects: Record<string, { sha256: string; decision: HookDecision; date: string }>;
+  projects: Answers;
+  models: Answers;
   /** `givenUp`: the user said that the project goes on without them. */
   guards: Record<string, Partial<GuardRecord> & { date: string; givenUp?: boolean }>;
 }
 
-function approvalsPath(): string {
-  return join(agentDir(), "workforce", APPROVALS_NAME);
+function approvalsPath(root = agentDir()): string {
+  return join(root, "workforce", APPROVALS_NAME);
 }
 
 function projectKey(cwd: string): string {
@@ -39,28 +43,41 @@ function projectKey(cwd: string): string {
   catch { return resolve(cwd); }
 }
 
-function load(): ApprovalFile {
+function load(root?: string): ApprovalFile {
   const table = (value: unknown): any => value && typeof value === "object" && !Array.isArray(value) ? value : {};
   let file: any = {};
-  try { file = readJsonFile<ApprovalFile>(approvalsPath()); }
+  try { file = readJsonFile<ApprovalFile>(approvalsPath(root)); }
   catch { /* no answer yet */ }
-  return { version: 1, projects: table(file?.projects), guards: table(file?.guards) };
+  return { version: 1, projects: table(file?.projects), models: table(file?.models), guards: table(file?.guards) };
 }
 
 /** Change the file while no other Pi and no `pwf convert` does. */
-function change(operation: (file: ApprovalFile) => void): void {
-  withFileLock(`${approvalsPath()}.lock`, "approvals", () => {
-    const file = load();
+function change(operation: (file: ApprovalFile) => void, root?: string): void {
+  withFileLock(`${approvalsPath(root)}.lock`, "approvals", () => {
+    const file = load(root);
     operation(file);
-    atomicWriteJson(approvalsPath(), file);
+    atomicWriteJson(approvalsPath(root), file);
   });
+}
+
+function decisionIn(answers: Answers, cwd: string, sha256: string): HookDecision | undefined {
+  const entry = answers[projectKey(cwd)];
+  if (entry?.sha256 !== sha256) return undefined;
+  return entry.decision === "yes" || entry.decision === "no" ? entry.decision : undefined;
 }
 
 /** The user's answer for exactly this manifest, or undefined when there is none. */
 export function hookDecision(cwd: string, sha256: string): HookDecision | undefined {
-  const entry = load().projects[projectKey(cwd)];
-  if (entry?.sha256 !== sha256) return undefined;
-  return entry.decision === "yes" || entry.decision === "no" ? entry.decision : undefined;
+  return decisionIn(load().projects, cwd, sha256);
+}
+
+/** The user's answer for exactly these model choices of the project. */
+export function modelDecision(cwd: string, sha256: string, root?: string): HookDecision | undefined {
+  return decisionIn(load(root).models, cwd, sha256);
+}
+
+export function storeModelDecision(cwd: string, sha256: string, decision: HookDecision, root?: string): void {
+  change((file) => { file.models[projectKey(cwd)] = { sha256, decision, date: utcNow() }; }, root);
 }
 
 /** Store the user's answer. A yes also records what guards the project has from now on, a no
@@ -104,7 +121,7 @@ export function approveCommand(cwd: string, option = "--approve-hooks"): string 
   return `${/^[\w./-]+$/.test(program) ? program : shellQuote(program)} convert ${option} --project ${shellQuote(cwd)}`;
 }
 
-export const APPROVAL_REASON = "only the user decides which hooks of a project run";
+export const APPROVAL_REASON = "only the user decides which hooks and models of a project run";
 
 /** A write or edit of the approval file itself, under any name that leads to it. */
 export function approvalWriteReason(cwd: string, target: string): string | undefined {

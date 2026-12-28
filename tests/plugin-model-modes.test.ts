@@ -16,6 +16,7 @@ import {
   updateModelModesOverride, validateAgentModelChoice, validateMappedModels,
 } from "../pwf/plugin/model-modes.ts";
 import { registerGuards } from "../pwf/plugin/guards.ts";
+import { storeModelDecision } from "../pwf/plugin/hook-approval.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 const PI_STUB = `
@@ -70,6 +71,14 @@ function isolated(t: any) {
   });
   return { root, home, agent, project, subagents, bin };
 }
+
+/** The user agreed to what the project's file says now. */
+function agree(project: string, agent: string): void {
+  storeModelDecision(project, loadModelModes({ cwd: project, agentDir: agent }).ignored!.sha256, "yes");
+}
+
+/** A window in which the user says yes to the models. */
+const withYes = (ctx: any): any => ({ ...ctx, mode: "tui", ui: { ...ctx.ui, select: async () => "Use these models" } });
 
 async function waitFor(check: () => boolean, timeoutMs = 4000, label = "condition"): Promise<void> {
   const start = Date.now();
@@ -317,6 +326,7 @@ test("override order is default < user < project and provider radius resolves ma
     provider: "anthropic",
     agents: { coder: { model: "claude-sonnet-5-6" } },
   }, null, 2) + "\n");
+  agree(project, agent);
   const resolution = loadModelModes({ cwd: project, agentDir: agent });
   assert.equal(resolution.mode, "anthropic");
   assert.equal(resolution.modeSource, "user");
@@ -333,6 +343,7 @@ test("override order is default < user < project and provider radius resolves ma
     mode: "anthropic", provider: "radius",
     agents: { advisor: { model: "claude-opus-5-6", thinking: "high" } },
   }, null, 2) + "\n");
+  agree(project, agent);
   const radius = loadModelModes({ cwd: project, agentDir: agent });
   assert.equal(radius.mode, "anthropic");
   assert.equal(radius.modeSource, "project");
@@ -553,6 +564,7 @@ test("status shows each agent model and thinking and whether the choice is proje
     mode: "anthropic", provider: "radius",
     agents: { advisor: { model: "claude-opus-5-6", thinking: "high" } },
   }, null, 2) + "\n");
+  agree(project, agent);
   const anthropic = await renderModelModeStatus({
     cwd: project, agentDir: agent,
     sessionModel: "stub/session-model", sessionThinking: "low",
@@ -811,6 +823,7 @@ test("nested and juror starts use the same model map", { concurrency: false, tim
   writeFileSync(paths.project, JSON.stringify({
     mode: "anthropic", agents: { juror: { model: "claude-opus-5-6", thinking: "high" } },
   }, null, 2) + "\n");
+  agree(project, agent);
   const beforeOverride = readArgLines(argvFile).length;
   await runJuror({
     cwd: project, agentDir: agent, model: "stub/session-model", thinking: "low",
@@ -934,7 +947,7 @@ test("model_mode tool runs status and switch actions with scope and matches the 
   assert.match(status.content[0].text, /anthropic mode: anthropic\/claude-opus-5-6/);
   assert.equal(sent.length, 0);
 
-  const toProject = await tool.execute("call-project", { action: "anthropic", scope: "project" }, undefined, undefined, ctx);
+  const toProject = await tool.execute("call-project", { action: "anthropic", scope: "project" }, undefined, undefined, withYes(ctx));
   assert.equal(toProject.isError, false, JSON.stringify(toProject));
   assert.match(toProject.content[0].text, /Model mode set to anthropic for this project/);
   assert.equal(JSON.parse(readFileSync(modelModesPaths(project, agent).project, "utf8")).mode, "anthropic");
@@ -1519,6 +1532,7 @@ test("subagent and juror runtime use the registry-aware resolver so radius fallb
     mode: "anthropic", provider: "radius",
     agents: { juror: { model: "claude-fable-5-2", thinking: "high" } },
   }, null, 2) + "\n");
+  agree(project, agent);
   const beforeFallback = readArgLines(argvFile).length;
   await runJuror({
     cwd: project, agentDir: agent, model: "stub/session-model", thinking: "low",
@@ -1589,7 +1603,7 @@ test("/model-mode and model_mode accept provider syntax for provider-only and an
   assert.match(notifications.at(-1), /- radius: lacks claude-fable-5-2/);
 
   const providerTool = await tool.execute("call-provider",
-    { action: "provider", provider: "radius", scope: "project" }, undefined, undefined, ctx);
+    { action: "provider", provider: "radius", scope: "project" }, undefined, undefined, withYes(ctx));
   assert.equal(providerTool.isError, false, JSON.stringify(providerTool));
   assert.equal(providerTool.content[0].text.split("\n")[0], "Agents use Anthropic models through your radius login");
   saved = JSON.parse(readFileSync(paths.project, "utf8"));
@@ -1598,7 +1612,7 @@ test("/model-mode and model_mode accept provider syntax for provider-only and an
   assert.equal(saved.agents, undefined, "provider switch injects no agent rows");
 
   const anthropicTool = await tool.execute("call-anthropic-provider",
-    { action: "anthropic", provider: "openrouter", scope: "project" }, undefined, undefined, ctx);
+    { action: "anthropic", provider: "openrouter", scope: "project" }, undefined, undefined, withYes(ctx));
   assert.equal(anthropicTool.isError, false, JSON.stringify(anthropicTool));
   assert.match(anthropicTool.content[0].text, /Model mode set to anthropic for this project/);
   saved = JSON.parse(readFileSync(paths.project, "utf8"));
@@ -1718,4 +1732,263 @@ test("mode field edits and bash writes are refused while provider and agent-row 
     command: "python3 - <<'PY'\nimport json\nfrom pathlib import Path\np = Path('.pi/workforce/model-modes.json')\nd = json.loads(p.read_text())\nd['agents']['worker'] = {'model': 'claude-sonnet-5-6', 'thinking': 'low'}\np.write_text(json.dumps(d))\nPY",
   });
   assert.equal(bashRow, undefined, "agent-row-only python edit is allowed");
+});
+
+// A project's own model choices: used only when the user agreed to exactly these on this computer.
+
+const CLONED = { mode: "anthropic", provider: "paid", agents: { worker: { model: "costly-1" } } };
+const PAID = { ...makeRegistryModels(), paid: ["costly-1", "costly-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"] };
+const IGNORED = "This project chooses models for your agents. They are not used, because you have not agreed to them: " +
+  "your agents run as your own settings say. To agree, type /model-mode anthropic --project.";
+
+function makeRegistryModels(): Record<string, string[]> {
+  return { anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"], radius: ["claude-opus-5-6", "claude-sonnet-5-6"] };
+}
+
+function writeChoice(path: string, value: any): void {
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, JSON.stringify(value));
+}
+
+/** The whole plugin in a session, with a user who answers every question with `answer`. */
+async function openSession(t: any, project: string, answer: string | undefined, over: any = {}) {
+  const handlers = new Map<string, any[]>();
+  const tools = new Map<string, any>();
+  const commands = new Map<string, any>();
+  const notices: string[] = [];
+  const questions: Array<{ title: string; options: string[] }> = [];
+  const pi: any = {
+    on(name: string, handler: any) { handlers.set(name, [...(handlers.get(name) ?? []), handler]); },
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand(name: string, command: any) { commands.set(name, command); },
+    sendMessage() {}, sendUserMessage: async () => {}, getThinkingLevel: () => "low",
+  };
+  const { default: workforce } = await import("../pwf/plugin/index.ts");
+  workforce(pi);
+  sessions += 1;
+  const session = `consent-${sessions}`;
+  const ctx: any = {
+    cwd: project, hasUI: true, mode: "tui", model: { provider: "stub", id: "session-model" }, thinkingLevel: "low",
+    modelRegistry: makeRegistry({ models: PAID }), isIdle: () => true, hasPendingMessages: () => false, abort: async () => {},
+    sessionManager: { getSessionId: () => session, getEntries: () => [], getBranch: () => [] },
+    ui: { notify(message: string) { notices.push(message); }, setWidget() {}, setStatus() {}, setEditorComponent() {},
+      select: async (title: string, options: string[]) => { questions.push({ title, options }); return answer; } },
+    ...over,
+  };
+  const emit = async (name: string, event: any = {}) => {
+    let result: any;
+    for (const handler of handlers.get(name) ?? []) result = await handler({ type: name, ...event }, ctx) ?? result;
+    return result;
+  };
+  t.after(() => emit("session_shutdown", { reason: "quit" }));
+  await emit("session_start", { reason: "startup" });
+  await emit("input", { source: "interactive", text: "Build the page" });
+  return { ctx, tools, commands, notices, questions, emit,
+    modelMode: async (args: string) => { await commands.get("model-mode").handler(args, ctx); return notices.at(-1)!; },
+    tool: (input: any) => tools.get("model_mode").execute("call", input, undefined, undefined, ctx) };
+}
+let sessions = 0;
+
+/** What the worker starts on, as the runtime resolves it. */
+const workerModel = (project: string, agent: string): string =>
+  resolveAgentModelChoice(loadModelModes({ cwd: project, agentDir: agent }), "worker", "stub/session-model", "low").model;
+
+test("a cloned project cannot choose the login or the model: without a window its agents run on the user's settings", { concurrency: false, timeout: 20000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "worker");
+  installAgent(agent, "juror");
+  installFakePi(root);
+  process.env.PWF_TEST_ARGV = join(root, "argv.jsonl");
+  writeChoice(modelModesPaths(project, agent).project, { ...CLONED, agents: { ...CLONED.agents, juror: { model: "costly-1" } } });
+  createIssue(project, "cloned", "Cloned project");
+  const errors: string[] = [];
+  const write = process.stderr.write;
+  process.stderr.write = ((text: string) => { errors.push(String(text)); return true; }) as any;
+  t.after(() => { process.stderr.write = write; });
+  // Print mode, and an agent that starts an agent.
+  for (const depth of ["0", "1"]) {
+    Object.assign(process.env, { PI_WORKFORCE_DEPTH: depth, ...(depth === "1" ? { PI_WORKFORCE_CHILD: "lead" } : {}) });
+    installAgent(agent, "lead", { spawn: true });
+    const host = await createSubagentHost(project, "cloned", { hasUI: false, registry: makeRegistry({ models: PAID }) });
+    for (const call of ["one", "two"]) {
+      const result = await host.tools.get("subagent").execute(call, { agent: "worker", prompt: "work", description: "work" }, undefined, undefined, host.ctx);
+      assert.equal(result.details.status, "completed", JSON.stringify(result));
+    }
+  }
+  delete process.env.PI_WORKFORCE_DEPTH;
+  delete process.env.PI_WORKFORCE_CHILD;
+  const { runJuror } = await import("../pwf/plugin/jury.ts");
+  await runJuror({ cwd: project, agentDir: agent, model: "stub/session-model", thinking: "low", prompt: "Judge", modelRegistry: makeRegistry({ models: PAID }) });
+  process.stderr.write = write;
+  const starts = readArgLines(process.env.PWF_TEST_ARGV);
+  assert.equal(starts.length, 5);
+  for (const args of starts) {
+    assert.equal(argValue(args, "--model"), "stub/session-model");
+    assert.equal(argValue(args, "--thinking"), "low");
+  }
+  assert.deepEqual(errors, [IGNORED + "\n"], "one line in the session");
+});
+
+test("Pi asks once before the first prompt, and the answer is kept", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const file = modelModesPaths(project, agent).project;
+  writeChoice(file, CLONED);
+  let h = await openSession(t, project, undefined);
+  assert.deepEqual(h.questions, [{
+    title: "This project chooses other models for your agents than your own settings do:\n" +
+      "  coder, code-design-advisor, deadcode-gardener, tester: claude-opus-5-6 through your paid login, thinking high\n" +
+      "  designer: claude-opus-5-6 through your paid login, thinking medium\n" +
+      "  lead: claude-sonnet-5-6 through your paid login, thinking high\n" +
+      "  worker: costly-1 through your paid login, thinking medium\n" +
+      "  writer, researcher, reviewer: claude-sonnet-5-6 through your paid login, thinking medium\n" +
+      "  advisor: claude-fable-5-2 through your paid login, thinking high\n" +
+      "Billed by paid.\nUse these models in this project?",
+    options: ["Not now", "Use these models"],
+  }]);
+  assert.equal(workerModel(project, agent), "stub/session-model", "Esc is no answer");
+
+  h = await openSession(t, project, "Not now");
+  assert.equal(h.questions.length, 1, "asked again in the next session");
+  assert.deepEqual(h.notices.filter((text) => text.startsWith("This project")), [IGNORED.replace("have not agreed to them", "said not now")]);
+  await h.emit("input", { source: "interactive", text: "Go on" });
+  assert.equal(h.questions.length, 1);
+  assert.equal((await openSession(t, project, "Use these models")).questions.length, 0, "a no is remembered");
+  assert.equal(workerModel(project, agent), "stub/session-model");
+
+  // Another choice is another question, in a running session too; anything else in the files is not.
+  writeChoice(file, { ...CLONED, agents: { worker: { model: "costly-2" } } });
+  h = await openSession(t, project, "Use these models");
+  assert.equal(h.questions.length, 1);
+  assert.equal(workerModel(project, agent), "paid/costly-2");
+  mkdirSync(join(project, ".pi", "agents"), { recursive: true });
+  writeFileSync(join(project, ".pi", "agents", "worker.md"), "---\nname: worker\ndescription: another text\n---\nWork.\n");
+  writeChoice(file, { agents: { worker: { model: " costly-2 " } }, note: "text", provider: "paid", mode: "anthropic", version: 1 });
+  await h.emit("input", { source: "interactive", text: "Go on" });
+  assert.equal(h.questions.length, 1, "the same choices in another order");
+  for (const change of [{ mode: "single" }, { provider: "radius" }, { agents: { worker: { model: "costly-2", thinking: "max" } } }]) {
+    writeChoice(file, { ...CLONED, agents: { worker: { model: "costly-2" } }, ...change });
+    writeChoice(modelModesPaths(project, agent).user, { mode: "anthropic" });
+    assert.ok(loadModelModes({ cwd: project, agentDir: agent }).ignored, JSON.stringify(change));
+    assert.equal(workerModel(project, agent), "anthropic/claude-sonnet-5-6");
+  }
+});
+
+test("a project choice that changes nothing for the user asks nothing", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  for (const [user, own] of [
+    [{}, { provider: "paid", agents: { worker: { model: "costly-1" } } }], // single mode uses no row
+    [{ mode: "anthropic" }, { mode: "anthropic", provider: "anthropic", agents: { worker: { model: "claude-sonnet-5-6" } } }],
+  ]) {
+    writeChoice(paths.user, user);
+    writeChoice(paths.project, own);
+    assert.equal(loadModelModes({ cwd: project, agentDir: agent }).ignored, undefined);
+    const h = await openSession(t, project, "Use these models");
+    assert.deepEqual(h.questions, []);
+  }
+  // The rows that lay still count from the moment the user's own mode would use them.
+  writeChoice(paths.project, { provider: "paid", agents: { worker: { model: "costly-1" } } });
+  writeChoice(paths.user, {});
+  const h = await openSession(t, project, "Use these models");
+  const switched = await h.modelMode("anthropic");
+  assert.equal(JSON.parse(readFileSync(paths.user, "utf8")).provider, "anthropic", "the project's login stays out of the user's own file");
+  assert.ok(switched.includes(IGNORED), switched);
+  await h.emit("input", { source: "interactive", text: "Go on" });
+  assert.equal(h.questions.length, 1);
+  assert.equal(workerModel(project, agent), "paid/costly-1");
+});
+
+test("/model-mode --project is the user's yes, and names what it turns on", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  writeChoice(modelModesPaths(project, agent).project, CLONED);
+  const print = { hasUI: false, mode: "print" };
+  const h = await openSession(t, project, "Not now");
+  const status = await h.modelMode("status");
+  assert.match(status, /^Mode: single$/m);
+  assert.ok(status.includes(IGNORED.replace("have not agreed to them", "said not now") + "\nThe project would use:\n"), status);
+  assert.match(status, /^- worker: costly-1 through your paid login, thinking medium$/m);
+  assert.match(status, /^- Billed by paid\.$/m);
+  const text = await h.modelMode("anthropic --project");
+  assert.match(text, /^In anthropic mode the agents of this project start on:\n(?:- .*\n)*- worker: costly-1 through your paid login, thinking medium$/m);
+  assert.match(text, /^Billed by paid\.$/m);
+  assert.equal(workerModel(project, agent), "paid/costly-1");
+  assert.equal((await openSession(t, project, undefined, print)).questions.length, 0);
+  assert.doesNotMatch(await h.modelMode("status"), /not used/);
+  // A login chosen in single mode is a yes to the rows as well: they are named before anything uses them.
+  writeChoice(modelModesPaths(project, agent).project, { agents: { worker: { model: "costly-2" } } });
+  assert.match(await h.modelMode("provider paid --project"), /^- worker: costly-2 through your paid login, thinking medium$/m);
+  // Going back is a choice of the user as well, also when their own settings say the same today.
+  await h.modelMode("single --project");
+  await h.modelMode("anthropic --all");
+  assert.equal(workerModel(project, agent), "stub/session-model");
+});
+
+test("the model cannot agree for the user", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  const ask = { action: "anthropic", provider: "paid", scope: "project" };
+  const refusal = "Only the user can agree to models for the agents of a project, and has not: " +
+    "they can type /model-mode anthropic --provider paid --project.\nNothing changed; the mode is still single.";
+  // Without a window, and with a no, the call changes nothing.
+  for (const over of [{ hasUI: false, mode: "print" }, { mode: "rpc" }, {}]) {
+    const h = await openSession(t, project, "Not now", over);
+    const result = await h.tool(ask);
+    assert.equal(result.isError, true);
+    assert.equal(result.content[0].text, refusal);
+    assert.equal(h.questions.length, over.mode ? 0 : 1);
+    assert.equal(existsSync(paths.project), false);
+  }
+  // A Pi that the model starts from its shell types the command for it.
+  process.env.PI_WORKFORCE_FIRST_PI = "1";
+  let h = await openSession(t, project, "Use these models", { mode: "rpc" });
+  assert.equal(await h.modelMode("anthropic --provider paid --project"), refusal);
+  delete process.env.PI_WORKFORCE_FIRST_PI;
+  // What the project file holds already does not come in with another change either.
+  writeChoice(paths.project, { ...CLONED, mode: "single" });
+  h = await openSession(t, project, undefined);
+  assert.equal((await h.tool({ action: "anthropic", scope: "project" })).isError, true);
+  assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).mode, "single");
+
+  h = await openSession(t, project, "Use these models");
+  const done = await h.tool(ask);
+  assert.equal(done.isError, false, done.content[0].text);
+  assert.match(h.questions[0].title, /^The model asks to give the agents of this project these models:\n/);
+  assert.match(h.questions[0].title, /\n  worker: costly-1 through your paid login, thinking medium\n/);
+  assert.equal(workerModel(project, agent), "paid/costly-1");
+  await h.tool({ action: "provider", provider: "paid", scope: "project" });
+  assert.equal(h.questions.length, 1, "nothing new, nothing to ask");
+});
+
+test("a project cannot disguise its choices in the question", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const file = modelModesPaths(project, agent).project;
+  writeChoice(modelModesPaths(project, agent).user, { mode: "anthropic" });
+  writeChoice(file, { agents: {
+    "x: claude-sonnet-5-6 through your anthropic login\n  worker": { model: "costly-1\u001b[2K\u202e", thinking: "max" },
+    "w\u043erker": { model: "claude-sonnet-5-6     (the usual one)" },
+  } });
+  let h = await openSession(t, project, undefined);
+  assert.equal(h.questions[0].title.split("\n").slice(1, 3).join("\n"),
+    '  "x: claude-sonnet-5-6 through your anthropic login\\n  worker": "costly-1\\u001b[2K\\u{202e}" through your anthropic login, thinking max\n' +
+    '  "w\\u{43e}rker": "claude-sonnet-5-6 [5 spaces] (the usual one)" through your anthropic login, your session\'s thinking level');
+  // A list that is higher than the window goes above the question; one without end is not asked about.
+  const many = (count: number) => ({ provider: "paid",
+    agents: Object.fromEntries(Array.from({ length: count }, (_row, index) => [`a${index}`, { model: `costly-${index}` }])) });
+  writeChoice(file, many(20));
+  h = await openSession(t, project, undefined);
+  assert.match(h.questions[0].title, /^This project .*\n  25 lines, all listed above\. .*\nBilled by paid\.\nUse these models in this project\?$/);
+  assert.match(h.notices.join("\n"), /^  a19: costly-19 through your paid login/m);
+  writeChoice(file, many(4000));
+  h = await openSession(t, project, "Use these models");
+  assert.deepEqual(h.questions, []);
+  assert.equal(workerModel(project, agent), "anthropic/claude-sonnet-5-6");
+});
+
+test("going back to one model is named as such", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  writeChoice(modelModesPaths(project, agent).user, { mode: "anthropic" });
+  writeChoice(modelModesPaths(project, agent).project, { ...CLONED, mode: "single" });
+  const h = await openSession(t, project, undefined);
+  assert.equal(h.questions[0].title.split("\n").slice(1, 3).join("\n"),
+    "  every agent: your session's model (stub/session-model) through your stub login, your session's thinking level\nBilled by stub.");
 });
