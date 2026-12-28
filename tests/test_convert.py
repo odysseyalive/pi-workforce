@@ -2062,6 +2062,25 @@ class ConvertClaudeSkillTests(unittest.TestCase):
         self.assertIn("path named", verify)
 
 
+class SourcePrivacyTests(unittest.TestCase):
+    def test_source_and_test_files_avoid_home_and_handover_paths(self):
+        forbidden = [b"/home/" + b"francis", b"pi-workforce-" + b"handover"]
+        paths = [p for p in (ROOT / "pwf").rglob("*") if p.is_file()]
+        paths.extend(p for p in (ROOT / "tests").glob("*.py") if p.is_file())
+        paths.extend(p for p in (ROOT / "tests").glob("*.ts") if p.is_file())
+        self.assertTrue(paths)
+        offenders = []
+        for path in sorted(paths):
+            rel = path.relative_to(ROOT)
+            if "__pycache__" in rel.parts or path.suffix in (".pyc", ".pyo"):
+                continue
+            data = path.read_bytes()
+            for pattern in forbidden:
+                if pattern in data:
+                    offenders.append("%s contains %s" % (rel.as_posix(), pattern.decode()))
+        self.assertEqual([], offenders)
+
+
 class FixtureSmokeTests(ConvertTestBase):
     def _copy_fixture(self):
         shutil.rmtree(self.project)
