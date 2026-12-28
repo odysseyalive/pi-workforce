@@ -88,7 +88,7 @@ export function readJsonFile<T>(path: string): T {
   return JSON.parse(readBytesNoFollow(path).toString("utf8")) as T;
 }
 
-function atomicBytes(path: string, bytes: Buffer, mode = 0o600): void {
+export function atomicBytes(path: string, bytes: Buffer, mode = 0o600): void {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = join(dirname(path), `.${randomBytes(6).toString("hex")}.tmp`);
   try {

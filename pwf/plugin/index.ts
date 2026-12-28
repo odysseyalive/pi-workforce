@@ -27,6 +27,7 @@ import { registerGuards } from "./guards.ts";
 import { registerClaudeHooks } from "./hooks.ts";
 import { registerClaudeSessionHooks, registerClaudeStopHooks } from "./session-hooks.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
+import { registerHandoffModel } from "./handoff-model.ts";
 import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
 import { continuationReason, isJudged, judgeAndRecord, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
@@ -311,6 +312,7 @@ export default function workforce(pi: ExtensionAPI): void {
     return;
   }
 
+  const handoffModel = registerHandoffModel(pi);
   const activeTools = new Map<string, Set<string>>();
   const sessionContexts = new Map<string, ExtensionContext>();
   const activityTimers = new Map<string, ReturnType<typeof setInterval>>();
@@ -1390,6 +1392,7 @@ export default function workforce(pi: ExtensionAPI): void {
       details: (event as any).details,
     });
     if (event.source === "extension") return { action: "continue" };
+    if (!PEER_NOTE_INPUT.test(String(event.text || ""))) await handoffModel.typed(ctx, String(event.text || ""));
     rememberSkillMessage(session, { role: "user", content: event.text });
     waitingMarked.delete(session);
     sessionContexts.set(session, ctx);
@@ -2655,6 +2658,7 @@ export default function workforce(pi: ExtensionAPI): void {
           const output = execFileSync("python3", [helper, ...tokens.slice(1)], { cwd: ctx.cwd,
             env: process.env, encoding: "utf8", timeout: 180000, stdio: ["ignore", "pipe", "pipe"] });
           notify(ctx, output.trim() || `Workforce ${first} completed`);
+          if (first === "handoff") await handoffModel.loaded(ctx, output);
         } catch (error: any) {
           const detail = error?.stderr ? String(error.stderr).trim() : "";
           if (detail) notify(ctx, detail, "warning"); else degrade(ctx, `workforce_${first}`, error);
@@ -2691,7 +2695,8 @@ export default function workforce(pi: ExtensionAPI): void {
 
   pi.registerCommand("handoff", {
     description: "Write or pick up a Workforce handoff through the handoff skill",
-    handler: async (args) => {
+    handler: async (args, ctx) => {
+      await handoffModel.typed(ctx, args);
       const command = ("/skill:handoff" + (args.trim() ? " " + args.trim() : "")).trim();
       await pi.sendUserMessage(command, { expandPromptTemplates: true });
     },
@@ -2730,6 +2735,7 @@ export default function workforce(pi: ExtensionAPI): void {
             stdio: ["ignore", "pipe", "pipe"] });
         absorbSessionChecklist(ctx.cwd, session, work.issue.id);
         notify(ctx, output.trim() || "Workforce handoff loaded");
+        await handoffModel.loaded(ctx, output);
       } catch (error: any) {
         const detail = error?.stderr ? String(error.stderr).trim() : "";
         if (detail) notify(ctx, detail, "warning"); else degrade(ctx, "workforce_handoff", error);

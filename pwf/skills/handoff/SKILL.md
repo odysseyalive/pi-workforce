@@ -180,6 +180,9 @@ for its manager at a turn limit.
    - <claude.ai link>: owner <the account: value>, source <local file in the repo or $H>, playbook <the skill it follows, or none>, kit <its rebuild-kit folder, or none>
    ```
 
+   The plugin adds two more key lines after `account:` when your turn ends, `model:` and
+   `thinking:`, with the model this session runs on. Do not write or change them yourself.
+
    A stopped job's `title` or `ask` says what it finished and its last checkpoint, and where its
    output is. A folder held by another session is an entry that says so.
 
@@ -303,5 +306,6 @@ copied.
 5. Mark it picked up: change its `handoff:` line to `handoff: consumed <YYYY-MM-DD HH:MM>`, its
    `session:` line to `${PI_WORKFORCE_SESSION_ID}` and its `account:` line to this session's. It is now
    this session's job: `working-files` § Finishing deletes the folder when the work is done, or
-   the next handoff folds it in.
+   the next handoff folds it in. Leave its `model:` and `thinking:` lines alone: the plugin has
+   already read them and switched this session to that model, or said why it did not.
 6. Continue from `next:`.

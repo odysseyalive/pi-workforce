@@ -52,6 +52,7 @@ const PLAIN_WHERE: Record<string, string> = {
   tool_checklist: "the work list could not be checked",
   queue_file: "the work list could not be saved",
   queue_item: "a work item could not be saved",
+  handoff_model: "the model of the handoff could not be saved or selected",
   memory: "the project memory could not be read",
   heavy: "the heavy queue is unavailable; the command runs without it",
   background_sample: "background jobs could not be checked",

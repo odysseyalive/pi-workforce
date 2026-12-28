@@ -76,7 +76,7 @@ Inside Pi:
 | `/model-mode anthropic` | Gives each agent its own Anthropic model. `/model-mode single` goes back |
 | `/model-mode anthropic --provider NAME` | The same, through another login you have in Pi |
 | `/blueprint` | Writes a plan without building it |
-| `/handoff` | Saves where you are, so a later session can pick it up |
+| `/handoff` | Saves where you are, so a later session can pick it up, on the model you were using |
 | `/workforce update` | Updates Pi Workforce |
 
 Agents that run on their own model can be billed differently from your session. `/model-mode` tells you who bills you when you switch.

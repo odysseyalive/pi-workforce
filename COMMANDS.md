@@ -64,6 +64,21 @@ The 15 source work skills (with references, templates, scripts, and evaluator ca
 
 Load a versioned `.pi/workforce/jobs/**/items.json` into the current issue. Source rows are deduplicated.
 
+### The model of a handoff
+
+At the end of each turn the extension writes two key lines into an open handoff that this session wrote or changed, after `account:`: `model: <provider>/<model id>` and `thinking: <level>`. Pi's session model at that moment is what they say.
+
+Picking the handoff up switches the main session to that model and thinking level, once per handoff and session. This happens before the first request when your message, or the text after `/handoff`, names the handoff's folder or `JOB.md` by path. Otherwise it happens when `"$PWF" handoff load` or `/workforce-handoff` loads it, and the next request uses the model. One line says so: `Model from the handoff: anthropic/claude-opus-5-6, thinking high (was openrouter/some/model)`. Pi's default model for new sessions does not change.
+
+The session keeps its model, and one line says why, when:
+
+- the provider has no login, or Pi does not have that model. No similar model is picked instead
+- you chose a model yourself in this session, with `/model`, `Ctrl+P` or `--model` on the command line. An extension or RPC client that sets the model counts as you, because Pi does not tell them apart
+- git tracks the handoff, so it came with the repository
+- the lines cannot be read
+
+A handoff without a `model:` line changes nothing. Agents never switch, and `/model-mode` is separate.
+
 ## `/workforce-blueprint PATH`
 
 Load the current section's open Markdown checklist rows from a project file, stopping before `HUMAN GATE`.

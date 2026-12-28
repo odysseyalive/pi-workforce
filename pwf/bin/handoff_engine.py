@@ -352,6 +352,7 @@ def run(argv):
                 return 3
             added, there = load(folder, items, asks)
             print("handoff: %d row(s) added, %d already there" % (len(added), there))
+            print("handoff: loaded %s" % os.path.abspath(folder))
             for row in added:
                 print("  %s  %s" % (row["status"], row["ask"]))
             if many:
