@@ -229,6 +229,135 @@ def install(project, user=False, dry_run=False):
     return 0
 
 
+def _ts_tokens(text):
+    """Tokenize enough TS/JS to find module specifiers while skipping comments."""
+    tokens = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        nxt = text[index + 1] if index + 1 < length else ""
+        if char.isspace():
+            index += 1
+            continue
+        if char == "/" and nxt == "/":
+            while index < length and text[index] != "\n":
+                index += 1
+            continue
+        if char == "/" and nxt == "*":
+            index += 2
+            while index < length and not (text[index] == "*" and index + 1 < length and text[index + 1] == "/"):
+                index += 1
+            index += 2
+            continue
+        if char in ("'", '"', "`"):
+            quote = char
+            index += 1
+            value = []
+            while index < length:
+                current = text[index]
+                if current == "\\" and index + 1 < length:
+                    value.append(text[index + 1])
+                    index += 2
+                    continue
+                if current == quote:
+                    index += 1
+                    break
+                value.append(current)
+                index += 1
+            kind = "template" if quote == "`" else "string"
+            tokens.append((kind, "".join(value)))
+            continue
+        if char.isalnum() or char in "_$":
+            start = index
+            index += 1
+            while index < length and (text[index].isalnum() or text[index] in "_$"):
+                index += 1
+            tokens.append(("ident", text[start:index]))
+            continue
+        tokens.append(("punct", char))
+        index += 1
+    return tokens
+
+
+def relative_import_specifiers(text):
+    """Return relative module specifiers used by a TS/JS source file."""
+    tokens = _ts_tokens(text)
+    found = []
+
+    def add(specifier):
+        if specifier.startswith("./") or specifier.startswith("../"):
+            if specifier not in found:
+                found.append(specifier)
+
+    for index, token in enumerate(tokens):
+        kind, value = token
+        if kind != "ident":
+            continue
+        if value == "from":
+            if index + 1 < len(tokens) and tokens[index + 1][0] == "string":
+                add(tokens[index + 1][1])
+        elif value in ("import", "require"):
+            if index > 0 and tokens[index - 1] == ("punct", "."):
+                continue
+            if value == "import" and index + 1 < len(tokens) and tokens[index + 1][0] == "string":
+                add(tokens[index + 1][1])
+            elif (index + 2 < len(tokens) and tokens[index + 1] == ("punct", "(")
+                  and tokens[index + 2][0] == "string"):
+                add(tokens[index + 2][1])
+    return found
+
+
+def resolve_relative_import(base_dir, specifier):
+    """Resolve a relative TS/JS import to an existing installed file, or None."""
+    target = Path(os.path.normpath(str(base_dir / specifier)))
+    candidates = [target]
+    suffix = target.suffix.lower()
+    if suffix in (".js", ".mjs", ".cjs", ".jsx"):
+        for replacement in (".ts", ".tsx"):
+            candidates.append(Path(str(target)[:-len(target.suffix)] + replacement))
+    elif not suffix:
+        for extension in (".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".json"):
+            candidates.append(Path(str(target) + extension))
+        for index_name in ("index.ts", "index.tsx", "index.js", "index.mjs", "index.cjs", "index.jsx"):
+            candidates.append(target / index_name)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def verify_ts_imports(project, rows):
+    """Return failures for relative imports in installed .ts files whose target is absent."""
+    root = project.resolve()
+    failures = []
+    for target, row in sorted(rows.items()):
+        if not target.endswith(".ts"):
+            continue
+        path = project / target
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            failures.append("%s: unreadable TypeScript source" % target)
+            continue
+        for specifier in relative_import_specifiers(text):
+            resolved = resolve_relative_import(path.parent, specifier)
+            inside = False
+            if resolved is not None:
+                try:
+                    resolved_path = resolved.resolve()
+                    inside = root == resolved_path or root in resolved_path.parents
+                except OSError:
+                    inside = False
+            if resolved is None or not inside:
+                expected = os.path.normpath(os.path.join(str(Path(target).parent), specifier))
+                failures.append("%s: missing relative import %s (expected %s)" % (
+                    target, specifier, expected))
+    return failures
+
+
 def verify(project, quiet=False, user=False):
     project = project.resolve()
     rows = parse_ownership(project, user)
@@ -248,6 +377,7 @@ def verify(project, quiet=False, user=False):
         actual_mode = stat.S_IMODE(path.stat().st_mode)
         if actual_mode != row["mode"]:
             failures.append("%s: mode %04o expected %04o" % (target, actual_mode, row["mode"]))
+    failures.extend(verify_ts_imports(project, rows))
     if failures:
         for failure in failures:
             print("FAIL %s" % failure)
