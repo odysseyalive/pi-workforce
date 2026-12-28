@@ -273,6 +273,8 @@ export interface LoopState {
   /** What this loop has seen of the list, and whether a result arrived since the last hand-out. */
   seen?: Set<string>;
   result?: boolean;
+  /** Released rows this message's jurors failed to judge. */
+  unjudged?: number;
 }
 
 export interface LoopDecision {

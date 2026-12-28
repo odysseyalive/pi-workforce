@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ASK_STATUSES, clipAskText, type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
 import { classifyPrompt, hitForKind, SENSES, type Sense, type TaskKind } from "./classify.ts";
-import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, isUserHeld, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, promptHoldSpec, pruneFile, readFile as readChecklist, reminderLine, statusWord, tagRow, TRACKED, untitledIssues, wantsChecklist, countAsks } from "./checklist.ts";
+import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, isUserHeld, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, promptHoldSpec, pruneFile, readFile as readChecklist, reminderLine, statusWord, tagRow, TRACKED, untitledIssues, wantsChecklist, countAsks, holdsWholeMessage, releaseUnchecked, stampItem } from "./checklist.ts";
 import { asksPathFor, knownRows, readLastGood, reconstructAskFile, saveLastGood, writeAsksFile } from "./asks-recovery.ts";
 import { fileRows, queueRows, quiet, carriedRow } from "./queue.ts";
 import { SHORT_ROW_MAX, requestShortText, shortRowText } from "./short-text.ts";
@@ -55,6 +55,8 @@ export interface IssueRecord extends IssueSummary {
   brief?: boolean;
   reminder?: string;
   holdReleased?: boolean;
+  /** A turn ended while this message's hold wording was in force. */
+  heldTurn?: boolean;
   closed_at?: string | null;
   repeats?: number;
   injected?: boolean;
@@ -958,6 +960,7 @@ function reconcilePeerRows(rows: any[], options: {
       short: options.short,
       status,
       ...(fallback ? { fallback: true } : {}),
+      ...(placeholders.some(releaseUnchecked) ? { freed: placeholders.find(releaseUnchecked).freed } : {}),
       kinds: options.tags.kinds.slice(),
       senses: options.tags.senses.slice(),
     };
@@ -1375,6 +1378,17 @@ export function finishSpawn(cwd: string, sessionId: string, issueId: string, spa
   });
 }
 
+/** Issue rows rebuilt from the asks file: marks stay, and a released row the file lacks stays too. */
+function rowsKeepingRelease(issue: IssueRecord, items: AskItem[]): AskItem[] {
+  const rows: AskItem[] = items.map((item) => ({ ...item }));
+  for (const old of (issue.items ?? []).filter(releaseUnchecked)) {
+    const row = rows.find((item) => !item.channel && sameAskText(item.ask, old.ask));
+    if (row) row.freed = old.freed;
+    else rows.unshift(old);
+  }
+  return rows;
+}
+
 /** Append handoff/blueprint rows without duplicating their stable source ids. */
 export function appendAskItems(cwd: string, sessionId: string, issueId: string, items: AskItem[]): number {
   return withStateLock(cwd, () => {
@@ -1388,7 +1402,7 @@ export function appendAskItems(cwd: string, sessionId: string, issueId: string, 
     if (!additions.length) return 0;
     for (const item of asks.items) if (item && typeof item === "object" && !item.channel) tagRow(item);
     asks.items.push(...additions);
-    issue.items = asks.items.map((item) => ({ ...item }));
+    issue.items = rowsKeepingRelease(issue, asks.items);
     issue.state = "open";
     clearAnswer(issue);
     issue.updatedAt = utcNow();
@@ -1428,7 +1442,7 @@ export function closeWithGate(cwd: string, sessionId: string, issueId: string, e
       return { ...item, evidence: { kind: "gate" as const, ref: evidenceRef } };
     });
     if (!changed) return 0;
-    issue.items = asks.items.map((item) => ({ ...item }));
+    issue.items = rowsKeepingRelease(issue, asks.items);
     const openFallback = asks.items.some((item) => item && !item.channel &&
       item.fallback === true && item.ask && !itemDone(item));
     issue.state = openCount(asks) === 0 && !openFallback &&
@@ -1450,8 +1464,33 @@ export function closeWithGate(cwd: string, sessionId: string, issueId: string, e
   });
 }
 
-/** Free rows the user held (status "waiting: user" or waitingOn "user") and lift any
- * prompt-level hold on this session's open issues. Called on the next user message. */
+/** True when the ledger holds a tool call that changed or ran something for this issue. */
+function workStarted(cwd: string, session: string, issueId: string): boolean {
+  try {
+    return readBytesNoFollow(join(paths(cwd).ledger, `${session}.jsonl`)).toString("utf8").split("\n")
+      .some((line) => line.includes(`"kind":"tool","issue":"${issueId}"`) &&
+        /"toolName":"(?:edit|write|patch)"|"channels":\[[^\]]*"touch"/.test(line));
+  } catch { return false; }
+}
+
+/** Note on this session's open messages with hold wording that a turn has ended under it. */
+export function noteHeldTurn(cwd: string, sessionId: string): void {
+  withStateLock(cwd, () => {
+    for (const issue of loadSessionIssues(cwd, sessionId)) {
+      if (issue.state !== "open" || issue.holdReleased || issue.heldTurn ||
+        !promptHoldSpec(issueAskFull(issue)).active) continue;
+      issue.heldTurn = true;
+      writeOwnedJson(cwd, join(paths(cwd).issues, `${safeId(sessionId)}.${safeId(issue.id)}.json`), issue,
+        "pwf/plugin/issues.ts:noteHeldTurn");
+    }
+  });
+}
+
+/** Free this session's own rows that the user held (status "waiting: user" or waitingOn "user")
+ * and lift a prompt-level hold that has held something: a row, or the message through a whole
+ * turn. Called on the next user message. Rows carried from another session stay held.
+ * A freed row gets its mark in the same write as its status, so a release that fails halfway
+ * leaves no open row without one. Returns the number of rows that were held. */
 export function releaseUserHeld(cwd: string, sessionId: string): number {
   return withStateLock(cwd, () => {
     const session = safeId(sessionId);
@@ -1459,9 +1498,16 @@ export function releaseUserHeld(cwd: string, sessionId: string): number {
     const issues = loadSessionIssues(cwd, session);
     let freed = 0;
     let index: IssueIndex | undefined;
-    let now: string | undefined;
+    const now = utcNow();
+    const release = (item: any) => {
+      item.status = "open";
+      if (/^user$/i.test(String(item.waitingOn ?? "").trim())) delete item.waitingOn;
+      item.freed = now;
+    };
     for (const issue of issues) {
-      if (!issue || issue.state === "closed") continue;
+      if (!issue) continue;
+      // A closed issue's file can still carry a held copy that would hold the row again.
+      const closed = issue.state === "closed";
       const asksPath = join(p.asks, `${session}.${safeId(issue.id)}.json`);
       let asksData: any;
       let asksChanged = false;
@@ -1471,34 +1517,35 @@ export function releaseUserHeld(cwd: string, sessionId: string): number {
         if (asksData && typeof asksData === "object") {
           for (const list of [asksData.items, asksData.carried]) {
             for (const item of Array.isArray(list) ? list : []) {
-              if (!item || item.channel || !isUserHeld(item)) continue;
-              item.status = "open";
-              if (/^user$/i.test(String(item.waitingOn ?? "").trim())) delete item.waitingOn;
+              if (!item || item.channel || !isUserHeld(item) ||
+                (item.session && item.session !== session)) continue;
+              release(item);
               asksChanged = true;
-              freed += 1;
             }
           }
         }
       }
       let issueChanged = false;
-      for (const item of issue.items ?? []) {
-        if (!item || item.channel || !isUserHeld(item)) continue;
-        item.status = "open";
-        if (/^user$/i.test(String(item.waitingOn ?? "").trim())) delete item.waitingOn;
-        issueChanged = true;
-        freed += 1;
-      }
+      const rows = closed ? [] : (issue.items ?? []).filter((item) => item && !item.channel);
       const fullPrompt = issueAskFull(issue, asksData);
-      if (!issue.holdReleased && promptHoldSpec(fullPrompt).active) {
+      const whole = issue.heldTurn && !issue.holdReleased && !issue.spawns?.length &&
+        holdsWholeMessage(fullPrompt) && !workStarted(cwd, session, issue.id) ? openFallbackRows(issue) : [];
+      const held = rows.filter((item) => whole.includes(item) || isUserHeld(item));
+      if (held.length) {
+        held.forEach(release);
+        for (const item of rows) if (itemDone(item)) item.freed ??= "checked";
+        issueChanged = true;
+        freed += held.length;
+      }
+      if (!closed && !issue.holdReleased && (issue.heldTurn || held.length) &&
+        promptHoldSpec(fullPrompt).active) {
         issue.holdReleased = true;
         issueChanged = true;
-        freed += 1;
       }
       if (!asksChanged && !issueChanged) continue;
-      now = now || utcNow();
       if (asksChanged && asksData) {
         assertOwnedWritable(cwd, asksPath);
-        writeOwnedJsonAdopting(cwd, asksPath, asksData, "pwf/plugin/issues.ts:releaseUserHeld");
+        writeAsksFile(cwd, asksPath, asksData, "pwf/plugin/issues.ts:releaseUserHeld");
       }
       if (issueChanged) {
         issue.updatedAt = now;
@@ -1522,6 +1569,31 @@ export function releaseUserHeld(cwd: string, sessionId: string): number {
       writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:releaseUserHeld");
     }
     return freed;
+  });
+}
+
+/** Released rows that are finished but not checked: this session's, and those of an earlier
+ * session that were finished here. */
+export function finishedReleasedRows(cwd: string, sessionId: string):
+  Array<{ session: string; issue: IssueRecord; row: any }> {
+  const session = safeId(sessionId);
+  return [...loadAllSessionLedgers(cwd).values()].flatMap((ledger) => ledger.issues.flatMap((issue) =>
+    (issue.items ?? []).filter((row) => row && !row.channel && releaseUnchecked(row) && itemDone(row) &&
+      (ledger.sessionID === session || row.finishedIn === session))
+      .map((row) => ({ session: ledger.sessionID, issue, row }))));
+}
+
+/** End one row's check, unless the row was reopened or released again since it was read. */
+export function settleReleased(cwd: string, sessionId: string, issueId: string, checked: any,
+  mark = "checked"): void {
+  withStateLock(cwd, () => {
+    const issue = loadIssue(cwd, sessionId, issueId);
+    const row = (issue.items ?? []).find((item) => item && !item.channel && itemDone(item) &&
+      item.freed === checked.freed && sameAskText(item.ask, checked.ask));
+    if (!row) return;
+    row.freed = mark;
+    writeOwnedJson(cwd, join(paths(cwd).issues, `${safeId(sessionId)}.${safeId(issueId)}.json`), issue,
+      "pwf/plugin/issues.ts:settleReleased");
   });
 }
 
@@ -1598,8 +1670,9 @@ function closeIfFinished(issue: IssueRecord, at?: string | null): boolean {
   return true;
 }
 
-/** Absorb forward checklist marks written by the session, prune finished rows, sync issue/index. */
-export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: string): number {
+/** Absorb forward checklist marks written by the session, prune finished rows, sync issue/index.
+ * `marked`: the ask workforce_done has just marked. */
+export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: string, marked?: string): number {
   return withStateLock(cwd, () => {
     const session = safeId(sessionId);
     const id = safeId(issueId);
@@ -1626,6 +1699,7 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
       row.toolAdded !== true && isWholeMessageAsk(row.ask, forms));
     const modelRowsPresent = raw.items.some((row: any) => row && !row.channel && row.ask &&
       row.toolAdded !== true && !isWholeMessageAsk(row.ask, forms) && !isPlaceholderRow(row));
+    const splitMark = (issue.items ?? []).find((row) => releaseUnchecked(row) && isWholeRow(row))?.freed;
     let droppedRawWhole = false;
     let droppedIssueWhole = false;
     if (modelRowsPresent) {
@@ -1660,7 +1734,7 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
     }
     const edited = (row: any) => !copies.has(row);
     const changed = absorbFile(ledger, id, { ...raw, items: raw.items.filter(edited),
-      carried: raw.carried.filter(edited) }, { at }) || droppedRawWhole || droppedIssueWhole;
+      carried: raw.carried.filter(edited) }, { at, freed: splitMark }) || droppedRawWhole || droppedIssueWhole;
     let closed = 0;
     for (const row of issues) {
       if (closeIfFinished(row, at)) closed += 1;
@@ -1682,10 +1756,14 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
       list.push(row);
       foreign.set(row.session, list);
     }
-    for (const [foreignSession, rows] of foreign) {
+    for (const [foreignSession, copies] of foreign) {
       try {
         const target = loadOneSessionLedger(cwd, foreignSession);
         if (!target) continue;
+        // A copy from before the user released the row in its own session does not hold it again.
+        const rows = copies.filter((copy) => !isUserHeld(copy) || sameAskText(copy.ask, marked) ||
+          !target.issues.some((row) => row.id === copy.issue &&
+            row.items?.some((item) => item.freed && sameAskText(item.ask, copy.ask))));
         const beforeForeign = new Map(target.issues.map((row) => [row.id, JSON.stringify(row)]));
         const oldUpdated = new Map(target.issues.map((row) => [row.id, row.updatedAt]));
         if (absorbCarried(target as any, rows, { at })) {
@@ -1696,6 +1774,10 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
           const changedForeign = target.issues.filter((row) =>
             beforeForeign.get(row.id) !== JSON.stringify(row));
           for (const row of changedForeign) {
+            for (const item of row.items ?? []) {
+              if (item.freed && rows.some((copy) => copy.issue === row.id && itemDone(copy) &&
+                sameAskText(copy.ask, item.ask))) item.finishedIn = session;
+            }
             const path = join(paths(cwd).issues, `${safeId(foreignSession)}.${safeId(row.id)}.json`);
             assertOwnedWritable(cwd, path);
             writeOwnedJson(cwd, path, row, "pwf/plugin/issues.ts:absorbSessionChecklist");
@@ -1837,6 +1919,7 @@ function closeHeldSiblings(cwd: string, sessionId: string, markedIssueId: string
       for (const item of issue.items ?? []) {
         if (!item || item.channel || !isUserHeld(item) || !sameAskText(item.ask, markedAsk)) continue;
         item.status = terminal.status;
+        if (item.freed) stampItem(issue, item, now);
         if (terminal.proof !== undefined) {
           if (terminal.proof) item.proof = terminal.proof;
           else delete item.proof;
@@ -2059,7 +2142,7 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
     return { ask, short: shortRowText(row.short, ask), targetIssue, targetSession, location };
   });
   // Absorb outside the lock so the mark, carried issue closure, and prune all land at once.
-  absorbSessionChecklist(cwd, session, id);
+  absorbSessionChecklist(cwd, session, id, result.ask);
   if (result.targetSession !== session || result.targetIssue !== id) {
     absorbSessionChecklist(cwd, result.targetSession, result.targetIssue);
   }

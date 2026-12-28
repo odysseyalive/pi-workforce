@@ -28,7 +28,7 @@ import { registerClaudeHooks } from "./hooks.ts";
 import { registerClaudeSessionHooks, registerClaudeStopHooks } from "./session-hooks.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
 import { registerHandoffModel } from "./handoff-model.ts";
-import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile } from "./issues.ts";
+import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile, finishedReleasedRows, noteHeldTurn, settleReleased } from "./issues.ts";
 import { continuationReason, isJudged, judgeAndRecord, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
@@ -340,13 +340,31 @@ export default function workforce(pi: ExtensionAPI): void {
   const issueInputText = new Map<string, { issueId: string; text: string }>();
   const juryRounds = new Map<string, number>();
   const juryRowKeys = new Map<string, string>();
-  const juryNotices = new Map<string, { issueId: string; rowAsk?: string; message: string }>();
+  const juryNotices = new Map<string, { issueId: string; rowAsk?: string; message: string; keep?: boolean }>();
   const pendingJury = new Map<string, any>();
   const pendingJuryLoaded = new Set<string>();
   const juryDrainChains = new Map<string, Promise<void>>();
   const closedThisTurn = new Map<string, Set<string>>();
   const unjudgedRows = new Map<string, Set<string>>();
   const MAX_PENDING_JURY = 16;
+  // Sessions that had a message or a finished turn in this process.
+  const evidenceKnown = new Set<string>();
+  /** The session's evidence was cleared, or went with the process before a restart. A released
+   * row that is done but not checked has nothing left to be judged on: end its check visibly. */
+  function endReleased(ctx: ExtensionContext, session: string): void {
+    evidenceKnown.add(session);
+    if (!evidence.has(session)) evidence.set(session, []);
+    try {
+      for (const { session: home, issue, row } of finishedReleasedRows(ctx.cwd, session)) {
+        settleReleased(ctx.cwd, home, issue.id, row, "unchecked");
+        notify(ctx, `Workforce ${issue.id}: "${shortRowText(row.short, row.ask)}" could not be checked: ` +
+          "the turn was interrupted.", "warning");
+        const loop = loops.get(session);
+        const current = loop?.planned || String(loop?.worked?.key ?? "").split("\n").slice(2).join("\n");
+        if (loop && sameRowAsk(current, row.ask)) Object.assign(loop, { planned: "", worked: null });
+      }
+    } catch (error) { degrade(ctx, "released_row", error); }
+  }
   const guardStates = new Map<string, WorkItemGuardState>();
   const currentItemHints = new Map<string, string>();
   const seenAnswers = new Map<string, Map<string, string | null>>();
@@ -486,6 +504,7 @@ export default function workforce(pi: ExtensionAPI): void {
       }
     } catch { issue = undefined; asks = undefined; }
     rowAsk = fullAskFor(issue, asks, rowAsk);
+    if (isUnchecked(issue, asks, rowAsk)) rowAsk = "";
     const fullIssueAsk = issue ? issueAskFull(issue, asks) : "";
     const incoming = [fullIssueAsk, currentItemHints.get(session) || "", loop?.prompt || "", rowAsk]
       .filter(Boolean).join("\n");
@@ -698,8 +717,42 @@ export default function workforce(pi: ExtensionAPI): void {
     return Boolean(a) && a === norm(right);
   }
 
+  const mergeTags = (list: any[]) => ({ kinds: [...new Set(list.flatMap((tags) => tags.kinds ?? []))],
+    senses: [...new Set(list.flatMap((tags) => tags.senses ?? []))] });
+  const uncheckedRows = (issue: any): any[] => (issue?.items ?? []).filter((item: any) =>
+    item && !item.channel && item.ask && item.freed === "unchecked");
+  /** `ask` is an unchecked row, or the message's own whole row that an unchecked row was split from. */
+  function isUnchecked(issue: any, asks: any, ask: string): boolean {
+    const norm = (value: unknown) => String(value ?? "").replace(/\s+/g, " ").trim();
+    const full = fullAskFor(issue, asks, ask);
+    const whole = sameRowAsk(full, issueAskFull(issue, asks));
+    return uncheckedRows(issue).some((row) => sameRowAsk(row.ask, ask) ||
+      (whole && norm(full).includes(norm(row.ask))));
+  }
+  /** Take the rows that are unchecked by now out of a saved docket, with the kinds and senses
+   * that no other row has. False when nothing is left to judge. */
+  function dropUnchecked(issue: any, snapshot: any): boolean {
+    const unchecked = uncheckedRows(issue);
+    if (!unchecked.length) return true;
+    if (snapshot.rowAsk) return !isUnchecked(issue, undefined, snapshot.rowAsk);
+    const left = issue.items.filter((item: any) =>
+      item && !item.channel && item.ask && !isUnchecked(issue, undefined, item.ask));
+    const ask = left.map((row: any) => fullAskFor(issue, undefined, row.ask)).join("\n");
+    // The same text: they were unchecked, and left out, before the docket was saved.
+    if (!ask || sameRowAsk(ask, snapshot.askText)) return Boolean(ask);
+    const asks = (snapshot.asks ?? []).filter((row: any) => !isUnchecked(issue, undefined, row.ask));
+    const [ended, kept] = [unchecked, left].map((rows) => Object.values(mergeTags(rows)).flat());
+    const keep = (tag: any) => !ended.includes(tag) || kept.includes(tag);
+    Object.assign(issue, { ask, askFull: ask });
+    Object.assign(snapshot, { askText: ask, asks: asks.length > 1 ? asks : [],
+      sources: (snapshot.sources ?? []).filter((source: any) => keep(source?.sense)) });
+    for (const field of ["useKinds", "useSenses", "seats", "missing"]) snapshot[field] = (snapshot[field] ?? []).filter(keep);
+    return snapshot.seats.length > 0;
+  }
+
   function juryNoticeStillOpen(cwd: string, session: string,
-    notice: { issueId: string; rowAsk?: string }): boolean {
+    notice: { issueId: string; rowAsk?: string; keep?: boolean }): boolean {
+    if (notice.keep) return true;
     try {
       const issue = loadIssue(cwd, session, notice.issueId);
       if (!issue || issue.state !== "open" || issueIsAnswered(issue)) return false;
@@ -1104,6 +1157,7 @@ export default function workforce(pi: ExtensionAPI): void {
         unjudgedNotice(ctx, session, snapshot.issueId, snapshot.rowKey || "", diagnostic);
         continue;
       }
+      if (!dropUnchecked(issue, snapshot)) continue;
       try {
         setJudgeStatus(ctx, judgeReadingStatus(snapshot.seats,
           snapshot.askText || snapshot.rowAsk || snapshot.issueId));
@@ -1403,7 +1457,8 @@ export default function workforce(pi: ExtensionAPI): void {
       checklistSynced.delete(session);
       absorbAllSessionChecklists(ctx.cwd, session);
       const text = String(event.text || "");
-      const userTyped = event.source === "user" && opensIssue(text) &&
+      // Pi sends "interactive" for typed text and "rpc" for API clients.
+      const userTyped = ["interactive", "rpc"].includes(event.source) && opensIssue(text) &&
         !PEER_NOTE_INPUT.test(text) && !/^\s*\[agent-msg\s/i.test(text);
       const released = userTyped ? releaseUserHeld(ctx.cwd, session) : 0;
       if (released) absorbAllSessionChecklists(ctx.cwd, session);
@@ -1439,6 +1494,7 @@ export default function workforce(pi: ExtensionAPI): void {
         toolCounts.set(session, 0);
         channels.set(session, emptyChannels());
         evidence.set(session, []);
+        endReleased(ctx, session);
         rowEvidenceStarts.set(session, new Map());
         failedAttempts.set(session, new Map());
         askRowCalls.set(session, new Map());
@@ -1461,6 +1517,7 @@ export default function workforce(pi: ExtensionAPI): void {
       toolCounts.set(session, 0);
       channels.set(session, emptyChannels());
       evidence.set(session, []);
+      endReleased(ctx, session);
       rowEvidenceStarts.set(session, new Map());
       failedAttempts.set(session, new Map());
       askRowCalls.set(session, new Map());
@@ -1805,6 +1862,9 @@ export default function workforce(pi: ExtensionAPI): void {
     // custom messages this handler added when the turn really ends, keeping their text.
     const finishEntries = (): any[] => {
       closedThisTurn.delete(session);
+      if (!["aborted", "error"].includes((event as any).outcome)) {
+        try { noteHeldTurn(ctx.cwd, session); } catch (error) { degrade(ctx, "held_turn", error); }
+      }
       if (!printMode) return event.entries;
       const added = Array.isArray(event.entries) ? event.entries.slice(incomingCount) : [];
       const dropped = added.filter((entry: any) => entry?.type === "custom_message");
@@ -1840,6 +1900,7 @@ export default function workforce(pi: ExtensionAPI): void {
           if (row && row.state === "closed" && !closedBefore.has(row.id)) noteClosedIssue(session, row.id);
         }
       } catch { /* closure bookkeeping is advisory */ }
+      if (!(event as any).toolResults?.length && !evidenceKnown.has(session)) endReleased(ctx, session);
       const active = resolveCurrentWork(ctx.cwd, session, issueId);
       if (!active) {
         closedThisTurn.delete(session);
@@ -1940,6 +2001,32 @@ export default function workforce(pi: ExtensionAPI): void {
       const workedNow = workedRowFor(loop);
       const bareContinueTurn = Boolean(turnOrigins.get(session)?.bareContinue);
       const bareCarryOnly = bareContinueTurn && !workedNow;
+      // Rows the user released that are finished but not checked bring their own tags to the
+      // WIDEN line, the gate and the jury, next to those of the current request.
+      // A row whose juror failed three times waits for the next message, which ends its check.
+      const released = (loop?.unjudged ?? 0) < 3 ? finishedReleasedRows(ctx.cwd, session) : [];
+      const askRows = (target: any): any[] => (target?.items ?? []).filter((item: any) =>
+        item && !item.channel && item.ask && (!item.fallback || item.freed));
+      // The current request is nothing but released rows, each judged on its own when finished.
+      const askedNow = workedNow?.row ? [workedNow.row] : askRows(workedNow?.rowIssue ?? issue);
+      const onlyReleased = askedNow.some((item) => item.freed && itemDone(item)) &&
+        askedNow.every((item) => item.freed);
+      const unchecked = uncheckedRows(issue);
+      if (unchecked.length) {
+        // Nothing may be demanded for these: go on with what else the message asked.
+        const items = askRows(issue).filter((item) => !isUnchecked(issue, work.asks, item.ask));
+        const ask = items.map((item) => item.ask).join("\n");
+        // A row without own tags keeps those of the message that no unchecked row brought.
+        const ended = mergeTags(unchecked);
+        const rest = { kinds: (issue.kinds ?? []).filter((kind: any) => !ended.kinds.includes(kind)),
+          senses: (issue.senses ?? []).filter((sense: any) => !ended.senses.includes(sense)) };
+        const tags = mergeTags(items.filter((item) => !item.freed).map((item) =>
+          item.kinds?.length || item.senses?.length ? item : rest));
+        issue = { ...issue, ...tags, items, ask, askFull: ask };
+        work = { ...work, issue, asks: { ...work.asks, prompt: ask, promptFull: ask, items } };
+      }
+      const turnTags = mergeTags([bareCarryOnly ? {} : rowTagChoice(workedNow?.row, issue.kinds, issue.senses),
+        ...released.map((entry) => rowTagChoice(entry.row, entry.issue.kinds, entry.issue.senses))]);
       const rowStarts = rowEvidenceStarts.get(session) ?? new Map<string, number>();
       rowEvidenceStarts.set(session, rowStarts);
       const fullIssueAskNow = issueAskFull(issue, work.asks);
@@ -1974,9 +2061,10 @@ export default function workforce(pi: ExtensionAPI): void {
             ...(failedSearchError ? { failedSearchError } : {}) });
       };
       const tryJury = async (targetWork: { issue: any; asks: any }, targetId: string,
-        rowOptions: { rowAsk?: string; rowStatus?: string; rowKinds?: any[]; rowSenses?: any[] } = {},
+        rowOptions: { rowAsk?: string; rowStatus?: string; rowKinds?: any[]; rowSenses?: any[];
+          releasedIn?: string } = {},
         passedUnused?: any):
-        Promise<{ continue: boolean; entries: any[]; unjudged?: boolean }> => {
+        Promise<{ continue: boolean; entries: any[]; unjudged?: boolean; capped?: boolean }> => {
         if (juryDisabled) return { continue: false, entries: event.entries };
         const targetIssue = targetWork.issue;
         if (!rowOptions.rowAsk && issueIsAnswered(targetIssue) &&
@@ -2001,10 +2089,10 @@ export default function workforce(pi: ExtensionAPI): void {
           const thresholds = loadThresholds();
           const blind = sampleRate("OWF_BLIND_SAMPLE", thresholds?.samples?.blind ?? 20);
           const audit = sampleRate("OWF_AUDIT_SAMPLE", thresholds?.samples?.audit ?? 5);
-          const useKinds = bareCarryOnly ? []
+          const useKinds = bareCarryOnly && !rowOptions.releasedIn ? []
             : (Array.isArray(rowOptions.rowKinds) && rowOptions.rowKinds.length
               ? rowOptions.rowKinds : (targetIssue.kinds || []));
-          const useSenses: any[] = bareCarryOnly ? []
+          const useSenses: any[] = bareCarryOnly && !rowOptions.releasedIn ? []
             : (Array.isArray(rowOptions.rowSenses) && rowOptions.rowSenses.length
               ? rowOptions.rowSenses.slice()
               : (Array.isArray(targetIssue.senses) ? targetIssue.senses.slice() : []));
@@ -2041,7 +2129,7 @@ export default function workforce(pi: ExtensionAPI): void {
           };
           let decision = seat(seatInput);
           const ownDocketEmpty = ownSensesBeforeAsks.length === 0 && gateKinds.length === 0;
-          if (ownDocketEmpty && !decision.trips.length && !targetIssue.injected &&
+          if (!rowOptions.releasedIn && ownDocketEmpty && !decision.trips.length && !targetIssue.injected &&
               qualifiesCarriedTurn(session) &&
               !process.env.PI_WORKFORCE_CHILD && !process.env.PI_WORKFORCE_JUROR) {
             const carried = carriedDocket(ctx.cwd, session, [targetId, issueId]);
@@ -2061,7 +2149,7 @@ export default function workforce(pi: ExtensionAPI): void {
             const message = `Workforce jury ${targetId}: cap 3 reached; ask remains open.`;
             setJuryCapNotice(ctx, session, targetId, message, rowOptions.rowAsk);
             refreshWorkforceUi(ctx, session, issueId);
-            return { continue: false, entries: event.entries };
+            return { continue: false, entries: event.entries, capped: true };
           }
           const allItems = Array.isArray(targetWork.asks?.items) ? targetWork.asks.items : [];
           const recordItems = Array.isArray(targetIssue.items) ? targetIssue.items : [];
@@ -2115,7 +2203,7 @@ export default function workforce(pi: ExtensionAPI): void {
           let outcome: any;
           try {
             outcome = await judgeAndRecord({
-              cwd: ctx.cwd, sessionId: session,
+              cwd: ctx.cwd, sessionId: rowOptions.releasedIn ?? session,
               issue: { ...targetIssue, id: targetId, kinds: useKinds, senses: useSenses },
               ask: askText, reply, evidence: evidenceRows, docket, missing: missingChannels,
               earlierReplies: earlierRepliesOf(targetIssue),
@@ -2149,11 +2237,41 @@ export default function workforce(pi: ExtensionAPI): void {
                   content: "Stop hook reported a problem:\n" + continuationReason(outcome.verdict, missingChannels, unused, numericCounts), display: false }],
               };
             }
+            if (rowOptions.releasedIn) {
+              // The row is done, so nothing would ask again: say it at the third "no" itself.
+              setJuryCapNotice(ctx, session, targetId,
+                `Workforce jury ${targetId}: cap 3 reached; ask remains open.`, rowOptions.rowAsk);
+              juryNotices.get(session)!.keep = true;
+              refreshWorkforceUi(ctx, session, issueId);
+              return { continue: false, entries: event.entries, capped: true };
+            }
           } else {
             juryRounds.set(session, 0);
           }
-        } catch (error) { degrade(ctx, "jury", error); }
+        } catch (error) {
+          degrade(ctx, "jury", error);
+          return { continue: false, entries: event.entries, unjudged: true };
+        }
         return { continue: false, entries: event.entries };
+      };
+      const judgeReleased = async () => {
+        for (const { session: releasedIn, issue: rowIssue, row } of released) {
+          // A message that arrives while a juror reads ends the check.
+          const waits = () => finishedReleasedRows(ctx.cwd, session).some((entry) =>
+            entry.row.freed === row.freed && sameRowAsk(entry.row.ask, row.ask));
+          if (!waits()) continue;
+          // While an agent or script runs the row keeps its mark for a later stop.
+          if (ownSessionBusy(ctx, session)) return undefined;
+          const outcome = await tryJury({ issue: rowIssue, asks: undefined }, rowIssue.id,
+            { rowAsk: row.ask, rowStatus: row.status, rowKinds: row.kinds, rowSenses: row.senses, releasedIn },
+            unusedForAsk(fullAskFor(rowIssue, undefined, row.ask)));
+          if (outcome.continue && waits()) return { entries: outcome.entries, continue: true };
+          if (!outcome.unjudged) {
+            try { settleReleased(ctx.cwd, releasedIn, rowIssue.id, row, outcome.capped ? "capped" : undefined); }
+            catch (error) { degrade(ctx, "released_row", error); }
+          } else if (loop) loop.unjudged = (loop.unjudged ?? 0) + 1;
+        }
+        return undefined;
       };
       try {
         const stopClaim = claimTrips({ reply, evidence: evidenceRows, injected: Boolean(issue.injected),
@@ -2165,8 +2283,7 @@ export default function workforce(pi: ExtensionAPI): void {
         const stopTrips = stopClaim.trips.filter((trip: string) =>
           trip !== "stuck" || (stopWebTool && !stopRowWidened));
         const stopStuck = stopWebTool && !stopRowWidened ? stopClaim.stuck : null;
-        const stopTags = bareCarryOnly ? { kinds: [], senses: [] }
-          : rowTagChoice(workedNow?.row, issue.kinds, issue.senses);
+        const stopTags = turnTags;
         const stopKinds = stopTags.kinds.map((kind: any) =>
           typeof kind === "string" ? hitForKind(kind) : kind).filter(Boolean) as any[];
         const stopAsk: any = { injected: Boolean(issue.injected), senses: stopTags.senses,
@@ -2254,8 +2371,7 @@ export default function workforce(pi: ExtensionAPI): void {
         const worked = workedNow;
         const gateUnused = unusedForAsk(fullAskFor(issue, work.asks,
           worked?.rowAsk || loop?.planned || fullIssueAskNow || work.asks?.prompt || issue.ask || ""));
-        const gateTags = bareCarryOnly ? { kinds: [], senses: [] }
-          : rowTagChoice(worked?.row, issue.kinds, issue.senses);
+        const gateTags = turnTags;
         const gateKinds = gateTags.kinds.map((kind: any) =>
           typeof kind === "string" ? hitForKind(kind) : kind).filter(Boolean) as any[];
         const askForGate: any = { injected: Boolean(issue.injected), senses: gateTags.senses,
@@ -2378,7 +2494,9 @@ export default function workforce(pi: ExtensionAPI): void {
           }
         }
         const planTurn = Boolean(loop && loop.phase === "plan" && loop.planned);
-        if (!juryDisabled && !planTurn) {
+        const releasedOutcome = await judgeReleased();
+        if (releasedOutcome) return releasedOutcome;
+        if (!juryDisabled && !planTurn && !onlyReleased) {
           let targetWork = { issue, asks: work.asks };
           let targetId = issueId;
           let rowOptions: { rowAsk?: string; rowStatus?: string; rowKinds?: any[]; rowSenses?: any[] } = {};
@@ -2410,6 +2528,10 @@ export default function workforce(pi: ExtensionAPI): void {
             rowOptions.rowAsk ? unusedForAsk(fullAskFor(issue, work.asks, rowOptions.rowAsk)) : undefined);
           if (outcome.continue) return { entries: outcome.entries, continue: true };
         }
+      } else {
+        // The gate never runs on a side question's turn; the released rows' jurors do.
+        const releasedOutcome = await judgeReleased();
+        if (releasedOutcome) return releasedOutcome;
       }
       if (loopDisabled || !loop) {
         refreshWorkforceUi(ctx, session, issueId);

@@ -155,6 +155,12 @@ export function isUserHeld(item: any): boolean {
   const waitingOn = String(item.waitingOn ?? "").trim().toLowerCase();
   return waitingOn === "user";
 }
+const DROPPED_STATUS = /^(?:dropped|withdrawn|cancell?ed|n\/a|not needed|superseded)$/;
+/** `freed` on an issue record's row: the time the user released it, or how its check ended: "checked"
+ * (or nothing to check), "capped" (a third "no") or "unchecked" (its evidence was gone). */
+export function releaseUnchecked(item: any): boolean {
+  return Boolean(item?.freed) && !["checked", "capped", "unchecked"].includes(item.freed);
+}
 export function canonicalStatus(value: unknown): string {
   const word = String(value ?? "open").trim().toLowerCase().replace(/\.+$/, "") || "open";
   return USER_HOLD_STATUS.test(word) ? "waiting: user" : word;
@@ -251,6 +257,14 @@ export function promptHoldSpec(prompt: string): PromptHold {
     else all = true;
   }
   return { active: true, all, afterFirst, specific: [...specific] };
+}
+/** True when the wording holds the message itself. promptHoldSpec also fires on a mere word
+ * ("Fix the pause button", "keep the file open"), which held nothing. */
+const WHOLE_HOLD_RX = /\bhold\s+off\b|\b(?:pause|hold|leave|keep|put)\s+(?:it|this|that|them|everything|the\s+(?:work|job|task))\b/i;
+export function holdsWholeMessage(prompt: string): boolean {
+  const text = String(prompt || "").replace(/[\u2018\u2019]/g, "'");
+  return promptHoldSpec(text).all &&
+    [UNTIL_USER_RX, NOT_YET_RX, WHOLE_HOLD_RX].some((pattern) => pattern.test(text));
 }
 /** True when the row at this zero-based position is held by the user's prompt. */
 export function promptHoldsRow(spec: PromptHold | null | undefined, index: number, count: number): boolean {
@@ -350,6 +364,8 @@ export function stampItem(issue: NonNullable<ChecklistLedger["issues"][number]>,
   }
   if (Object.keys(times).length) issue.done_at = times;
   else delete issue.done_at;
+  if (releaseUnchecked(item) && DROPPED_STATUS.test(statusWord(item))) item.freed = "checked";
+  else if (item.freed && !releaseUnchecked(item) && !itemDone(item)) delete item.freed;
 }
 export function bareID(value: unknown): string {
   const text = String(value || "");
@@ -407,6 +423,7 @@ export function readFile(text: string): ChecklistFile | null {
       ...(typeof item.reason === "string" && item.reason.trim() ? { reason: askCut(item.reason) } : {}),
       ...(typeof item.waitingOn === "string" && item.waitingOn.trim() ? { waitingOn: askCut(item.waitingOn) } : {}),
       ...(typeof item.continues === "string" && item.continues.trim() ? { continues: item.continues.slice(0, CARRY_ASK) } : {}),
+      ...(typeof item.freed === "string" ? { freed: item.freed } : {}),
       ...(Array.isArray(item.kinds) ? { kinds: item.kinds } : {}),
       ...(Array.isArray(item.senses) ? { senses: item.senses } : {}),
     };
@@ -424,6 +441,7 @@ export function readFile(text: string): ChecklistFile | null {
       session: typeof row.session === "string" ? row.session : null,
       proof: typeof row.proof === "string" ? askCut(row.proof) : null,
       ...(typeof row.waitingOn === "string" && row.waitingOn.trim() ? { waitingOn: askCut(row.waitingOn) } : {}),
+      ...(typeof row.freed === "string" ? { freed: row.freed } : {}),
       ...(Array.isArray(row.kinds) ? { kinds: row.kinds } : {}),
       ...(Array.isArray(row.senses) ? { senses: row.senses } : {}),
     };
@@ -476,6 +494,7 @@ export function absorbCarried(ledger: ChecklistLedger, rows: ChecklistRow[] | un
       if (newProof) { item.proof = row.proof; delete item.reason; delete item.waitingOn; }
       if (row.waitingOn) item.waitingOn = row.waitingOn;
       if (item.fallback === true && !itemDone(row)) { delete item.fallback; delete item.asked; }
+      if (row.freed && isUserHeld(item)) item.freed = row.freed;
       item.status = row.status;
       stampItem(issue, item, opts.at);
       touched = true;
@@ -494,8 +513,9 @@ export function foreignCarried(rows: ChecklistRow[] | undefined, sessionId: stri
   }
   return out;
 }
+/** `opts.freed`: the unchecked release mark of a whole-message row that this file splits up. */
 export function absorbFile(ledger: ChecklistLedger, issueId: string, file: ChecklistFile,
-  opts: { at?: string | null } = {}): boolean {
+  opts: { at?: string | null; freed?: unknown } = {}): boolean {
   if (!ledger || !issueId || !file) return false;
   const issue = (ledger.issues || []).find((row) => row && row.id === issueId);
   if (!issue) return false;
@@ -522,6 +542,7 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
       if (JSON.stringify([item.kinds, item.senses]) !== before) changed = true;
       const duplicate = byAsk.get(existingKey);
       if (duplicate) {
+        if (releaseUnchecked(item)) duplicate.freed = item.freed;
         if (itemDone(item) && !itemDone(duplicate)) {
           duplicate.status = item.status;
           stampItem(issue, duplicate, opts.at);
@@ -585,6 +606,7 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
         }
         if (JSON.stringify([prior.kinds, prior.senses]) !== priorTagsBefore) changed = true;
         const older = issue.state === "closed" && itemDone(prior) && !itemDone(row);
+        if (row.freed && isUserHeld(prior) && !rowUserHeld) prior.freed = row.freed;
         if (prior.status !== nextStatus && !older) {
           prior.status = nextStatus;
           changed = true;
@@ -612,6 +634,7 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
       if (opts.at) entry.at = opts.at;
       if (row.fallback === true && fallbacks.has(row.ask)) entry.fallback = true;
       if (row.toolAdded === true) entry.toolAdded = true;
+      if (opts.freed) entry.freed = opts.freed;
       if (link) entry.continues = link;
       if (Array.isArray(row.kinds)) entry.kinds = row.kinds.slice();
       if (Array.isArray(row.senses)) entry.senses = row.senses.slice();
