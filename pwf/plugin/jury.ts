@@ -56,6 +56,7 @@ export const EVIDENCE_OUTPUT_LIMIT = 1500;
 export const EVIDENCE_NEWEST_WEB_CALLS = 8;
 export const EVIDENCE_NEEDED_OUTPUT_LIMIT = 800;
 export const EVIDENCE_NEWEST_OUTPUT_LIMIT = 400;
+export const EVIDENCE_OUTPUT_MAX = 4000;
 export const EVIDENCE_MIN_OUTPUT = 200;
 export const EVIDENCE_INPUT_LIMIT = 2000;
 export const EVIDENCE_OLD_INPUT_LIMIT = 160;
@@ -361,17 +362,34 @@ export function composePrompt(input: any): string {
         if (tierA !== tierB) return tierA - tierB;
         return b.index - a.index;
       });
+      const minCutFor = (item: any): number =>
+        evidenceCutMarker(item.output.length).length + EVIDENCE_MIN_OUTPUT;
+      const validAllocation = (item: any, allocation: number): boolean =>
+        allocation >= item.output.length || allocation >= minCutFor(item);
+      // First give every call its tier's starting amount in priority order.
       for (const item of priority) {
         if (remaining <= 0) break;
         const desired = Math.min(item.output.length, capForTier(tierOf(item), item));
         if (desired <= 0) continue;
         const allocation = Math.min(desired, remaining);
-        if (allocation < item.output.length) {
-          const minCut = evidenceCutMarker(item.output.length).length + EVIDENCE_MIN_OUTPUT;
-          if (allocation < minCut) continue;
-        }
+        if (!validAllocation(item, allocation)) continue;
         allocations.set(item.index, allocation);
         remaining -= allocation;
+      }
+      // Then hand out what is left in the same order until each output is
+      // complete (capped at 4000) or the budget is spent.
+      for (const item of priority) {
+        if (remaining <= 0) break;
+        const current = allocations.get(item.index) ?? 0;
+        const target = Math.min(item.output.length, EVIDENCE_OUTPUT_MAX);
+        if (current >= target) continue;
+        const add = Math.min(target - current, remaining);
+        if (add <= 0) continue;
+        const next = current + add;
+        if (!validAllocation(item, next)) continue;
+        if (next < target && add < EVIDENCE_MIN_OUTPUT) continue;
+        allocations.set(item.index, next);
+        remaining -= add;
       }
     }
     const entryLines = state.listed.map((item) => {

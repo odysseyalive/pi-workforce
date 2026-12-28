@@ -33,6 +33,7 @@ export interface GateAsk {
   blocker?: string;
   blockerScope?: "outside" | "project";
   trigger?: "ask" | "reply" | "stuck" | string;
+  noWebTool?: boolean;
 }
 
 export function blockingSenses(ask: GateAsk | null | undefined): string[] {
@@ -136,6 +137,9 @@ export function reasonFor(missing: string[], ask: GateAsk, unused?: GateUnused, 
         action = failed + "Try once more with other words; if it fails again, " +
           "say so in the answer and stop. ";
       }
+    } else if (ask?.noWebTool && scope === "outside") {
+      action = "You have no web tool. Say in your report which outside question is " +
+        "open and what you checked, so that it can be looked up. ";
     } else {
       action = named.length
         ? "Open " + targets + " now. "

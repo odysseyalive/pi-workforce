@@ -1338,14 +1338,20 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
   }
 }
 
-export function registerNestedStepCap(pi: ExtensionAPI): void {
-  if (!process.env.PI_WORKFORCE_CHILD) return;
+export interface NestedStepCapState {
+  turns: () => number;
+  cap: () => number;
+  atCap: () => boolean;
+}
+
+export function registerNestedStepCap(pi: ExtensionAPI): NestedStepCapState | undefined {
+  if (!process.env.PI_WORKFORCE_CHILD) return undefined;
   const envCapRaw = Number(process.env.PI_WORKFORCE_STEPS || 0);
   const envCap = Number.isInteger(envCapRaw) && envCapRaw > 0 ? envCapRaw : 0;
   const stepsFile = process.env[PI_WORKFORCE_STEPS_FILE_ENV] || "";
   const fileCap = stepsFile ? readStepCapFile(stepsFile)?.cap ?? 0 : 0;
   const initialCap = Math.max(envCap, fileCap);
-  if (initialCap <= 0) return;
+  if (initialCap <= 0) return undefined;
   const currentCap = (): number => {
     const file = stepsFile ? readStepCapFile(stepsFile) : undefined;
     const fresh = file && file.cap > 0 ? file.cap : 0;
@@ -1399,6 +1405,11 @@ export function registerNestedStepCap(pi: ExtensionAPI): void {
       };
     }
   });
+  return {
+    turns: () => turns,
+    cap: () => currentCap(),
+    atCap: () => stepCapReached(turns, currentCap()),
+  };
 }
 
 export interface LiveAgentSnapshot {

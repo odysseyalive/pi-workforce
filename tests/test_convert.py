@@ -2105,6 +2105,67 @@ class SourcePrivacyTests(unittest.TestCase):
         self.assertEqual([], home_offenders, "\n".join(home_offenders))
         self.assertEqual([], handover_offenders, "\n".join(handover_offenders))
 
+    def test_probe_result_and_scripts_are_in_privacy_scan(self):
+        walked = {path.relative_to(ROOT).as_posix()
+                  for path in self._walk_repo_files()}
+        for rel in ("tests/probes/evidence/P12/result.json",
+                    "tests/probes/run.py",
+                    "tests/probes/report.py",
+                    "tests/probes/fixtures/capability-extension.ts"):
+            self.assertIn(rel, walked, rel)
+
+    @unittest.skipUnless(shutil.which("git"), "git is not on PATH")
+    def test_probe_raw_dumps_are_ignored_and_not_tracked(self):
+        for ignored in ("tests/probes/evidence/P12/parent.jsonl",
+                        "tests/probes/evidence/P12/parent.stderr",
+                        "tests/probes/evidence/P12/isolation.json",
+                        "tests/probes/evidence/P12/sessions/session.jsonl",
+                        "tests/probes/evidence/P99/trace.jsonl"):
+            completed = subprocess.run(
+                ["git", "-C", str(ROOT), "check-ignore", "-q", "--no-index",
+                 ignored],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(0, completed.returncode,
+                             "%s: %s" % (ignored, completed.stderr.decode("utf-8", "replace")))
+        completed = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-z", "--",
+             "tests/probes/evidence"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(0, completed.returncode,
+                         completed.stderr.decode("utf-8", "replace"))
+        tracked = [entry for entry in completed.stdout.decode("utf-8").split("\0")
+                   if entry]
+        historical = {"P00", "P01", "P02", "P03", "P04", "P05",
+                      "P06", "P07", "P08", "P09", "P10"}
+        allowed_clean = {"tests/probes/evidence/failures.jsonl",
+                         "tests/probes/evidence/expectation-resolutions.jsonl"}
+        unexpected = []
+        for rel in tracked:
+            name = rel.rsplit("/", 1)[-1]
+            if not (name.endswith(".jsonl") or name.endswith(".stderr")
+                    or name == "isolation.json"):
+                continue
+            parts = rel.split("/")
+            if len(parts) >= 5 and parts[3] in historical:
+                continue
+            if rel in allowed_clean:
+                continue
+            unexpected.append(rel)
+        self.assertEqual([], unexpected, "\n".join(unexpected))
+        p12 = sorted(rel for rel in tracked
+                     if rel.startswith("tests/probes/evidence/P12/"))
+        self.assertEqual(["tests/probes/evidence/P12/result.json"], p12)
+        result_text = (ROOT / "tests" / "probes" / "evidence" / "P12" /
+                       "result.json").read_text(encoding="utf-8")
+        self.assertNotIn("/home/", result_text)
+        self.assertNotIn("/Users/", result_text)
+        self.assertNotIn("sessionId", result_text)
+        self.assertNotIn("session_id", result_text)
+        self.assertNotIn(".jsonl", result_text)
+        self.assertNotIn(".stderr", result_text)
+        self.assertNotIn("isolation.json", result_text)
+        self.assertNotIn("sessions/", result_text)
+
     def test_source_and_test_files_avoid_listed_private_names(self):
         override = os.environ.get("PWF_PRIVATE_NAMES")
         names_path = (Path(override).expanduser() if override

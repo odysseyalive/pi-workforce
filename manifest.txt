@@ -93,6 +93,7 @@ pwf/plugin/asks.ts	0644
 pwf/plugin/background.ts	0644
 pwf/plugin/blueprint.ts	0644
 pwf/plugin/checklist.ts	0644
+pwf/plugin/child-stuck.ts	0644
 pwf/plugin/classify.ts	0644
 pwf/plugin/config.ts	0644
 pwf/plugin/dispatch.ts	0644

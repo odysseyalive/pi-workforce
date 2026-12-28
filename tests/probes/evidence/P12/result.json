@@ -1,0 +1,41 @@
+{
+  "facts": [
+    {
+      "class": "MEASURED",
+      "evidence": "P12/result.json; tests/probes/run.py; tests/probes/fixtures/capability-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P12.CHILD_JSON_CONTINUATION",
+      "probe": "P12",
+      "status": "PASS",
+      "summary": "A JSON-mode child turn_end continuation reaches the next model request and final result."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P12/result.json; tests/probes/run.py; tests/probes/fixtures/capability-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P12.CHILD_RPC_CONTINUATION",
+      "probe": "P12",
+      "status": "PASS",
+      "summary": "An RPC-mode child turn_end continuation reaches the model and settles on the final result."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P12/result.json; tests/probes/run.py; tests/probes/fixtures/capability-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P12.STEP_ACCOUNTING",
+      "probe": "P12",
+      "status": "PASS",
+      "summary": "A continued child counts the continuation turn in turn_end/step accounting; the cap sees step 2."
+    },
+    {
+      "class": "MEASURED",
+      "evidence": "P12/result.json; tests/probes/run.py; tests/probes/fixtures/capability-extension.ts; tests/probes/fixtures/scripted-provider.ts",
+      "id": "P12.CAP_NO_BYPASS",
+      "probe": "P12",
+      "status": "PASS",
+      "summary": "When the cap handler runs first and reaches the cap, a continuation check suppresses the extra turn."
+    }
+  ],
+  "piVersion": "1.12.0",
+  "probe": "P12",
+  "status": "PASS",
+  "timestamp": "2026-12-28T08:38:33.733793+00:00",
+  "title": "Child continuation and step-cap accounting"
+}

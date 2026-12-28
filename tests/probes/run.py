@@ -2,8 +2,9 @@
 """Run Pi Workforce Phase 0 capability probes with strict process isolation.
 
 Python 3.6+ stdlib only. Every Pi process receives a temporary HOME, agent dir,
-and session dir. Raw protocol output and probe traces are retained per probe;
-temporary fixture trees and session copies are cleaned after evidence capture.
+and session dir. Raw protocol output and probe traces are written per probe as
+local ignored artifacts; the clean result record is committed. Temporary fixture
+trees and session copies are cleaned after evidence capture.
 """
 from __future__ import print_function
 
@@ -25,7 +26,7 @@ FIXTURES = PROBE_DIR / "fixtures"
 PROVIDER = FIXTURES / "scripted-provider.ts"
 CAPABILITY = FIXTURES / "capability-extension.ts"
 EVIDENCE = PROBE_DIR / "evidence"
-PROBE_IDS = ["P00", "P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09", "P10"]
+PROBE_IDS = ["P00", "P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09", "P10", "P12"]
 
 
 def utc_now():
@@ -618,10 +619,114 @@ def probe_p10(h):
     return result
 
 
+def probe_p12(h):
+    result = Result("P12", "Child continuation and step-cap accounting")
+
+    def child_assistants(path):
+        events = read_jsonl(path) if path.exists() else []
+        messages = [event["message"] for event in events
+                    if event.get("type") == "message_end"
+                    and event.get("message", {}).get("role") == "assistant"]
+        return messages
+
+    def requests_starting_with(prompt):
+        found = []
+        for record in h.traces("request"):
+            messages = record.get("messages", [])
+            if any(message.get("role") == "user" and text_of(message) == prompt
+                   for message in messages):
+                found.append(record)
+        return found
+
+    def has_continuation(record):
+        return any(text_of(message) == "P12_CHILD_CONTINUATION"
+                   for message in record.get("messages", []))
+
+    run = h.run_json("P12_SPAWN", extra_env={
+        "PWF_SPAWN_KIND": "P12JSON", "PWF_PROBE_CHILD_CONTINUE": "1",
+    })
+    child_path = h.artifact / "child-P12JSON.jsonl"
+    assistants = child_assistants(child_path)
+    completes = [record for record in h.traces("child_complete")
+                 if record.get("childProbe") == "P12JSON"]
+    child_requests = requests_starting_with("P12_CHILD")
+    result.check("P12.CHILD_JSON_CONTINUATION",
+                 run["returncode"] == 0 and bool(completes and completes[0].get("code") == 0)
+                 and len(assistants) == 2 and len(child_requests) == 2
+                 and has_continuation(child_requests[-1])
+                 and any("CUSTOM_SEEN:P12_CHILD_CONTINUATION" in text_of(message)
+                         for message in assistants),
+                 "A JSON-mode child turn_end continuation reaches the next model request and final result.",
+                 "P12/result.json; tests/probes/run.py; tests/probes/fixtures/capability-extension.ts; tests/probes/fixtures/scripted-provider.ts")
+
+    rpc = h.rpc(name="child-rpc", extra_env={
+        "PI_WORKFORCE_CHILD": "probe", "PI_WORKFORCE_JUROR": "",
+        "PI_WORKFORCE_DEPTH": "1", "PWF_PROBE_CHILD_CONTINUE": "1",
+    })
+    try:
+        rpc.prompt("P12_RPC_CHILD")
+        code = rpc.close()
+    finally:
+        if rpc.process.poll() is None:
+            rpc.close()
+    rpc_assistants = [record["message"] for record in rpc.records
+                      if record.get("type") == "message_end"
+                      and record.get("message", {}).get("role") == "assistant"]
+    settled = [record for record in rpc.records if record.get("type") == "agent_settled"]
+    rpc_requests = requests_starting_with("P12_RPC_CHILD")
+    result.check("P12.CHILD_RPC_CONTINUATION",
+                 code == 0 and bool(settled) and settled[-1].get("aborted") is False
+                 and len(rpc_assistants) == 2 and len(rpc_requests) == 2
+                 and has_continuation(rpc_requests[-1])
+                 and any("CUSTOM_SEEN:P12_CHILD_CONTINUATION" in text_of(message)
+                         for message in rpc_assistants),
+                 "An RPC-mode child turn_end continuation reaches the model and settles on the final result.",
+                 "P12/result.json; tests/probes/run.py; tests/probes/fixtures/capability-extension.ts; tests/probes/fixtures/scripted-provider.ts")
+
+    capped = h.run_json("P12_SPAWN", "cap2", extra_env={
+        "PWF_SPAWN_KIND": "P12CAP2", "PWF_PROBE_CHILD_CONTINUE": "1",
+        "PWF_PROBE_STEP_CAP": "2",
+    })
+    cap2_counts = [record.get("count") for record in h.traces("step_count")
+                   if record.get("cap") == 2]
+    cap2_requests = requests_starting_with("P12_CAP_TWO_CHILD")
+    cap2_assistants = child_assistants(h.artifact / "child-P12CAP2.jsonl")
+    cap2_caps = [record for record in h.traces("step_cap") if record.get("cap") == 2]
+    result.check("P12.STEP_ACCOUNTING",
+                 capped["returncode"] == 0 and cap2_counts == [1, 2]
+                 and len(cap2_requests) == 2 and has_continuation(cap2_requests[-1])
+                 and len(cap2_assistants) == 2 and bool(cap2_caps)
+                 and cap2_caps[-1].get("count") == 2 and cap2_caps[-1].get("final") is True
+                 and not [record for record in h.traces("step_abort")
+                          if record.get("count") == 2 and record.get("cap") == 2],
+                 "A continued child counts the continuation turn in turn_end/step accounting; the cap sees step 2.",
+                 "P12/result.json; tests/probes/run.py; tests/probes/fixtures/capability-extension.ts; tests/probes/fixtures/scripted-provider.ts")
+
+    capped_one = h.run_json("P12_SPAWN", "cap1", extra_env={
+        "PWF_SPAWN_KIND": "P12CAP1", "PWF_PROBE_CHILD_CONTINUE": "1",
+        "PWF_PROBE_STEP_CAP": "1",
+    })
+    cap1_counts = [record.get("count") for record in h.traces("step_count")
+                   if record.get("cap") == 1]
+    cap1_requests = requests_starting_with("P12_CAP_ONE_CHILD")
+    cap1_assistants = child_assistants(h.artifact / "child-P12CAP1.jsonl")
+    suppressed = [record for record in h.traces("continuation_suppressed_cap")
+                  if record.get("count") == 1]
+    result.check("P12.CAP_NO_BYPASS",
+                 capped_one["returncode"] == 0 and cap1_counts == [1]
+                 and len(cap1_requests) == 1 and not any(has_continuation(record) for record in cap1_requests)
+                 and len(cap1_assistants) == 1
+                 and "P12_CHILD_FIRST" in text_of(cap1_assistants[0])
+                 and bool(suppressed),
+                 "When the cap handler runs first and reaches the cap, a continuation check suppresses the extra turn.",
+                 "P12/result.json; tests/probes/run.py; tests/probes/fixtures/capability-extension.ts; tests/probes/fixtures/scripted-provider.ts")
+    return result
+
+
 PROBES = {
     "P00": probe_p00, "P01": probe_p01, "P02": probe_p02, "P03": probe_p03,
     "P04": probe_p04, "P05": probe_p05, "P06": probe_p06, "P07": probe_p07,
-    "P08": probe_p08, "P09": probe_p09, "P10": probe_p10,
+    "P08": probe_p08, "P09": probe_p09, "P10": probe_p10, "P12": probe_p12,
 }
 
 

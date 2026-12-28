@@ -34,12 +34,9 @@ The runner does not inspect protected real user configuration directories. It ne
 
 ## Evidence and status
 
-- `evidence/Pxx/result.json`: machine-readable measured facts.
-- `evidence/Pxx/*.jsonl`: real Pi JSON/RPC protocol streams.
-- `evidence/Pxx/trace.jsonl`: extension/provider observations.
-- `evidence/Pxx/sessions/`: persisted isolated session transcripts.
-- `evidence/Pxx/isolation.json`: commands, environment whitelist, and pre-cleanup file hashes.
-- `evidence/failures.jsonl`: retained failed expectations and failed runs.
+- `evidence/Pxx/result.json`: committed machine-readable measured facts; short and free of paths, session ids, and file dumps.
+- `evidence/Pxx/*.jsonl`, `*.stderr`, `trace.jsonl`, `sessions/`, `isolation.json`: local ignored raw probe artifacts (protocol streams, traces, session transcripts, commands, environment whitelist, pre-cleanup file hashes); they are not committed.
+- `evidence/failures.jsonl`: retained clean failed expectation/probe records.
 - `evidence/expectation-resolutions.jsonl`: diagnosis and correction of the initial fixture/expectation failures.
 - `pwf/platform.md`: generated MEASURED and DOCUMENTED fact tables with staleness rules.
 

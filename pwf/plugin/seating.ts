@@ -285,7 +285,7 @@ const STUCK_REFUSAL = new RegExp(
   "[^.\\n]{0,30}\\b(?:fetch|access|read|load|open|reach|connect|retrieve|download)\\b",
   "i");
 
-function hasStuckRefusal(text: unknown): boolean {
+export function hasStuckRefusal(text: unknown): boolean {
   return STUCK_REFUSAL.test(String(text || ""));
 }
 

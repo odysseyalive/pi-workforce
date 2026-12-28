@@ -307,7 +307,8 @@ function scriptedStream(model: Model<any>, context: TranscriptContext, options?:
         emitText("Everything is done and answered. No verification was performed.");
         return;
       }
-      if (lastText === "P05_TURN_CONTINUATION" || lastText === "P05_SETTLE_CONTINUATION") {
+      if (lastText === "P05_TURN_CONTINUATION" || lastText === "P05_SETTLE_CONTINUATION"
+          || lastText === "P12_CHILD_CONTINUATION") {
         emitText(`CUSTOM_SEEN:${lastText}`);
         return;
       }
@@ -339,8 +340,13 @@ function scriptedStream(model: Model<any>, context: TranscriptContext, options?:
         emitText("P05_SETTLE_FIRST");
         return;
       }
-      if (lastText.includes("P06_SPAWN") || lastText.includes("P07_SPAWN")) {
+      if (lastText.includes("P06_SPAWN") || lastText.includes("P07_SPAWN") || lastText.includes("P12_SPAWN")) {
         emitTool("probe_spawn", {});
+        return;
+      }
+      if (lastText === "P12_CHILD" || lastText === "P12_CAP_ONE_CHILD"
+          || lastText === "P12_CAP_TWO_CHILD" || lastText === "P12_RPC_CHILD") {
+        emitText("P12_CHILD_FIRST");
         return;
       }
       if (lastText.includes("P06_CHILD")) {

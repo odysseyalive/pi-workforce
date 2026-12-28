@@ -51,6 +51,11 @@ function longText(tag: string): string {
   return `HEAD-${tag}-` + "q".repeat(2500) + `-TAIL-${tag}`;
 }
 
+function fixedOutput(tag: string, length: number): string {
+  const prefix = `OUT-${tag}-`;
+  return prefix + "z".repeat(length - prefix.length);
+}
+
 function budgetFor(prompt: string): { body: string; evidenceBudget: number } {
   const marker = "## evidence\n";
   const start = prompt.indexOf(marker);
@@ -199,5 +204,135 @@ test("W5h: 218 neutral calls show web results at 1500, newest 40 useful, older c
     if (entry.hasOutput && entry.output !== "(none)") {
       assert.ok(entry.output.length >= 200, "no short output line for call " + entry.n);
     }
+  }
+});
+
+test("W5h: 12 neutral 3000-char calls show every output complete within the budget", async () => {
+  const { composePrompt, PROMPT_LIMIT, EVIDENCE_LIMIT } = await import("../pwf/plugin/jury.ts");
+  const evidence: any[] = [];
+  for (let i = 0; i < 12; i += 1) {
+    evidence.push({
+      name: "bash", status: "completed",
+      input: { command: `python3 step-${i}.py` },
+      output: fixedOutput(`step-${i}`, 3000),
+    });
+  }
+  const prompt = composePrompt({
+    ask: { prompt: "x", kinds: [], senses: ["sight"] },
+    reply: "R",
+    docket: { senses: ["sight"], asks: [] },
+    evidence,
+  });
+  assert.ok(prompt.length <= PROMPT_LIMIT, "prompt fits PROMPT_LIMIT");
+  assert.ok(EVIDENCE_LIMIT >= 40000, "evidence budget is unchanged");
+  const { body, evidenceBudget } = budgetFor(prompt);
+  assert.ok(body.length <= evidenceBudget, "evidence body fits its budget");
+  const entries = parseEntries(body);
+  assert.equal(entries.length, 12);
+  for (const entry of entries) {
+    assert.equal(entry.hasOutput, true, "call " + entry.n + " has an output line");
+    assert.equal(entry.output, evidence[entry.n - 1].output,
+      "call " + entry.n + " shows its complete 3000-char output");
+    assert.equal(entry.output.length, 3000);
+  }
+  assert.equal(body.includes("output cut:"), false, "no output is cut");
+  assert.equal(body.includes("(output cut;"), false, "no short cut note");
+});
+
+test("W5h: leftover fills outputs in priority order and caps each call at 4000", async () => {
+  const { composePrompt, PROMPT_LIMIT } = await import("../pwf/plugin/jury.ts");
+  const evidence: any[] = [
+    { name: "web_search", status: "completed", input: { query: "older web" },
+      output: fixedOutput("web-old", 9000) },
+    { name: "web_search", status: "completed", input: { query: "newer web" },
+      output: fixedOutput("web-new", 9000) },
+    { name: "read", status: "error", input: { path: "src/broken.ts" },
+      output: fixedOutput("failed", 9000) },
+    { name: "read", status: "completed", input: { path: "src/sample.ts" },
+      output: fixedOutput("read-0", 9000) },
+  ];
+  for (let i = 0; i < 8; i += 1) {
+    evidence.push({
+      name: "bash", status: "completed",
+      input: { command: `python3 step-${i}.py` },
+      output: fixedOutput(`step-${i}`, 9000),
+    });
+  }
+  const prompt = composePrompt({
+    ask: { prompt: "x", kinds: [], senses: ["hearing"] },
+    reply: "R",
+    docket: { senses: ["hearing"], asks: [] },
+    evidence,
+  });
+  assert.ok(prompt.length <= PROMPT_LIMIT);
+  const { body, evidenceBudget } = budgetFor(prompt);
+  assert.ok(body.length <= evidenceBudget, "evidence body fits its budget");
+  const entries = parseEntries(body);
+  assert.equal(entries.length, 12);
+  const byNumber = new Map(entries.map((entry) => [entry.n, entry]));
+  for (const entry of entries) {
+    assert.equal(entry.hasOutput, true, "call " + entry.n + " has an output line");
+    assert.ok(entry.output.length <= 4000,
+      "call " + entry.n + " is capped at 4000, got " + entry.output.length);
+    assert.match(entry.output, /output cut: 9000 chars total; cut does not mean not done/,
+      "call " + entry.n + " marks its cut explicitly");
+  }
+  assert.equal(byNumber.get(1)!.output.length, 4000, "older web is completed from leftover");
+  assert.equal(byNumber.get(2)!.output.length, 4000, "newer web is completed from leftover");
+  assert.equal(byNumber.get(3)!.output.length, 4000, "failed newest call is completed from leftover");
+
+  // Tier 3 is the newest 40 remainder: entries 4..12, newest first. Leftover
+  // completes newer calls before older ones.
+  const tier3 = entries.filter((entry) => entry.n >= 4).sort((a, b) => b.n - a.n);
+  assert.ok(tier3.some((entry) => entry.output.length === 4000), "newer tier-3 calls complete");
+  assert.ok(tier3.some((entry) => entry.output.length === 400), "older tier-3 calls keep only the first 400");
+  let sawIncomplete = false;
+  for (const entry of tier3) {
+    if (entry.output.length === 4000) {
+      assert.equal(sawIncomplete, false, "a newer tier-3 call was completed after an older one");
+    } else {
+      sawIncomplete = true;
+    }
+  }
+});
+
+test("W5h: older calls are topped up only after newer calls have their leftover", async () => {
+  const { composePrompt, PROMPT_LIMIT } = await import("../pwf/plugin/jury.ts");
+  const evidence: any[] = [
+    { name: "bash", status: "error", input: { command: "python3 old.py" },
+      output: fixedOutput("old", 9000) },
+  ];
+  for (let i = 1; i <= 38; i += 1) {
+    evidence.push({
+      name: "bash", status: "completed",
+      input: { command: `python3 step-${i}.py` },
+      output: fixedOutput(`step-${i}`, 9000),
+    });
+  }
+  evidence.push({ name: "read", status: "error", input: { path: "src/broken.ts" },
+    output: fixedOutput("failed", 9000) });
+  evidence.push({ name: "web_search", status: "completed", input: { query: "newer web" },
+    output: fixedOutput("web-new", 9000) });
+  const prompt = composePrompt({
+    ask: { prompt: "x", kinds: [], senses: ["hearing"] },
+    reply: "R",
+    docket: { senses: ["hearing"], asks: [] },
+    evidence,
+  });
+  assert.ok(prompt.length <= PROMPT_LIMIT);
+  const { body, evidenceBudget } = budgetFor(prompt);
+  assert.ok(body.length <= evidenceBudget, "evidence body fits its budget");
+  const entries = parseEntries(body);
+  assert.equal(entries.length, 41);
+  const byNumber = new Map(entries.map((entry) => [entry.n, entry]));
+  assert.equal(byNumber.get(41)!.output.length, 4000, "newest web call completes");
+  assert.equal(byNumber.get(40)!.output.length, 4000, "newest failed call completes");
+  assert.equal(byNumber.get(39)!.output.length, 4000, "newest ordinary call completes");
+  assert.equal(byNumber.get(1)!.output.length, 1500,
+    "oldest call keeps its leftover first allocation and is not topped up");
+  assert.ok(entries.some((entry) => entry.n > 1 && entry.output.length < 4000),
+    "newer calls are still incomplete when the older call gets no top-up");
+  for (const entry of entries) {
+    assert.ok(entry.output.length <= 4000, "no call exceeds 4000");
   }
 });

@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE = ROOT / "tests" / "probes" / "evidence"
 BROWSER_PROOF = ROOT / "tests" / "e2e" / "evidence" / "browser-proof" / "result.json"
 OUTPUT = ROOT / "pwf" / "platform.md"
-PROBE_IDS = ["P00", "P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09", "P10"]
+PROBE_IDS = ["P00", "P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09", "P10", "P12"]
 
 TITLES = {
     "P00": "Isolation, deterministic provider, negative control",
@@ -24,6 +24,7 @@ TITLES = {
     "P08": "Step counting, abort fallback, native-cap absence",
     "P09": "Bash timeout, descendant cleanup, detached process",
     "P10": "RPC question dialogs and headless degradation",
+    "P12": "Child JSON/RPC continuation and step-cap accounting",
 }
 
 DOCUMENTED = [
@@ -81,7 +82,7 @@ def main():
         "2. **UNAVAILABLE** means the capability or tier was not established. Degrade loudly; never convert it to PASS by inference.",
         "3. **DOCUMENTED** rows are orientation only and may never gate.",
         "4. A FAIL is a failed expectation until the probe itself is checked. Failed runs are retained in `tests/probes/evidence/failures.jsonl`; initial diagnoses/corrections are in `expectation-resolutions.jsonl`.",
-        "5. Evidence paths below are relative to `tests/probes/evidence/`. Raw JSONL, traces, session transcripts, CLI output, and isolation manifests are retained; temporary HOME/fixture trees are removed.",
+        "5. Evidence paths below are relative to `tests/probes/evidence/` unless repository-relative. Raw JSONL, traces, session transcripts, CLI output, and isolation manifests are local ignored artifacts, not committed; only clean result records are committed, and temporary HOME/fixture trees are removed.",
         "",
         "## Staleness and revalidation",
         "",

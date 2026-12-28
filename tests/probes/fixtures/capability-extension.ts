@@ -17,6 +17,14 @@ function assistantText(message: any): string {
   return message.content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("\n");
 }
 
+function isFinalAssistantAnswer(message: any): boolean {
+  if (!message || message.role !== "assistant") return false;
+  const content = Array.isArray(message.content) ? message.content : [];
+  if (content.some((part: any) => part && (part.type === "toolCall" || part.type === "tool_use"))) return false;
+  if (["toolUse", "aborted", "error"].includes(message.stopReason)) return false;
+  return assistantText(message).trim().length > 0;
+}
+
 function resultText(content: any): string {
   if (!Array.isArray(content)) return "";
   return content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("\n");
@@ -29,7 +37,10 @@ async function spawnChild(): Promise<Record<string, unknown>> {
   const stderrPath = join(artifacts, `child-${kind}.stderr`);
   const stdoutFd = openSync(stdoutPath, "w");
   const stderrFd = openSync(stderrPath, "w");
-  const prompt = kind === "P07" ? "P07_CHILD" : "P06_CHILD";
+  const prompt = kind === "P07" ? "P07_CHILD"
+    : kind === "P12CAP1" ? "P12_CAP_ONE_CHILD"
+    : kind === "P12CAP2" ? "P12_CAP_TWO_CHILD"
+    : kind.startsWith("P12") ? "P12_CHILD" : "P06_CHILD";
   const args = [
     "--mode", "json",
     "--agent-dir", process.env.PI_CODING_AGENT_DIR!,
@@ -77,6 +88,26 @@ export default function (pi: ExtensionAPI) {
   let settleContinued = false;
   let stepMode = false;
   let stepCount = 0;
+  let childContinued = false;
+  const probeCap = Number(process.env.PWF_PROBE_STEP_CAP || 0);
+  let capTurns = 0;
+  let capHit = false;
+
+  if (probeCap > 0 && nested) {
+    pi.on("turn_end", async (event, ctx) => {
+      capTurns += 1;
+      trace("step_count", { count: capTurns, cap: probeCap });
+      if (capTurns >= probeCap) {
+        capHit = true;
+        const final = isFinalAssistantAnswer(event.message);
+        trace("step_cap", { count: capTurns, cap: probeCap, final });
+        if (!final) {
+          trace("step_abort", { count: capTurns });
+          await ctx.abort();
+        }
+      }
+    });
+  }
 
   pi.registerMessageRenderer("pwf-probe-message", (message) => new Text(`PWF RENDERER: ${message.content}`, 0, 0));
   pi.registerEntryRenderer("pwf-probe-entry", (entry) => new Text(`PWF ENTRY: ${JSON.stringify(entry.data)}`, 0, 0));
@@ -185,7 +216,25 @@ export default function (pi: ExtensionAPI) {
       entryCount: event.entries.length,
       proposedContinue: event.continue,
     });
-    if (nested) return;
+    if (nested) {
+      if (process.env.PWF_PROBE_CHILD_CONTINUE === "1" && !childContinued && text === "P12_CHILD_FIRST") {
+        if (capHit) {
+          trace("continuation_suppressed_cap", { count: capTurns });
+          return;
+        }
+        childContinued = true;
+        return {
+          entries: [...event.entries, {
+            type: "custom_message",
+            customType: "pwf-child-continuation",
+            content: "P12_CHILD_CONTINUATION",
+            display: false,
+          }],
+          continue: true,
+        };
+      }
+      return;
+    }
     if (stepMode) {
       stepCount += 1;
       trace("step_count", { count: stepCount });
