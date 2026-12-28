@@ -47,16 +47,18 @@ export function modelPicker(lib: any, tui: any, theme: any, keybindings: any, do
     invalidate() { input.invalidate?.(); },
     render(width: number): string[] {
       const first = Math.max(0, Math.min(at - MAX_VISIBLE / 2, rows.length - MAX_VISIBLE));
+      const wrapped = (color: string, text: string): string[] =>
+        lib.wrapTextWithAnsi(text, width).map((part: string) => theme.fg(color, part));
       const border = theme.fg("border", "─".repeat(width));
       return [
         border,
         theme.fg("accent", theme.bold(question.title)),
-        theme.fg("muted", question.detail),
-        ...(question.warning ? [theme.fg("warning", question.warning)] : []),
+        ...wrapped("muted", question.detail),
+        ...(question.warning ? wrapped("warning", question.warning) : []),
         ...input.render(width),
         ...rows.slice(first, first + MAX_VISIBLE).map((row, index) => line(row, first + index === at, width)),
         theme.fg("muted", rows.length ? `  (${at + 1}/${rows.length})` : "  No matching models"),
-        theme.fg("dim", "Type to search by model or login · Enter picks · Esc stops, nothing changes"),
+        theme.fg("dim", "Type to search · Enter picks · Esc stops, nothing changes"),
         border,
       ].map((text) => cutToWidth(text, width, "…"));
     },

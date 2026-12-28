@@ -32,6 +32,7 @@ export const getSelectPageIndex = (keys, data, at, count, size) => {
   const by = keys.matches(data, "tui.select.pageUp") ? -size : keys.matches(data, "tui.select.pageDown") ? size : 0;
   return by ? Math.max(0, Math.min(count - 1, at + by)) : undefined;
 };
+export const wrapTextWithAnsi = (text, width) => text.match(new RegExp("\\\\S.{0," + (width - 1) + "}(?= |$)", "g")) ?? [];
 `;
 const AI_STUB = `
 export const getSupportedThinkingLevels = (model) => !model.reasoning ? ["off"]
@@ -2199,8 +2200,11 @@ test("the picker finds a model among hundreds by name and by login, in 60 and in
     const component = modelPicker(await import("@earendil-works/pi-tui"), { requestRender() {} },
       { fg: (_color: string, text: string) => text, bold: (text: string) => text },
       { matches: (data: string, name: string) => KEY_NAMES[name] === data }, (row: any) => { picked = row; },
-      { title: "Coding", detail: "for coder", rows, selected: 0 });
+      { title: "Coding", detail: "for coder", rows, selected: 0,
+        warning: "Your saved pick is not available now: claude-opus-5-6 through your anthropic login" });
     const screen = () => component.render(width);
+    assert.match(screen().join(" "), /not available now: claude-opus-5-6 through your anthropic login /, "a warning is not cut");
+    assert.match(screen().join("\n"), /Esc stops, nothing changes$/m);
     for (const line of screen()) assert.ok(fallbackWidth(line) <= width, `${width}: ${line}`);
     assert.match(screen().join("\n"), /\[login0\] \u00b7 session's model/, "the login and the note stay in sight");
     assert.doesNotMatch(screen().join("\n"), /[\x00-\x09\x0b-\x1f\u202e]/, "no name can steer the terminal");
