@@ -8,7 +8,7 @@ import { parseGuardShellCommands, scanBashRedirections, type GuardShellSegment }
 const MAX_DEPTH = 6;
 const MAX_COMMANDS = 2000;
 
-const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish", "ash"]);
+export const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish", "ash"]);
 const KEYWORDS = new Set(["then", "do", "else", "elif", "if", "while", "until", "!", "{", "}", "(", ")", "time", "coproc", "fi", "done", "esac"]);
 /** Programs that run their operands as a command, with their options that take a value. */
 const WRAPPERS: Record<string, string[]> = {

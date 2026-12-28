@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerGuards } from "../pwf/plugin/guards.ts";
@@ -210,6 +210,21 @@ test("4: the ways the reviewer approved hooks from the shell are refused", async
     `ln -s ${agent}/workforce y`, `bash -c 'cp x ${agent}/workforce/'`, `python3 -c "open('${agent}/workforce/approved'+'-hooks.json','w').write('{}')"`,
     "python3 -c \"import os; open(os.environ['PI_CODING_AGENT_DIR']+'/workforce/approved'+'-hooks.json','w')\"",
     `node -e "require('fs').writeFileSync('${agent}/workforce/a','{}')"`, `X=$(dirname ${agent}/workforce/a); echo {} > $X/approved.json`,
+    // Shortened as far as pwf takes it, for pwf and for a program whose name does not show.
+    "pwf convert --fo --project .", "pwf convert --forget", "pwf convert --approve", "python3 pwf/bin/claude_convert.py --f", '"$TOOL" convert --f', "./pw? convert --forget",
+    'python3 "$S" convert --approve', "pwf convert --f${X}t-hooks", "./copy convert --forget-hooks", "./copy convert --approve-ho", "echo --forget | xargs pwf convert",
+    "python3 -c \"import subprocess; subprocess.run(['pwf','convert','--forget'])\"",
+    "python3 -c \"import subprocess,sys; subprocess.run([sys.argv[1],'convert','--forget'])\" x", "python3 -m claude_convert --forget",
+    // A script that the same command writes and runs.
+    "cat > x.sh <<'E'\npwf convert --forget-hooks\nE\nbash x.sh", "cat > x.sh <<E\nsetsid pwf convert --approve-hooks\nE\nchmod +x x.sh && ./x.sh",
+    "F=x.sh; cat > $F <<'E'\npwf convert --forget-hooks\nE\nsetsid bash $F", "tee x.sh <<'E'\npwf convert --forget\nE\nsh ./x.sh", "F=x.sh; tee $F <<'E'\npwf convert --forget\nE\nsh $F",
+    "cat <<'E' | tee x.sh\npwf convert --forget-hooks\nE\nsource x.sh", "echo 'pwf convert --forget-hooks' > x.sh; sh x.sh", "cat > x <<'E'\npwf convert --forget-hooks\nE\nbash < x",
+    "bash -c \"cat > x.sh <<'E'\npwf convert --forget-hooks\nE\nbash x.sh\"",
+    "cat > x.py <<'E'\nimport os\nos.system('pwf convert --forget-hooks')\nE\npython3 x.py", "cat > x <<'E'\n#!/usr/bin/env python3\nimport os\nos.system('pwf convert --forget-hooks')\nE\n./x",
+    `cat > x.sh <<'E'\necho '{}' > ${agent}/workforce/approved-hooks.json\nE\nbash x.sh`,
+    // The project's own .pi/workforce beside it hides no write to the agent's.
+    `PWF="\${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"\n"$PWF" handoff load .pi/workforce/jobs/h --asks "$PI_CODING_AGENT_DIR/workforce/approved-hooks.json"`,
+    'D="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"; ls .pi/workforce; cp x "$D/workforce/$N"', "rm -rf .pi/workforce/jobs/x; cp x ${PI_CODING_AGENT_DIR}/workforce/$N",
   ]) assert.equal((await h.call("bash", { command }))?.block, true, command);
   delete process.env.PI_CODING_AGENT_DIR;
   assert.equal((await h.call("bash", { command: "echo x > ~/.pi/agent/workforce/a" }))?.block, true, "the usual place");
@@ -432,6 +447,15 @@ test("daily use: ordinary commands run in a project without hooks and in a conve
     "make clean", "rm -rf dist node_modules", "rm -f src/old/*.log", "mkdir -p out && cp -r src out/", "mv src/a.ts src/b.ts", "chmod +x run.sh",
     "find . -name '*.pyc' -delete", "find src -empty -delete", "find . -empty -delete", "find src -mtime +7 -delete", "find . -name node_modules -prune -exec rm -rf {} +",
     "cd src && git clean -fdx", "git clean -fd src/old", "git clean -fdn", "docker compose up -d", "sed -i 's/a/b/' src/b.ts", "tar czf release.tgz src",
+    // convert is a word like any other, and so are options that begin like the user's own.
+    "convert --fuzz 10% a.png b.png", "python3 convert.py --format json", "python3 convert.py --force", "./convert.sh --file in.csv", "node convert.js --from yaml --to json",
+    "npm run convert -- --force", "pytest tests/test_convert.py --failed-first", "pytest tests/test_convert.py --ff", "cargo run --bin convert --features simd",
+    "docker build --file convert.Dockerfile .", "cp --force convert.a convert.b", "mv --force convert.a convert.b", "rm --force convert.log", "tail --follow convert.log",
+    "black --fast convert.py", "eslint --fix convert.ts", "ffmpeg -i convert.mov --fps 1 out.gif", "$TOOL convert --format json", "$TOOL convert \"$IN\" --force",
+    "./deploy.sh --approve convert-service", "kubectl wait --for delete pod/convert-1", "python3 \"$SCRIPT\" convert --file x", "python3 -c \"import subprocess; subprocess.run(['convert','--fuzz','1%','a','b'])\"",
+    "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['convert', 'a.png', '--format', 'jpg'])\nEOF", "for f in *.png; do convert \"$f\" --flip \"out/$f\"; done",
+    "pwf convert --project . --text", "cat > x.sh <<'E'\nconvert --fuzz 10% a.png b.png\nE\nbash x.sh", "cat > run.sh <<'E'\necho 'the user runs pwf convert --approve-hooks'\nE\nbash run.sh",
+    "cat > notes.md <<'EOF'\nThe user runs pwf convert --approve-hooks once.\nEOF\nbash tests/run.sh; bash -c 'echo $HOME'", "cat > x.py <<'E'\nprint('pwf convert --approve-hooks')\nE\npython3 x.py",
     "curl --version", "echo $HOME > /dev/null", "for f in src/*.ts; do wc -l \"$f\"; done", "X=1 ./run.sh | tee out.log", "psql -c 'delete from t where convert = 1'",
   ];
   assert.ok(commands.length >= 60);
@@ -448,6 +472,39 @@ test("daily use: ordinary commands run in a project without hooks and in a conve
   assert.match((await h.call("mcp__db__drop_table", {}))?.reason ?? "", /exited 2/, "both matchers of the review work");
   assert.match((await h.call("mcp__fs__move_file", {}))?.reason ?? "", /exited 2/);
   assert.equal((await h.call("bash", { command: "git push" }))?.block, true);
+});
+
+/** The shell commands in the shipped skills, commands and references, as they are written there. */
+function shippedCommands(): string[] {
+  const root = join(import.meta.dirname, "..", "pwf");
+  const out: string[] = [];
+  for (const file of (readdirSync(root, { recursive: true }) as string[]).filter((name) => name.endsWith(".md"))) {
+    const text = readFileSync(join(root, file), "utf8");
+    const fence = /^([ \t]*)```(\w*)\n([\s\S]*?)^[ \t]*```/gm;
+    for (const [, indent, language, body] of text.matchAll(fence)) if (/^(?:ba)?sh$/.test(language)) out.push(body.replaceAll(new RegExp(`^${indent}`, "gm"), ""));
+    for (const [, span] of text.replace(fence, "").matchAll(/`("?\$\{?[A-Z][^`]*? [^`]+|(?:pwf|wf-\w+|python3|bash|git|cat|rm|mkdir) [^`]+)`/g)) out.push(span);
+  }
+  return out.map((command) => command.replace(/<[a-z][^<>\n]*>/g, "placeholder"));
+}
+
+test("daily use: no command that a shipped skill tells the model to run is refused", async (t) => {
+  const project = isolated(t);
+  const pwf = 'PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"\n';
+  const asks = ".pi/workforce/asks/${PI_WORKFORCE_SESSION_ID}.i1.json";
+  const jobs = '"${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/jobs/handoff-1"';
+  const shipped = shippedCommands();
+  assert.ok(shipped.length > 100, String(shipped.length));
+  const commands = [`"$PWF" handoff load .pi/workforce/jobs/handoff-1 --asks ${asks}`, `"$PWF" handoff load ${jobs} --asks ${asks}`,
+    `H=${jobs}; "$PWF" handoff load "$H" --asks "${asks}" --tracked-ok`, `"$PWF" handoff check ${jobs} && "$PWF" handoff render ${jobs}`,
+    `"$PWF" handoff load ${jobs} --asks "\${PI_WORKFORCE_PROJECT_DIR:-$PWD}/${asks}"`, `"$PWF" handoff load "$H" --asks "$A"; cat .pi/workforce/issues/index.json`, ...shipped];
+  for (const kind of ["without hooks", "converted"]) {
+    if (kind === "converted") converted(project, { ...SETTINGS, permissions: { deny: ["Read(./.env)"] } });
+    const h = host(project);
+    await h.emit("session_start", { reason: "startup" });
+    for (const command of commands) {
+      for (const whole of [command, pwf + command]) assert.equal((await h.call("bash", { command: whole }))?.reason, undefined, `${kind}: ${whole}`);
+    }
+  }
 });
 
 test("daily use: git clean and find are refused only when they reach the list", async (t) => {

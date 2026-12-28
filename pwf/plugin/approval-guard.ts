@@ -10,16 +10,15 @@ import { basename, join } from "node:path";
 import { AGENT_DIR_VARIABLE, agentDir } from "./config.ts";
 import { globMatcher, toolTargetPath } from "./deny-rules.ts";
 import { realPath } from "./dispatch-guard.ts";
-import { parseGuardShellCommands } from "./guards.ts";
+import { parseGuardShellCommands, scanBashRedirections } from "./guards.ts";
 import { APPROVAL_REASON } from "./hook-approval.ts";
-import { isWrapper, shellActions } from "./shell-words.ts";
+import { isWrapper, nestedShellCode, SHELLS, shellActions } from "./shell-words.ts";
 
 const FOLDER_REASON = "the workforce folder of the agent holds the user's approvals; a shell command may read it, and " +
   "may change only its bin, references, agents, audit, data and skills";
 
-/** `--approve-hooks` and `--forget-hooks`, also shortened as far as `pwf` still takes them. */
-const USER_OPTION = /^--(?:appr|f)/;
-const USER_OPTION_TEXT = /--(?:appr|fo)/;
+const USER_OPTIONS = ["--approve-hooks", "--forget-hooks"];
+const PWF = /(?:^|\/)(?:pwf|claude_convert(?:\.py)?)$/;
 
 /** Programs whose words are text or names to look at. */
 const TEXT_PROGRAMS = new Set(["echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "ack", "gh", ":"]);
@@ -34,6 +33,17 @@ const WRITES_FILE = /write|unlink|remove|rename|replace|copy|move|rmtree|symlink
 const OPEN_PARTS = /^(?:(?:bin|references|agents|audit|data|skills)(?:\/|$)|(?:model-modes\.json|platform\.md|provenance\.md|installed\.tsv|VERSION)$)/;
 
 const isDynamic = (word: string): boolean => /[$`]/.test(word);
+/** A program or file whose name the text does not show. */
+const hidesName = (word: string): boolean => /[$`*?{}]|\[.+\]/.test(basename(word));
+
+/** One of the two options. `pwf` takes them shortened as well; for any other program `--f`, `--for`,
+ * `--forget` and `--approve` are options of its own. */
+function isUserOption(word: string, forPwf: boolean): boolean {
+  return (forPwf ? /^--(?:appr|f)/ : /^--(?:approve|forget)-/).test(word) && USER_OPTIONS.some((option) => option.startsWith(word));
+}
+
+/** Whether a text holds one of them, also shortened. */
+const namesUserOption = (text: string): boolean => (text.match(/--[\w-]+/g) ?? []).some((word) => isUserOption(word, true));
 
 /** Git shows and stores text, unless it is told to start something. */
 function isGitText(name: string, args: string[]): boolean {
@@ -42,27 +52,36 @@ function isGitText(name: string, args: string[]): boolean {
 
 export function approvalBashReason(command: string, cwd: string): string | undefined {
   const actions = shellActions(command);
-  if (answersForUser(command, actions)) return APPROVAL_REASON;
-  return writesApprovals(command, actions, cwd) ? FOLDER_REASON : undefined;
+  const scripts = ownScripts(command, actions);
+  const code = [interpreterCode(command, actions), ...scripts.filter((script) => script.code).map(({ text }) => text)].join("\n");
+  if (answersForUser(command, actions, plainText(code))) return APPROVAL_REASON;
+  if (writesApprovals(command, actions, code, cwd)) return FOLDER_REASON;
+  for (const { text } of scripts.filter((script) => !script.code)) {
+    const reason = approvalBashReason(text, cwd);
+    if (reason) return reason;
+  }
+  return undefined;
 }
 
-function answersForUser(command: string, actions: string[][]): boolean {
+function answersForUser(command: string, actions: string[][], code: string): boolean {
   const whole = plainText(command);
   for (const [program, ...args] of actions) {
     const name = basename(program);
     if (program === ">" || TEXT_PROGRAMS.has(name) || isGitText(name, args)) continue;
     const words = [program, ...args].map((word) => word.replace(/\$\{?\w+\}?/g, ""));
-    if (words.some((word) => USER_OPTION.test(word)) && /convert/.test(words.join(" "))) return true;
+    // For python and the like the program is the file that it reads.
+    const named = INTERPRETER.test(name) ? args.slice(0, args.findIndex((arg) => /convert/.test(arg))) : [program];
+    const forPwf = words.some((word) => PWF.test(word)) || named.some(hidesName);
+    const begins = args.map((arg) => arg.replace(/[$`][\s\S]*/, ""));
+    if ([...words, ...begins].some((word) => isUserOption(word, forPwf)) && /convert/.test(words.join(" "))) return true;
     // The option comes from somewhere else in the command: a substitution, a pipe into xargs.
-    const starts = /^\$/.test(program) || words.some((word) => /(?:^|\/)(?:pwf|claude_convert\.py)$/.test(word));
-    if (starts && USER_OPTION_TEXT.test(whole) && /convert/.test(whole) &&
+    if (forPwf && namesUserOption(whole) && /convert/.test(whole) &&
       (/^(?:xargs|parallel)$/.test(name) || args.some(isDynamic))) return true;
   }
-  const code = plainText(interpreterCode(command, actions));
-  return /convert/.test(code) && USER_OPTION_TEXT.test(code) && STARTS_PROGRAM.test(code);
+  return /convert/.test(code) && namesUserOption(code) && STARTS_PROGRAM.test(code);
 }
 
-function writesApprovals(command: string, actions: string[][], start: string): boolean {
+function writesApprovals(command: string, actions: string[][], code: string, start: string): boolean {
   let cwd = start;
   for (const [program, ...args] of actions) {
     const name = basename(program);
@@ -74,7 +93,6 @@ function writesApprovals(command: string, actions: string[][], start: string): b
       if (isDynamic(value) && namesApprovals(command)) return true;
     }
   }
-  const code = interpreterCode(command, actions);
   return namesApprovals(code) && WRITES_FILE.test(code);
 }
 
@@ -112,12 +130,45 @@ function isApprovalPlace(cwd: string, word: string): boolean {
   }));
 }
 
-/** Whether a text names the approval folder, for a target that the text does not show. */
+/** Whether a text names the approval folder, for a target that the text does not show. The
+ * `.pi/workforce` of a project is another folder. */
 function namesApprovals(text: string): boolean {
   const plain = plainText(text);
+  const agentIsPi = [agentDir(), realPath(agentDir())].some((dir) => basename(dir) === ".pi");
+  const ofProject = (before: string): boolean => !agentIsPi && /(?:^|[^\w.-])\.pi\/$/.test(before);
   const agent = [agentDir(), realPath(agentDir()), ".pi/agent"].some((dir) => plain.includes(dir)) ||
     new RegExp(`\\$\\{?${AGENT_DIR_VARIABLE}|environ\\W+(?:get\\W+)?${AGENT_DIR_VARIABLE}|env\\W+${AGENT_DIR_VARIABLE}`).test(plain);
-  return agent && [...plain.matchAll(/(?<=[\/, ])workforce(?:\/([^\s;|&<>(),]*))?/g)].some(([, part]) => !OPEN_PARTS.test(part ?? ""));
+  return agent && [...plain.matchAll(/(?<=[\/, ])workforce(?:\/([^\s;|&<>(),]*))?/g)]
+    .some((match) => !OPEN_PARTS.test(match[1] ?? "") && !ofProject(plain.slice(0, match.index)));
+}
+
+/** Texts that the command writes into a file and then runs. `code`: not for a shell but for python,
+ * node and the like. A file that is copied or renamed in between is not followed. */
+function ownScripts(command: string, actions: string[][]): Array<{ text: string; code: boolean }> {
+  const written = actions.filter(([program]) => program === ">" || program === "tee").flatMap(([, ...files]) => files.map((file) => basename(file)));
+  const out: Array<{ text: string; code: boolean }> = [];
+  for (const source of [command, ...nestedShellCode(command)]) {
+    let before = "";
+    for (const { tokens, heredocs } of parseGuardShellCommands(source)) {
+      const { targets, consumed } = scanBashRedirections(tokens);
+      const [program = "", ...args] = tokens.filter((_token, index) => !consumed.has(index)).map(({ value }) => value);
+      const said = /^(?:echo|printf)$/.test(basename(program)) ? [args.join(" ").replace(/\\n/g, "\n")] : [];
+      const text = [...heredocs, ...said].join("\n") || before;
+      before = text;
+      const files = basename(program) === "tee" ? [...targets, ...args] : targets;
+      if (!text || !files.length) continue;
+      const names = files.flatMap((file) => isDynamic(file) ? written : [basename(file)]);
+      const script = /^\s*#!.*\b(?:python|node|perl|ruby|php|deno|bun)/.test(text);
+      const readers = new Set(actions.flatMap(([name, ...operands]) => {
+        if (names.includes(basename(name))) return [script];
+        if (!SHELLS.has(name) && !INTERPRETER.test(name) && name !== "source" && name !== ".") return [];
+        const read = operands.filter((word) => !/^[-+]/.test(word));
+        return !read.length || read.some((word) => names.includes(basename(word)) || hidesName(word) && !/\s/.test(word)) ? [INTERPRETER.test(name)] : [];
+      }));
+      for (const code of readers) out.push({ text, code });
+    }
+  }
+  return out;
 }
 
 /** Code for python, node and the like: on the command line or in a here document. */
