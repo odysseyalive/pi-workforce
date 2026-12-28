@@ -331,6 +331,36 @@ export function untouchedFallback(issue: any, item?: any): boolean {
   if (!untouchedFallbackCount(issue)) return false;
   return item ? untouchedFallbackRow(item) : true;
 }
+const PICK_UP_WORDS = new Set(("a all an and at blueprint can carry continue could do everything file finish folder follow from " +
+  "go going hand handoff i in it items keep last latest left let lets list load me my newest now of off ok okay on open our over " +
+  "pick plan please previous read remaining rest resume rows session start take that the then this through to up us use we were " +
+  "where whole with work working would yes you").split(" "));
+const PICK_UP_ORDER = /\b(?:continue|resume|pick\s+(?:\w+\s+)?up|carry\s+on|keep\s+(?:going|working)|take\s+over|go\s+on|start|where\s+(?:were\s+we|we\s+left))\b/i;
+/** True when a request says nothing but to go on from the handoff or blueprint that `from`, a loaded
+ * row's source ("name#row"), names. Any other word, or another path, makes it a request of its own. */
+export function onlyPicksUp(prompt: unknown, from: string): boolean {
+  const source = from.split("#")[0];
+  const words = String(prompt || "").trim().split(/\s+/).filter(Boolean)
+    .map((word) => word.replace(/^[@"'`(\[]+/, "").replace(/[/"'`)\].,:;!?]+$/, ""));
+  const command = /^\/(?:skill:|workforce-)?(?:handoff|blueprint)$/.test(words[0] ?? "");
+  if (command) words.shift();
+  const left = words.filter((word) => {
+    const path = word.replace(/\/(?:JOB\.md|items\.json)$/, "");
+    return path !== source && !path.endsWith("/" + source);
+  });
+  if (!left.every((word) => PICK_UP_WORDS.has(word.toLowerCase().replace(/['\u2019-]/g, "")))) return false;
+  if (command) return true;
+  return PICK_UP_ORDER.test(left.join(" ")) &&
+    (left.length < words.length || /\bhand-?\s?off\b|\bblueprint\b|\bwhere\b/i.test(left.join(" ")));
+}
+/** True for a row that takes the place of the whole request it was split from. A row loaded from a
+ * handoff or blueprint stands beside the request, unless that only asked to go on from there. */
+export function replacesRequest(issue: any, row: any): boolean {
+  if (!row || row.channel || !row.ask || row.fallback === true) return false;
+  const from = row.from || (issue?.items ?? []).find((item: any) =>
+    item?.from && askCut(item.ask) === askCut(row.ask))?.from;
+  return !from || onlyPicksUp(issue?.askFull || issue?.ask, String(from));
+}
 /** Open fallback rows that still hold an unsplit prompt. A fallback row stays open
  * beside any rows workforce_done added until the asks file is split or the row is settled. */
 export function openFallbackRows(issue: any, options: { includeAgents?: boolean } = {}): ChecklistRow[] {
@@ -531,7 +561,7 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
   if (file.items.length) {
     const all = (issue.items || []).filter((item) => item.channel);
     const byAsk = new Map<string, ChecklistRow>();
-    const fileHasWork = file.items.some((row) => row.fallback !== true);
+    const fileHasWork = file.items.some((row) => replacesRequest(issue, row));
     for (const item of (issue.items || [])) {
       if (item.channel) continue;
       if (fileHasWork && item.fallback === true) continue;

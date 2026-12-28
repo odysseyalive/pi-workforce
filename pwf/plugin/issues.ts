@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ASK_STATUSES, clipAskText, type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
 import { classifyPrompt, hitForKind, SENSES, type Sense, type TaskKind } from "./classify.ts";
-import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, isUserHeld, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, promptHoldSpec, pruneFile, readFile as readChecklist, reminderLine, statusWord, tagRow, TRACKED, untitledIssues, wantsChecklist, countAsks, holdsWholeMessage, releaseUnchecked, stampItem } from "./checklist.ts";
+import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, isUserHeld, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, promptHoldSpec, pruneFile, readFile as readChecklist, reminderLine, statusWord, tagRow, TRACKED, untitledIssues, wantsChecklist, countAsks, holdsWholeMessage, releaseUnchecked, replacesRequest, stampItem } from "./checklist.ts";
 import { asksPathFor, earlierRowStates, knownRows, readLastGood, reconstructAskFile, rememberRows, rowState, saveLastGood, writeAsksFile } from "./asks-recovery.ts";
 import { fileRows, queueRows, quiet, carriedRow } from "./queue.ts";
 import { SHORT_ROW_MAX, requestShortText, shortRowText } from "./short-text.ts";
@@ -400,7 +400,7 @@ export function writeQueueFile(cwd: string, sessionId: string, issueId?: string 
   catch { existing = null; }
   const forms = wholeMessageAskForms(issue, existing);
   const hasModelRows = (Array.isArray(existing?.items) ? existing.items : [])
-    .some((row: any) => row && !row.channel && row.ask && row.toolAdded !== true &&
+    .some((row: any) => replacesRequest(issue, row) && row.toolAdded !== true &&
       !isWholeMessageAsk(row.ask, forms));
   const preservedFallback = hasModelRows ? [] : (Array.isArray(existing?.items) ? existing.items : [])
     .filter((item: any) => item && item.fallback === true && item.ask && !itemDone(item) &&
@@ -1401,8 +1401,12 @@ export function appendAskItems(cwd: string, sessionId: string, issueId: string, 
       .map((item) => tagRow({ ...item }));
     if (!additions.length) return 0;
     for (const item of asks.items) if (item && typeof item === "object" && !item.channel) tagRow(item);
+    // The file does not hold the request itself before it is split; the record does.
+    const request = additions.some((item) => replacesRequest(issue, item)) ? []
+      : openFallbackRows(issue, { includeAgents: true }).filter((item) =>
+        !asks.items.some((row) => sameAskText(row.ask, item.ask))) as AskItem[];
     asks.items.push(...additions);
-    issue.items = rowsKeepingRelease(issue, asks.items);
+    issue.items = rowsKeepingRelease(issue, [...request, ...asks.items]);
     issue.state = "open";
     clearAnswer(issue);
     issue.updatedAt = utcNow();
@@ -1698,7 +1702,7 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
       (row.short && peerPlaceholderText(row.short, peerShowId, peerFromName))));
     const isWholeRow = (row: any) => Boolean(row && !row.channel && row.ask &&
       row.toolAdded !== true && isWholeMessageAsk(row.ask, forms));
-    const modelRowsPresent = raw.items.some((row: any) => row && !row.channel && row.ask &&
+    const modelRowsPresent = raw.items.some((row: any) => replacesRequest(issue, row) &&
       row.toolAdded !== true && !isWholeMessageAsk(row.ask, forms) && !isPlaceholderRow(row));
     const splitMark = (issue.items ?? []).find((row) => releaseUnchecked(row) && isWholeRow(row))?.freed;
     let droppedRawWhole = false;
@@ -2037,8 +2041,7 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
     try { currentIssue = readJsonFile<IssueRecord>(join(paths(cwd).issues, `${session}.${id}.json`)); }
     catch { currentIssue = undefined; }
     const pendingFallback = currentIssue ? openFallbackRows(currentIssue, { includeAgents: true }) : [];
-    const hasWorkRows = data.items.some((entry: any) => entry && !entry.channel &&
-      entry.fallback !== true && String(entry.ask ?? "").trim());
+    const hasWorkRows = data.items.some((entry: any) => replacesRequest(currentIssue, entry));
     const hasFallbackRows = data.items.some((entry: any) => entry && !entry.channel &&
       entry.fallback === true && String(entry.ask ?? "").trim());
     if (pendingFallback.length && (!hasWorkRows || hasFallbackRows)) {

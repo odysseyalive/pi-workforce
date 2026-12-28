@@ -2,12 +2,14 @@
 // session, and with a wrong path.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadIssue, loadSessionIssues, markAskRow } from "../pwf/plugin/issues.ts";
+import { onlyPicksUp } from "../pwf/plugin/checklist.ts";
+import { absorbAllSessionChecklists, loadIssue, loadSessionIssues, markAskRow, queueForSession, writeQueueFile } from "../pwf/plugin/issues.ts";
 import { resetReportState } from "../pwf/plugin/report.ts";
 import { HANDOFF_ENTRY_TYPE } from "../pwf/plugin/tui-lines.ts";
 
@@ -64,7 +66,7 @@ async function host(t: any, project: string, mode = "tui") {
   const ctx: any = { cwd: project, hasUI: true, mode, model: { provider: "alpha", id: "steps" },
     modelRegistry: { find: (provider: string, id: string) => ({ provider, id }) },
     sessionManager: { getSessionId: () => S, getEntries: () => [], getBranch: () => [] },
-    ui: { notify: (text: string, kind: string) => shown.push({ kind, text }), setStatus() {},
+    ui: { select: async () => undefined, notify: (text: string, kind: string) => shown.push({ kind, text }), setStatus() {},
       setWidget: (name: string, value: any) => {
         if (name === "workforce") shown.push({ kind: "list", text: Array.isArray(value) ? value.join("\n") : "" });
       } } };
@@ -201,4 +203,94 @@ test("a wrong blueprint path is answered with one sentence that says what to typ
   }
   assert.equal(h.of("warning").length, 4);
   assert.deepEqual(loadSessionIssues(project, S), []);
+});
+
+const WELL = "Look at the well and report";
+const asksOf = (project: string) => join(project, ".pi/workforce/asks", `${S}.i1.json`);
+/** The three ways rows are loaded into the request that is open. */
+const ways: Record<string, { rows: string[]; load: (h: any, project: string) => Promise<void> }> = {
+  "/workforce-handoff": { rows: ROWS, load: (h) => h.load(JOB) },
+  "/workforce-blueprint": { rows: ["Order the wood", "Set the posts"], load: async (h, project) => {
+    writeFileSync(join(project, "fence.md"), "## Now\n- [ ] Order the wood\n- [ ] Set the posts\n");
+    await h.blueprint("fence.md");
+  } },
+  "the model's load command": { rows: ROWS, load: async (h, project) => {
+    const command = `pwf handoff load ${JOB} --asks ${asksOf(project)}`;
+    const text = execFileSync("python3", [join(project, ".pi/workforce/bin/handoff_engine.py"), "load", JOB, "--asks", asksOf(project)],
+      { cwd: project, encoding: "utf8" });
+    await h.emit("tool_execution_end", { toolCallId: "c1", toolName: "bash", isError: false, args: { command },
+      result: { content: [{ type: "text", text }], details: { exitCode: 0 } } });
+    absorbAllSessionChecklists(project, S);
+  } },
+};
+const listed = (project: string) => queueForSession(project, S, "i1").rows.map((row: any) => [row.ask, row.label]);
+
+for (const [way, { rows, load }] of Object.entries(ways)) {
+  test(`${way}: an open request that is not split yet stays a row beside the loaded ones`, alone, async (t) => {
+    const project = isolated(t);
+    const h = await host(t, project);
+    await h.emit("input", { source: "interactive", text: WELL });
+    await load(h, project);
+    const both = [WELL, ...rows].sort();
+    const check = (label: string) => assert.deepEqual(openRows(project, "i1").sort(), both, label);
+    check("loaded");
+    assert.ok(listed(project).some(([ask, label]) => ask === WELL && label === "open"), JSON.stringify(listed(project)));
+    for (let round = 1; round <= 3; round += 1) {
+      writeQueueFile(project, S, "i1");
+      absorbAllSessionChecklists(project, S);
+      check(`round ${round}`);
+    }
+    // A mark on a loaded row, and a row added with the tool, leave it alone.
+    markAskRow(project, S, "i1", { item: rows[0], status: "done" });
+    markAskRow(project, S, "i1", { item: "Buy a rope", status: "open" });
+    absorbAllSessionChecklists(project, S);
+    assert.deepEqual(openRows(project, "i1").sort(), [WELL, rows[1], "Buy a rope"].sort());
+    // It is ticked like any other row, and the request then closes with the last one.
+    markAskRow(project, S, "i1", { item: WELL, status: "done" });
+    assert.equal(loadIssue(project, S, "i1").state, "open");
+    for (const item of [rows[1], "Buy a rope"]) markAskRow(project, S, "i1", { item, status: "done" });
+    assert.equal(loadIssue(project, S, "i1").state, "closed");
+  });
+
+  test(`${way}: when the session splits the request itself, its own rows take the place of it`, alone, async (t) => {
+    const project = isolated(t);
+    const h = await host(t, project);
+    await h.emit("input", { source: "interactive", text: WELL });
+    await load(h, project);
+    // The loaded rows written back without where they came from are not a split.
+    const write = (items: any[]) => {
+      writeFileSync(asksOf(project), JSON.stringify({ ...JSON.parse(readFileSync(asksOf(project), "utf8")), items }) + "\n");
+      absorbAllSessionChecklists(project, S);
+    };
+    write(rows.map((ask) => ({ ask, status: "blocked", proof: "No rope" })));
+    assert.ok(openRows(project, "i1").includes(WELL));
+    write([{ ask: "Look at the well", status: "open" }, { ask: "Report on the well", status: "open" }]);
+    assert.deepEqual(openRows(project, "i1").sort(), ["Look at the well", "Report on the well"]);
+  });
+
+  test(`${way}: a request that only asks to go on from there leaves no row`, alone, async (t) => {
+    const source = way === "/workforce-blueprint" ? "fence.md" : JOB;
+    for (const text of [`continue from ${source}`, `Please pick up the work from "${source}".`]) {
+      const project = isolated(t);
+      const h = await host(t, project);
+      await h.emit("input", { source: "interactive", text });
+      await load(h, project);
+      assert.deepEqual(openRows(project, "i1").sort(), rows.slice().sort(), text);
+    }
+  });
+}
+
+test("only a request that says nothing but to go on from this source gives way to its rows", () => {
+  const gives = ["continue from the handoff in .pi/workforce/jobs/handoff-1", "Continue from .pi/workforce/jobs/handoff-1/JOB.md.",
+    "resume from the handoff", "Pick up from the latest handoff, please", "continue where we left off", "where were we?",
+    "/skill:handoff .pi/workforce/jobs/handoff-1", "/handoff", "Read the handoff in `/work/p/.pi/workforce/jobs/handoff-1/` and continue",
+    "continue with @.pi/workforce/jobs/handoff-1", "continue handoff-1",
+    "Please pick up the latest handoff and work through all of it."];
+  const stays = ["", "Look at the well and report", "continue", "continue from .pi/workforce/jobs/handoff-1 and paint the door",
+    "continue from .pi/workforce/jobs/handoff-2", "continue from .pi/workforce/jobs/handoff-10", "continue with the pump",
+    "what is in the handoff?", "Write a handoff", "From peer-a: continue from the handoff, then call me", "handoff"];
+  for (const text of gives) assert.equal(onlyPicksUp(text, "handoff-1#pump"), true, text);
+  for (const text of stays) assert.equal(onlyPicksUp(text, "handoff-1#pump"), false, text);
+  assert.equal(onlyPicksUp("continue from the blueprint in plan/fence.md", "plan/fence.md#Now:1"), true);
+  assert.equal(onlyPicksUp("continue from the blueprint in plan/fence.md", "plan/gate.md#Now:1"), false);
 });
