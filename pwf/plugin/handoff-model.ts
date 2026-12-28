@@ -85,6 +85,15 @@ export function namedHandoffs(cwd: string, text: string): Job[] {
     .filter((job, index, all) => all.findIndex((other) => other.name === job.name) === index);
 }
 
+const PICK_UP_RX = /\b(?:continue|continuing|resume|resuming|pick(?:ing)?\s+(?:\w+\s+)?up|carry\s+on|go\s+on|keep\s+going|take\s+over|work\s+(?:from|on)|start\s+(?:from|with)|finish)\b/i;
+
+/** True when text that names a handoff wants to go on with it, not only to look at it. When this
+ * misses one, loading the handoff still switches. */
+export function asksToPickUp(text: string): boolean {
+  const words = text.replace(/\S*\/\S*/g, " ").replace(/[^\p{L}]+/gu, " ").trim();
+  return !words || PICK_UP_RX.test(words);
+}
+
 /** True when git tracks the handoff: it came with the repository (`tracked` in handoff_engine.py). */
 function trackedByGit(folder: string): boolean {
   try {
@@ -200,6 +209,7 @@ export function registerHandoffModel(pi: ExtensionAPI): HandoffModel {
 
   const typed = async (ctx: ExtensionContext, text: string): Promise<void> => {
     try {
+      if (!asksToPickUp(text)) return;
       for (const job of namedHandoffs(ctx.cwd, text)) {
         const body = readBytesNoFollow(job.path).toString("utf8");
         // This session's own handoff is being updated, not picked up.

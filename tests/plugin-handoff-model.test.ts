@@ -7,7 +7,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HANDOFF_MODEL_ENTRY, keyValue, namedHandoffs, withModelLines } from "../pwf/plugin/handoff-model.ts";
+import { HANDOFF_MODEL_ENTRY, keyValue, namedHandoffs, withModelLines, asksToPickUp } from "../pwf/plugin/handoff-model.ts";
 import { resetReportState } from "../pwf/plugin/report.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
@@ -167,12 +167,12 @@ test("typed text that names an open handoff switches once, before the request", 
   assert.equal(h.now(), `${B} high`);
   assert.deepEqual(h.lines(), [`Model from the handoff: ${B}, thinking high (was ${A})`]);
   await h.pi.setThinkingLevel("low");
-  await h.type(`again ${path}`);
+  await h.type(`continue ${path}`);
   assert.equal(h.now(), `${B} low`);
   assert.deepEqual(h.switches, [B]);
   // A restart of the same session does not switch again.
   const again = await host(project, { entries: h.entries });
-  await again.type(`again ${path}`);
+  await again.type(`continue ${path}`);
   assert.deepEqual(again.switches, []);
 });
 
@@ -203,6 +203,20 @@ test("text the user did not type, closed handoffs and the session's own do not s
   await h.type(`update ${job(project, "handoff-3", { model: B, session: "new" })}`);
   assert.equal(h.now(), `${A} medium`);
   assert.deepEqual(h.lines(), []);
+});
+
+test("looking at a handoff does not switch, going on with it does", { concurrency: false }, async (t) => {
+  const project = isolated(t);
+  const path = job(project, "handoff-1", { model: B });
+  const h = await host(project);
+  for (const text of [`show me ${path}`, `what does ${path}/JOB.md say?`, `delete ${path}`, `is ${path} still open?`]) {
+    await h.type(text);
+    assert.equal(h.now(), `${A} medium`, text);
+  }
+  for (const text of [path, `please continue from the handoff in ${path}/JOB.md`, `pick up ${path}`, `pick it up: ${path}`,
+    `resume ${path}`, `go on with ${path}`]) assert.equal(asksToPickUp(text), true, text);
+  await h.type(`pick up ${path}`);
+  assert.equal(h.now(), `${B} medium`);
 });
 
 test("the text after /handoff counts as typed", { concurrency: false }, async (t) => {

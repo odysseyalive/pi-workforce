@@ -68,7 +68,7 @@ Load a versioned `.pi/workforce/jobs/**/items.json` into the current issue. Sour
 
 At the end of each turn the extension writes two key lines into an open handoff that this session wrote or changed, after `account:`: `model: <provider>/<model id>` and `thinking: <level>`. Pi's session model at that moment is what they say.
 
-Picking the handoff up switches the main session to that model and thinking level, once per handoff and session. This happens before the first request when your message, or the text after `/handoff`, names the handoff's folder or `JOB.md` by path. Otherwise it happens when `"$PWF" handoff load` or `/workforce-handoff` loads it, and the next request uses the model. One line says so: `Model from the handoff: anthropic/claude-opus-5-6, thinking high (was openrouter/some/model)`. Pi's default model for new sessions does not change.
+Picking the handoff up switches the main session to that model and thinking level, once per handoff and session. This happens before the first request when your message, or the text after `/handoff`, names the handoff's folder or `JOB.md` by path and asks to go on with it (continue, resume, pick up). Asking to see a handoff does not switch. Otherwise it happens when `"$PWF" handoff load` or `/workforce-handoff` loads it, and the next request uses the model. One line says so: `Model from the handoff: anthropic/claude-opus-5-6, thinking high (was openrouter/some/model)`. Pi's default model for new sessions does not change.
 
 The session keeps its model, and one line says why, when:
 
