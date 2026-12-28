@@ -15,17 +15,10 @@ export const MODEL_MODE_FILE = "model-modes.json";
 export const AGENT_MODELS_FILE = "agent-models.json";
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
-/** Exact warning text from the installed Pi bundle (ANTHROPIC_SUBSCRIPTION_AUTH_WARNING). */
-export const ANTHROPIC_SUBSCRIPTION_AUTH_WARNING =
-  "Anthropic subscription auth is active. Third-party harness usage draws from extra usage and " +
-  "is billed per token, not your Claude plan limits. Manage extra usage at " +
-  "https://claude.ai/settings/usage. Disable this warning in /settings.";
-
-/** Current Pi warning: do not describe a Claude subscription as free or plan-only. */
+/** One-line billing notice, shown only when the effective Anthropic-mode provider is anthropic. */
 export const BILLING_LINE =
-  "Billing: Anthropic use is billed per token, also with a Claude subscription login. " +
-  `Pi's current warning: "${ANTHROPIC_SUBSCRIPTION_AUTH_WARNING}" ` +
-  "That warning applies to a subscription login; an API key is billed per token anyway.";
+  "Billing: with a Claude subscription login, Pi's use is billed per token as extra usage, " +
+  "not from your plan limits (https://claude.ai/settings/usage). An API key is billed per token as well.";
 
 export interface AgentModelRow {
   model?: string;
@@ -498,23 +491,30 @@ export function formatValidationErrors(problems: ModelValidationProblem[], targe
   return lines.join("\n");
 }
 
+export function singleModeCommand(modeSource?: ModelModeSource): string {
+  if (modeSource === "project") return "/model-mode single --project";
+  if (modeSource === "user") return "/model-mode single --all";
+  return "/model-mode single";
+}
+
 export function formatAgentStartFailure(agentName: string, choice: ResolvedModelChoice,
-  problems: ModelValidationProblem[]): string {
+  problems: ModelValidationProblem[], modeSource?: ModelModeSource): string {
   const provider = choice.provider || (choice.providerModelId ? "" : providerFromSession(choice.model)) || "anthropic";
   const why = problems.length
     ? problems.map((problem) => problem.message).join("; ")
     : `model ${choice.model} was refused`;
   return `Agent ${agentName} cannot start on model ${choice.model}: ${why}. ` +
-    `Two ways out: run /login ${provider} and retry, or run /model-mode single to use the session model. ` +
+    `Two ways out: run /login ${provider} and retry, or run ${singleModeCommand(modeSource)} to use the session model. ` +
     "No fallback model was used.";
 }
 
-export function formatAgentRunFailure(agentName: string, choice: ResolvedModelChoice, reason: string): string {
+export function formatAgentRunFailure(agentName: string, choice: ResolvedModelChoice,
+  reason: string, modeSource?: ModelModeSource): string {
   const provider = choice.provider || providerFromSession(choice.model) || "anthropic";
   const detail = String(reason ?? "").trim() || "the model was refused";
   if (detail.includes("/login") && detail.includes("/model-mode single")) return detail;
   return `Agent ${agentName} failed on model ${choice.model}: ${detail}. ` +
-    `Two ways out: run /login ${provider} and retry, or run /model-mode single to use the session model. ` +
+    `Two ways out: run /login ${provider} and retry, or run ${singleModeCommand(modeSource)} to use the session model. ` +
     "No fallback model was used.";
 }
 
@@ -555,9 +555,6 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   const existingMode = (scope === "project" ? projectRead.override.mode : userRead.override.mode);
   const prospectiveRaw: Record<string, any> = { ...raw, mode: options.mode };
   const prospectiveOverride = parseOverrideObject(prospectiveRaw, targetPath);
-  const prospectiveUser = scope === "all" ? prospectiveOverride : userRead.override;
-  const prospectiveProject = scope === "project" ? prospectiveOverride : projectRead.override;
-  const fullProspective = mergeOverrides(base, prospectiveUser, prospectiveProject);
   const validationResolution: ModelModesResolution = {
     ...mergeOverrides(base,
       scope === "all" ? prospectiveOverride : userRead.override,
@@ -567,7 +564,8 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
     projectOverride: scope === "all" ? {} : prospectiveOverride,
   };
   const errors: string[] = [];
-  if (options.mode === "anthropic" || fullProspective.mode === "anthropic" || validationResolution.mode === "anthropic") {
+  // Going back to single never needs a login or model lookup; only switching to anthropic validates.
+  if (options.mode === "anthropic") {
     const validation = await validateMappedModels(options.registry, validationResolution);
     if (!validation.ok) {
       errors.push(formatValidationErrors(validation.problems, "anthropic"));
@@ -605,7 +603,7 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   } else {
     message += `\nChoice in effect: ${final.mode} for all projects (default; no mode override file yet).`;
   }
-  const billingLine = options.mode === "anthropic" ? BILLING_LINE : undefined;
+  const billingLine = options.mode === "anthropic" && final.provider === "anthropic" ? BILLING_LINE : undefined;
   if (billingLine) message += `\n${billingLine}`;
   return {
     ok: true, changed, mode: options.mode, scope, path: targetPath,
@@ -656,11 +654,21 @@ export function renderModelModeStatus(options: {
   const addName = (name: string) => { if (name && !names.includes(name)) names.push(name); };
   for (const name of Object.keys(resolution.agents)) addName(name);
   for (const name of options.agentNames ?? []) addName(name);
+  const anthropicPreview = resolution.mode === "single"
+    ? { ...resolution, mode: "anthropic" as ModelMode }
+    : resolution;
   for (const name of names) {
     const choice = resolveAgentModelChoice(resolution, name, options.sessionModel, options.sessionThinking);
     const modelNote = choice.usesSessionModel ? " (session model)" : "";
     const thinkingNote = choice.usesSessionThinking ? " (session)" : "";
-    lines.push(`- ${name}: ${choice.model}${modelNote}, thinking ${choice.thinking}${thinkingNote}`);
+    let line = `- ${name}: ${choice.model}${modelNote}, thinking ${choice.thinking}${thinkingNote}`;
+    if (resolution.mode === "single") {
+      const preview = resolveAgentModelChoice(anthropicPreview, name, options.sessionModel, options.sessionThinking);
+      const previewModelNote = preview.usesSessionModel ? " (session model)" : "";
+      const previewThinkingNote = preview.usesSessionThinking ? " (session)" : "";
+      line += `; anthropic mode: ${preview.model}${previewModelNote}, thinking ${preview.thinking}${previewThinkingNote}`;
+    }
+    lines.push(line);
   }
   return lines.join("\n");
 }

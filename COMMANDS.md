@@ -115,37 +115,46 @@ result adds context to main without starting a turn unless main has a row waitin
 While an agent view is open, a main question/select/confirm/input/editor dialog is announced in
 the overlay title line (custom extension dialogs are not intercepted).
 
-## `/model-mode [single|anthropic|status] [--project|--all]` inside Pi
+## `/model-mode [single|anthropic|status] [--project|--all]` and `model_mode` tool inside Pi
 
 Switch all agents between the default `single` mode (every agent inherits the session model and
 thinking level) and the opt-in `anthropic` mode (default agents use the shared map in
 `pwf/data/agent-models.json`; the main session and `/model` never change). The command works
-without a model turn, and the `model-mode` skill carries the same behavior for natural-language
-asks ("switch the agents to Anthropic models", "back to one model", "which models do my agents
-use?").
+without a model turn, and the `model-mode` skill tells the model to call the `model_mode` tool
+(`{ action: "status"|"single"|"anthropic", scope?: "all"|"project" }`), which works in UI, RPC,
+and print sessions and calls the same code for natural-language asks ("switch the agents to
+Anthropic models", "back to one model", "which models do my agents use?").
 
 - `/model-mode status` (also the no-argument form) shows each agent's model and thinking level,
-  the provider, and whether the choice in effect is for this project or all projects.
+  the provider, and whether the choice in effect is for this project or all projects. In
+  `single` mode it also shows per agent what `anthropic` mode would use.
 - `/model-mode anthropic` and `/model-mode single` write the all-projects choice by default.
-  Add `--project` to store this project's choice, or `--all` to store all projects.
+  Add `--project` to store this project's choice, or `--all` to store all projects. The
+  `model_mode` tool takes the same switch with optional `scope` (`all` default, or `project`).
 - Override files are `<agent-dir>/workforce/model-modes.json` (all projects) and
   `.pi/workforce/model-modes.json` (this project, wins), each JSON with optional `mode`,
   `provider` (default `anthropic`), and `agents` rows (`{ "worker": { "model": "claude-sonnet-5-6", "thinking": "high" } }`).
   They are not manifest payload files, so install, update, and uninstall never overwrite them.
   The shipped map is the one data file under `pwf/data`; handbooks naming model/thinking stay
   refused. Custom project agents use the session model unless they have an override row.
+  Change `mode` only with the tool or command: direct edits and bash writes to a
+  `model-modes.json` `mode` field are refused with a pointer to `model_mode`, while provider
+  and agent-row edits with no mode change remain allowed when the user asks.
 - Switching to `anthropic` validates through Pi's model registry only that the provider has a
   credential and every mapped model is in Pi's model list; it makes no model call or
   token-spending network request. If not, nothing changes and the message says to run
   `/login <provider>`, then the command again; no auth file is read or key requested in chat.
-- The switch quotes Pi's current warning exactly: "Anthropic subscription auth is active.
-  Third-party harness usage draws from extra usage and is billed per token, not your Claude plan
-  limits. Manage extra usage at https://claude.ai/settings/usage. Disable this warning in
-  /settings." The warning applies to a subscription login; an API key is billed per token anyway.
+  Switching to `single` never validates a login or model list and always succeeds, even when
+  the project choice was `anthropic` and the provider login is gone.
+- When the provider is `anthropic`, the switch prints exactly one billing line: "Billing: with a
+  Claude subscription login, Pi's use is billed per token as extra usage, not from your plan
+  limits (https://claude.ai/settings/usage). An API key is billed per token as well." It is not
+  shown for radius or other providers.
 - Running agents and resumed finished agents keep the model/thinking they started with.
   Agent view titles name the model in `anthropic` mode. If login is gone or a model is refused
-  when an agent starts, that agent fails naming the model with two ways out
-  (`/login <provider>` or `/model-mode single`), never a silent fallback.
+  when an agent starts, that agent fails naming the model with two ways out: `/login <provider>`
+  or `/model-mode single --project` when the project choice holds, otherwise
+  `/model-mode single --all` or `/model-mode single` as appropriate; never a silent fallback.
 
 ## `/org`
 

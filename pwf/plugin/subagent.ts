@@ -2221,7 +2221,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       if (modelChoice.mode === "anthropic" && !modelChoice.usesSessionModel) {
         const problems = await validateAgentModelChoice(ctx.modelRegistry, modelChoice);
         if (problems.length) {
-          const text = formatAgentStartFailure(agent.name, modelChoice, problems);
+          const text = formatAgentStartFailure(agent.name, modelChoice, problems, modelModeResolution.modeSource);
           return {
             content: [{ type: "text", text: `SUBAGENT_FAILED: ${text}` }],
             details: { status: "failed", agent: agent.name, model: modelChoice.model, thinking: modelChoice.thinking,
@@ -2391,7 +2391,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
             }
           } });
         if (result.status === "failed" && modelChoice.mode === "anthropic" && !modelChoice.usesSessionModel) {
-          result = { ...result, error: formatAgentRunFailure(agent.name, modelChoice, result.error || result.status) };
+          result = { ...result, error: formatAgentRunFailure(agent.name, modelChoice, result.error || result.status, modelModeResolution.modeSource) };
         }
         syncResult = result;
         finalizeAgentTranscript(syncTranscript, result);

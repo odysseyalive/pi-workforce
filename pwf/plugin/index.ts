@@ -1620,6 +1620,92 @@ export default function workforce(pi: ExtensionAPI): void {
     },
   });
 
+  interface ModelModeOutcome {
+    ok: boolean;
+    text: string;
+    kind: "info" | "warning";
+    details: Record<string, unknown>;
+  }
+
+  const MODEL_MODE_USAGE =
+    'Usage: /model-mode [single|anthropic|status] [--project|--all], or ' +
+    'model_mode { action: "status"|"single"|"anthropic", scope?: "all"|"project" }';
+
+  async function executeModelMode(actionInput: unknown, scopeInput: unknown,
+    ctx: ExtensionContext): Promise<ModelModeOutcome> {
+    const action = String(actionInput ?? "status").trim().toLowerCase() || "status";
+    const rawScope = scopeInput === undefined || scopeInput === null ? "" : String(scopeInput).trim().toLowerCase();
+    if (rawScope && !["all", "project", "--all", "--project", "user", "--user"].includes(rawScope)) {
+      return {
+        ok: false, kind: "warning", text: `Unknown scope ${rawScope}. ${MODEL_MODE_USAGE}`,
+        details: { status: "error", action, scope: rawScope },
+      };
+    }
+    if (action === "status") {
+      const agents = discoverAgents(ctx.cwd).map((agent) => agent.name);
+      const sessionModel = `${ctx.model.provider}/${ctx.model.id}`;
+      const text = renderModelModeStatus({
+        cwd: ctx.cwd, agentDir: agentDir(),
+        sessionModel, sessionThinking: String(ctx.thinkingLevel ?? "off"),
+        agentNames: agents,
+      });
+      return { ok: true, kind: "info", text, details: { status: "ok", action } };
+    }
+    if (action !== "single" && action !== "anthropic") {
+      return {
+        ok: false, kind: "warning", text: MODEL_MODE_USAGE,
+        details: { status: "error", action },
+      };
+    }
+    const scope: ModelModeScope = rawScope === "project" || rawScope === "--project" ? "project" : "all";
+    const result = await setModelMode({
+      cwd: ctx.cwd, agentDir: agentDir(), scope, mode: action as ModelMode,
+      registry: ctx.modelRegistry,
+    });
+    return {
+      ok: result.ok, text: result.message, kind: result.ok ? "info" : "warning",
+      details: { status: result.ok ? "ok" : "error", action, ...result },
+    };
+  }
+
+  pi.registerTool({
+    name: "model_mode",
+    label: "Model Mode",
+    description: "Show or switch the Workforce agent model mode: single inherits the session model, " +
+      "anthropic uses the shared Anthropic agent map. Runs the same code as /model-mode without a model turn.",
+    promptSnippet: "Use model_mode to check or switch agent model modes; never edit model-modes.json mode by hand",
+    promptGuidelines: [
+      'Use model_mode { action: "status"|"single"|"anthropic", scope?: "all"|"project" } for every ' +
+      "model-mode status or switch request; do not edit the mode field in model-modes.json by hand.",
+    ],
+    parameters: Type.Object({
+      action: Type.Union([
+        Type.Literal("status"), Type.Literal("single"), Type.Literal("anthropic"),
+      ], { description: "status, single, or anthropic" }),
+      scope: Type.Optional(Type.Union([
+        Type.Literal("all"), Type.Literal("project"),
+      ], { description: "all projects (default) or this project" })),
+    }),
+    executionMode: "sequential",
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      try {
+        const outcome = await executeModelMode(params.action, params.scope, ctx);
+        return {
+          content: [{ type: "text", text: outcome.text }],
+          details: outcome.details,
+          isError: !outcome.ok,
+        };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        degrade(ctx, "model_mode_tool", error);
+        return {
+          content: [{ type: "text", text: `model_mode failed: ${message}` }],
+          details: { status: "error", error: message }, isError: true,
+        };
+      }
+    },
+  });
+
   pi.registerCommand("model-mode", {
     description: "Switch agents between the one inherited model (single) and the Anthropic model map, or show status",
     handler: async (args, ctx) => {
@@ -1627,18 +1713,12 @@ export default function workforce(pi: ExtensionAPI): void {
         const tokens = String(args ?? "").trim().split(/\s+/).filter(Boolean);
         const first = (tokens[0] ?? "status").toLowerCase();
         if (first === "status") {
-          const agents = discoverAgents(ctx.cwd).map((agent) => agent.name);
-          const sessionModel = `${ctx.model.provider}/${ctx.model.id}`;
-          const text = renderModelModeStatus({
-            cwd: ctx.cwd, agentDir: agentDir(),
-            sessionModel, sessionThinking: String(ctx.thinkingLevel ?? "off"),
-            agentNames: agents,
-          });
-          notify(ctx, text);
+          const outcome = await executeModelMode("status", undefined, ctx);
+          notify(ctx, outcome.text, outcome.kind);
           return;
         }
         if (first !== "single" && first !== "anthropic") {
-          notify(ctx, "Usage: /model-mode [single|anthropic|status] [--project|--all]", "warning");
+          notify(ctx, MODEL_MODE_USAGE, "warning");
           return;
         }
         let scope: ModelModeScope = "all";
@@ -1647,15 +1727,12 @@ export default function workforce(pi: ExtensionAPI): void {
           if (lower === "--project" || lower === "project") scope = "project";
           else if (lower === "--all" || lower === "all" || lower === "--user" || lower === "user") scope = "all";
           else {
-            notify(ctx, `Unknown option ${token}. Usage: /model-mode [single|anthropic|status] [--project|--all]`, "warning");
+            notify(ctx, `Unknown option ${token}. ${MODEL_MODE_USAGE}`, "warning");
             return;
           }
         }
-        const result = await setModelMode({
-          cwd: ctx.cwd, agentDir: agentDir(), scope, mode: first as ModelMode,
-          registry: ctx.modelRegistry,
-        });
-        notify(ctx, result.message, result.ok ? "info" : "warning");
+        const outcome = await executeModelMode(first, scope, ctx);
+        notify(ctx, outcome.text, outcome.kind);
       } catch (error) { degrade(ctx, "model_mode_command", error); }
     },
   });

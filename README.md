@@ -285,18 +285,23 @@ This is a Pi-native port of Claude Workforce, and some checks are partial rather
   `<agent-dir>/workforce/model-modes.json` (all projects) and
   `.pi/workforce/model-modes.json` (this project, wins), with `mode`, `provider`, and per-agent
   `model`/`thinking`; installs and updates never overwrite them. Handbooks naming
-  model/thinking remain refused. `/model-mode [single|anthropic|status] [--project|--all]`
-  defaults to all projects and runs without a model turn; skill `model-mode` covers the same
-  asks. Switching to `anthropic` validates credential presence and that every mapped model is
-  in Pi's model list through the Pi model registry (no model call), changes nothing on failure,
-  and tells you to run `/login <provider>` then again. The switch quotes Pi's current warning
-  exactly: "Anthropic subscription auth is active. Third-party harness usage draws from extra
-  usage and is billed per token, not your Claude plan limits. Manage extra usage at
-  https://claude.ai/settings/usage. Disable this warning in /settings." The warning applies to a
-  subscription login; an API key is billed per token anyway. Running and resumed agents keep the
-  model/thinking they started with; if login is gone or a model is refused at agent start, the
-  agent fails naming the model with two ways out (`/login <provider>` or `/model-mode single`),
-  never a silent fallback.
+  model/thinking remain refused. `/model-mode [single|anthropic|status] [--project|--all]` and
+  the `model_mode` tool (`action`: `status`|`single`|`anthropic`, optional `scope`:
+  `all`|`project`) default to all projects, run without a model turn, and call the same code;
+  skill `model-mode` tells the model to call the tool and never edit `model-modes.json` by hand.
+  `status` in `single` mode also previews per agent what `anthropic` mode would use. Switching
+  to `anthropic` validates credential presence and that every mapped model is in Pi's model list
+  through the Pi model registry (no model call), changes nothing on failure, and tells you to run
+  `/login <provider>` then again; switching to `single` never validates and always succeeds. The
+  switch prints one billing line only when the provider is `anthropic`: "Billing: with a Claude
+  subscription login, Pi's use is billed per token as extra usage, not from your plan limits
+  (https://claude.ai/settings/usage). An API key is billed per token as well." Running and
+  resumed agents keep the model/thinking they started with; if login is gone or a model is
+  refused at agent start, the agent fails naming the model with two ways out (`/login
+  <provider>` or `/model-mode single --project` when the project choice holds, otherwise
+  `/model-mode single --all` or `/model-mode single`), never a silent fallback. Direct edits or
+  bash writes changing a `model-modes.json` `mode` field are refused with a pointer to the
+  `model_mode` tool; provider/agent-row edits with no mode change remain allowed.
 - When agents exist, the main session's first file change of each work-list item is blocked
   once if no subagent was dispatched for it (covering edit/write and bash file writes, with
   `.pi/workforce/`, scratch, and outside-project paths exempt); the exact retry and later

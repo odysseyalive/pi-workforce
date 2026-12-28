@@ -226,8 +226,10 @@ export async function runJuror(request: {
   const agent = request.agent ?? discoverAgents(request.cwd).find((item) => item.name === JUROR_AGENT);
   if (!agent) return { verdict: null, diagnostic: "juror handbook unavailable", exit: null, status: "UNAVAILABLE" };
   let choice: ReturnType<typeof resolveAgentModelChoice>;
+  let modeSource: ReturnType<typeof loadModelModes>["modeSource"];
   try {
     const resolution = loadModelModes({ cwd: request.cwd, agentDir: request.agentDir });
+    modeSource = resolution.modeSource;
     choice = resolveAgentModelChoice(resolution, agent.name, request.model, request.thinking);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
@@ -236,7 +238,7 @@ export async function runJuror(request: {
   if (choice.mode === "anthropic" && !choice.usesSessionModel) {
     const problems = await validateAgentModelChoice(request.modelRegistry, choice);
     if (problems.length) {
-      return { verdict: null, diagnostic: formatAgentStartFailure(agent.name, choice, problems), exit: null, status: "failed" };
+      return { verdict: null, diagnostic: formatAgentStartFailure(agent.name, choice, problems, modeSource), exit: null, status: "failed" };
     }
   }
   const started = Date.now();
@@ -248,7 +250,7 @@ export async function runJuror(request: {
     const verdict = child.finalText ? parseVerdict(child.finalText) ?? null : null;
     let diagnostic = verdict ? "" : (child.error ?? (child.finalText ? "out-of-contract verdict" : "no verdict"));
     if (!verdict && child.status === "failed" && choice.mode === "anthropic" && !choice.usesSessionModel) {
-      diagnostic = formatAgentRunFailure(agent.name, choice, diagnostic);
+      diagnostic = formatAgentRunFailure(agent.name, choice, diagnostic, modeSource);
     }
     return {
       verdict,

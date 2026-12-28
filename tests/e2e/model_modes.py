@@ -119,11 +119,24 @@ def main():
             "pi", "--mode", "rpc", "--agent-dir", str(agent), "--session-dir", str(sessions),
             "--session-id", "model-modes-live", "--no-extensions", "--no-skills",
             "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-mcp", "--offline",
-            "--model", "pwf-scripted/scripted-a", "--thinking", "low", "--tools", "subagent,read,bash",
+            "--model", "pwf-scripted/scripted-a", "--thinking", "low", "--tools", "subagent,read,bash,model_mode",
             "-e", str(PROVIDER), "-e", str(extension),
         ]
         rpc = harness.Rpc(args, project, env, "rpc-live")
         try:
+            initial_status = rpc.command_until(
+                "/model-mode status",
+                lambda record: record.get("type") == "extension_ui_request"
+                and record.get("method") == "notify"
+                and "Mode: single" in record.get("message", ""),
+            )
+            initial_text = initial_status.get("message", "")
+            checks.append(("single status previews anthropic mode per agent",
+                           "Mode: single" in initial_text
+                           and "- coder: pwf-scripted/scripted-a (session model), thinking low (session)" in initial_text
+                           and "anthropic mode: radius/claude-opus-5-6, thinking high" in initial_text
+                           and "anthropic mode: radius/claude-sonnet-5-6, thinking medium" in initial_text))
+
             command = rpc.command_until(
                 "/model-mode anthropic --project",
                 lambda record: record.get("type") == "extension_ui_request"
@@ -131,13 +144,11 @@ def main():
                 and "Model mode set to anthropic" in record.get("message", ""),
             )
             message = command.get("message", "")
-            checks.append(("command switches to anthropic with provider radius and billing line",
+            checks.append(("command switches to anthropic with provider radius and no billing line",
                            "Model mode set to anthropic for this project" in message
-                           and "Anthropic subscription auth is active." in message
-                           and "Third-party harness usage draws from extra usage and is billed per token, not your Claude plan limits." in message
-                           and "Manage extra usage at https://claude.ai/settings/usage." in message
-                           and "Disable this warning in /settings." in message
-                           and "applies to a subscription login; an API key is billed per token anyway." in message
+                           and "Billing:" not in message
+                           and "Anthropic subscription auth is active." not in message
+                           and "Disable this warning" not in message
                            and "/login" not in message))
             saved = json.loads(override.read_text(encoding="utf-8"))
             checks.append(("command preserves provider and agent override rows",
@@ -168,6 +179,17 @@ def main():
             worker_row = wait_for(lambda: issue_spawn(state, "model-modes-live", "worker"),
                                   20, "worker child returned", rpc)
             wait_idle(rpc)
+
+            response = rpc.call({"type": "prompt", "message": "MM_TOOL_SINGLE"})
+            checks.append(("tool prompt accepted", bool(response.get("success"))))
+            wait_for(lambda: json.loads(override.read_text(encoding="utf-8")).get("mode") == "single",
+                     20, "model_mode tool switches project back to single", rpc)
+            wait_idle(rpc)
+            tool_saved = json.loads(override.read_text(encoding="utf-8"))
+            checks.append(("model_mode tool switches project to single and preserves overrides",
+                           tool_saved.get("mode") == "single"
+                           and tool_saved.get("provider") == "radius"
+                           and tool_saved.get("agents", {}).get("advisor", {}).get("model") == "claude-opus-5-6"))
         finally:
             rpc_code = rpc.close()
         checks.append(("parent RPC exits cleanly", rpc_code == 0))

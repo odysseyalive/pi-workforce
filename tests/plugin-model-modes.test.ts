@@ -10,10 +10,11 @@ import { join } from "node:path";
 import { parseAgent } from "../pwf/plugin/agents.ts";
 import { createIssue, loadIssue } from "../pwf/plugin/issues.ts";
 import {
-  ANTHROPIC_SUBSCRIPTION_AUTH_WARNING, BILLING_LINE, formatAgentRunFailure, formatAgentStartFailure,
+  BILLING_LINE, formatAgentRunFailure, formatAgentStartFailure,
   loadModelModes, modelModesPaths, renderModelModeStatus, resolveAgentModelChoice, setModelMode,
   updateModelModesOverride, validateAgentModelChoice, validateMappedModels,
 } from "../pwf/plugin/model-modes.ts";
+import { registerGuards } from "../pwf/plugin/guards.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 const PI_STUB = `
@@ -346,16 +347,69 @@ test("switching to anthropic refuses missing login or model, changes nothing, an
   assert.equal(ok.changed, true);
   assert.equal(JSON.parse(readFileSync(paths.user, "utf8")).mode, "anthropic");
   assert.equal(loadModelModes({ cwd: project, agentDir: agent }).mode, "anthropic");
-  assert.ok(ok.message.includes(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING));
-  assert.ok(ok.message.includes(
-    "Anthropic subscription auth is active. Third-party harness usage draws from extra usage and " +
-    "is billed per token, not your Claude plan limits. Manage extra usage at " +
-    "https://claude.ai/settings/usage. Disable this warning in /settings."));
-  assert.match(ok.message, /applies to a subscription login/);
-  assert.match(ok.message, /API key is billed per token anyway/);
-  assert.ok(BILLING_LINE.includes(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING));
-  assert.doesNotMatch(ok.message, /CHANGELOG|warnings\.anthropicExtraUsage/);
+  assert.equal(BILLING_LINE,
+    "Billing: with a Claude subscription login, Pi's use is billed per token as extra usage, " +
+    "not from your plan limits (https://claude.ai/settings/usage). An API key is billed per token as well.");
+  assert.equal(ok.message.split(BILLING_LINE).length - 1, 1, "one billing line");
+  assert.ok(ok.message.includes(BILLING_LINE));
+  assert.match(ok.message, /with a Claude subscription login/);
+  assert.match(ok.message, /API key is billed per token as well/);
+  assert.doesNotMatch(ok.message, /Anthropic subscription auth is active|Disable this warning|CHANGELOG|warnings\.anthropicExtraUsage/);
   assert.match(ok.message, /Choice in effect: anthropic for all projects/);
+});
+
+test("switching to single never validates login or models, even with a project anthropic choice and login gone", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
+  writeFileSync(paths.project, JSON.stringify({
+    mode: "anthropic", provider: "radius",
+    agents: { advisor: { model: "claude-opus-5-6", thinking: "high" } },
+  }, null, 2) + "\n");
+  const loggedOut = makeRegistry({ configured: false, providerConfigured: false });
+  const projectSingle = await setModelMode({
+    cwd: project, agentDir: agent, mode: "single", scope: "project", registry: loggedOut,
+  });
+  assert.equal(projectSingle.ok, true, projectSingle.message);
+  assert.equal(projectSingle.changed, true);
+  assert.equal(projectSingle.effectiveMode, "single");
+  const saved = JSON.parse(readFileSync(paths.project, "utf8"));
+  assert.equal(saved.mode, "single");
+  assert.equal(saved.provider, "radius");
+  assert.equal(saved.agents.advisor.model, "claude-opus-5-6");
+  assert.equal(loadModelModes({ cwd: project, agentDir: agent }).mode, "single");
+
+  writeFileSync(paths.project, JSON.stringify({ mode: "anthropic" }, null, 2) + "\n");
+  const allSingle = await setModelMode({
+    cwd: project, agentDir: agent, mode: "single", scope: "all", registry: loggedOut,
+  });
+  assert.equal(allSingle.ok, true, allSingle.message);
+  assert.equal(JSON.parse(readFileSync(paths.user, "utf8")).mode, "single");
+
+  writeFileSync(paths.project, JSON.stringify({ mode: "anthropic" }, null, 2) + "\n");
+  const refused = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", scope: "project", registry: loggedOut,
+  });
+  assert.equal(refused.ok, false);
+  assert.match(refused.message, /No login for anthropic/);
+  assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).mode, "anthropic", "refusal leaves project mode untouched");
+});
+
+test("billing line is omitted when the effective provider is not anthropic", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
+  writeFileSync(paths.project, JSON.stringify({
+    provider: "radius",
+    agents: { advisor: { model: "claude-opus-5-6", thinking: "high" } },
+  }, null, 2) + "\n");
+  const switched = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", scope: "project", registry: makeRegistry(),
+  });
+  assert.equal(switched.ok, true, switched.message);
+  assert.equal(switched.billingLine, undefined);
+  assert.doesNotMatch(switched.message, /Billing:/);
+  assert.match(switched.message, /Model mode set to anthropic for this project/);
 });
 
 test("switch and login validation make no model call or network request", { concurrency: false }, async (t) => {
@@ -405,6 +459,10 @@ test("status shows each agent model and thinking and whether the choice is proje
   assert.match(single, /- code-design-advisor: stub\/session-model/);
   assert.match(single, /- deadcode-gardener: stub\/session-model/);
   assert.match(single, /- custom-agent: stub\/session-model/);
+  assert.match(single, /- coder: stub\/session-model \(session model\), thinking low \(session\); anthropic mode: anthropic\/claude-opus-5-6, thinking high/);
+  assert.match(single, /- worker: .*; anthropic mode: anthropic\/claude-sonnet-5-6, thinking medium/);
+  assert.match(single, /- juror: .*; anthropic mode: stub\/session-model \(session model\), thinking low \(session\)/);
+  assert.match(single, /- custom-agent: .*; anthropic mode: stub\/session-model \(session model\), thinking low \(session\)/);
 
   const paths = modelModesPaths(project, agent);
   mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
@@ -509,18 +567,35 @@ test("agent start failure names the model and gives the two ways out without spa
   const text = result.content[0].text;
   assert.match(text, /anthropic\/claude-opus-5-6/);
   assert.match(text, /\/login anthropic/);
-  assert.match(text, /\/model-mode single/);
+  assert.match(text, /\/model-mode single --all/);
+  assert.doesNotMatch(text, /\/model-mode single --project/);
   assert.match(text, /No fallback model was used/);
   assert.equal(readArgLines(argvFile).length, 0, "no child pi was launched");
   assert.equal(loadIssue(project, "fail-session", "i1").spawns.length, 0, "no spawn row was written");
 
+  writeFileSync(paths.project, JSON.stringify({ mode: "anthropic" }, null, 2) + "\n");
+  const projectResult = await host.tools.get("subagent").execute("call-fail-project",
+    { agent: "coder", prompt: "work", description: "fail project model" }, undefined, undefined, host.ctx);
+  assert.equal(projectResult.isError, true);
+  const projectText = projectResult.content[0].text;
+  assert.match(projectText, /anthropic\/claude-opus-5-6/);
+  assert.match(projectText, /\/login anthropic/);
+  assert.match(projectText, /\/model-mode single --project/);
+  assert.match(projectText, /No fallback model was used/);
+
   const mapped = resolveAgentModelChoice(loadModelModes({ cwd: project, agentDir: agent }),
     "coder", "stub/session-model", "low");
-  const refused = formatAgentRunFailure("coder", mapped, "account refused model");
+  const refused = formatAgentRunFailure("coder", mapped, "account refused model", "project");
   assert.match(refused, /anthropic\/claude-opus-5-6/);
   assert.match(refused, /\/login anthropic/);
-  assert.match(refused, /\/model-mode single/);
+  assert.match(refused, /\/model-mode single --project/);
   assert.match(refused, /No fallback model was used/);
+  const problems = [{ kind: "login" as const, provider: "anthropic", agents: ["coder"], message: "No login for anthropic in Pi" }];
+  assert.match(formatAgentStartFailure("coder", mapped, problems, "project"), /\/model-mode single --project/);
+  assert.match(formatAgentStartFailure("coder", mapped, problems, "user"), /\/model-mode single --all/);
+  const defaultFailure = formatAgentStartFailure("coder", mapped, problems, "default");
+  assert.match(defaultFailure, /\/model-mode single to use the session model/);
+  assert.doesNotMatch(defaultFailure, /--project|--all/);
 });
 
 test("nested and juror starts use the same model map", { concurrency: false, timeout: 15000 }, async (t) => {
@@ -630,8 +705,9 @@ test("/model-mode command switches without a model turn, defaults to all project
 
   await command.handler("anthropic", ctx);
   assert.match(notifications.at(-1), /Model mode set to anthropic for all projects/);
-  assert.ok(notifications.at(-1).includes(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING));
-  assert.match(notifications.at(-1), /API key is billed per token anyway/);
+  assert.equal(notifications.at(-1).split(BILLING_LINE).length - 1, 1);
+  assert.doesNotMatch(notifications.at(-1), /Disable this warning|Anthropic subscription auth is active/);
+  assert.match(notifications.at(-1), /API key is billed per token as well/);
   assert.equal(loadModelModes({ cwd: project, agentDir: agent }).mode, "anthropic");
   assert.equal(sent.length, 0, "switching anthropic does not start a model turn");
 
@@ -645,4 +721,158 @@ test("/model-mode command switches without a model turn, defaults to all project
   assert.equal(updateModelModesOverride(modelModesPaths(project, agent).user, {
     agents: { "project-agent": { model: "claude-opus-5-6", thinking: "high" } },
   }).agents["project-agent"].model, "claude-opus-5-6");
+});
+
+
+test("model_mode tool runs status and switch actions with scope and matches the command without a model turn", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { agent, project } = isolated(t);
+  for (const [name] of EXPECTED_ROWS) installAgent(agent, name);
+  const tools = new Map<string, any>();
+  const commands = new Map<string, any>();
+  const sent: string[] = [];
+  const pi: any = {
+    on() {},
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand(name: string, command: any) { commands.set(name, command); },
+    sendMessage() {},
+    sendUserMessage: async (message: string) => { sent.push(message); },
+  };
+  const { default: workforce } = await import("../pwf/plugin/index.ts");
+  workforce(pi);
+  const tool = tools.get("model_mode");
+  assert.ok(tool, "model_mode tool registered");
+  const notifications: string[] = [];
+  const ctx: any = {
+    cwd: project, hasUI: true, mode: "rpc",
+    model: { provider: "stub", id: "session-model" }, thinkingLevel: "low",
+    modelRegistry: makeRegistry(),
+    sessionManager: { getSessionId: () => "tool-session" },
+    ui: { notify(message: string) { notifications.push(message); }, setWidget() {}, setStatus() {},
+      select: async () => undefined, input: async () => undefined },
+    abort: async () => {},
+  };
+  const status = await tool.execute("call-status", { action: "status" }, undefined, undefined, ctx);
+  assert.equal(status.isError, false);
+  assert.match(status.content[0].text, /^Mode: single$/m);
+  assert.match(status.content[0].text, /anthropic mode: anthropic\/claude-opus-5-6/);
+  assert.equal(sent.length, 0);
+
+  const toProject = await tool.execute("call-project", { action: "anthropic", scope: "project" }, undefined, undefined, ctx);
+  assert.equal(toProject.isError, false, JSON.stringify(toProject));
+  assert.match(toProject.content[0].text, /Model mode set to anthropic for this project/);
+  assert.equal(JSON.parse(readFileSync(modelModesPaths(project, agent).project, "utf8")).mode, "anthropic");
+  assert.equal(existsSync(modelModesPaths(project, agent).user), false, "project scope writes only project file");
+
+  const toAll = await tool.execute("call-all", { action: "single", scope: "all" }, undefined, undefined, ctx);
+  assert.equal(toAll.isError, false, JSON.stringify(toAll));
+  assert.match(toAll.content[0].text, /Model mode set to single for all projects/);
+  assert.equal(JSON.parse(readFileSync(modelModesPaths(project, agent).user, "utf8")).mode, "single");
+  assert.equal(loadModelModes({ cwd: project, agentDir: agent }).modeSource, "project");
+  assert.equal(sent.length, 0, "tool path starts no model turn");
+  assert.ok(commands.get("model-mode"), "command still registered alongside the tool");
+});
+
+test("model-mode skill directs the model to the model_mode tool and forbids manual mode edits", { concurrency: false }, () => {
+  const skill = readFileSync(join(process.cwd(), "pwf", "skills", "model-mode", "SKILL.md"), "utf8");
+  assert.match(skill, /model_mode/);
+  assert.match(skill, /"action": "status"/);
+  assert.match(skill, /"scope": "project"/);
+  assert.match(skill, /Never edit `model-modes\.json` by hand to change its `mode` field/);
+  assert.match(skill, /refused and pointed back to the `model_mode` tool/);
+  assert.match(skill, /Billing: with a Claude subscription login/);
+  assert.doesNotMatch(skill, /Use the command directly/);
+  assert.doesNotMatch(skill, /"mode": "anthropic"/);
+  assert.doesNotMatch(skill, /Disable this warning|Anthropic subscription auth is active/);
+});
+
+test("mode field edits and bash writes are refused while provider and agent-row edits stay allowed", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
+  const pi: any = { on(name: string, handler: any) {
+    const list = handlers.get(name) ?? [];
+    list.push(handler);
+    handlers.set(name, list);
+  } };
+  registerGuards(pi, {});
+  const ctx: any = {
+    cwd: project, hasUI: false, mode: "print",
+    sessionManager: { getSessionId: () => "mode-guard" },
+    ui: { notify() {} },
+  };
+  const callTool = async (toolName: string, input: any) => {
+    let result: any;
+    for (const handler of handlers.get("tool_call") ?? []) {
+      const value = await handler({ toolCallId: "call-" + Math.random(), toolName, input }, ctx);
+      if (value !== undefined) result = value;
+    }
+    return result;
+  };
+  const overrideDir = join(project, ".pi", "workforce");
+  mkdirSync(overrideDir, { recursive: true });
+  const overridePath = join(overrideDir, "model-modes.json");
+  const rel = ".pi/workforce/model-modes.json";
+  writeFileSync(overridePath, JSON.stringify({
+    mode: "single", provider: "anthropic",
+    agents: { advisor: { model: "claude-opus-5-6", thinking: "medium" } },
+  }, null, 2) + "\n");
+
+  const writeMode = await callTool("write", {
+    path: rel, content: JSON.stringify({ mode: "anthropic", provider: "radius" }, null, 2) + "\n",
+  });
+  assert.equal(writeMode?.block, true);
+  assert.match(writeMode.reason, /P03_GUARD_MODEL_MODE/);
+  assert.match(writeMode.reason, /model_mode tool/);
+
+  const writeProviderAndRow = await callTool("write", {
+    path: rel,
+    content: JSON.stringify({
+      mode: "single", provider: "radius",
+      agents: { advisor: { model: "claude-sonnet-5-6", thinking: "high" } },
+    }, null, 2) + "\n",
+  });
+  assert.equal(writeProviderAndRow, undefined, "provider/agent row rewrite with mode unchanged is allowed");
+
+  const editMode = await callTool("edit", {
+    path: rel, oldText: '"mode": "single"', newText: '"mode": "anthropic"',
+  });
+  assert.equal(editMode?.block, true);
+  assert.match(editMode.reason, /model_mode tool/);
+
+  const editRow = await callTool("edit", {
+    path: rel, oldText: '"thinking": "medium"', newText: '"thinking": "high"',
+  });
+  assert.equal(editRow, undefined, "agent row edit with mode unchanged is allowed");
+
+  const editProvider = await callTool("edit", {
+    path: rel, oldText: '"provider": "anthropic"', newText: '"provider": "radius"',
+  });
+  assert.equal(editProvider, undefined, "provider edit with mode unchanged is allowed");
+
+  const bashMode = await callTool("bash", {
+    command: "printf '%s\\n' '{\"mode\":\"anthropic\"}' > .pi/workforce/model-modes.json",
+  });
+  assert.equal(bashMode?.block, true);
+  assert.match(bashMode.reason, /P03_GUARD_MODEL_MODE/);
+  assert.match(bashMode.reason, /model_mode tool/);
+
+  const bashJqMode = await callTool("bash", {
+    command: "jq '.mode = \"anthropic\"' .pi/workforce/model-modes.json > /tmp/out && mv /tmp/out .pi/workforce/model-modes.json",
+  });
+  assert.equal(bashJqMode?.block, true);
+  assert.match(bashJqMode.reason, /model_mode tool/);
+
+  const bashHeredocMode = await callTool("bash", {
+    command: "cat > .pi/workforce/model-modes.json <<'EOF'\n{\"mode\": \"single\"}\nEOF",
+  });
+  assert.equal(bashHeredocMode?.block, true);
+
+  const bashProvider = await callTool("bash", {
+    command: "sed -i 's/\"provider\": \"anthropic\"/\"provider\": \"radius\"/' .pi/workforce/model-modes.json",
+  });
+  assert.equal(bashProvider, undefined, "provider-only bash edit is allowed");
+
+  const bashRow = await callTool("bash", {
+    command: "python3 - <<'PY'\nimport json\nfrom pathlib import Path\np = Path('.pi/workforce/model-modes.json')\nd = json.loads(p.read_text())\nd['agents']['worker'] = {'model': 'claude-sonnet-5-6', 'thinking': 'low'}\np.write_text(json.dumps(d))\nPY",
+  });
+  assert.equal(bashRow, undefined, "agent-row-only python edit is allowed");
 });

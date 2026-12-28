@@ -575,6 +575,204 @@ export function isProtectedBashWrite(command: string): string | undefined {
   return isProtectedBashWriteDepth(command, 0);
 }
 
+// ── model-modes.json mode guard (M1: mode changes go through the model_mode tool) ───────
+const MODEL_MODES_FILENAME = "model-modes.json";
+const MODEL_MODE_TOOL_REASON =
+  'Refusing to change the "mode" field in model-modes.json directly; use the model_mode tool ' +
+  '(actions: "status", "single", or "anthropic", optional scope "all" or "project") so login and ' +
+  "model validation run. Provider and agents rows may still be edited when the user asks, leaving mode unchanged.";
+
+export function isModelModesPath(target: string): boolean {
+  const normalized = String(target || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  return normalized.split("/").pop() === MODEL_MODES_FILENAME;
+}
+
+function readTextIfFile(path: string): string | undefined {
+  try { return readFileSync(path, "utf8"); } catch { return undefined; }
+}
+
+interface ParsedModeField {
+  ok: boolean;
+  has: boolean;
+  value: unknown;
+}
+
+function parseModeField(text: string | undefined): ParsedModeField {
+  if (text === undefined) return { ok: true, has: false, value: undefined };
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, has: false, value: undefined };
+    }
+    const has = Object.prototype.hasOwnProperty.call(parsed, "mode");
+    return { ok: true, has, value: (parsed as any).mode };
+  } catch {
+    return { ok: false, has: false, value: undefined };
+  }
+}
+
+function modelModeTextMentionsMode(text: string): boolean {
+  return /(?:["']mode["']\s*[:=]|["']mode["']\s*\]|\.mode\b|\bmode\b\s*[:=])/.test(text);
+}
+
+function modelModeChangeReason(beforeText: string | undefined, afterText: string | undefined): string | undefined {
+  const before = parseModeField(beforeText);
+  const after = parseModeField(afterText);
+  if (before.ok && after.ok) {
+    if (before.has === after.has && (!before.has || JSON.stringify(before.value) === JSON.stringify(after.value))) {
+      return undefined;
+    }
+    return MODEL_MODE_TOOL_REASON;
+  }
+  const beforeMentions = modelModeTextMentionsMode(beforeText ?? "");
+  const afterMentions = modelModeTextMentionsMode(afterText ?? "");
+  if (beforeMentions !== afterMentions) return MODEL_MODE_TOOL_REASON;
+  if (!after.ok && afterMentions) return MODEL_MODE_TOOL_REASON;
+  return undefined;
+}
+
+function applyEditText(existing: string, input: any): string | undefined {
+  if (Array.isArray(input?.edits)) {
+    let text = existing;
+    for (const edit of input.edits) {
+      if (typeof edit?.oldText !== "string" || typeof edit?.newText !== "string") continue;
+      if (edit.oldText === "") text += edit.newText;
+      else if (text.includes(edit.oldText)) text = text.replace(edit.oldText, edit.newText);
+    }
+    return text;
+  }
+  if (typeof input?.oldText === "string" && typeof input?.newText === "string") {
+    if (input.oldText === "") return existing + input.newText;
+    return existing.includes(input.oldText) ? existing.replace(input.oldText, input.newText) : undefined;
+  }
+  if (typeof input?.content === "string") return input.content;
+  return undefined;
+}
+
+export function modelModeToolWriteReason(cwd: string, toolName: string, input: unknown): string | undefined {
+  const name = String(toolName || "").toLowerCase();
+  if (!["write", "edit", "patch", "multi_edit", "multiedit"].includes(name)) return undefined;
+  const data = (input && typeof input === "object" ? input : {}) as any;
+  const target = String(data.path ?? data.file_path ?? data.file ?? "");
+  if (!target || !isModelModesPath(target)) return undefined;
+  const home = process.env.HOME || "";
+  const absolute = target.startsWith("~/") ? resolve(home, target.slice(2)) : resolve(cwd, target);
+  const existing = readTextIfFile(absolute);
+  if (name === "write") {
+    const content = typeof data.content === "string" ? data.content
+      : typeof data.text === "string" ? data.text : undefined;
+    if (content === undefined) return undefined;
+    return modelModeChangeReason(existing, content);
+  }
+  if (name === "edit" || name === "multi_edit" || name === "multiedit") {
+    const proposed = applyEditText(existing ?? "", data);
+    if (proposed !== undefined) return modelModeChangeReason(existing, proposed);
+    const edits = Array.isArray(data.edits) ? data.edits : [];
+    const candidate = [data.newText, data.patch, ...edits.map((edit: any) => edit?.newText)]
+      .filter((value: unknown): value is string => typeof value === "string").join("\n");
+    return modelModeTextMentionsMode(candidate) ? MODEL_MODE_TOOL_REASON : undefined;
+  }
+  const patch = typeof data.patch === "string" ? data.patch : JSON.stringify(data ?? {});
+  const changedLines = patch.split(/\r?\n/).filter((line) => /^[+-]/.test(line) && !/^\+\+\+|^---/.test(line));
+  return changedLines.some((line) => modelModeTextMentionsMode(line)) ? MODEL_MODE_TOOL_REASON : undefined;
+}
+
+function collectModelModeBashWrites(command: string, depth: number, initialCwd: string,
+  hits: Array<{ target: string; text: string }>): void {
+  let cwd = initialCwd;
+  for (const segment of parseGuardShellCommands(command)) {
+    const tokens = segment.tokens;
+    const scan = scanBashRedirections(tokens);
+    const heredocText = segment.heredocs.join("\n");
+    const segmentText = [tokens.map((token) => token.value).join(" "), heredocText].filter(Boolean).join("\n");
+    for (const target of scan.targets) {
+      if (isModelModesPath(target)) hits.push({ target, text: segmentText });
+    }
+    const words = tokens.filter((_token, index) => !scan.consumed.has(index)).map((token) => token.value);
+    const start = bashCommandStart(words);
+    if (start >= words.length) continue;
+    const name = bashCommandName(words[start]);
+    const args = words.slice(start + 1);
+    if (name === "cd" || name === "pushd") {
+      let target: string | undefined;
+      let afterDash = false;
+      for (const arg of args) {
+        if (!afterDash && arg === "--") { afterDash = true; continue; }
+        if (!afterDash && arg.startsWith("-") && arg !== "-") continue;
+        target = arg;
+        break;
+      }
+      if (target && target !== "-") cwd = resolveShellDir(cwd, target);
+      continue;
+    }
+    if (SHELL_INTERPRETERS.has(name)) {
+      if (depth < 3) {
+        const code = shellCodeArgument(args);
+        if (code !== undefined) collectModelModeBashWrites(code, depth + 1, cwd, hits);
+      }
+      continue;
+    }
+    if (PYTHON_INTERPRETER.test(name)) {
+      const code = pythonInlineCodeArgument(args);
+      if (code !== undefined) {
+        for (const target of pythonWriteTargets(code)) {
+          if (isModelModesPath(target)) hits.push({ target, text: code });
+        }
+      }
+      for (const body of segment.heredocs) {
+        for (const target of pythonWriteTargets(body)) {
+          if (isModelModesPath(target)) hits.push({ target, text: body });
+        }
+      }
+      continue;
+    }
+    if (NODE_INTERPRETER.test(name)) {
+      const code = nodeInlineCodeArgument(args);
+      if (code !== undefined) {
+        for (const target of nodeWriteTargets(code)) {
+          if (isModelModesPath(target)) hits.push({ target, text: code });
+        }
+      }
+      for (const body of segment.heredocs) {
+        for (const target of nodeWriteTargets(body)) {
+          if (isModelModesPath(target)) hits.push({ target, text: body });
+        }
+      }
+      continue;
+    }
+    if (name === "sed" || name === "perl") {
+      const targets = inPlaceEditTargets(name, args);
+      if (targets) {
+        for (const target of targets) {
+          if (isModelModesPath(target)) hits.push({ target, text: segmentText });
+        }
+      }
+      continue;
+    }
+    if (!BASH_WRITE_COMMANDS.has(name)) continue;
+    for (const target of bashWriteTargets(name, args)) {
+      if (isModelModesPath(target)) {
+        const text = name === "tee" || name === "mv" || name === "cp" ? command : segmentText;
+        hits.push({ target, text });
+      }
+    }
+  }
+}
+
+export function modelModeBashWriteReason(cwd: string, command: string): string | undefined {
+  const text = String(command || "");
+  const hits: Array<{ target: string; text: string }> = [];
+  collectModelModeBashWrites(text, 0, cwd, hits);
+  for (const hit of hits) {
+    if (modelModeTextMentionsMode(hit.text)) return MODEL_MODE_TOOL_REASON;
+  }
+  if (!hits.length && /model-modes\.json/.test(text) && modelModeTextMentionsMode(text)
+    && /(?:>|>>|\btee\b|\bsed\b[^\n]*\s-i|\bperl\b[^\n]*\s-i|write_text|write_bytes|writeFile|json\.dump|\bopen\s*\([^)]*['"][wax])/.test(text)) {
+    return MODEL_MODE_TOOL_REASON;
+  }
+  return undefined;
+}
+
 export function needsStdinWarning(command: string): boolean {
   const trimmed = command.trim();
   return /(?:^|[;&|]\s*)read\b/.test(trimmed) || /(?:^|[;&|]\s*)cat\s*(?:$|[;&|])/.test(trimmed);
@@ -918,6 +1116,8 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
     const dispatchReason = dispatchBlockReason(ctx.cwd, event.toolName, event.input,
       Number(process.env.PI_WORKFORCE_DEPTH ?? "0"), process.env.PI_WORKFORCE_CHILD);
     if (dispatchReason) return { block: true, reason: `P03_DISPATCH_GUARD: ${dispatchReason}` };
+    const modelModeEditReason = modelModeToolWriteReason(ctx.cwd, event.toolName, event.input);
+    if (modelModeEditReason) return { block: true, reason: `P03_GUARD_MODEL_MODE: ${modelModeEditReason}` };
     if (event.toolName === "write" || event.toolName === "edit") {
       const target = String((event.input as any)?.path ?? (event.input as any)?.file_path ?? "");
       const reason = target ? protectedPathReason(ctx.cwd, target) : undefined;
@@ -929,6 +1129,8 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
         const zoned = applyZoneCommand(ctx.cwd, command);
         if (zoned !== command) { (event.input as any).command = zoned; command = zoned; }
       }
+      const modelModeWriteReason = modelModeBashWriteReason(ctx.cwd, command);
+      if (modelModeWriteReason) return { block: true, reason: `P03_GUARD_MODEL_MODE: ${modelModeWriteReason}` };
       const protectedReason = isProtectedBashWrite(command);
       if (protectedReason) return { block: true, reason: `P03_GUARD_PROTECTED_WRITE: ${protectedReason}` };
       const stopReason = agentStopReason(command, liveAgentTargets(options));

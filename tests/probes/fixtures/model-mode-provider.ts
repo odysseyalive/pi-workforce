@@ -95,6 +95,14 @@ function stream(model: Model<any>, context: TranscriptContext, options?: SimpleS
         out.push({ type: "done", reason: "toolUse", message: output });
         out.end();
       };
+      if (last?.role === "user" && lastText.includes("MM_TOOL_STATUS")) {
+        emitTool("model_mode", { action: "status" });
+        return;
+      }
+      if (last?.role === "user" && lastText.includes("MM_TOOL_SINGLE")) {
+        emitTool("model_mode", { action: "single", scope: "project" });
+        return;
+      }
       if (last?.role === "user" && lastText.includes("MM_CODER")) {
         emitTool("subagent", { agent: "coder", prompt: "MM_CHILD coder", description: "live coder child" });
         return;
