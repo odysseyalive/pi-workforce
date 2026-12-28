@@ -67,7 +67,6 @@ pwf/commands/code-eval.md	0644
 pwf/commands/decompile.md	0644
 pwf/commands/handoff.md	0644
 pwf/commands/notebooklm-prep.md	0644
-pwf/commands/owf.md	0644
 pwf/commands/reconcile-memory.md	0644
 pwf/commands/records-code-map.md	0644
 pwf/commands/security-evaluator.md	0644

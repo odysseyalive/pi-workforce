@@ -138,6 +138,70 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(workforce_install.verify(self.project), 0)
         self.assertEqual(workforce_install.verify(self.agent, user=True), 0)
 
+    def old_checkout(self):
+        """The checkout as before /owf went away: workforce.md points to owf.md."""
+        commands = self.checkout / "pwf" / "commands"
+        new = (commands / "workforce.md").read_text(encoding="utf-8")
+        (commands / "owf.md").write_text(new, encoding="utf-8")
+        (commands / "workforce.md").write_text("Read `prompts/owf.md` and follow it.\n", encoding="utf-8")
+        manifest = self.checkout / "manifest.txt"
+        text = manifest.read_text(encoding="utf-8")
+        manifest.write_text(text + "pwf/commands/owf.md\t0644\n", encoding="utf-8")
+
+        def upgrade():
+            (commands / "owf.md").unlink()
+            (commands / "workforce.md").write_text(new, encoding="utf-8")
+            manifest.write_text(text, encoding="utf-8")
+        return new, upgrade
+
+    def update(self, *args):
+        helper = self.agent / "workforce" / "bin" / "workforce_update.py"
+        env = dict(self.env, PI_WORKFORCE_REPO_DIR=str(self.checkout))
+        result = subprocess.run([sys.executable, str(helper), "--user"] + list(args), env=env, cwd=str(self.root),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, check=False)
+        return result.returncode, (result.stdout + result.stderr).decode()
+
+    def upgraded_from_owf(self, edit=None):
+        """Install the old version for the user, edit one prompt, upgrade. Returns the prompts and the output."""
+        new, upgrade = self.old_checkout()
+        result = self.run_cmd([str(self.checkout / "install"), "--user", "--quiet"])
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        prompts = self.agent / "prompts"
+        self.assertTrue((prompts / "owf.md").exists())
+        if edit:
+            (prompts / edit).write_text((prompts / edit).read_text(encoding="utf-8") + "my line\n", encoding="utf-8")
+        upgrade()
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        code, checked = self.update("--check")
+        self.assertEqual(code, 0, checked)
+        return prompts, new, out
+
+    def test_upgrade_moves_the_workforce_procedure_and_removes_owf(self):
+        prompts, new, out = self.upgraded_from_owf()
+        self.assertFalse((prompts / "owf.md").exists(), out)
+        self.assertEqual((prompts / "workforce.md").read_text(encoding="utf-8"), new)
+
+    def test_upgrade_keeps_an_edited_owf_and_names_it(self):
+        prompts, new, out = self.upgraded_from_owf("owf.md")
+        self.assertIn("kept prompts/owf.md (your edited copy", out)
+        self.assertTrue((prompts / "owf.md").read_text(encoding="utf-8").endswith("my line\n"))
+        self.assertEqual((prompts / "workforce.md").read_text(encoding="utf-8"), new)
+
+    def test_upgrade_keeps_an_edited_workforce_with_the_owf_it_reads(self):
+        prompts, new, out = self.upgraded_from_owf("workforce.md")
+        self.assertIn("kept prompts/workforce.md (your own file or edited copy", out)
+        self.assertIn("kept prompts/owf.md (your own prompts/workforce.md reads it)", out)
+        self.assertEqual((prompts / "owf.md").read_text(encoding="utf-8"), new)
+        self.assertIn("my line", (prompts / "workforce.md").read_text(encoding="utf-8"))
+        # The same on every later update, until the edited file goes away.
+        self.assertIn("kept prompts/owf.md", self.update()[1])
+        (prompts / "workforce.md").unlink()
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertEqual((prompts / "workforce.md").read_text(encoding="utf-8"), new)
+        self.assertFalse((prompts / "owf.md").exists(), out)
+
     def test_update_never_creates_missing_install(self):
         helper_source = ROOT / "pwf" / "bin" / "workforce_update.py"
         env = dict(self.env, PI_WORKFORCE_REPO_DIR=str(self.checkout))

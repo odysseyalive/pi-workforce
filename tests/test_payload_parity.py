@@ -18,7 +18,7 @@ SKILLS = [
 ]
 COMMANDS = [
     "app-demo", "blueprint", "build-as-you-go", "code-eval", "decompile", "handoff",
-    "notebooklm-prep", "owf", "reconcile-memory", "records-code-map",
+    "notebooklm-prep", "reconcile-memory", "records-code-map",
     "security-evaluator", "shared-artifact", "text-eval", "timezone", "ui-design",
     "workforce", "working-files", "wrap",
 ]

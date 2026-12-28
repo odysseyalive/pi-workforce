@@ -38,7 +38,7 @@ const WORKFORCE_EXTENSION_COMMANDS = [
 /** Workforce prompt templates installed from pwf/commands/*.md. */
 const WORKFORCE_PROMPT_COMMANDS = [
   "app-demo", "blueprint", "build-as-you-go", "code-eval", "decompile", "handoff",
-  "notebooklm-prep", "owf", "reconcile-memory", "records-code-map", "security-evaluator",
+  "notebooklm-prep", "reconcile-memory", "records-code-map", "security-evaluator",
   "shared-artifact", "text-eval", "timezone", "ui-design", "workforce", "working-files", "wrap",
 ];
 /** Workforce skill commands installed under pwf/skills/ as /skill:<name>. */

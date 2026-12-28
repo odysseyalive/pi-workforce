@@ -112,11 +112,12 @@ def main():
         shutil.rmtree(cmd_dst)
     os.makedirs(cmd_dst)
     for name in sorted(os.listdir(os.path.join(SRC, "commands"))):
-        if not name.endswith(".md"):
+        # The source's workforce.md only points to owf.md; here owf.md is workforce.md.
+        if not name.endswith(".md") or name == "workforce.md":
             continue
         with open(os.path.join(SRC, "commands", name), "r", encoding="utf-8") as handle:
             text = rewrite(handle.read())
-        with open(os.path.join(cmd_dst, name), "w", encoding="utf-8") as handle:
+        with open(os.path.join(cmd_dst, "workforce.md" if name == "owf.md" else name), "w", encoding="utf-8") as handle:
             handle.write(text)
     bin_dst = os.path.join(DST, "bin")
     os.makedirs(bin_dst, exist_ok=True)

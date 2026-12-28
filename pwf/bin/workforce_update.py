@@ -105,9 +105,9 @@ def check_one(source, project, user=False):
         desired.add(target)
         destination = install_root / target
         previous = owned.get(target)
-        if name.startswith("pwf/agents/") and destination.exists() and (
+        if workforce_install.user_may_edit(name) and destination.exists() and (
                 previous is None or workforce_install.digest(destination) != previous["sha256"]):
-            continue  # The installer deliberately keeps personal or edited handbooks.
+            continue  # The installer deliberately keeps these when they are personal or edited.
         if not destination.is_file() or destination.is_symlink():
             changes.append(target)
             continue
@@ -119,7 +119,8 @@ def check_one(source, project, user=False):
             continue
         if stat.S_IMODE(destination.stat().st_mode) != mode:
             changes.append(target)
-    for target in sorted(set(owned) - desired):
+    old_prompt = workforce_install.old_prompt_kept(install_root, owned, user)
+    for target in sorted(set(owned) - desired - {old_prompt and old_prompt[0]}):
         changes.append(target + " (retire)")
     if changes:
         print("update: %d file(s) would change; run `%s`"

@@ -406,6 +406,7 @@ class InstalledLauncherTests(unittest.TestCase):
                        "--project", self.project), (0,))],
             "stamp": [(("stamp", "--project", self.project), (0,))],
             "lint": [(("lint", "--project", self.project), (0,))],
+            "doctor": [(("doctor", "--project", self.project), (0,))],
             "release": [(("release", "--review", "--bump", "patch",
                           "--root", release_repo), (0,))],
             "handoff": [

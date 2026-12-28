@@ -229,8 +229,8 @@ class Dispatcher(Project):
 
 
 class Command(unittest.TestCase):
-    def test_owf_command_routes_the_lint(self):
-        with open(os.path.join(ROOT, "pwf", "commands", "owf.md")) as handle:
+    def test_workforce_command_routes_the_lint(self):
+        with open(os.path.join(ROOT, "pwf", "commands", "workforce.md")) as handle:
             text = handle.read()
         self.assertIn('workforce/bin/pwf', text)
         self.assertIn('"$PWF" lint', text)

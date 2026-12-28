@@ -268,6 +268,32 @@ def guarded_target(project, target, owned):
         raise InstallError("hand-edited file would be overwritten: %s" % absolute)
 
 
+# Up to 1.2 /workforce read its procedure from the prompt owf.md; now workforce.md holds it.
+WORKFORCE_PROMPT = "pwf/commands/workforce.md"
+OLD_PROMPT = "pwf/commands/owf.md"
+
+
+def user_may_edit(source):
+    """An edited copy of this file is kept by an install, not refused."""
+    return source.startswith("pwf/agents/") or source == WORKFORCE_PROMPT
+
+
+def old_prompt_kept(project, owned, user=False):
+    """(target, why, still ours) of an owf.md that must stay after an upgrade, or None."""
+    target = str(target_for(project, OLD_PROMPT, user))
+    path, previous = project / target, owned.get(target)
+    if previous is None or path.is_symlink() or not path.is_file():
+        return None
+    if digest(path) != previous["sha256"]:
+        return target, "your edited copy; /workforce no longer reads it", False
+    reader = target_for(project, WORKFORCE_PROMPT, user)
+    row = owned.get(str(reader))
+    if (project / reader).is_file() and (row is None or digest(project / reader) != row["sha256"]) \
+            and b"owf.md" in (project / reader).read_bytes():
+        return target, "your own %s reads it" % reader, True
+    return None
+
+
 def install(project, user=False, dry_run=False):
     project = project.resolve()
     project.mkdir(parents=True, exist_ok=True)
@@ -280,7 +306,7 @@ def install(project, user=False, dry_run=False):
         if not source_path.is_file() or source_path.is_symlink():
             raise InstallError("payload is missing or not a regular file: %s" % source_path)
         target = str(target_for(project, source, user))
-        if source.startswith("pwf/agents/"):
+        if user_may_edit(source):
             absolute = project / target
             if absolute.is_symlink() or (absolute.exists() and not absolute.is_file()):
                 print("kept %s (symlink or non-regular target)" % target)
@@ -288,11 +314,16 @@ def install(project, user=False, dry_run=False):
                 continue
             previous = owned.get(target)
             if absolute.exists() and (previous is None or digest(absolute) != previous["sha256"]):
-                print("kept %s (your own agent or edited copy; delete it and install again for ours)" % target)
+                print("kept %s (your own %s or edited copy; delete it and install again for ours)" % (
+                    target, "agent" if source.startswith("pwf/agents/") else "file"))
                 kept.add(target)
                 continue
         guarded_target(project, target, owned)
         desired[target] = {"source": source, "sha256": digest(source_path), "mode": mode}
+    old_prompt = old_prompt_kept(project, owned, user)
+    if old_prompt is not None:
+        print("kept %s (%s)" % old_prompt[:2])
+        kept.add(old_prompt[0])
     # Retirement is preflighted too: a late hand-edit error must not leave a
     # partially installed new payload before the command reports failure.
     for target, previous in owned.items():
@@ -308,7 +339,7 @@ def install(project, user=False, dry_run=False):
         for target in sorted(desired):
             print("would install %s" % target)
         for target in sorted(owned):
-            if target not in desired:
+            if target not in desired and target not in kept:
                 print("would retire %s" % target)
         print("dry-run: no files written")
         return 0
@@ -345,6 +376,8 @@ def install(project, user=False, dry_run=False):
             print("retired %s" % target)
         elif absolute.is_symlink():
             raise InstallError("refusing symlink during retirement: %s" % absolute)
+    if old_prompt is not None and old_prompt[2]:
+        desired[old_prompt[0]] = owned[old_prompt[0]]
     write_ownership(project, desired, user)
     print("ownership %s (%d files)" % (ownership_relative(user), len(desired)))
     return 0

@@ -169,8 +169,8 @@ class Dispatcher(Project):
 
 
 class Command(unittest.TestCase):
-    def test_owf_command_routes_the_org_subcommands(self):
-        with open(os.path.join(ROOT, "pwf", "commands", "owf.md")) as handle:
+    def test_workforce_command_routes_the_org_subcommands(self):
+        with open(os.path.join(ROOT, "pwf", "commands", "workforce.md")) as handle:
             text = handle.read()
         for needle in ('"$PWF" audit', '"$PWF" org', '"$PWF" hire <role>'):
             self.assertIn(needle, text)
