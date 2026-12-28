@@ -532,7 +532,7 @@ test("status shows each agent model and thinking and whether the choice is proje
     sessionModel: "stub/session-model", sessionThinking: "low",
     agentNames: ["custom-agent"],
   });
-  assert.equal(single.split("\n")[0], "Agents use Anthropic models through your anthropic login");
+  assert.equal(single.split("\n")[0], "Agents use the session's model (stub/session-model)");
   assert.match(single, /^Mode: single$/m);
   assert.match(single, /^Choice: all projects/m);
   assert.match(single, /- coder: stub\/session-model \(session model\), thinking low \(session\)/);
@@ -565,6 +565,54 @@ test("status shows each agent model and thinking and whether the choice is proje
   assert.match(anthropic, /- worker: radius\/claude-sonnet-5-6, thinking medium/);
   assert.match(anthropic, /- juror: stub\/session-model \(session model\), thinking low \(session\)/);
   assert.match(anthropic, /- custom-agent: stub\/session-model/);
+});
+
+test("single-mode headers name the session model and anthropic-mode provider follows as what would be used", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const registry = makeRegistry({
+    models: {
+      anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+      radius: ["claude-opus-5-6", "claude-sonnet-5-6"],
+    },
+    list: true,
+    providerConfigured: { anthropic: true, radius: true },
+  });
+  const status = await renderModelModeStatus({
+    cwd: project, agentDir: agent, sessionModel: "openai/gpt-9", sessionThinking: "medium", registry,
+  });
+  const statusLines = status.split("\n");
+  assert.equal(statusLines[0], "Agents use the session's model (openai/gpt-9)");
+  assert.ok(statusLines.findIndex((line) => line.startsWith("Anthropic-mode provider: anthropic")) > 0,
+    "anthropic-mode provider follows the single-mode header");
+  assert.doesNotMatch(status, /through your .* login/);
+
+  const toAnthropic = await setModelMode({
+    cwd: project, agentDir: agent, mode: "anthropic", provider: "radius", scope: "project",
+    sessionModel: "openai/gpt-9", registry,
+  });
+  assert.equal(toAnthropic.ok, true, toAnthropic.message);
+  assert.equal(toAnthropic.message.split("\n")[0], "Agents use Anthropic models through your radius login");
+
+  const toSingle = await setModelMode({
+    cwd: project, agentDir: agent, mode: "single", scope: "project", sessionModel: "openai/gpt-9", registry,
+  });
+  assert.equal(toSingle.ok, true, toSingle.message);
+  const singleLines = toSingle.message.split("\n");
+  assert.equal(singleLines[0], "Agents use the session's model (openai/gpt-9)");
+  assert.ok(singleLines.findIndex((line) => line.startsWith("Anthropic-mode provider: radius")) > 0,
+    "anthropic-mode provider follows the single-mode header");
+  assert.doesNotMatch(toSingle.message, /through your radius login/);
+
+  const provider = await setModelMode({
+    cwd: project, agentDir: agent, provider: "radius", scope: "all",
+    sessionModel: "openai/gpt-9", registry,
+  });
+  assert.equal(provider.ok, true, provider.message);
+  const providerLines = provider.message.split("\n");
+  assert.equal(providerLines[0], "Agents use the session's model (openai/gpt-9)");
+  assert.ok(providerLines.findIndex((line) => line.startsWith("Anthropic-mode provider: radius")) > 0);
+  assert.match(provider.message, /\/model-mode anthropic --all/);
+  assert.doesNotMatch(provider.message, /through your radius login/);
 });
 
 test("a handbook naming model or thinking is still refused", { concurrency: false }, (t) => {
@@ -823,6 +871,7 @@ test("/model-mode command switches without a model turn, defaults to all project
   const command = commands.get("model-mode");
   assert.ok(command, "model-mode command registered");
   await command.handler("status", ctx);
+  assert.equal(notifications.at(-1).split("\n")[0], "Agents use the session's model (stub/session-model)");
   assert.match(notifications.at(-1), /^Mode: single/m);
   assert.match(notifications.at(-1), /^Choice: all projects/m);
   assert.equal(sent.length, 0, "command does not send a model turn");
@@ -836,6 +885,7 @@ test("/model-mode command switches without a model turn, defaults to all project
   assert.equal(sent.length, 0, "switching anthropic does not start a model turn");
 
   await command.handler("single --project", ctx);
+  assert.equal(notifications.at(-1).split("\n")[0], "Agents use the session's model (stub/session-model)");
   assert.match(notifications.at(-1), /Model mode set to single for this project/);
   assert.equal(loadModelModes({ cwd: project, agentDir: agent }).mode, "single");
   assert.equal(loadModelModes({ cwd: project, agentDir: agent }).modeSource, "project");
@@ -1226,8 +1276,9 @@ test("/model-mode and model_mode accept provider syntax for provider-only and an
   const paths = modelModesPaths(project, agent);
 
   await command.handler("provider radius --project", ctx);
-  assert.equal(notifications.at(-1).split("\n")[0], "Agents use Anthropic models through your radius login");
+  assert.equal(notifications.at(-1).split("\n")[0], "Agents use the session's model (stub/session-model)");
   assert.match(notifications.at(-1), /Provider set to radius for this project/);
+  assert.match(notifications.at(-1), /\/model-mode anthropic --project/);
   assert.equal(loadModelModes({ cwd: project, agentDir: agent }).mode, "single", "provider-only keeps the mode");
   assert.equal(loadModelModes({ cwd: project, agentDir: agent }).provider, "radius");
   assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).mode, undefined);

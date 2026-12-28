@@ -1726,6 +1726,7 @@ export default function workforce(pi: ExtensionAPI): void {
     const action = String(actionInput ?? "status").trim().toLowerCase() || "status";
     const rawScope = scopeInput === undefined || scopeInput === null ? "" : String(scopeInput).trim().toLowerCase();
     const rawProvider = providerInput === undefined || providerInput === null ? "" : String(providerInput).trim();
+    const sessionModel = `${ctx.model.provider}/${ctx.model.id}`;
     if (rawScope && !["all", "project", "--all", "--project", "user", "--user"].includes(rawScope)) {
       return {
         ok: false, kind: "warning", text: `Unknown scope ${rawScope}. ${MODEL_MODE_USAGE}`,
@@ -1734,7 +1735,6 @@ export default function workforce(pi: ExtensionAPI): void {
     }
     if (action === "status") {
       const agents = discoverAgents(ctx.cwd).map((agent) => agent.name);
-      const sessionModel = `${ctx.model.provider}/${ctx.model.id}`;
       const text = await renderModelModeStatus({
         cwd: ctx.cwd, agentDir: agentDir(),
         sessionModel, sessionThinking: String(ctx.thinkingLevel ?? "off"),
@@ -1751,7 +1751,7 @@ export default function workforce(pi: ExtensionAPI): void {
         };
       }
       const result = await setModelMode({
-        cwd: ctx.cwd, agentDir: agentDir(), scope, provider: rawProvider,
+        cwd: ctx.cwd, agentDir: agentDir(), scope, provider: rawProvider, sessionModel,
         registry: ctx.modelRegistry,
       });
       return {
@@ -1774,6 +1774,7 @@ export default function workforce(pi: ExtensionAPI): void {
     const result = await setModelMode({
       cwd: ctx.cwd, agentDir: agentDir(), scope, mode: action as ModelMode,
       ...(rawProvider ? { provider: rawProvider } : {}),
+      sessionModel,
       registry: ctx.modelRegistry,
     });
     return {

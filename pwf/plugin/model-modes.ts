@@ -862,6 +862,14 @@ function scopedProviderCommand(provider: string, scope?: ModelModeScope | ModelM
   return `/model-mode provider ${provider}${scopeSuffix(scope)}`;
 }
 
+function modelModeHeaderLine(mode: ModelMode, provider: string, sessionModel?: string): string {
+  if (mode === "anthropic") return `Agents use Anthropic models through your ${provider} login`;
+  const session = String(sessionModel ?? "").trim();
+  return session
+    ? `Agents use the session's model (${session})`
+    : "Agents use the session's model";
+}
+
 export function formatValidationErrors(problems: ModelValidationProblem[], targetMode: ModelMode = "anthropic",
   scope?: ModelModeScope | "default", targetProvider?: string, providerCommand = false): string {
   const target = targetProvider
@@ -917,6 +925,7 @@ export interface SetModelModeOptions {
   scope?: ModelModeScope;
   mode?: ModelMode;
   provider?: string;
+  sessionModel?: string;
   registry?: ModelRegistryLike;
   env?: NodeJS.ProcessEnv;
 }
@@ -1049,13 +1058,16 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   const where = scope === "project"
     ? `for this project (${targetPath})`
     : `for all projects (${targetPath})`;
-  const lines: string[] = [`Agents use Anthropic models through your ${final.provider} login`];
+  const lines: string[] = [modelModeHeaderLine(final.mode, final.provider, options.sessionModel)];
   if (requestedMode === "anthropic") {
     lines.push(`Model mode set to anthropic ${where}. Agents started after this use the Anthropic model map; the main session keeps its /model.`);
   } else if (requestedMode === "single") {
     lines.push(`Model mode set to single ${where}. Every agent uses the session model and thinking level.`);
   } else {
     lines.push(`Provider set to ${requestedProvider ?? final.provider} ${where}. The mode is unchanged (${final.mode}).`);
+    if (final.mode === "single" && requestedProvider !== undefined) {
+      lines.push(`Anthropic mode is off (single). Run ${scopedModeCommand("anthropic", scope)} to turn it on.`);
+    }
   }
   if (final.modeSource === "project") {
     let effect = `Choice in effect: ${final.mode} for this project (project choice wins; ${paths.project}).`;
@@ -1127,7 +1139,7 @@ export async function renderModelModeStatus(options: {
   const context = await createRegistryContext(options.registry);
   const plan = await buildProviderModelPlan(anthropicResolution, resolution.provider, context, { allowNoRegistry: true });
   const lines = [
-    `Agents use Anthropic models through your ${resolution.provider} login`,
+    modelModeHeaderLine(resolution.mode, resolution.provider, options.sessionModel),
     `Mode: ${resolution.mode}`,
     `Choice: ${scopeLabel} — ${scopeDetail}`,
     `Anthropic-mode provider: ${resolution.provider}${resolution.providerSource === "data" ? " (map default)" : ` (${resolution.providerSource} override)`}`,
