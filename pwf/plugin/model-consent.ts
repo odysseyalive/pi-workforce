@@ -7,14 +7,6 @@ import { reportDegrade, reportNotice } from "./report.ts";
 
 const NOT_NOW = "Not now";
 const USE_MODELS = "Use these models";
-const FIRST_PI = "PI_WORKFORCE_FIRST_PI";
-
-/** Whether another Pi started this one: then the model may have typed its commands. Also marks this
- * process for whatever it starts. Pi's own markers are set in every Pi, so they do not tell. */
-export function startedInsidePi(): boolean {
-  process.env[FIRST_PI] ??= String(process.pid);
-  return process.env[FIRST_PI] !== String(process.pid);
-}
 
 /** Show the choices that are not in effect and ask. Undefined: no window, or no answer. */
 async function answerFor(ctx: any, resolution: ModelModesResolution, intro: string): Promise<boolean | undefined> {
@@ -40,7 +32,7 @@ export async function askModelChoice(ctx: any, asked: Set<string>): Promise<void
   if (!yes) reportIgnoredChoice({ ctx }, loadModelModes(ctx.cwd));
 }
 
-/** Whether the user agrees to a change of the project's choices that the model asked for. */
+/** Whether the user agrees to a change of the project's choices that they did not type in the window. */
 export async function confirmModelChoice(ctx: any, resolution: ModelModesResolution): Promise<boolean> {
   return await answerFor(ctx, resolution, "The model asks to give the agents of this project these models:") === true;
 }

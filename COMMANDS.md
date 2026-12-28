@@ -198,7 +198,7 @@ model", "which login do my agents use?", "which models do my agents use?").
 - The choices in a project's file (mode, provider, and each agent's model and thinking) are used
   only when you agreed to exactly these on this computer. Anything else, such as the text of a
   handbook, is not part of them, and choices that leave your agents as your own settings have them
-  ask nothing. `/model-mode ... --project` typed by you is your yes, also to the rows the file
+  ask nothing. `/model-mode ... --project` typed in Pi's window is your yes, also to the rows the file
   already has; it names them. Otherwise Pi asks before the first prompt: it lists each agent with
   its model, the login that pays and the billing line, and offers `Not now` and
   `Use these models`. Both answers are kept, by project path and a hash of the choices, in
@@ -207,9 +207,12 @@ model", "which login do my agents use?", "which models do my agents use?").
 - Without your yes the project's choices are ignored and the agents run as your own settings say.
   Print, JSON and RPC modes and agents cannot ask. One line in the session says so and names the
   command that agrees; `/model-mode status` also shows what the project would use.
-- The model cannot agree for you: when it calls `model_mode` with scope `project`, or starts
-  another Pi that types the command, Pi asks you first, and without a window nothing changes. Its
-  writes to the file with the answers are refused, as described under the Claude hooks below.
+- A yes comes only from a window you sit at. When the model calls `model_mode` with scope
+  `project`, Pi asks you in the window. In print, JSON and RPC modes, which any shell command can
+  start, `/model-mode ... --project` and the tool are refused when they would change what the agents
+  of the project start on, and no answer is recorded. The model's writes to the file with the answers
+  are refused as well. The limits are those of the Claude hooks below: a script of its own, or a
+  terminal that it starts itself, such as `tmux`.
 - Switching to `anthropic` or changing provider validates through Pi's model registry only that
   the chosen provider has a credential and every mapped model resolves (with the checked
   anthropic fallback above); it makes no model call or token-spending network request. If not,

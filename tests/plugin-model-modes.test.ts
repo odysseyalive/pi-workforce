@@ -876,7 +876,7 @@ test("/model-mode command switches without a model turn, defaults to all project
   workforce(pi);
   const notifications: string[] = [];
   const ctx: any = {
-    cwd: project, hasUI: true, mode: "rpc",
+    cwd: project, hasUI: true, mode: "tui",
     model: { provider: "stub", id: "session-model" }, thinkingLevel: "low",
     modelRegistry: makeRegistry(),
     sessionManager: { getSessionId: () => "command-session" },
@@ -1569,7 +1569,7 @@ test("/model-mode and model_mode accept provider syntax for provider-only and an
     providerConfigured: { anthropic: true, radius: true, openrouter: true },
   });
   const ctx: any = {
-    cwd: project, hasUI: true, mode: "rpc",
+    cwd: project, hasUI: true, mode: "tui",
     model: { provider: "stub", id: "session-model" }, thinkingLevel: "low",
     modelRegistry: registry,
     sessionManager: { getSessionId: () => "provider-command-session" },
@@ -1739,7 +1739,7 @@ test("mode field edits and bash writes are refused while provider and agent-row 
 const CLONED = { mode: "anthropic", provider: "paid", agents: { worker: { model: "costly-1" } } };
 const PAID = { ...makeRegistryModels(), paid: ["costly-1", "costly-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"] };
 const IGNORED = "This project chooses models for your agents. They are not used, because you have not agreed to them: " +
-  "your agents run as your own settings say. To agree, type /model-mode anthropic --project.";
+  "your agents run as your own settings say. To agree, type /model-mode anthropic --project in Pi's window.";
 
 function makeRegistryModels(): Record<string, string[]> {
   return { anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"], radius: ["claude-opus-5-6", "claude-sonnet-5-6"] };
@@ -1928,7 +1928,7 @@ test("the model cannot agree for the user", { concurrency: false }, async (t) =>
   const paths = modelModesPaths(project, agent);
   const ask = { action: "anthropic", provider: "paid", scope: "project" };
   const refusal = "Only the user can agree to models for the agents of a project, and has not: " +
-    "they can type /model-mode anthropic --provider paid --project.\nNothing changed; the mode is still single.";
+    "they can type /model-mode anthropic --provider paid --project in Pi's window.\nNothing changed; the mode is still single.";
   // Without a window, and with a no, the call changes nothing.
   for (const over of [{ hasUI: false, mode: "print" }, { mode: "rpc" }, {}]) {
     const h = await openSession(t, project, "Not now", over);
@@ -1938,14 +1938,27 @@ test("the model cannot agree for the user", { concurrency: false }, async (t) =>
     assert.equal(h.questions.length, over.mode ? 0 : 1);
     assert.equal(existsSync(paths.project), false);
   }
-  // A Pi that the model starts from its shell types the command for it.
-  process.env.PI_WORKFORCE_FIRST_PI = "1";
-  let h = await openSession(t, project, "Use these models", { mode: "rpc" });
-  assert.equal(await h.modelMode("anthropic --provider paid --project"), refusal);
-  delete process.env.PI_WORKFORCE_FIRST_PI;
+  // Nobody sits at these: any shell command can start a Pi in them and type the command, with any
+  // environment. What they set is no yes, also when it changes nothing yet.
+  const record = join(agent, "workforce", "approved-hooks.json");
+  for (const mode of ["print", "json", "rpc"]) {
+    const h = await openSession(t, project, "Use these models", { mode, hasUI: mode === "rpc" });
+    const said: string[] = [];
+    if (mode !== "rpc") h.ctx.ui.notify = undefined;
+    const write = process.stderr.write;
+    process.stderr.write = ((text: string) => { said.push(String(text).trimEnd()); return true; }) as any;
+    try { await h.commands.get("model-mode").handler("anthropic --provider paid --project", h.ctx); }
+    finally { process.stderr.write = write; }
+    assert.equal(mode === "rpc" ? h.notices.at(-1) : said.at(-1), refusal, mode);
+    assert.equal(existsSync(paths.project), false);
+    writeChoice(paths.project, { agents: { worker: { model: "costly-1" } } });
+    await h.commands.get("model-mode").handler("provider paid --project", { ...h.ctx, ui: { notify() {} }, hasUI: true });
+    assert.equal(existsSync(record), false, "nothing is recorded");
+    rmSync(paths.project);
+  }
   // What the project file holds already does not come in with another change either.
   writeChoice(paths.project, { ...CLONED, mode: "single" });
-  h = await openSession(t, project, undefined);
+  let h = await openSession(t, project, undefined);
   assert.equal((await h.tool({ action: "anthropic", scope: "project" })).isError, true);
   assert.equal(JSON.parse(readFileSync(paths.project, "utf8")).mode, "single");
 

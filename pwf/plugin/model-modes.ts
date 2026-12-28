@@ -314,7 +314,7 @@ function changedAgents(a: ModelModesResolution, b: ModelModesResolution): string
 /** The one line for a project whose choices are not in effect. */
 export function ignoredChoiceLine({ refused, wanted }: NonNullable<ModelModesResolution["ignored"]>): string {
   return `This project chooses models for your agents. They are not used, because you ${refused ? "said not now" : "have not agreed to them"}: ` +
-    `your agents run as your own settings say. To agree, type ${scopedModeCommand(wanted.mode, "project")}.`;
+    `your agents run as your own settings say. To agree, type ${scopedModeCommand(wanted.mode, "project")} in Pi's window.`;
 }
 
 /** What the project's choices make of the agents, for the question and for status: one line for
@@ -1072,7 +1072,7 @@ export interface SetModelModeOptions {
   sessionModel?: string;
   registry?: ModelRegistryLike;
   env?: NodeJS.ProcessEnv;
-  /** Set when not the user but the model asked: whether the user agrees to choices of the project
+  /** Set unless the user typed this in Pi's window: whether they agree to choices of the project
    * that are not in effect yet. Without it the call itself is the user's yes. */
   confirm?: (resolution: ModelModesResolution) => Promise<boolean>;
 }
@@ -1183,7 +1183,7 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   if (!errors.length && next?.ignored && options.confirm && !await options.confirm(next)) {
     const command = requestedProvider !== undefined ? scopedProviderCommand(requestedProvider, scope, requestedMode)
       : scopedModeCommand(requestedMode!, scope);
-    errors.push(`Only the user can agree to models for the agents of a project, and has not: they can type ${command}.`);
+    errors.push(`Only the user can agree to models for the agents of a project, and has not: they can type ${command} in Pi's window.`);
   }
   if (errors.length) {
     const current = buildResolution(cwd, agentRoot, env, userRead.override, projectRead.override);

@@ -17,7 +17,7 @@ import { agentSpawnIdFor, asksLine, countAsks, isUserHeld, itemDone, opensIssue,
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
 import { agentDir, ownProgram, ownPrompt } from "./config.ts";
-import { confirmModelChoice, startedInsidePi } from "./model-consent.ts";
+import { confirmModelChoice } from "./model-consent.ts";
 import { renderModelModeStatus, setModelMode, type ModelMode, type ModelModeScope, type ModelModesResolution } from "./model-modes.ts";
 import { delegationReminder, file_change, inChildSession, isCountedTool, isSubagentTool, INLINE_REASON, REMINDER_EVERY, workItemIdentity, type WorkItemGuardState } from "./dispatch-guard.ts";
 import { blockerScope, blockingSenses, claimWidenFire, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck, reasonFor, widenFireKey } from "./gate.ts";
@@ -111,7 +111,6 @@ interface AgentOverlayController {
 
 export default function workforce(pi: ExtensionAPI): void {
   process.env.PWF_WORKFORCE_EXTENSION = fileURLToPath(import.meta.url);
-  const insidePi = startedInsidePi();
   registerTuiLineRenderers(pi);
   let activityChanged: ((ctx: ExtensionContext, session: string, reason?: string) => void) | undefined;
   const reportActivityChange = (ctx: any, session: string, reason?: string) => {
@@ -3045,8 +3044,8 @@ export default function workforce(pi: ExtensionAPI): void {
       return { ok: true, kind: "info", text, details: { status: "ok", action } };
     }
     const scope: ModelModeScope = rawScope === "project" || rawScope === "--project" ? "project" : "all";
-    // A Pi that a shell command of the model started has the model's words too, not the user's.
-    const confirm = byModel || insidePi
+    // Only a window has a user at it. Any shell command of the model can type into the other modes.
+    const confirm = byModel || ctx.mode !== "tui"
       ? (resolution: ModelModesResolution) => confirmModelChoice(ctx, resolution) : undefined;
     if (action === "provider") {
       if (!rawProvider) {
