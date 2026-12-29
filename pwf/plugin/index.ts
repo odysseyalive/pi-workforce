@@ -1696,7 +1696,7 @@ function start(pi: ExtensionAPI): void {
             .join("\n");
       }
       const jobs = discoverJobs(ctx.cwd, (project, folders) => cameWithRepository(project, folders, 2000));
-      const stale = inChildSession() ? "" : staleHandoffLine(ctx.cwd, jobs.came);
+      const stale = inChildSession() ? "" : staleHandoffLine(ctx.cwd, jobs.rows.filter((row) => !row.came).map((row) => row.name));
       if (jobs.note) _event.systemPromptOptions.sections["workforce-jobs"] = jobs.note + (stale && `\n${stale}`);
       const memory = readMemory(ctx.cwd);
       if (memory.error) degrade(ctx, "memory", new Error(memory.error));

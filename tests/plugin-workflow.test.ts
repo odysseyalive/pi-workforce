@@ -130,5 +130,14 @@ test("job folders list the newest open handoff and hide closed ones", { concurre
   assert.equal(found.rows.some((row) => row.name === "handoff-done"), false);
   const kept = jobRows(["a", "b"], (n) => n === "a" ? "handoff: open" : "handoff: closed", () => 1, 5);
   assert.equal(kept.rows.length, 1);
+  const asked: string[][] = [];
+  const came = (names: string[]) => (asked.push(names), names.slice(0, 2));
+  const names = ["a", "b", "c", "d", "e", "f", "g"];
+  const many = jobRows(names, (n) => n === "d" ? "handoff: open" : n === "e" ? "next: x" : "handoff: paused", (n) => names.indexOf(n), 5, came);
+  assert.deepEqual(asked, [["g", "f", "e", "d", "c"]], "only what is listed");
+  assert.deepEqual(many.rows.filter((row) => row.came).map((row) => row.name), ["g", "f"]);
+  assert.equal(many.handoff?.name, "d");
+  jobRows(["a"], () => "handoff: closed", () => 1, 5, came);
+  assert.equal(asked.length, 1, "nothing listed, nothing asked");
   assert.match(jobNote(kept.rows, kept.handoff), /Job folders/);
 });

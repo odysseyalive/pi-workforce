@@ -37,7 +37,7 @@ export function startOfJob(top: string, name: string): string | null {
 /** `came`: it came with the project, or git cannot rule that out. */
 export interface JobRow { name: string; at: number; state: string; came?: boolean }
 
-/** `came` is asked once, and only when a handoff is open. */
+/** `came` is asked once, and only about the folders that are listed. */
 export function jobRows(list: string[], read: (name: string) => string | null,
   mtime: (name: string) => number, max = 5, came: (names: string[]) => string[] = () => []): { rows: JobRow[]; handoff: JobRow | null } {
   const rows: JobRow[] = [];
@@ -47,12 +47,10 @@ export function jobRows(list: string[], read: (name: string) => string | null,
     if (jobClosed(text)) continue;
     rows.push({ name, at: Number(mtime(name)) || 0, state: jobState(text) });
   }
-  if (rows.some((row) => row.state === "open")) {
-    for (const name of came(rows.map((row) => row.name))) rows.find((row) => row.name === name)!.came = true;
-  }
   rows.sort((a, b) => b.at - a.at);
   const cap = Number(max) > 0 ? Number(max) : 5;
   const kept = rows.slice(0, cap);
+  if (kept.length) for (const name of came(kept.map((row) => row.name))) kept.find((row) => row.name === name)!.came = true;
   const handoff = kept.find((row) => row.state === "open" && !row.came) || null;
   return { rows: kept, handoff };
 }
@@ -68,14 +66,13 @@ export function jobNote(rows: JobRow[], handoff: JobRow | null): string {
 }
 
 /** `came`: which of these folders came with the project (`cameWithRepository`). */
-export function discoverJobs(cwd: string, came: (project: string, folders: string[]) => string[], max = 5): { rows: JobRow[]; handoff: JobRow | null; note: string; came: string[] } {
+export function discoverJobs(cwd: string, came: (project: string, folders: string[]) => string[], max = 5): { rows: JobRow[]; handoff: JobRow | null; note: string } {
   let top: string;
-  try { top = realpathSync(cwd); } catch { return { rows: [], handoff: null, note: "", came: [] }; }
+  try { top = realpathSync(cwd); } catch { return { rows: [], handoff: null, note: "" }; }
   const mtime = (name: string): number => {
     try { return statSync(join(jobsOf(top), name)).mtimeMs; } catch { return 0; }
   };
-  let theirs: string[] = [];
   const result = jobRows(jobFolders(top), (name) => startOfJob(top, name), mtime, max,
-    (names) => theirs = came(top, names.map((name) => join(jobsOf(top), name))).map((folder) => basename(folder)));
-  return { ...result, note: jobNote(result.rows, result.handoff), came: theirs };
+    (names) => came(top, names.map((name) => join(jobsOf(top), name))).map((folder) => basename(folder)));
+  return { ...result, note: jobNote(result.rows, result.handoff) };
 }
