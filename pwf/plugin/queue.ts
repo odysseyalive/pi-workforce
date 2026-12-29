@@ -76,7 +76,7 @@ function agentHolds(issue: QueueIssue, item: any, liveSpawnIds?: Set<string>): b
 function waitState(issue: QueueIssue, item: any, status: string,
   liveSpawnIds?: Set<string>): { active: boolean; released: boolean; spawnId?: string } {
   if (itemDone(item) || isUserHeld(item)) return { active: false, released: false };
-  const spawnId = agentSpawnIdFor(issue, item, status);
+  const spawnId = agentSpawnIdFor(issue, item, status, liveSpawnIds);
   if (!spawnId) return { active: false, released: status === "waiting" };
   const active = liveSpawn(issue, spawnId, liveSpawnIds);
   if (active) return { active: true, released: false, spawnId };

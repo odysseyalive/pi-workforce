@@ -1325,14 +1325,23 @@ function waitsOnSpawn(issue: any, item: any, spawnId: string): boolean {
   return Boolean(item && !itemDone(item) &&
     (item.waitingOn === spawnId ||
       (["waiting", "blocked", "open"].includes(String(item.status || "").toLowerCase()) &&
-        agentSpawnIdFor(issue, item, item.status) === spawnId)));
+        agentSpawnIdFor(issue, item, item.status, [spawnId]) === spawnId)));
+}
+
+/** The issue a spawn was started for, and the other open ones of the session: their rows may wait on it too. */
+function issuesOfSpawn(cwd: string, sessionId: string, issueId: string): IssueRecord[] {
+  return [loadIssue(cwd, sessionId, issueId),
+    ...(loadOneSessionLedger(cwd, sessionId)?.issues ?? []).filter((issue) => issue.id !== issueId && issue.state === "open")];
 }
 
 /** True while an open issue or asks row is waiting on this spawn. */
 export function spawnHasWaitingRow(cwd: string, sessionId: string, issueId: string, spawnId: string): boolean {
-  const issue = loadIssue(cwd, sessionId, issueId);
+  return issuesOfSpawn(cwd, sessionId, issueId).some((issue) => rowWaitsOn(cwd, sessionId, issue, spawnId));
+}
+
+function rowWaitsOn(cwd: string, sessionId: string, issue: IssueRecord, spawnId: string): boolean {
   if ((issue.items ?? []).some((item: any) => waitsOnSpawn(issue, item, spawnId))) return true;
-  const asksPath = join(paths(cwd).asks, `${safeId(sessionId)}.${safeId(issueId)}.json`);
+  const asksPath = join(paths(cwd).asks, `${safeId(sessionId)}.${safeId(issue.id)}.json`);
   try {
     if (!existsSync(asksPath)) return false;
     const asksData = readJsonFile<any>(asksPath);
@@ -1343,37 +1352,33 @@ export function spawnHasWaitingRow(cwd: string, sessionId: string, issueId: stri
   }
 }
 
+/** Open the rows that waited on this spawn. True when one of them changed. */
+function releaseRows(issue: IssueRecord, items: any, spawnId: string): boolean {
+  let released = false;
+  for (const item of Array.isArray(items) ? items : []) {
+    if (!waitsOnSpawn(issue, item, spawnId)) continue;
+    if (item.status !== "open") { item.status = "open"; released = true; }
+    if (item.waitingOn) { delete item.waitingOn; released = true; }
+  }
+  return released;
+}
+
 export function finishSpawn(cwd: string, sessionId: string, issueId: string, spawnId: string,
   state: "returned" | "handoff", error?: string): void {
   withStateLock(cwd, () => {
-    const issue = loadIssue(cwd, sessionId, issueId);
-    const row = issue.spawns.find((spawn) => spawn.id === spawnId);
-    if (!row) throw new Error(`spawn row missing: ${spawnId}`);
-    for (const item of issue.items ?? []) {
-      if (!waitsOnSpawn(issue, item, spawnId)) continue;
-      if (item.status !== "open") item.status = "open";
-      if (item.waitingOn) delete item.waitingOn;
-    }
-    const asksPath = join(paths(cwd).asks, `${safeId(sessionId)}.${safeId(issueId)}.json`);
-    let asksData: any;
-    let asksReleased = false;
-    try {
-      if (existsSync(asksPath)) {
-        asksData = readJsonFile<any>(asksPath);
-        for (const item of Array.isArray(asksData?.items) ? asksData.items : []) {
-          if (!waitsOnSpawn(issue, item, spawnId)) continue;
-          if (item.status !== "open") { item.status = "open"; asksReleased = true; }
-          if (item.waitingOn) { delete item.waitingOn; asksReleased = true; }
-        }
+    for (const issue of issuesOfSpawn(cwd, sessionId, issueId)) {
+      const row = issue.id === issueId ? issue.spawns.find((spawn) => spawn.id === spawnId) : undefined;
+      if (!row && issue.id === issueId) throw new Error(`spawn row missing: ${spawnId}`);
+      const asksPath = join(paths(cwd).asks, `${safeId(sessionId)}.${safeId(issue.id)}.json`);
+      let asksData: any;
+      try { if (existsSync(asksPath)) asksData = readJsonFile<any>(asksPath); } catch { asksData = undefined; }
+      const asksReleased = releaseRows(issue, asksData?.items, spawnId);
+      if (releaseRows(issue, issue.items, spawnId) || row) {
+        issue.updatedAt = utcNow();
+        if (row) Object.assign(row, { state, error, updatedAt: issue.updatedAt });
+        writeSpawnState(cwd, sessionId, issue.id, issue);
       }
-    } catch { asksData = undefined; asksReleased = false; }
-    row.state = state;
-    row.error = error;
-    row.updatedAt = utcNow();
-    issue.updatedAt = row.updatedAt;
-    writeSpawnState(cwd, sessionId, issueId, issue);
-    if (asksReleased && asksData) {
-      writeAsksFile(cwd, asksPath, asksData, "pwf/plugin/issues.ts:finishSpawn");
+      if (asksReleased) writeAsksFile(cwd, asksPath, asksData, "pwf/plugin/issues.ts:finishSpawn");
     }
   });
 }

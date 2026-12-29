@@ -287,10 +287,15 @@ export function waitTextOf(item: any): string {
 function escapeWord(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-/** The spawn id a row waits on, from a structured waitingOn link or a clear agent wait reason. */
-export function agentSpawnIdFor(issue: any, item: any, status?: string): string | undefined {
+/** The spawn id a row waits on, from a structured waitingOn link or a clear agent wait reason. A live
+ * agent that the row names counts whichever issue it was started for. */
+export function agentSpawnIdFor(issue: any, item: any, status?: string, liveSpawnIds?: Iterable<string>): string | undefined {
   const explicit = typeof item?.waitingOn === "string" ? item.waitingOn.trim() : "";
   if (explicit && /^user$/i.test(explicit)) return undefined;
+  const said = `${explicit} ${waitTextOf(item)}`;
+  for (const id of liveSpawnIds ?? []) {
+    if (id && new RegExp("(?<![\\w-])" + escapeWord(id) + "(?![\\w-])", "i").test(said)) return id;
+  }
   if (explicit) return explicit;
   const spawns = Array.isArray(issue?.spawns) ? issue.spawns.filter((row: any) => row && row.id) : [];
   if (!spawns.length) return undefined;
@@ -552,6 +557,8 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
   const known = new Set((ledger.issues || []).map((row) => row && row.id));
   const fallbacks = new Set((issue.items || []).filter((item) => item.fallback === true)
     .map((item) => item.ask));
+  const runningSpawns: string[] = (ledger.issues || []).flatMap((row: any) => (Array.isArray(row?.spawns) ? row.spawns : [])
+    .filter((spawn: any) => spawn?.id && spawn.state === "running").map((spawn: any) => String(spawn.id)));
   let changed = false;
   let inheritedForIssue: { kinds: string[]; senses: Sense[] } | undefined;
   if (file.title && file.title !== issue.title) {
@@ -598,7 +605,7 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
       // an open row the moment that spawn has finished. A row the user asked to hold keeps
       // the canonical status "waiting: user" until the next user message releases it.
       const rowUserHeld = isUserHeld(row);
-      const derivedSpawn = itemDone(row) || rowUserHeld ? undefined : agentSpawnIdFor(issue, row, row.status);
+      const derivedSpawn = itemDone(row) || rowUserHeld ? undefined : agentSpawnIdFor(issue, row, row.status, runningSpawns);
       const spawnRow = derivedSpawn && Array.isArray((issue as any).spawns)
         ? (issue as any).spawns.find((spawn: any) => spawn && spawn.id === derivedSpawn)
         : undefined;

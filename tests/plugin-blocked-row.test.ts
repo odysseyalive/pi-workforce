@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ASKS_RULES } from "../pwf/plugin/checklist.ts";
 import { absorbSessionChecklist, createIssue, loadIssue, loadLatestWork, queueForSession, startSpawn, writeQueueFile } from "../pwf/plugin/issues.ts";
-import { heldByAgent, workable } from "../pwf/plugin/queue.ts";
+import { heldByAgent, queueRows, workable } from "../pwf/plugin/queue.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 registerHooks({
@@ -287,6 +287,77 @@ test("6k(a) a row blocked on our own agent waits while it runs and is worked aft
     writeFileSync(release, "go\n");
     await host.shutdown();
   }
+});
+
+test("a row of a later message waits on an agent of an earlier one until that agent ends", { concurrency: false, timeout: 20000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "coder");
+  installFakePi(root);
+  const release = join(root, "release");
+  const starts = join(root, "starts.txt");
+  process.env.PWF_TEST_RELEASE = release;
+  process.env.PWF_TEST_STARTS = starts;
+  const session = "ses-other-issue";
+  const host = await createHost(project, session);
+  const ROW = "Write the release note for calc";
+  const rowNow = (live: string[]) => queueForSession(project, session, "i2", { liveSpawnIds: new Set(live) }).rows
+    .find((row: any) => row.ask === ROW)!;
+  const handedOut = async (text: string) => {
+    const event = turnEnd(text);
+    const result = await host.emit("turn_end", event);
+    return customEntries(result, event).filter((entry: any) => entry.customType === "workforce-loop")
+      .map((entry: any) => entry.content).join("\n");
+  };
+  try {
+    await host.emit("input", { source: "interactive", text: "Implement calc." });
+    await writeChecklist(host, project, session, "i1", [{ ask: "Implement calc", status: "open" }], "c-first");
+    const started = await host.tools.get("subagent").execute("call-other-issue",
+      { agent: "coder", prompt: "hold\nIssue: i1 items 1\n", description: "implement calc" }, undefined, undefined, host.ctx);
+    const spawnId = started.details.spawnId;
+    await waitFor(() => existsSync(starts) && readFileSync(starts, "utf8").includes("hold\n"), 4000, "child started");
+
+    await host.emit("input", { source: "interactive", text: "Write the release note for calc." });
+    assert.equal(loadLatestWork(project, session)!.issue.id, "i2");
+    await writeChecklist(host, project, session, "i2", [{ ask: ROW, status: "open" }], "c-second");
+    await host.tools.get("workforce_done").execute("call-wait",
+      { item: ROW, status: "waiting", proof: `waits for the result of ${spawnId}` }, undefined, undefined, host.ctx);
+    assert.equal(loadIssue(project, session, "i2").items.find((item: any) => item.ask === ROW)!.status, "waiting");
+    for (const step of ["marked", "after the next message is prepared"]) {
+      assert.equal(rowNow([spawnId]).label, "waiting", step);
+      assert.equal(heldByAgent(rowNow([spawnId])), true, step);
+      assert.doesNotMatch(await handedOut("Waiting for the coder."), /release note/, step);
+      await host.emit("before_agent_start", { prompt: "", systemPromptOptions: { sections: {} } });
+    }
+
+    writeFileSync(release, "go\n");
+    await waitFor(() => host.messages.length >= 1, 6000, "agent result delivered");
+    await waitFor(() => loadIssue(project, session, "i1").spawns[0]?.state === "returned", 4000, "spawn returned");
+    const freed = loadIssue(project, session, "i2").items.find((item: any) => item.ask === ROW)!;
+    assert.equal(freed.status, "open");
+    assert.equal((freed as any).waitingOn, undefined);
+    const asked = JSON.parse(readFileSync(asksPath(project, session, "i2"), "utf8")).items.find((item: any) => item.ask === ROW);
+    assert.equal(asked.status, "open");
+    assert.equal(rowNow([]).label, "open");
+    await writeChecklist(host, project, session, "i1", [{ ask: "Implement calc", status: "done", proof: "calc.py" }], "c-done");
+    assert.match(await handedOut("Coder result received."), /release note/);
+  } finally {
+    writeFileSync(release, "go\n");
+    await host.shutdown();
+  }
+});
+
+test("only a live agent that is named holds a row of another issue", { concurrency: false }, (t) => {
+  const issue = { id: "i2", state: "open", spawns: [], items: [] as any[] };
+  const label = (item: any, live: string[]) => queueRows({ issues: [{ ...issue, items: [{ ask: "Write it", ...item }] }] },
+    { liveSpawnIds: new Set(live) })[0].label;
+  const named = { status: "waiting", proof: "waits for wf-1-ab" };
+  assert.equal(label(named, ["wf-1-ab"]), "waiting");
+  assert.equal(label({ status: "blocked", waitingOn: "the agent wf-1-ab" }, ["wf-1-ab"]), "waiting");
+  assert.equal(label(named, []), "open");
+  assert.equal(label(named, ["wf-1-abc", "wf-2"]), "open", "another agent runs");
+  assert.equal(label({ status: "waiting", proof: "waits for the coder" }, ["wf-1-ab"]), "open");
+  assert.equal(label({ status: "blocked", proof: "needs the key" }, ["wf-1-ab"]), "blocked");
+  assert.equal(label({ ...named, waitingOn: "user" }, ["wf-1-ab"]), "waiting: user");
 });
 
 test("6k(b) a structured waitingOn row is held while live and workable once its agent ends", { concurrency: false }, (t) => {

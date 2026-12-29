@@ -234,6 +234,7 @@ function start(pi: ExtensionAPI): void {
   const recordWaitingFromAsks = (session: string, cwd: string, targetSession: string, issueId: string) => {
     let issue: any;
     let asks: any;
+    const live = (liveAgents.get(session) ?? []).map((agent) => agent.spawnId);
     try { issue = loadIssue(cwd, targetSession, issueId); } catch { issue = undefined; }
     try { asks = loadAskFile(cwd, targetSession, issueId); } catch { return; }
     for (const item of Array.isArray(asks?.items) ? asks.items : []) {
@@ -241,7 +242,7 @@ function start(pi: ExtensionAPI): void {
       const status = String(item.status || "").trim().toLowerCase().replace(/\.+$/, "");
       if (status !== "waiting" && status !== "blocked" && !item.waitingOn) continue;
       const agentWait = status === "waiting" || Boolean(item.waitingOn) ||
-        (status === "blocked" && Boolean(agentSpawnIdFor(issue, item, status)));
+        (status === "blocked" && Boolean(agentSpawnIdFor(issue, item, status, live)));
       if (agentWait) recordWaitingMark(session, targetSession, issueId, String(item.ask || ""));
     }
   };
@@ -1511,7 +1512,8 @@ function start(pi: ExtensionAPI): void {
           const agentWait = !userHeld && (rawStatus === "waiting" || rowStatus === "waiting" || Boolean(targetRow?.waitingOn) ||
             ((["blocked", "open"].includes(rawStatus) || ["blocked", "open"].includes(rowStatus)) &&
               Boolean(agentSpawnIdFor(targetIssue, targetRow ||
-                { ask: result.ask, status: rawStatus, proof: result.proof }, rawStatus || rowStatus))));
+                { ask: result.ask, status: rawStatus, proof: result.proof }, rawStatus || rowStatus,
+                (liveAgents.get(session) ?? []).map((agent) => agent.spawnId)))));
           if (agentWait) recordWaitingMark(session, result.targetSession, result.targetIssue, result.ask);
         } catch { /* waiting-intent bookkeeping is advisory */ }
         refreshWorkforceUi(ctx, session, issueId);
