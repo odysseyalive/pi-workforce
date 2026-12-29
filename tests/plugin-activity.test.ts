@@ -32,6 +32,7 @@ function isolated(t: any): { root: string; project: string; heavy: string; bg: s
   process.env.PI_CODING_AGENT_DIR = join(root, "agent");
   process.env.WORKFORCE_HEAVY_DIR = heavy;
   process.env.WORKFORCE_BG_DIR = bg;
+  process.env.WORKFORCE_SUBAGENTS_DIR = join(root, "subagents");
   t.after(() => {
     restoreEnv("HOME", saved.HOME);
     restoreEnv("PI_CODING_AGENT_DIR", saved.PI_CODING_AGENT_DIR);
