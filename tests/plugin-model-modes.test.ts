@@ -13,10 +13,9 @@ import {
   BILLING_LINE, formatAgentRunFailure, formatAgentStartFailure,
   loadModelModes, modelModesPaths, renderModelModeStatus, resolveAgentModelChoice,
   resolveAgentModelChoiceWithRegistry, setModelMode,
-  validateAgentModelChoice, validateMappedModels,
+  storeProjectAnswer, validateAgentModelChoice, validateMappedModels,
 } from "../pwf/plugin/model-modes.ts";
 import { registerGuards } from "../pwf/plugin/guards.ts";
-import { storeModelDecision } from "../pwf/plugin/hook-approval.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 const PI_STUB = `
@@ -101,9 +100,7 @@ function isolated(t: any) {
 
 /** The user agreed to what the project's file says now. */
 function agree(project: string, agent: string): void {
-  storeModelDecision(project, loadModelModes({ cwd: project, agentDir: agent }).ignored!.sha256, "yes");
-  const record = join(agent, "workforce", "accepted-models.json");
-  if (!existsSync(record)) writeFileSync(record, "{}");
+  storeProjectAnswer(project, agent, loadModelModes({ cwd: project, agentDir: agent }).ignored!.wanted, true);
 }
 
 /** A window in which the user says yes to the models. */

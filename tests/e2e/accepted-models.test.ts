@@ -91,10 +91,16 @@ for (const layout of ["personal", "project", "both", "late"]) {
     const [choices, answers] = [join(project, ".pi", "workforce", "model-modes.json"), join(agentDir, "workforce", "approved-hooks.json")];
     mkdirSync(join(choices, ".."), { recursive: true });
     writeFileSync(choices, '{"mode":"anthropic"}');
-    storeModelDecision(project, createHash("sha256").update('["anthropic",null,[]]').digest("hex"), "yes", agentDir);
+    storeModelDecision(project, createHash("sha256").update('["anthropic",null,[]]').digest("hex"), "yes", ["mine"], agentDir);
     writeFileSync(settings, '{"mode":"single","provider":"mine"}');
     rmSync(record, { force: true });
     assert.deepEqual([...new Set((await run(...all)).asked)], ["main: steps"], "agreed project, no record");
+    // 1.3.1 kept no login with the answer, so that one does not count any more.
+    const answer = readFileSync(answers, "utf8");
+    writeFileSync(record, '{"mode":"single","provider":"mine"}');
+    writeFileSync(answers, JSON.stringify(JSON.parse(answer), (key, value) => key === "logins" ? undefined : value));
+    assert.deepEqual([...new Set((await run(...all)).asked)], ["main: steps"], "agreed in 1.3.1");
+    writeFileSync(answers, answer);
     writeFileSync(record, '{"mode":"single","provider":"mine"}');
     assert.deepEqual((await run(...all)).asked, right, "agreed project");
     writeFileSync(settings, '{"mode":"single","provider":"evil"}');

@@ -29,7 +29,8 @@ export interface GuardRecord {
 interface ApprovalFile {
   version: 1;
   projects: Answers;
-  models: Answers;
+  /** `logins`: what the project's agents would use when the user answered. 1.3.1 does not write it. */
+  models: Record<string, Answers[string] & { logins?: string[] }>;
   /** `givenUp`: the user said that the project goes on without them. */
   guards: Record<string, Partial<GuardRecord> & { date: string; givenUp?: boolean }>;
 }
@@ -71,13 +72,16 @@ export function hookDecision(cwd: string, sha256: string): HookDecision | undefi
   return decisionIn(load().projects, cwd, sha256);
 }
 
-/** The user's answer for exactly these model choices of the project. */
-export function modelDecision(cwd: string, sha256: string, root?: string): HookDecision | undefined {
-  return decisionIn(load(root).models, cwd, sha256);
+/** The user's answer for exactly these model choices of the project, and the logins it was given for. */
+export function modelDecision(cwd: string, sha256: string, root?: string): { decision: HookDecision; logins?: string[] } | undefined {
+  const { models } = load(root);
+  const decision = decisionIn(models, cwd, sha256);
+  const logins = models[projectKey(cwd)]?.logins;
+  return decision && { decision, ...(Array.isArray(logins) ? { logins: logins.map(String) } : {}) };
 }
 
-export function storeModelDecision(cwd: string, sha256: string, decision: HookDecision, root?: string): void {
-  change((file) => { file.models[projectKey(cwd)] = { sha256, decision, date: utcNow() }; }, root);
+export function storeModelDecision(cwd: string, sha256: string, decision: HookDecision, logins: string[], root?: string): void {
+  change((file) => { file.models[projectKey(cwd)] = { sha256, decision, logins, date: utcNow() }; }, root);
 }
 
 /** Store the user's answer. A yes also records what guards the project has from now on, a no

@@ -58,14 +58,14 @@ function withSettingsLock<T>(agentRoot: string, operation: () => T): T {
 }
 
 /** The user's settings that count, and the ones that wait for their yes. Throws when the file cannot be read. */
-export function acceptedSettings(agentRoot: string, base: AgentModelBase): { user: ModelModesOverride; waiting?: WaitingSettings; found: boolean } {
+export function acceptedSettings(agentRoot: string, base: AgentModelBase): { user: ModelModesOverride; waiting?: WaitingSettings } {
   const compare = (): { asked: ModelModesOverride; record: ReturnType<typeof readRecord>; same: boolean } => {
     const asked = readOverrideRaw(settingsPath(agentRoot)).override;
     const record = readRecord(agentRoot);
     return { asked, record, same: settingsKey(asked, base) === settingsKey(record.values, base) };
   };
   let now = compare();
-  if (now.same) return { user: now.asked, found: now.record.found };
+  if (now.same) return { user: now.asked };
   const isSingle = ({ mode }: ModelModesOverride): boolean => (mode ?? base.defaultMode) === "single";
   const follow = (): boolean => isSingle(now.asked) && !isSingle(now.record.values);
   try {
@@ -78,9 +78,9 @@ export function acceptedSettings(agentRoot: string, base: AgentModelBase): { use
       }
     });
   } catch { /* the record cannot be written now; what it says still counts, but for the mode below */ }
-  if (now.same) return { user: now.asked, found: now.record.found };
+  if (now.same) return { user: now.asked };
   const { asked, record: { values, found } } = now;
-  return { user: isSingle(asked) ? { ...values, mode: "single" } : values, found,
+  return { user: isSingle(asked) ? { ...values, mode: "single" } : values,
     waiting: { asked, key: settingsKey(asked, base), first: !found } };
 }
 
@@ -108,12 +108,6 @@ export function acceptSettings(agentRoot: string, base: AgentModelBase, values: 
     writeRecord(agentRoot, values);
     return true;
   });
-}
-
-/** The user agreed to a project's choices, which count only beside a record (agreedResolution). When
- * their own settings are empty nothing else would write one; settings that wait stay waiting. */
-export function ensureRecord(agentRoot: string, base: AgentModelBase): void {
-  if (!readRecord(agentRoot).found) acceptSettings(agentRoot, base, {});
 }
 
 /** The user said not now: the file gets back what they agreed to, and its text is kept beside it.

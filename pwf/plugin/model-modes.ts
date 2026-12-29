@@ -10,7 +10,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
-import { acceptedSettings, changeSettings, ensureRecord, readRecord, type WaitingSettings } from "./accepted-models.ts";
+import { acceptedSettings, changeSettings, readRecord, type WaitingSettings } from "./accepted-models.ts";
 import { WORK_KINDS, type AgentDefinition, type BrokenHandbook, type WorkKind } from "./agents.ts";
 import { agentDir, ownPath } from "./config.ts";
 import { modelDecision, storeModelDecision } from "./hook-approval.ts";
@@ -86,7 +86,10 @@ export interface ModelModesResolution {
   projectOverride: ModelModesOverride;
   /** The project's choices that are not in effect, because the user has not agreed to them, or
    * because it says multi mode and the user has no picks (`unpicked`: nothing to agree to yet). */
-  ignored?: { sha256: string; refused: boolean; unpicked?: boolean; wanted: ModelModesResolution };
+  ignored?: { sha256: string; refused: boolean; unpicked?: boolean; wanted: ModelModesResolution;
+    /** The user agreed to these choices, but for these logins and not for the ones of `wanted`. Empty:
+     * the answer is from 1.3.1, which did not keep them. */
+    earlier?: string[] };
   /** The user's own file says something else than they agreed to (accepted-models.ts), so it is not
    * used. `wanted`: what a yes to it would turn on here, `matters`: agents would start on something
    * else then. */
@@ -336,28 +339,54 @@ function buildResolution(cwd: string, agentRoot: string, env: NodeJS.ProcessEnv,
   userOverride?: ModelModesOverride, projectOverride?: ModelModesOverride): ModelModesResolution {
   const paths = modelModesPaths(cwd, agentRoot);
   const { base, dataPath } = loadBase(env);
-  const { user, waiting, found } = userOverride ? { user: userOverride, waiting: undefined, found: readRecord(agentRoot).found } : acceptedSettings(agentRoot, base);
+  const { user, waiting } = userOverride ? { user: userOverride } : acceptedSettings(agentRoot, base);
   const project = projectOverride ?? readOverride(paths.project);
-  const withProject = (settings: ModelModesOverride, counts: boolean): ModelModesResolution => agreedResolution(cwd, agentRoot,
-    assembleResolution(base, settings, project, paths, dataPath), assembleResolution(base, settings, {}, paths, dataPath), counts);
-  const resolution = withProject(user, found);
+  const withProject = (settings: ModelModesOverride, anyLogin = false): ModelModesResolution => agreedResolution(cwd, agentRoot,
+    assembleResolution(base, settings, project, paths, dataPath), assembleResolution(base, settings, {}, paths, dataPath), anyLogin);
+  const resolution = withProject(user);
   if (!waiting) return resolution;
   const wanted = withProject(waiting.asked, true);
   return { ...resolution, waiting: { ...waiting, wanted, matters: changedAgents(wanted, resolution).length > 0 } };
 }
 
-/** `wanted` with the project's choices when they count, else `own`, the user's settings alone. A yes to
- * a project was given beside settings of the user; without a record of those (`counts`) it can now
- * mean another login, so it waits. */
+/** `wanted` with the project's choices when they count, else `own`, the user's settings alone. With
+ * `anyLogin` a yes counts that was given for another login. */
 function agreedResolution(cwd: string, agentRoot: string, wanted: ModelModesResolution,
-  own: ModelModesResolution, counts: boolean): ModelModesResolution {
+  own: ModelModesResolution, anyLogin: boolean): ModelModesResolution {
   const key = projectChoiceKey(wanted.projectOverride);
   if (wanted.mode === "multi" && own.mode !== "multi" && !wanted.picks) {
     return { ...own, ignored: { sha256: key, refused: false, unpicked: true, wanted } };
   }
   if (!changedAgents(wanted, own).length) return wanted;
-  const decision = modelDecision(cwd, key, agentRoot);
-  return decision === "yes" && counts ? wanted : { ...own, ignored: { sha256: key, refused: decision === "no", wanted } };
+  const { counts, refused, earlier } = projectAnswer(cwd, agentRoot, wanted);
+  return counts || anyLogin && earlier ? wanted : { ...own, ignored: { sha256: key, refused, wanted, ...(earlier && { earlier }) } };
+}
+
+/** The logins that agents start on by the map or the picks. */
+function agentLogins({ mode, provider, picks }: ModelModesResolution): string[] {
+  return mode === "anthropic" ? [provider] : mode === "multi" ? [...new Set(WORK_KINDS.flatMap((kind) => picks?.[kind].provider ?? []))] : [];
+}
+
+/** The user's answer to the choices of the project in `wanted`. The login can come from their own
+ * settings, so a yes counts only for the logins that the question showed. */
+function projectAnswer(cwd: string, agentRoot: string, wanted: ModelModesResolution): { counts: boolean; refused: boolean; earlier?: string[] } {
+  const answer = modelDecision(cwd, projectChoiceKey(wanted.projectOverride), agentRoot);
+  const agreed = answer?.decision === "yes";
+  const counts = agreed && agentLogins(wanted).every((login) => answer.logins?.includes(login));
+  return { counts, refused: answer?.decision === "no", ...(agreed && !counts ? { earlier: answer.logins ?? [] } : {}) };
+}
+
+/** Keep the user's answer to the choices of the project, with the logins that they were shown; in
+ * single mode with the one that anthropic mode would use. */
+export function storeProjectAnswer(cwd: string, agentRoot: string, wanted: ModelModesResolution, yes: boolean): void {
+  storeModelDecision(cwd, projectChoiceKey(wanted.projectOverride), yes ? "yes" : "no",
+    agentLogins({ ...wanted, mode: wanted.mode === "multi" ? "multi" : "anthropic" }), agentRoot);
+}
+
+/** After a yes to settings that waited: the question showed what the agents of this project start on
+ * by them, so it renews an earlier yes to the project. */
+export function renewProjectAnswer(cwd: string, agentRoot: string, wanted: ModelModesResolution): void {
+  if (!wanted.ignored && projectAnswer(cwd, agentRoot, wanted).earlier) storeProjectAnswer(cwd, agentRoot, wanted, true);
 }
 
 /** What the user agrees to: mode, provider and the rows as the project writes them, and for multi
@@ -381,11 +410,12 @@ function changedAgents(a: ModelModesResolution, b: ModelModesResolution): string
 
 /** Whether settings that wait are too much for a question in the window. */
 export function tooLongToAsk(cwd: string, { waiting, userOverride }: ModelModesResolution): boolean {
-  return Boolean(waiting) && listRows(changeLines(settingsQuestion(cwd, userOverride, waiting!.asked))) > MAX_LIST_ROWS;
+  return Boolean(waiting && settingsQuestion(cwd, userOverride, waiting.asked, { first: waiting.first }).tooLong);
 }
 
 /** The lists of a question about other settings of the user, each under its own line. */
-export function changeLines({ changes, dormant, stays }: ModelConsentQuestion): string[] {
+export function changeLines({ changes, dormant, stays, first }: ModelConsentQuestion): string[] {
+  if (first) return changes ?? [];
   const parts: Array<[string, string[] | undefined]> = [["This changes:", changes],
     ["This changes only for a mode that is off now:", dormant], ["Stays as it is:", stays]];
   return parts.flatMap(([title, lines]) => lines?.length ? [title, ...lines.map((line) => `  ${line}`)] : []);
@@ -425,16 +455,19 @@ export function projectChoiceLine({ mode, ignored, waiting, projectOverride }: M
     ? "This project's file names models. In multi mode they are not used: only your own picks count." : undefined;
 }
 
-function ignoredChoiceLine({ refused, unpicked, wanted }: NonNullable<ModelModesResolution["ignored"]>): string {
+function ignoredChoiceLine({ refused, unpicked, wanted, earlier }: NonNullable<ModelModesResolution["ignored"]>): string {
   if (unpicked) {
     return "This project uses multi mode, and you have not picked your models for it: your agents run as your own settings say. " +
       "To pick them, type /model-mode multi --project in Pi's window.";
   }
+  const why = (them: string): string => refused ? "you said not now" : !earlier ? `you have not agreed to ${them}`
+    : earlier.length ? `you agreed to ${them} for your ${earlier.map((login) => shown(login)).join(" and ")} login, and it would be another one now`
+      : `Workforce does not know for which login you agreed to ${them}`;
   if (wanted.mode === "multi") {
-    return `This project uses multi mode for your agents. It is not used, because you ${refused ? "said not now" : "have not agreed to it"}: ` +
+    return `This project uses multi mode for your agents. It is not used, because ${why("it")}: ` +
       "your agents run as your own settings say. To agree, type /model-mode multi --project in Pi's window.";
   }
-  return `This project chooses models for your agents. They are not used, because you ${refused ? "said not now" : "have not agreed to them"}: ` +
+  return `This project chooses models for your agents. They are not used, because ${why("them")}: ` +
     `your agents run as your own settings say. To agree, type ${scopedModeCommand(wanted.mode, "project")} in Pi's window.`;
 }
 
@@ -1345,12 +1378,17 @@ export interface ModelConsentQuestion {
   changes?: string[];
   dormant?: string[];
   stays?: string[];
+  /** There is no record to compare with: `changes` is what the settings file says. */
+  first?: boolean;
+  /** More agents rows than a question in the window can show. */
+  tooLong?: boolean;
 }
 
-/** The question for other settings of the user than those they agreed to: each value before and after.
- * With `agents` the picks of multi mode name the agents that run on them. Agents run in `mode` by the
- * new settings, which a project can choose. */
-export function settingsQuestion(cwd: string, before: ModelModesOverride, after: ModelModesOverride, agents?: AgentRef[], mode?: ModelMode): ModelConsentQuestion {
+/** The question for other settings of the user than those they agreed to: each value before and after,
+ * or for the `first` one what the file says. With `agents` the picks of multi mode name the agents that
+ * run on them. Agents run in `mode` by the new settings, which a project can choose. */
+export function settingsQuestion(cwd: string, before: ModelModesOverride, after: ModelModesOverride,
+  { agents, mode, first = false }: { agents?: AgentRef[]; mode?: ModelMode; first?: boolean } = {}): ModelConsentQuestion {
   const { base, dataPath } = loadBase(process.env);
   const [own, wanted] = [before, after].map((user) => assembleResolution(base, user, {}, modelModesPaths(cwd), dataPath));
   const row = ({ agents, defaultAgent }: ModelModesResolution, name: string): string => {
@@ -1362,19 +1400,24 @@ export function settingsQuestion(cwd: string, before: ModelModesOverride, after:
   const now = mode ?? wanted.mode;
   const names = agents && now === "multi" ? agentsByWork(wanted, agents) : undefined;
   const change = (name: string, value: (resolution: ModelModesResolution) => string): string[] =>
-    value(own) === value(wanted) ? [] : [`${name}: ${value(own)} -> ${value(wanted)}`];
+    first ? [`${name}: ${value(wanted)}`] : value(own) === value(wanted) ? [] : [`${name}: ${value(own)} -> ${value(wanted)}`];
   const label = (kind: WorkKind): string => `${WORK_LABELS[kind]}, for ${names ? names[kind].join(", ") : "multi mode"}`;
-  const login = change("the login for anthropic mode", ({ provider }) => shown(provider));
-  const picks = WORK_KINDS.flatMap((kind) => change(label(kind), (resolution) => pick(resolution, kind)));
-  const changes = [...change("the mode", ({ mode }) => mode), ...(now === "anthropic" ? login : []), ...(now === "multi" ? picks : [])];
-  const dormant = [...(now === "anthropic" ? [] : login), ...(now === "multi" ? [] : picks)];
+  const login = first && !after.provider && now !== "anthropic" ? [] : change(first && now === "anthropic" ? "the login" : "the login for anthropic mode", ({ provider }) => shown(provider));
+  const picks = first && !after.picks ? [] : WORK_KINDS.flatMap((kind) => change(label(kind), (resolution) => pick(resolution, kind)));
+  const theMode = change("the mode", ({ mode }) => mode);
+  const rows: Array<{ counts: boolean; lines: string[] }> = [];
   for (const name of new Set([...Object.keys(after.agents ?? {}), ...Object.keys(before.agents ?? {})])) {
     // In multi mode only the thinking level of a row counts.
     const thinks = ({ agents, defaultAgent }: ModelModesResolution): string => (agents[name] ?? defaultAgent).thinking;
     const counts = now === "anthropic" || now === "multi" && thinks(own) !== thinks(wanted);
-    (counts ? changes : dormant).push(...change(shown(name, /^[\w.-]+$/), (resolution) => row(resolution, name)));
+    rows.push({ counts, lines: change(shown(name, /^[\w.-]+$/), (resolution) => row(resolution, name)) });
   }
-  return { scope: "all", own, wanted, changes, dormant,
+  const lines = (counts: boolean): string[] => [...((now === "anthropic") === counts ? login : []), ...((now === "multi") === counts ? picks : []),
+    ...rows.flatMap((row) => row.counts === counts ? row.lines : [])];
+  // Only the rows can be any number; the other lines have room for themselves.
+  const tooLong = listRows(rows.flatMap((row) => row.lines)) > MAX_LIST_ROWS;
+  if (first) return { scope: "all", own, wanted, first, tooLong, changes: [...theMode, ...login, ...picks, ...rows.flatMap((row) => row.lines)] };
+  return { scope: "all", own, wanted, tooLong, changes: [...theMode, ...lines(true)], dormant: lines(false),
     ...(names ? { stays: WORK_KINDS.filter((kind) => pick(own, kind) === pick(wanted, kind)).map((kind) => `${label(kind)}: ${pick(wanted, kind)}`) } : {}) };
 }
 
@@ -1520,7 +1563,7 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   // The user's own file never takes over a provider of a project they have not agreed to.
   // A yes to one model or to multi mode is none to the provider and the rows that lie in the same file.
   const agreedBefore = !["single", "multi"].includes(projectRead.override.mode ?? "")
-    && modelDecision(cwd, projectChoiceKey(projectRead.override), agentRoot) === "yes";
+    && projectAnswer(cwd, agentRoot, assembleResolution(base, own, projectRead.override, paths, dataPath)).counts;
   const provisionalProject = scope === "project" ? prospectiveOverride : agreedBefore ? projectRead.override : {};
   const provisional = assembleResolution(base, provisionalUser, provisionalProject, paths, dataPath);
   const targetProvider = requestedProvider ?? provisional.provider;
@@ -1573,10 +1616,7 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   const changed = !existsSync(targetPath) || !deepEqualJson(raw, scope === "project" ? prospectiveRaw : { ...raw, ...change });
   if (Object.keys(change).length) changeSettings(agentRoot, change);
   if (scope === "project" && changed) writeOverrideRaw(targetPath, prospectiveRaw);
-  if (next && (next.ignored || !confirm)) {
-    storeModelDecision(cwd, projectChoiceKey(nextOverride), "yes", agentRoot);
-    ensureRecord(agentRoot, base);
-  }
+  if (next && (next.ignored || !confirm)) storeProjectAnswer(cwd, agentRoot, next.ignored?.wanted ?? next, true);
   const final = buildResolution(cwd, agentRoot, env);
   const effectiveScope: "project" | "all" = final.modeSource === "project" ? "project" : "all";
   const where = scope === "project"

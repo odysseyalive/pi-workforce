@@ -1825,7 +1825,8 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
     }
   });
 
-  pi.on("turn_end", (_event, ctx) => settingsEditDone(ctx)); // a refused call has no result of its own
+  // A refused call has no result of its own.
+  for (const event of ["turn_end", "agent_end"] as const) pi.on(event, (_event: any, ctx: any) => settingsEditDone(ctx));
 
   pi.on("tool_result", async (event, ctx) => {
     bindReportContext(ctx);

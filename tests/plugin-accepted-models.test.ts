@@ -10,7 +10,6 @@ import {
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { storeModelDecision } from "../pwf/plugin/hook-approval.ts";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -27,7 +26,7 @@ const { default: workforce } = await import("../pwf/plugin/index.ts");
 const { acceptSettings, changeSettings, refuseSettings } = await import("../pwf/plugin/accepted-models.ts");
 const { runJuror } = await import("../pwf/plugin/jury.ts");
 const { createIssue } = await import("../pwf/plugin/issues.ts");
-const { loadModelModes, modelMapBase } = await import("../pwf/plugin/model-modes.ts");
+const { loadModelModes, modelMapBase, storeProjectAnswer } = await import("../pwf/plugin/model-modes.ts");
 
 const CLAUDE = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"];
 const LOGINS: Record<string, string[]> = { stub: ["session-model"], anthropic: CLAUDE, mine: ["a", "b", "c"], evil: [...CLAUDE, "costly"], work: CLAUDE };
@@ -56,14 +55,17 @@ const CONTENTS: Record<string, string> = {
   "names that stand twice": `{"mode":"single","mode":"multi","picks":${JSON.stringify(MINE)},"picks":${JSON.stringify(EVIL)}}`,
 };
 
-interface Place { root: string; home: string; agent: string; project: string; settings: string; record: string; starts: string }
+const KEEP = "Keep what I agreed to before";
+const NO_FIRST = "No, use my session's model";
+
+interface Place { root: string; home: string; agent: string; project: string; settings: string; record: string; answers: string; starts: string }
 
 function place(t: any): Place {
   const root = mkdtempSync(join(tmpdir(), "pwf-accepted-"));
   const home = join(root, "home");
   const agent = join(home, ".pi", "agent");
   const p = { root, home, agent, project: join(root, "project"), settings: join(agent, "workforce", "model-modes.json"),
-    record: join(agent, "workforce", "accepted-models.json"), starts: join(root, "starts") };
+    record: join(agent, "workforce", "accepted-models.json"), answers: join(agent, "workforce", "approved-hooks.json"), starts: join(root, "starts") };
   for (const directory of [p.project, join(root, "bin"), join(agent, "workforce", "agents")]) mkdirSync(directory, { recursive: true });
   for (const name of ["worker", "coder", "designer", "juror"]) {
     writeFileSync(join(agent, "workforce", "agents", `${name}.md`), `---\nname: ${name}\ndescription: ${name}\ntools: [read]\nreadonly: true\n---\nWork.\n`);
@@ -138,11 +140,13 @@ async function startAll(p: Place, session: Awaited<ReturnType<typeof open>>): Pr
   return started(p);
 }
 
-/** The user agreed to anthropic mode in this project; the login comes from their own settings. */
-function agreedProject(p: Place): void {
+/** The user agreed to anthropic mode in this project; the login comes from their own settings, and
+ * 1.3.1 did not keep it. */
+function agreedProject(p: Place, from131 = false): void {
   mkdirSync(join(p.project, ".pi", "workforce"), { recursive: true });
   writeFileSync(join(p.project, ".pi", "workforce", "model-modes.json"), '{"mode":"anthropic"}');
-  storeModelDecision(p.project, loadModelModes(p.project).ignored!.sha256, "yes", p.agent);
+  storeProjectAnswer(p.project, p.agent, loadModelModes(p.project).ignored!.wanted, true);
+  if (from131) writeFileSync(p.answers, JSON.stringify(JSON.parse(readFileSync(p.answers, "utf8")), (key, value) => key === "logins" ? undefined : value));
 }
 
 function agreeTo(p: Place, settings: any): void {
@@ -194,7 +198,7 @@ test("no agent and no juror starts on anything the user has not agreed to, howev
         const name = `${label}, ${way}, ${content}`;
         agreeTo(p, settings);
         p.project = mkdtempSync(join(p.root, "project-")); // the work of hundreds of sessions slows each one down
-        if (project) agreedProject(p);
+        if (project) agreedProject(p, project === "no record");
         if (project === "no record") rmSync(p.record);
         const window = await open(t, p, "tui", () => undefined);
         assert.equal(window.questions.length, project === "no record" ? 1 : 0, `${name}: what there is to ask before`);
@@ -221,7 +225,7 @@ test("no agent and no juror starts on anything the user has not agreed to, howev
   assert.ok(cases >= 110, String(cases));
 });
 
-test("a yes to a project counts only beside settings that the user agreed to", { concurrency: false, timeout: 60000 }, async (t) => {
+test("a yes to a project counts only for the login that its agents were shown with", { concurrency: false, timeout: 60000 }, async (t) => {
   const p = place(t);
   const work = ["work/claude-sonnet-5-6", "work/claude-opus-5-6", "work/claude-sonnet-5-6"];
   const agents = (models: string[]) => [models[0], models[1], models[4]];
@@ -229,19 +233,19 @@ test("a yes to a project counts only beside settings that the user agreed to", {
   for (const [label, text] of [["from 1.3.1", '{"mode":"single","provider":"work"}'], ["the record deleted", undefined], ["the login changed by hand", '{"mode":"single","provider":"evil"}']] as const) {
     agreeTo(p, { mode: "single", provider: "work" });
     p.project = mkdtempSync(join(p.root, "project-"));
-    agreedProject(p);
+    agreedProject(p, label === "from 1.3.1");
     if (label !== "the login changed by hand") rmSync(p.record);
     if (text) writeFileSync(p.settings, text);
     const before = label === "the login changed by hand" ? work : Array(3).fill("stub/session-model");
     assert.deepEqual(agents(await startAll(p, await open(t, p, "print"))), before, `${label}: without a window`);
     let h = await open(t, p, "tui", () => undefined);
     assert.deepEqual(agents(await startAll(p, h)), before, `${label}: Esc`);
-    assert.equal(h.questions.length, 1, label);
+    assert.equal(h.questions.length, 1, `${label}: ${h.questions.join("\n")}`);
     assert.match(h.notices.join("\n"), /wait/, `${label}: a line says so`);
     assert.doesNotMatch(h.notices.join("\n"), /This project chooses models/, `${label}: and not that they never agreed to the project`);
     h = await open(t, p, "tui", () => "Use these models");
     assert.equal(h.questions.length, 1, `${label}: one question, about their own settings`);
-    assert.match(h.questions[0], text?.includes("evil") ? /the login for anthropic mode: work -> evil/ : /the login for anthropic mode: anthropic -> work/);
+    assert.match(h.questions[0], text?.includes("evil") ? /the login for anthropic mode: work -> evil/ : /Your settings file says:\n  the mode: single\n  the login: work\n/);
     assert.match(h.questions[0], new RegExp(`\n  In this project your agents would start on:\n[^]*worker, .*: claude-sonnet-5-6 through your ${text?.includes("evil") ? "evil" : "work"} login`));
     assert.deepEqual(agents(await startAll(p, h)), text?.includes("evil") ? work.map((model) => model.replace("work", "evil")) : work, `${label}: yes`);
   }
@@ -251,8 +255,58 @@ test("a yes to a project counts only beside settings that the user agreed to", {
   let h = await open(t, p, "tui", () => undefined);
   await h.typed("single");
   assert.deepEqual([...new Set(await startAll(p, h))], ["stub/session-model"]);
+  // The user says no to what the file says, and the login that the project was agreed to for is gone.
+  // A record that comes later, from another project or from a typed command, does not bring it back.
+  for (const [label, later] of [["a yes to project B", async () => {
+    p.project = mkdtempSync(join(p.root, "project-"));
+    mkdirSync(join(p.project, ".pi", "workforce"), { recursive: true });
+    writeFileSync(join(p.project, ".pi", "workforce", "model-modes.json"), '{"mode":"anthropic","provider":"work"}');
+    const answers = [NO_FIRST, "Use these models"];
+    const b = await open(t, p, "tui", () => answers.shift());
+    assert.equal(b.questions.length, 2);
+  }], ["picks for multi mode", async () => {
+    p.project = mkdtempSync(join(p.root, "project-"));
+    const b = await open(t, p, "tui", () => NO_FIRST);
+    await b.typed("multi");
+    changeSettings(p.agent, { mode: "single", picks: MINE });
+  }]] as Array<[string, () => Promise<void>]>) {
+    for (const from131 of [true, false]) {
+      agreeTo(p, { mode: "single", provider: "work" });
+      const a = p.project = mkdtempSync(join(p.root, "project-"));
+      agreedProject(p, from131);
+      rmSync(p.record);
+      await later();
+      if (existsSync(p.settings)) assert.equal(JSON.parse(readFileSync(p.settings, "utf8")).provider, undefined);
+      p.project = a;
+      assert.deepEqual(agents(await startAll(p, await open(t, p, "print"))), Array(3).fill("stub/session-model"), label);
+      const h = await open(t, p, "tui", () => "Use these models");
+      assert.equal(h.questions.length, 1, label);
+      assert.ok(h.questions[0].startsWith(from131 ? "You agreed to this project's models before, but Workforce did not keep for which login. Your agents would start on:\n"
+        : "You agreed to this project's models with your work login. By your settings now your agents would start on:\n"), h.questions[0]);
+      assert.deepEqual(agents(await startAll(p, h)), work.map((model) => model.replace("work", "anthropic")), label);
+      assert.deepEqual((await open(t, p, "tui")).questions, [], "once");
+    }
+  }
+  // The user changes the login: one question in the same session, and one line until it is answered.
+  agreeTo(p, { mode: "single", provider: "work" });
+  p.project = mkdtempSync(join(p.root, "project-"));
+  agreedProject(p);
+  h = await open(t, p, "tui", () => "Use these models");
+  await h.typed("provider evil");
+  assert.match(h.notices.at(-1)!, /They are not used, because you agreed to them for your work login, and it would be another one now: /);
+  assert.deepEqual(agents(await startAll(p, h)), Array(3).fill("stub/session-model"));
+  await h.prompt();
+  await h.prompt();
+  assert.equal(h.questions.length, 1);
+  assert.deepEqual(agents(await startAll(p, h)), work.map((model) => model.replace("work", "evil")));
+  // `pwf convert` writes the same file: the logins stay in it.
+  execFileSync("python3", ["-c", "import sys; sys.path.insert(0, sys.argv[1]); import hook_approvals\nwith hook_approvals._changing() as tables: tables['guards']['/x'] = {'date': 'x'}",
+    join(import.meta.dirname, "..", "pwf", "bin")], { env: process.env });
+  assert.ok(JSON.parse(readFileSync(p.answers, "utf8")).guards["/x"]);
+  assert.deepEqual((await open(t, p, "tui")).questions, []);
   // No settings of their own at all: the question is the project's.
   agreeTo(p, undefined);
+  rmSync(p.answers);
   h = await open(t, p, "tui", () => "Use these models");
   assert.equal(h.questions.length, 1);
   assert.match(h.questions[0], /^This project chooses other models/);
@@ -264,11 +318,11 @@ test("the line after an answer says what is in force when another window answere
   const text = JSON.stringify({ mode: "multi", picks: MINE });
   const setUp = () => { agreeTo(p, { mode: "anthropic", provider: "anthropic" }); writeFileSync(p.settings, text); return loadModelModes(p.project).waiting!; };
   let waiting = setUp();
-  let h = await open(t, p, "tui", () => { acceptSettings(p.agent, modelMapBase(), waiting.asked); return "Not now"; });
+  let h = await open(t, p, "tui", () => { acceptSettings(p.agent, modelMapBase(), waiting.asked); return KEEP; });
   assert.match(h.notices.join("\n"), /In another window you agreed to these settings meanwhile, so they count: \/model-mode status shows them\./);
   assert.deepEqual([loadModelModes(p.project).mode, readFileSync(p.settings, "utf8")], ["multi", text]);
   waiting = setUp();
-  for (const answer of ["Use these models", "Not now"]) {
+  for (const answer of ["Use these models", KEEP]) {
     waiting = setUp();
     h = await open(t, p, "tui", () => { refuseSettings(p.agent, modelMapBase(), waiting.key); return answer; });
     assert.match(h.notices.join("\n"), /Your settings were changed in another window meanwhile, and what you agreed to there counts: \/model-mode status shows it\./, answer);
@@ -278,7 +332,7 @@ test("the line after an answer says what is in force when another window answere
   const kept = ["", "-2", "-3"].map((end) => `${p.settings}.not-used${end}`);
   assert.deepEqual(kept.slice(0, 2).map((path) => readFileSync(path, "utf8")), [text, text]);
   writeFileSync(p.settings, JSON.stringify({ mode: "multi", picks: EVIL }));
-  h = await open(t, p, "tui", () => "Not now");
+  h = await open(t, p, "tui", () => KEEP);
   assert.ok(h.notices.join("\n").includes(`The other text is kept as ${kept[2]}.`), h.notices.join("\n"));
   assert.deepEqual([readFileSync(kept[1], "utf8"), JSON.parse(readFileSync(kept[2], "utf8")).picks], [text, EVIL]);
 });
@@ -297,7 +351,7 @@ test("the question names only what changes, and nothing is asked about nothing",
     "  Stays as it is:\n" +
     "    Coding, for coder, tester, code-design-advisor, deadcode-gardener: a through your mine login\n" +
     "    General work, for lead, worker, writer, researcher, reviewer, advisor: c through your mine login\n" +
-    "Billed by mine.\nBilled by evil.\nUse these models in all projects?");
+    "Billed by mine.\nBilled by evil.\nUse these models in all projects?\nEsc: ask me again next time.");
   // A row that says what the shipped map says is no change, also when it is the only one.
   agreeTo(p, { mode: "anthropic", provider: "anthropic" });
   writeFileSync(p.settings, JSON.stringify({ mode: "anthropic", agents: { worker: { model: "claude-sonnet-5-6", thinking: "medium" }, coder: {} } }));
@@ -332,6 +386,20 @@ test("settings that no question can show are named as that", { concurrency: fals
   assert.equal(h.notices.filter((notice) => notice.startsWith(line)).length, 2, h.notices.join("\n"));
   await h.typed("single");
   assert.equal(loadModelModes(p.project).mode, "single");
+  // Between the two there is no number of rows without a question and without the line.
+  for (const first of [false, true]) {
+    let asked = 0;
+    for (const count of [...Array.from({ length: 14 }, (_, at) => at + 140), 290, 296, 299, 300, 301]) {
+      agreeTo(p, first ? undefined : { mode: "anthropic", provider: "anthropic" });
+      writeFileSync(p.settings, JSON.stringify({ mode: "anthropic", provider: "work", picks: MINE, agents: rows(count) }));
+      h = await open(t, p, "tui", () => undefined);
+      await h.start("worker");
+      const named = h.notices.filter((notice) => notice.startsWith(line)).length;
+      assert.equal(h.questions.length + named, 1, `${count} rows: ${h.questions.length} questions, ${named} lines`);
+      asked += h.questions.length;
+    }
+    assert.ok(asked > 0 && asked < 19, String(asked));
+  }
   // As many as fit are asked about, whatever the list of the agents adds.
   agreeTo(p, { mode: "anthropic", provider: "anthropic" });
   writeFileSync(p.settings, JSON.stringify({ mode: "anthropic", provider: "anthropic", agents: rows(140) }));
@@ -363,6 +431,14 @@ test("one yes to an edit is one question, and it counts when the file is written
   assert.equal(loadModelModes(p.project).provider, "work");
   assert.equal(await h.call("e4", again), undefined);
   assert.equal(h.questions.length, 2);
+  // That holds for the next message only, and not when the call ran and wrote nothing.
+  await h.emit("turn_end");
+  await h.emit("turn_end");
+  assert.equal(await h.call("e5", again), undefined);
+  assert.equal(h.questions.length, 3, "a message later");
+  await h.emit("tool_result", { toolCallId: "e5", toolName: "write", input: again, content: [], isError: true });
+  assert.equal(await h.call("e4", again), undefined);
+  assert.equal(h.questions.length, 4, "the call failed");
   // What was written in the end is something else: the yes was not for that.
   writeFileSync(p.settings, text.replace("work", "mine"));
   await h.emit("tool_result", { toolCallId: "e4", toolName: "write", input: again, content: [] });
@@ -429,14 +505,14 @@ test("a yes counts from then on and for good, a no puts the file back", { concur
   agreeTo(p, { mode: "anthropic", provider: "anthropic", agents: ROWS });
   const before = JSON.parse(readFileSync(p.settings, "utf8"));
   writeFileSync(p.settings, JSON.stringify({ note: "mine", mode: "multi", picks: EVIL }));
-  let h = await open(t, p, "tui", () => "Not now");
+  let h = await open(t, p, "tui", () => KEEP);
   assert.equal(h.questions[0].split("\n")[0], "Your settings file for the agents' models says something else than you agreed to in Pi's window. Until you answer, your agents stay on what you agreed to.");
   assert.equal(h.questions[0].split("\n").slice(1, 7).join("\n"), "  This changes:\n    the mode: anthropic -> multi\n" +
     "    Coding, for coder, tester, code-design-advisor, deadcode-gardener: no pick -> costly through your evil login\n" +
     "    Design and web UI, for designer: no pick -> costly through your evil login\n" +
     "    General work, for lead, worker, writer, researcher, reviewer, advisor: no pick -> costly through your evil login\n" +
     "    worker: claude-opus-5-6, thinking max -> claude-sonnet-5-6, thinking medium");
-  assert.ok(h.questions[0].endsWith("\nBilled by evil.\nUse these models in all projects?"), h.questions[0]);
+  assert.ok(h.questions[0].endsWith("\nBilled by evil.\nUse these models in all projects?\nEsc: ask me again next time."), h.questions[0]);
   assert.deepEqual(JSON.parse(readFileSync(p.settings, "utf8")), { note: "mine", ...before });
   assert.deepEqual(JSON.parse(readFileSync(`${p.settings}.not-used`, "utf8")).picks, EVIL, "nothing of the user is lost");
   assert.match(h.notices.join("\n"), /^Your settings file has back what you agreed to before\. The other text is kept as .*model-modes\.json\.not-used\.$/m);

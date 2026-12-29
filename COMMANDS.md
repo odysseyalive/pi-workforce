@@ -223,10 +223,12 @@ model", "use my three models", "which login do my agents use?", "which models do
   shows each value that changes, before and after, what stays, and who bills. It comes once per session
   for the same change, at the start in a window or before an agent starts. `/model-mode anthropic`,
   `multi` and `provider` ask it again each time and change nothing until you answer; `single` works at
-  once. `Use these models` counts from then on. `Not now` puts back what you agreed to and keeps the
-  other text as `model-modes.json.not-used`, then `.not-used-2` and so on. Esc is no answer. A change
-  that has no effect in the mode that is on stands in `/model-mode status`. One of more than about 300
-  lines is not asked about and not used, and the line says so.
+  once. `Use these models` counts from then on. `Keep what I agreed to before` puts that back and keeps the
+  other text as `model-modes.json.not-used`, then `.not-used-2` and so on. The first question, while there
+  is no record, says `No, use my session's model` there, and that is what your agents then run on. Esc is
+  no answer: Pi asks again next time. A change that has no effect in the mode that is on stands in
+  `/model-mode status`. When the changed `agents` rows take more than 300 lines on a screen 70 columns wide, Pi does not
+  ask and does not use the change, and the line says so.
 - Without a window nobody is asked, and the file stays as it is. Going to `single` needs no yes: a file
   that says `single`, or is gone, counts at once. When the record is missing or cannot be read, you have
   agreed to nothing yet: after an update from 1.3 with `anthropic` on, for all projects or for one that you
@@ -277,6 +279,8 @@ model", "use my three models", "which login do my agents use?", "which models do
   its model, the login that pays and the billing line, and offers `Not now` and
   `Use these models`. Both answers are kept, by project path and a hash of the choices, in
   `<agent-dir>/workforce/approved-hooks.json`; changed choices ask again, and Esc is no answer.
+  Your yes also holds only for the login that the question showed: when the project's agents would now
+  start on another one, or the answer is from 1.3.1, which did not keep the login, Pi asks you once more.
   After a conversion with `--accept-model-rows`, or an edit of the file, one such question is normal.
 - Without your yes the project's choices are ignored and the agents run as your own settings say.
   Print, JSON and RPC modes and agents cannot ask. One line in the session says so and names the
@@ -307,7 +311,8 @@ model", "use my three models", "which login do my agents use?", "which models do
   choose the model, and press `Ctrl+S` to save it for new sessions; `model-mode` never changes
   the main session's selection.
 - Running agents and resumed finished agents keep the model/thinking they started with. An agent that
-  still waits for a slot starts on what is in force when it gets one.
+  still waits for a slot starts on what is in force when it gets one. An agent that a running agent starts
+  takes the model of that agent as its session's model, also after you typed `single`.
   Agent view titles name the model in `anthropic` and `multi` mode. If login is gone or a model is refused
   when an agent starts, that agent fails naming the model with two ways out: `/login <provider>`
   or `/model-mode single --project` when the project choice holds, otherwise
