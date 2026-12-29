@@ -50,6 +50,21 @@ rows in place, and absorbs changes made with the `workforce_done` tool.
   blocked: leave it `open` (the running agent holds it) or use status `waiting` with
   `waitingOn: "<agent spawn id>"`; it becomes workable when that agent's result arrives.
 
+## What closes a request
+
+The session closes a request the user typed, with `workforce_done`. The plugin closes only two kinds
+itself: a question that asks for no work, with the reply that ends its turn, and a handoff or
+blueprint command that put no row on the list. A message the session never split into rows stays on
+the list as `tracked` from the next message on and comes back under `carried`. Name that row in
+`workforce_done` with a finished word to close it; any other word (`standing`, `blocked`) makes it a
+row of the session's own.
+
+A message that asks for something holds its own turn open: when the turn would end with nothing
+written about it, the plugin says that the request has not been started and continues, unless the
+message ends in a question mark. If it still has no row after that, the next turn names it once. A
+message another session sent is never named this way, and it is not retired by itself: it closes
+like any other.
+
 ## Adding a block of work
 
 Add each open entry with the `workforce_done` tool, one call per entry, and do not edit the
