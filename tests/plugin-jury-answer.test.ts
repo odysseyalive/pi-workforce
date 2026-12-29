@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { absorbSessionChecklist, loadIssue } from "../pwf/plugin/issues.ts";
+import { carriedDocket, absorbSessionChecklist, loadIssue } from "../pwf/plugin/issues.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 registerHooks({
@@ -249,7 +249,7 @@ test("a side-question reply turn judges the side ask, not the earlier issue, and
   const sideEvent = turnEnd("391");
   const sideResult = await host.emit("turn_end", sideEvent);
   assert.equal(sideResult?.continue, true, "the loop returns to the earlier issue");
-  assert.equal(loadIssue(project, session, "i2").state, "closed");
+  assert.equal(loadIssue(project, session, "i2").state, "open");
   assert.equal(loadIssue(project, session, "i2").answerReply, "391");
   assert.equal(jurorCalls(starts).length, 1, "the side answer turn is judged against the side ask");
   assert.match(jurorCalls(starts)[0].prompt, /17 times 23/);
@@ -264,4 +264,85 @@ test("a side-question reply turn judges the side ask, not the earlier issue, and
   }
 
   await host.shutdown();
+});
+
+const QUESTION = "Why was the retry limit chosen?";
+
+/** A host whose juror writes down what it is asked. */
+async function judged(t: any, session: string) {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "juror");
+  installFakePi(root);
+  const starts = join(root, "starts.jsonl");
+  process.env.PWF_TEST_STARTS = starts;
+  const host = await createHost(project, session);
+  t.after(() => host.shutdown());
+  return { project, host, session,
+    say: (text: string, source = "interactive") => host.emit("input", { source, text }),
+    stop: (text: string) => host.emit("turn_end", turnEnd(text)),
+    mark: (item: string, status: string) => host.tools.get("workforce_done").execute("mark", { item, status },
+      undefined, undefined, host.ctx),
+    about: (words: string) => jurorCalls(starts).filter((call) => call.prompt.includes(words)).length,
+    jurors: () => jurorCalls(starts).length };
+}
+
+test("the reply to a question is judged once, whatever comes after it in the same request", { concurrency: false }, async (t) => {
+  const run = await judged(t, "ses-question-once");
+  await run.say(QUESTION);
+  await run.stop("The gateway drops slow calls.");
+  assert.equal(run.jurors(), 1);
+  assert.equal(loadIssue(run.project, run.session, "i1").state, "open");
+  // An agent's result, a background notice and a continuation.
+  for (const customType of ["workforce-subagent-result", "workforce-background", "workforce-loop"]) {
+    const event = { ...turnEnd("Noted."), entries: [{ type: "custom_message", customType, content: "It ended." }] };
+    await run.host.emit("turn_end", event);
+  }
+  await run.stop("The gateway drops slow calls.");
+  // The mark, and the reply after it.
+  await run.mark(QUESTION, "answered");
+  await run.stop("Marked.");
+  assert.equal(run.jurors(), 1);
+  const issue = loadIssue(run.project, run.session, "i1");
+  assert.deepEqual([issue.state, issue.answerReply], ["closed", "The gateway drops slow calls."]);
+});
+
+test("a question beside open work is judged once too, also when a result comes in", { concurrency: false }, async (t) => {
+  const run = await judged(t, "ses-question-once-beside");
+  await run.say("Implement the first job of the plan.");
+  writeRows(run.project, run.session, "i1", ["Main row one"]);
+  await run.say(QUESTION);
+  await run.stop("The gateway drops slow calls.");
+  assert.equal(run.about(QUESTION), 1);
+  await run.host.emit("turn_end", { ...turnEnd("Noted."),
+    entries: [{ type: "custom_message", customType: "workforce-subagent-result", content: "It ended." }] });
+  await run.mark(QUESTION, "answered");
+  await run.stop("Marked.");
+  assert.equal(run.about(QUESTION), 1);
+  // Nor does it bring its senses to the juror of other work.
+  await run.say(QUESTION);
+  const brings = () => carriedDocket(run.project, run.session)?.hits.some((hit) => hit.issue === "i3");
+  assert.equal(brings(), true);
+  await run.stop("The gateway drops slow calls.");
+  assert.equal(brings(), false);
+});
+
+test("a question that the session writes rows for is judged as work", { concurrency: false }, async (t) => {
+  const run = await judged(t, "ses-question-work");
+  await run.say(QUESTION);
+  await run.stop("I will look for it.");
+  assert.equal(run.jurors(), 1);
+  await run.mark("Look up the retry limit", "open");
+  await run.mark("Look up the retry limit", "done");
+  await run.mark(QUESTION, "done");
+  await run.stop("The log names the reason.");
+  assert.equal(run.jurors(), 2, "rows of its own are judged when they are finished");
+
+  // Opened again with its own words, and finished later.
+  await run.say(QUESTION);
+  await run.stop("I will look for it.");
+  assert.equal(run.jurors(), 3);
+  await run.mark(QUESTION, "open");
+  await run.mark(QUESTION, "done");
+  await run.stop("The log names the reason.");
+  assert.equal(run.jurors(), 4);
 });

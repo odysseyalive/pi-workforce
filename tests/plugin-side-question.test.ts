@@ -1,5 +1,6 @@
-// A side question typed while an issue has unworked rows is answered and closed, then the
-// earlier issue and its rows stay current/open and the loop returns to them.
+// A side question typed while an issue has unworked rows gets its reply, the earlier issue and its
+// rows stay current/open and the loop returns to them. The question stays on the list until the
+// session marks it: words cannot tell a question from a request.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -8,9 +9,8 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { activityCounts } from "../pwf/plugin/activity.ts";
-import { absorbSessionChecklist, answerSideIssue, createIssue, loadAskFile, loadIssue, queueForSession, writeQueueFile } from "../pwf/plugin/issues.ts";
+import { absorbSessionChecklist, createIssue, loadAskFile, loadIssue, markAskRow, queueForSession, writeQueueFile } from "../pwf/plugin/issues.ts";
 import { heldByAgent } from "../pwf/plugin/queue.ts";
-import { writeOwnedJson } from "../pwf/plugin/state.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 registerHooks({
@@ -187,22 +187,13 @@ function writeRows(project: string, session: string, issueId: string, rows: stri
   writeQueueFile(project, session, issueId);
 }
 
-function assertSideClosed(project: string, session: string, sideId = "i2"): void {
-  const side = loadIssue(project, session, sideId);
-  assert.equal(side.state, "closed", "the side-question issue is closed");
-  assert.ok((side.items ?? []).length > 0, "the side-question issue keeps its row");
-  assert.ok((side.items ?? []).every((item: any) => ["answered", "done"].includes(item.status)),
-    "the side-question row is answered");
-  assert.equal(side.items.some((item: any) => item.fallback === true), false,
-    "the answered side row is not left as a fallback/tracked row");
-  const rows = queueForSession(project, session).rows.filter((row: any) => row.issue === sideId);
-  assert.deepEqual(rows, [], "the answered side issue leaves no tracked queue row");
-  const file = loadAskFile(project, session, sideId);
-  const openRows = [...(file.items ?? []), ...(file.carried ?? [])].filter((row: any) =>
-    !["done", "answered", "dropped", "complete", "completed", "closed", "fixed", "shipped",
-      "withdrawn", "cancelled", "canceled", "n/a", "not needed", "superseded"].includes(
-      String(row?.status || "").trim().toLowerCase().replace(/\.+$/, "")) || row?.fallback === true);
-  assert.deepEqual(openRows, [], "the side asks file leaves no open/fallback row");
+/** On the list with its reply, and no row of the session's own. */
+function assertQuestionListed(project: string, session: string, id = "i2", status = "tracked"): void {
+  const issue = loadIssue(project, session, id);
+  assert.equal(issue.state, "open", "no mark of the session, so the request is open");
+  assert.ok((issue.items ?? []).length > 0 && issue.items.every((item: any) => item.status === "open" && item.fallback === true));
+  const rows = queueForSession(project, session, "i1").rows.filter((row: any) => row.issue === id);
+  assert.deepEqual(rows.map((row: any) => row.status), [status]);
 }
 
 function assertEarlierRowsOpen(project: string, session: string, issueId: string, asks: string[]): void {
@@ -217,11 +208,11 @@ function assertEarlierRowsOpen(project: string, session: string, issueId: string
   assert.ok(rows.every((row: any) => row.status !== "tracked"), "no earlier row is shown as tracked");
   const file = loadAskFile(project, session, issueId);
   assert.ok((file.items ?? []).length > 0, "the active checklist still carries the earlier rows");
-  assert.ok(!(file.carried ?? []).some((row: any) => row.status === "tracked"),
+  assert.ok(!(file.carried ?? []).some((row: any) => row.issue === issueId && row.status === "tracked"),
     "no carried copy of an earlier row is tracked");
 }
 
-test("a side question before the first work-list write is closed and the loop returns to the earlier issue", { concurrency: false }, async (t) => {
+test("a side question before the first work-list write stays on the list and the loop returns to the earlier issue", { concurrency: false }, async (t) => {
   const { project } = isolated(t);
   const session = "ses-side-before-write";
   const host = await createHost(project, session);
@@ -253,7 +244,7 @@ test("a side question before the first work-list write is closed and the loop re
   assert.match(loop.content, /PLAN THIS ASK AND DO NOT WORK IT YET/);
   assert.match(loop.content, /Add multiplication and division to parse in calc\.py/);
   assert.doesNotMatch(loop.content, /17 times 23/);
-  assertSideClosed(project, session);
+  assertQuestionListed(project, session);
   assertEarlierRowsOpen(project, session, "i1", jobs);
   assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i1\b/);
 });
@@ -275,12 +266,12 @@ test("a side question before the first dispatch keeps the written earlier issue 
   assert.match(loop?.content ?? "", /PLAN THIS ASK AND DO NOT WORK IT YET/);
   assert.match(loop?.content ?? "", /First earlier job/);
   assert.doesNotMatch(loop?.content ?? "", /17 times 23/);
-  assertSideClosed(project, session);
+  assertQuestionListed(project, session);
   assertEarlierRowsOpen(project, session, "i1", rows);
   assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i1\b/);
 });
 
-test("a side question during running agents is closed while held rows stay open and the loop keeps going", { concurrency: false, timeout: 15000 }, async (t) => {
+test("a side question during running agents stays listed while held rows stay open and the loop keeps going", { concurrency: false, timeout: 15000 }, async (t) => {
   const { root, agent, project } = isolated(t);
   installAgent(agent, "worker");
   installFakePi(root);
@@ -316,7 +307,7 @@ test("a side question during running agents is closed while held rows stay open 
     assert.match(loop?.content ?? "", /PLAN THIS ASK AND DO NOT WORK IT YET/);
     assert.match(loop?.content ?? "", /Second open job/);
     assert.doesNotMatch(loop?.content ?? "", /17 times 23/);
-    assertSideClosed(project, session);
+    assertQuestionListed(project, session);
     assertEarlierRowsOpen(project, session, "i1", rows);
 
     const live = queueForSession(project, session, "i1", { liveSpawnIds: new Set([spawnId]) }).rows;
@@ -332,7 +323,7 @@ test("a side question during running agents is closed while held rows stay open 
   }
 });
 
-test("a side question during a background script is closed and the loop returns to earlier rows", { concurrency: false, timeout: 15000 }, async (t) => {
+test("a side question during a background script stays listed and the loop returns to earlier rows", { concurrency: false, timeout: 15000 }, async (t) => {
   const { root, project } = isolated(t);
   const bin = join(project, ".pi", "workforce", "bin");
   mkdirSync(bin, { recursive: true });
@@ -361,7 +352,7 @@ test("a side question during a background script is closed and the loop returns 
     assert.match(loop?.content ?? "", /PLAN THIS ASK AND DO NOT WORK IT YET/);
     assert.match(loop?.content ?? "", /Run the long script/);
     assert.doesNotMatch(loop?.content ?? "", /17 times 23/);
-    assertSideClosed(project, session);
+    assertQuestionListed(project, session);
     assertEarlierRowsOpen(project, session, "i1", rows);
     assert.equal(activityCounts(project).background, 1, "the background script is still running");
     assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i1\b/);
@@ -370,7 +361,7 @@ test("a side question during a background script is closed and the loop returns 
   }
 });
 
-test("a side asks file row marked open is normalized and pruned when the answer arrives", { concurrency: false }, async (t) => {
+test("a side question that the session wrote an open row for keeps that row", { concurrency: false }, async (t) => {
   const { project } = isolated(t);
   const session = "ses-side-open-file";
   const host = await createHost(project, session);
@@ -386,43 +377,218 @@ test("a side asks file row marked open is normalized and pruned when the answer 
   const event = turnEnd("391");
   const result = await host.emit("turn_end", event);
   assert.equal(result?.continue, true, "the loop returns to the earlier issue");
-  assertSideClosed(project, session);
+  assert.deepEqual(loadIssue(project, session, "i2").items.map((item: any) => [item.ask, item.status]),
+    [["what is 17 times 23?", "open"]]);
   assertEarlierRowsOpen(project, session, "i1", rows);
   assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i1\b/);
-  const widget = JSON.stringify(host.widgets[host.widgets.length - 1]?.value ?? []);
-  assert.doesNotMatch(widget, new RegExp(session + "\\.i2|17 times 23"), "the widget has no stale side row");
+  assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /17 times 23/, "the panel shows the row");
 });
 
-test("a question answered while no earlier work is open closes without a tracked row", { concurrency: false }, async (t) => {
+test("a question answered while no earlier work is open does not loop and stays on the list", { concurrency: false }, async (t) => {
   const { project } = isolated(t);
   const session = "ses-question-first";
   const host = await createHost(project, session);
   await host.emit("input", { source: "interactive", text: "what is 17 times 23? Just the number." });
   const event = turnEnd("391");
   const result = await host.emit("turn_end", event);
-  assert.equal(result?.continue, undefined, "a closed final question does not loop");
+  assert.equal(result?.continue, undefined, "an answered question does not loop");
   const continuation = customEntries(result, event).find((entry: any) =>
     ["workforce-loop", "workforce-cap", "workforce-work-list"].includes(entry.customType));
   assert.equal(continuation, undefined, "no loop/cap/settle continuation is sent");
-  assertSideClosed(project, session, "i1");
+  assertQuestionListed(project, session, "i1", "open");
   assert.equal(loadIssue(project, session, "i1").answerReply, "391");
-  assert.deepEqual(queueForSession(project, session).rows, [], "no tracked row remains");
   assert.equal(host.statuses.some((entry) => entry.name === "workforce"), false);
-  assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined },
-    "the panel is cleared when the final question is closed and idle");
+  assert.match(JSON.stringify(host.widgets.at(-1)), /17 times 23/);
+  await host.tools.get("workforce_done").execute("mark", { item: "what is 17 times 23? Just the number.", status: "answered" },
+    undefined, undefined, host.ctx);
+  assert.equal(loadIssue(project, session, "i1").state, "closed");
+  assert.deepEqual(queueForSession(project, session).rows, [], "no row remains after the mark");
+  assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined }, "the panel is cleared by the mark");
 });
 
-test("an already-closed side issue with an unfinished asks row is normalized", { concurrency: false }, (t) => {
+const say = (host: any, text: string) => host.emit("input", { source: "interactive", text });
+/** What the model is told to go on with after this reply; "" when the turn ends. */
+async function stop(host: any, text: string, extra = {}): Promise<string> {
+  const event = { ...turnEnd(text), ...extra };
+  const result = await host.emit("turn_end", event);
+  if (!result?.continue) return "";
+  return String(customEntries(result, event).find((entry: any) => entry.customType === "workforce-loop")?.content ?? "?");
+}
+const mark = (host: any, item: string, status: string) =>
+  host.tools.get("workforce_done").execute("mark", { item, status }, undefined, undefined, host.ctx);
+async function turnStart(host: any): Promise<string> {
+  const event: any = { systemPromptOptions: { sections: {} } };
+  await host.emit("before_agent_start", event);
+  return Object.values(event.systemPromptOptions.sections).join("\n");
+}
+
+// Requests in the form of a question, plain questions, and other languages.
+const ASKED = ["Can you give me a dark mode toggle?", "The login page is broken. Can you fix it?",
+  "Is the build red again? Sort it out.", "Why is it slow? Speed it up.", "Do you want to fix the login?",
+  "Is main green? If it is, tag a release.", "Kun je de loginpagina repareren?", "Der Build ist rot. Warum?",
+  "How far are you?", "What is 17 times 23? Just the number."];
+
+test("no message closes without a mark, alone or beside open work", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  for (const [at, text] of ASKED.entries()) {
+    for (const beside of [false, true]) {
+      const session = `ses-any-${at}-${beside}`;
+      const host = await createHost(project, session);
+      if (beside) {
+        await say(host, "Implement the first job of the plan.");
+        writeRows(project, session, "i1", ["First earlier job"]);
+      }
+      const id = beside ? "i2" : "i1";
+      await say(host, text);
+      await stop(host, "I will look at it.");
+      assert.equal(loadIssue(project, session, id).state, "open", text);
+      await say(host, "Write the release notes for the parser.");
+      const row = queueForSession(project, session, `i${beside ? 3 : 2}`).rows.find((entry: any) => entry.issue === id);
+      assert.equal(row?.status, "tracked", text);
+      await host.shutdown();
+    }
+  }
+});
+
+test("a turn that was stopped leaves its question on the list", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  const host = await createHost(project, "ses-stopped");
+  await say(host, "How far are you?");
+  assert.equal(await stop(host, "", { outcome: "aborted" }), "");
+  assertQuestionListed(project, "ses-stopped", "i1", "open");
+  assert.equal(await stop(host, "A background result arrived."), "", "not continued later in the same user turn");
+  await host.shutdown();
+});
+
+test("a question without a mark is named in the next turn, and settled once after work", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  const session = "ses-unmarked";
+  const host = await createHost(project, session);
+  await say(host, "what is 17 times 23? Just the number.");
+  assert.equal(await stop(host, "391"), "");
+  await say(host, "Write the release notes for the parser.");
+  assert.match(await turnStart(host), /No status was written for i1/);
+  assert.doesNotMatch(await turnStart(host), /No status was written/);
+  writeRows(project, session, "i2", ["Write the release notes"]);
+  await mark(host, "Write the release notes", "done");
+  assert.match(await stop(host, "The notes are written."), /These earlier messages from the user have no status[^]*17 times 23/);
+  assert.equal(await stop(host, "It was answered."), "", "named once");
+  assert.equal(loadIssue(project, session, "i1").state, "open");
+  await host.shutdown();
+});
+
+test("beside open work the loop finishes that work and never hands out the question", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  const session = "ses-loop-beside";
+  const host = await createHost(project, session);
+  await say(host, "Implement the first job of the plan.");
+  writeRows(project, session, "i1", ["First earlier job"]);
+  await say(host, "What is 17 times 23? Just the number.");
+  assert.match(await stop(host, "391"), /PLAN THIS ASK[^]*First earlier job/);
+  assert.match(await stop(host, "Plan: First earlier job, one edit."), /The ask you planned is: First earlier job/);
+  await mark(host, "First earlier job", "done");
+  assert.equal(await stop(host, "The first earlier job is finished."), "");
+  assertQuestionListed(project, session);
+  await host.shutdown();
+});
+
+test("after a question the loop settles an earlier message, and does not hand out a blocked row", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  const host = await createHost(project, "ses-after");
+  await say(host, "What is 17 times 23? Just the number.");
+  assert.equal(await stop(host, "391"), "");
+  await say(host, "What is 8 times 9? Just the number.");
+  const settle = await stop(host, "72");
+  assert.match(settle, /have no status[^]*17 times 23/);
+  assert.doesNotMatch(settle, /8 times 9/);
+  assert.equal(await stop(host, "It was answered."), "");
+  await host.shutdown();
+
+  const session = "ses-after-blocked";
+  const other = await createHost(project, session);
+  await say(other, "Implement the first job of the plan.");
+  writeRows(project, session, "i1", ["First earlier job"]);
+  await mark(other, "First earlier job", "blocked");
+  await say(other, "Write the release notes for the parser.");
+  writeRows(project, session, "i2", ["Write the release notes"]);
+  await mark(other, "Write the release notes", "done");
+  await say(other, "What is 17 times 23? Just the number.");
+  assert.equal(await stop(other, "391"), "");
+  await other.shutdown();
+});
+
+test("the next question does not go on with the answered one", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  const host = await createHost(project, "ses-two");
+  await say(host, "What is 17 times 23? Just the number.");
+  assert.equal(await stop(host, "391"), "");
+  await say(host, "How far are you?");
+  assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i2\b/, "the new question is current");
+  // Two questions before one reply: neither is held against the turn.
+  await say(host, "What is 8 times 9? Just the number.");
+  assert.doesNotMatch(await stop(host, "Halfway, and 72."), /has not been started|How far|8 times 9/);
+  await host.shutdown();
+});
+
+test("workforce_done finds the question by its words while the earlier work is current", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  for (const item of ["While they work: what is 17 times 23? Just the number.", "what is 17 times 23?"]) {
+    const session = "ses-mark-" + item.length;
+    const host = await createHost(project, session);
+    await say(host, "Implement two jobs of the plan.");
+    writeRows(project, session, "i1", ["First earlier job", "Second earlier job"]);
+    await say(host, "While they work: what is 17 times 23? Just the number.");
+    await mark(host, item, "answered");
+    assert.match(await stop(host, "391"), /First earlier job/);
+    assert.equal(loadIssue(project, session, "i2").state, "closed", item);
+    assert.equal(loadIssue(project, session, "i2").answerReply, "391");
+    assertEarlierRowsOpen(project, session, "i1", ["First earlier job", "Second earlier job"]);
+    await host.shutdown();
+  }
+});
+
+test("the rule of a short message marks the question, not the earlier request", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  const session = "ses-brief";
+  const host = await createHost(project, session);
+  await say(host, "Fix the login page.");
+  await say(host, "How far are you?");
+  assert.match(await turnStart(host), /use workforce_done \{ item: <the user's words>, status: "answered"/);
+  await mark(host, "How far are you?", "answered");
+  assert.deepEqual(["i1", "i2"].map((id) => loadIssue(project, session, id).state), ["open", "closed"]);
+  assert.match(await stop(host, "Halfway."), /has not been started: Fix the login page/);
+  await host.shutdown();
+});
+
+test("a question that the session writes rows for goes on as work", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  const session = "ses-became-work";
+  const host = await createHost(project, session);
+  await say(host, "Can you give me a dark mode toggle?");
+  writeRows(project, session, "i1", ["Add the dark mode toggle"]);
+  assert.match(await stop(host, "I wrote the row."), /PLAN THIS ASK[^]*Add the dark mode toggle/);
+  await host.shutdown();
+
+  // The gate looks at it too, as at any work.
+  delete process.env.PI_WORKFORCE_GATE;
+  const gated = await createHost(project, "ses-gated");
+  await say(gated, "Why was the retry limit chosen?");
+  writeRows(project, "ses-gated", "i1", ["Look up the retry limit"]);
+  const event = turnEnd("I wrote the row.");
+  const result = await gated.emit("turn_end", event);
+  assert.ok(customEntries(result, event).some((entry: any) => entry.customType === "workforce-gate-correction"));
+  await gated.shutdown();
+});
+
+test("a closed question whose checklist still holds an open row stays off the list", { concurrency: false }, (t) => {
   const { project } = isolated(t);
   const session = "ses-side-closed-stale";
   const work = createIssue(project, session, "what is 17 times 23? Just the number.", { carry: false });
-  const asks = JSON.parse(readFileSync(work.asksPath, "utf8"));
-  asks.items = [{ ask: "what is 17 times 23?", status: "open", fallback: true }];
-  writeFileSync(work.asksPath, JSON.stringify(asks, null, 2) + "\n");
-  const closed = loadIssue(project, session, work.issue.id);
-  closed.state = "closed";
-  writeOwnedJson(project, work.issuePath, closed, "test:plugin-side-question");
-  assert.equal(answerSideIssue(project, session, work.issue.id, "391"), true);
-  assertSideClosed(project, session, work.issue.id);
+  const stale = readFileSync(work.asksPath, "utf8");
+  markAskRow(project, session, "i1", { item: "what is 17 times 23?", status: "answered" });
+  writeFileSync(work.asksPath, JSON.stringify({ ...JSON.parse(stale),
+    items: [{ ask: "what is 17 times 23? Just the number.", status: "open", fallback: true }] }) + "\n");
+  absorbSessionChecklist(project, session, "i1");
+  assert.equal(loadIssue(project, session, "i1").state, "closed");
   assert.deepEqual(queueForSession(project, session).rows, []);
 });

@@ -268,7 +268,7 @@ test("a side question answered while this session's script runs does not seat a 
   assert.equal(jurorCalls(starts).length, 0, "the side answer skips the jury while a script runs");
   assert.equal(customEntries(sideResult, sideEvent).some((entry: any) =>
     entry.customType === "workforce-jury" || entry.customType === "workforce-jury-no"), false);
-  assert.equal(loadIssue(project, session, "i2").state, "closed");
+  assert.equal(loadIssue(project, session, "i2").state, "open");
   assert.equal(loadIssue(project, session, "i2").answerReply, "391");
   assert.equal(host.notifications.some((entry) =>
     /^Workforce jury /.test(entry.message)), false);

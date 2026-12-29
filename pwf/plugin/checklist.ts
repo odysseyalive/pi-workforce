@@ -795,8 +795,8 @@ export const ASKS_RULES =
   "To change a row's status, use only the workforce_done tool { item, status, proof } to tick " +
   "or add a row; do not edit the asks checklist by hand. " +
   "To finish a row, give status \"done\" and an optional one-line \"proof\"; the plugin attaches " +
-  "evidence itself; never edit owner or issue files. Use \"answered\" when the work was answering " +
-  "it; one the user withdrew or sent by mistake is \"dropped\". An open-ended instruction with no finish " +
+  "evidence itself; never edit owner or issue files. Mark a question you answered \"answered\" " +
+  "too; one the user withdrew or sent by mistake is \"dropped\". An open-ended instruction with no finish " +
   "condition is \"standing\". Use \"blocked\" only for things the user or the outside world " +
   "must settle, never for a row waiting on our own running agent: leave that row \"open\" " +
   "or use status \"waiting\" with \"waitingOn\": \"<agent spawn id>\", and it becomes workable " +
@@ -906,8 +906,8 @@ export function wantsChecklist(prompt: string): boolean {
 
 export function briefLine(filePath: string, issueId: string, count = 0): string {
   return "Asks checklist for this message: " + filePath + ". It is recorded as \"" + issueId +
-    "\". When this turn settles it, add {\"ask\": <the user's words>, \"short\": <3-7 plain words starting with a verb>, \"status\": \"answered\"} (or " +
-    "\"done\", \"dropped\") to \"items\"; if it asks for work, add one \"open\" item per ask." +
+    "\". When this turn answers or settles it, use workforce_done { item: <the user's words>, status: \"answered\" (or " +
+    "\"done\", \"dropped\") }; if it asks for work, add one \"open\" item per ask to \"items\"." +
     (count ? " \"carried\" holds " + count + " still-open item(s) from earlier messages: mark " +
       "the ones this turn settles." : "");
 }

@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { absorbSessionChecklist, loadAskFile, loadIssue, queueForSession } from "../pwf/plugin/issues.ts";
+import { absorbSessionChecklist, loadAskFile, loadIssue, markAskRow, queueForSession } from "../pwf/plugin/issues.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 registerHooks({
@@ -152,7 +152,7 @@ function assertNoTrackedRows(project: string, session: string, issueId: string):
     .filter((row: any) => row.issue === issueId);
   assert.deepEqual(rows, [], "the closed final ask leaves no tracked queue row");
   assert.equal(loadAskFile(project, session, issueId).items.length, 0, "the asks file is pruned");
-  assert.equal((loadAskFile(project, session, issueId).carried ?? []).length, 0,
+  assert.equal((loadAskFile(project, session, issueId).carried ?? []).filter((row) => row.status !== "answered").length, 0,
     "no carried tracked row survives in the asks file");
 }
 
@@ -190,21 +190,26 @@ test("an earlier answered question and the final issue done leave no settle cont
   const { project } = isolated(t);
   const session = "ses-final-earlier-question";
   const host = await createHost(project, session);
-  // Earlier fallback-only question: answered and closed, leaving no tracked row.
+  // Earlier question: open after its reply, closed by the mark of the session.
   await host.emit("input", { source: "interactive", text: "what is 17 times 23? Just the number." });
   const answer = turnEnd("391");
   const answerResult = await host.emit("turn_end", answer);
   assert.notEqual(answerResult?.continue, true, "the question answer does not continue");
+  assert.equal(loadIssue(project, session, "i1").state, "open");
+  await checklistWrite(host, project, session, "i1",
+    [{ ask: "what is 17 times 23? Just the number.", status: "answered" }], "c1-answered");
   assert.equal(loadIssue(project, session, "i1").state, "closed");
   assertNoTrackedRows(project, session, "i1");
 
-  // A side question during the final issue also closes cleanly.
+  // So does a side question during the final issue.
   await host.emit("input", { source: "interactive", text: "Implement the final tracked job and report back clearly." });
   await checklistWrite(host, project, session, "i2", [{ ask: "the final tracked job", status: "open" }], "c2-open");
   await host.emit("input", { source: "interactive", text: "While that runs, what is 8 times 9? Just the number." });
   const sideEvent = turnEnd("72");
   const sideResult = await host.emit("turn_end", sideEvent);
   assert.equal(sideResult?.continue, true, "the earlier final row is still open and continues");
+  assert.equal(loadIssue(project, session, "i3").state, "open");
+  markAskRow(project, session, "i2", { item: "While that runs, what is 8 times 9? Just the number.", status: "answered" });
   assert.equal(loadIssue(project, session, "i3").state, "closed");
   assertNoTrackedRows(project, session, "i3");
 

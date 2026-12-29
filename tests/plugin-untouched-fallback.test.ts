@@ -152,16 +152,15 @@ function assertFallbackShownOpen(host: any, project: string, session: string, is
   assert.equal(rows[0].untouched, true, "the row is marked untouched");
   // widget count is checked below by the open row
   const widget = host.lastWidget();
-  assert.doesNotMatch(widget, /tracked/i, "the widget shows no tracked row");
+  assert.doesNotMatch(widget, /tracked(?!  While they work: what is 17 times 23)/i, "the widget shows no tracked row but the question");
   assert.match(widget, /open  /, "the widget shows the fallback row as open");
 }
 
-function assertSideClosed(project: string, session: string, sideId = "i2"): void {
+function assertSideTracked(project: string, session: string, sideId = "i2"): void {
   const side = loadIssue(project, session, sideId);
-  assert.equal(side.state, "closed");
-  assert.ok((side.items ?? []).every((item: any) => ["answered", "done"].includes(item.status)));
+  assert.equal(side.state, "open");
   const rows = queueForSession(project, session).rows.filter((row: any) => row.issue === sideId);
-  assert.deepEqual(rows, [], "the answered side issue leaves no row");
+  assert.deepEqual(rows.map((row: any) => row.status), ["tracked"], "the question waits for the mark of the session");
 }
 
 async function driveJobsToDone(host: any, project: string, session: string, issueId: string,
@@ -211,7 +210,9 @@ function assertJobsDone(host: any, project: string, session: string, issueId: st
   assert.deepEqual(queueForSession(project, session, issueId).rows
     .filter((row: any) => row.issue === issueId && !row.session), []);
   assert.equal(host.statuses.some((entry) => entry.name === "workforce"), false);
-  assert.deepEqual(host.widgets.at(-1), { name: "workforce", value: undefined });
+  const panel = host.lastWidget();
+  assert.match(panel, /17 times 23/, "the question is the one row that is left");
+  assert.doesNotMatch(panel, /open  /);
 }
 
 async function startingSideHost(t: any, session: string) {
@@ -237,10 +238,10 @@ test("6j(a) a side question before any write resumes the untouched request and f
   assert.match(content, /Your earlier request has not been started: Three jobs: 1\)/);
   assert.match(content, /Write its items and do it\./);
   assert.doesNotMatch(content, /17 times 23/);
-  assertSideClosed(project, session);
+  assertSideTracked(project, session);
   assertFallbackShownOpen(host, project, session, "i1");
   await driveJobsToDone(host, project, session, "i1", result, event);
-  assertSideClosed(project, session);
+  assertSideTracked(project, session);
   assertJobsDone(host, project, session, "i1");
   await host.shutdown();
 });
@@ -259,10 +260,10 @@ test("6j(b) a side question after an empty items write resumes the untouched req
   assert.match(content, /Your earlier request has not been started: Three jobs: 1\)/);
   assert.match(content, /Write its items and do it\./);
   assert.doesNotMatch(content, /17 times 23/);
-  assertSideClosed(project, session);
+  assertSideTracked(project, session);
   assertFallbackShownOpen(host, project, session, "i1");
   await driveJobsToDone(host, project, session, "i1", result, event);
-  assertSideClosed(project, session);
+  assertSideTracked(project, session);
   assertJobsDone(host, project, session, "i1");
   await host.shutdown();
 });
@@ -281,10 +282,10 @@ test("6j(c) a side question after writing items returns to the earlier issue and
   assert.match(content, new RegExp(JOBS[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.doesNotMatch(content, /Your earlier request has not been started/);
   assert.doesNotMatch(content, /17 times 23/);
-  assertSideClosed(project, session);
+  assertSideTracked(project, session);
   assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i1\b/);
   await driveJobsToDone(host, project, session, "i1", result, event);
-  assertSideClosed(project, session);
+  assertSideTracked(project, session);
   assertJobsDone(host, project, session, "i1");
   await host.shutdown();
 });

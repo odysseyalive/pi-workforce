@@ -412,6 +412,19 @@ for (const [way, { rows, load }] of Object.entries(ways)) {
     assert.equal(loadIssue(project, S, "i1").state, "closed");
   });
 
+  test(`${way}: a question that had its reply keeps its row`, alone, async (t) => {
+    const project = isolated(t);
+    const h = await host(t, project);
+    await h.emit("input", { source: "interactive", text: "How far are you?" });
+    await h.emit("turn_end", { message: { role: "assistant", content: [{ type: "text", text: "Halfway." }] }, entries: [], toolResults: [] });
+    await load(h, project);
+    // The command opens a request of its own; the model writes to the file it was given.
+    const apart = existsSync(asksOf(project).replace(".i1.", ".i2."));
+    assert.equal(apart, way.startsWith("/"));
+    assert.deepEqual(openRows(project, "i1").sort(), ["How far are you?", ...(apart ? [] : rows)].sort());
+    if (apart) assert.deepEqual(openRows(project, "i2").sort(), [...rows].sort());
+  });
+
   test(`${way}: when the session splits the request itself, its own rows take the place of it`, alone, async (t) => {
     const project = isolated(t);
     const h = await host(t, project);

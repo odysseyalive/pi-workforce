@@ -30,7 +30,7 @@ import { registerClaudeHooks } from "./hooks.ts";
 import { registerClaudeSessionHooks, registerClaudeStopHooks } from "./session-hooks.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
 import { handoffToLoad, onCommandLine, registerHandoffModel } from "./handoff-model.ts";
-import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile, finishedReleasedRows, noteHeldTurn, settleReleased } from "./issues.ts";
+import { absorbAllSessionChecklists, absorbSessionChecklist, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, openWrittenRow, queueForSession, recordAnswerReply, recordQuestionReply, repliedQuestion, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile, finishedReleasedRows, noteHeldTurn, settleReleased } from "./issues.ts";
 import { continuationReason, INCIDENT_QUESTIONS, incidentJurors, isJudged, judgeAndRecord, recordEnd, shouldContinue, turnsElsewhere, verdictRecord, type EvidenceRow, type SessionRecord } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
@@ -212,6 +212,8 @@ function start(pi: ExtensionAPI): void {
   const asksWrites = new Map<string, { path: string; captured?: string }>();
   const asksRepairs = new Map<string, Map<string, AsksRepairInfo>>();
   const sideIssues = new Map<string, Set<string>>();
+  // The questions since the user's last message: their unsplit row does not make a turn continue.
+  const turnQuestions = new Map<string, Set<string>>();
   const checklistSynced = new Set<string>();
   const loops = new Map<string, LoopState>();
   const waitingMarked = new Map<string, Set<string>>();
@@ -888,7 +890,7 @@ function start(pi: ExtensionAPI): void {
     let issues: any[] = [];
     try { issues = loadSessionIssues(cwd, session); } catch { issues = []; }
     for (const issue of issues) {
-      if (!issue || !issue.id) continue;
+      if (!issue || !issue.id || repliedQuestion(issue)) continue;
       if (issueIsAnswered(issue)) {
         const prior = seen.get(issue.id);
         const closedNow = Boolean(closed && closed.has(issue.id));
@@ -1583,6 +1585,7 @@ function start(pi: ExtensionAPI): void {
       // Pi sends "interactive" for typed text and "rpc" for API clients.
       const userTyped = ["interactive", "rpc"].includes(event.source) && opensIssue(text) &&
         !PEER_NOTE_INPUT.test(text) && !/^\s*\[agent-msg\s/i.test(text);
+      if (userTyped) turnQuestions.set(session, new Set(sideIssues.get(session)));
       const released = userTyped ? releaseUserHeld(ctx.cwd, session) : 0;
       if (released) absorbAllSessionChecklists(ctx.cwd, session);
       const previousWork = resolveCurrentWork(ctx.cwd, session, currentIssue.get(session));
@@ -1594,17 +1597,19 @@ function start(pi: ExtensionAPI): void {
         ? previousWork
         : undefined;
       const question = Boolean(admitted && sideQuestion(event.text));
-      const side = Boolean(question && previous && issueHasOpenWork(previous.issue));
+      const side = Boolean(question && previous && issueHasOpenWork(previous.issue) && !repliedQuestion(previous.issue));
       const work = admitted
         ? createIssue(ctx.cwd, session, event.text, question ? { carry: false } : {})
         : (previousWork ?? loadLatestWork(ctx.cwd, session));
       if (!work) return { action: "continue" };
+      if (question) {
+        for (const map of [sideIssues, turnQuestions]) {
+          map.set(session, (map.get(session) ?? new Set<string>()).add(work.issue.id));
+        }
+      }
       if (side && previous) {
         // A side question is recorded and answered, but it does not become the current work
         // issue or reset the loop that is still working the earlier rows.
-        const pending = sideIssues.get(session) ?? new Set<string>();
-        pending.add(work.issue.id);
-        sideIssues.set(session, pending);
         currentIssue.set(session, previous.issue.id);
         currentItemHints.set(session, issueAskFull(previous.issue, previous.asks) || previous.issue.ask || previous.asks.prompt || "");
         issueInputText.set(session, { issueId: previous.issue.id, text: event.text });
@@ -1624,11 +1629,6 @@ function start(pi: ExtensionAPI): void {
         ledgerInput(ctx.cwd, session, event.source, event.text, work.issue.id);
         refreshWorkforceUi(ctx, session, previous.issue.id);
         return { action: "continue" };
-      }
-      if (question) {
-        const pending = sideIssues.get(session) ?? new Set<string>();
-        pending.add(work.issue.id);
-        sideIssues.set(session, pending);
       }
       startRequest(ctx, session, work, event.text);
       if (admitted) {
@@ -2040,10 +2040,14 @@ function start(pi: ExtensionAPI): void {
       if (pendingSide && pendingSide.size) {
         for (const sideId of [...pendingSide]) {
           try {
-            if (answerSideIssue(ctx.cwd, session, sideId, reply)) {
+            // With rows of its own the current message is work: judged and continued as such.
+            if (sideId !== issueId || !openWrittenRow(loadIssue(ctx.cwd, session, sideId))) {
+              recordQuestionReply(ctx.cwd, session, sideId, reply);
               answeredSide = true;
-              lastSideId = sideId;
-              answeredSideIds.push(sideId);
+              if (reply.trim()) {
+                lastSideId = sideId;
+                answeredSideIds.push(sideId);
+              }
             }
           } catch (error) { degrade(ctx, "side_question", error); }
           pendingSide.delete(sideId);
@@ -2178,6 +2182,9 @@ function start(pi: ExtensionAPI): void {
         passedUnused?: any):
         Promise<{ continue: boolean; entries: any[]; unjudged?: boolean; capped?: boolean }> => {
         if (juryDisabled) return { continue: false, entries: event.entries };
+        if (!rowOptions.rowAsk && targetId !== lastSideId && repliedQuestion(targetWork.issue)) {
+          return { continue: false, entries: event.entries };
+        }
         const targetIssue = targetWork.issue;
         const seenRows = rowOptions.kept?.evidence ?? evidenceRows;
         const seenCounts = rowOptions.kept?.counts ?? numericCounts;
@@ -2467,13 +2474,16 @@ function start(pi: ExtensionAPI): void {
       const liveSnapshots = liveAgents.get(session) ?? [];
       const running = liveSnapshots.length;
       const liveSpawnIds = new Set(liveSnapshots.map((agent) => agent.spawnId));
+      const loopRows = () => queueForSession(ctx.cwd, session, issueId, { liveSpawnIds }).rows.filter((row) =>
+        row.session || row.item.fallback !== true || !turnQuestions.get(session)?.has(row.issue));
+      // After the reply to a question the loop goes on with the earlier rows.
+      const wrote = () => repliedQuestion(issue) || (issue.items ?? []).some((item: any) =>
+        item && !item.channel && item.fallback !== true);
       if (running > 0) {
-        const liveRows = queueForSession(ctx.cwd, session, issueId, { liveSpawnIds }).rows;
-        const liveWrote = Boolean((issue.items ?? []).some((item: any) =>
-          item && !item.channel && item.fallback !== true));
+        const liveRows = loopRows();
         const liveWorkable = workable(liveRows, {
           current: issueId, prompt: loop?.prompt || "", passed: loop?.passed ?? [],
-          running: loop ? loop.count > 0 : false, wrote: liveWrote,
+          running: loop ? loop.count > 0 : false, wrote: wrote(),
         });
         if (!liveWorkable.length) {
           // Every open row is held by a running agent, or no other row is workable.
@@ -2667,8 +2677,7 @@ function start(pi: ExtensionAPI): void {
         refreshWorkforceUi(ctx, session, issueId);
         return { entries: finishEntries() };
       }
-      const queueNow = queueForSession(ctx.cwd, session, issueId, { liveSpawnIds });
-      const rows = queueNow.rows;
+      const rows = loopRows();
       const passed = loop.passed ?? (loop.passed = []);
       const busy = running > 0 || ownSessionBusy(ctx, session);
       const news = listNews(loop, rows) || Boolean(loop.result);
@@ -2717,11 +2726,9 @@ function start(pi: ExtensionAPI): void {
         refreshWorkforceUi(ctx, session, issueId);
         return { entries: finishEntries() };
       }
-      const wrote = Boolean(issue && (issue.items ?? []).some((item: any) =>
-        item && !item.channel && item.fallback !== true));
       let queueWork = workable(rows, {
         current: issueId, prompt: loop.prompt || "", passed,
-        running: loop.count > 0, wrote,
+        running: loop.count > 0, wrote: wrote(),
       });
       if (loop.planned && !news && queueWork[0]?.ask !== loop.planned) {
         // The planned row is not the next one after all, and its plan turn brought no news.
@@ -2747,7 +2754,7 @@ function start(pi: ExtensionAPI): void {
         passedRemaining.length === openRemaining.length
         ? passedRemaining.filter((row: any) => !handled(row))
         : [];
-      const closedWithNoWork = issue.state === "closed" && !queueWork.length;
+      const closedWithNoWork = (issue.state === "closed" || repliedQuestion(issue)) && !queueWork.length;
       let wl = shouldContinueQueue({
         rows: queueWork, left: rows.length,
         shown: (row: any) => rows.indexOf(row) < HEAD,
@@ -2952,8 +2959,9 @@ function start(pi: ExtensionAPI): void {
    * as the first input, or after a finished request, `prompt` opens one. */
   function requestFor(ctx: ExtensionContext, prompt: string): { issueId: string; opened: boolean } {
     const session = sessionId(ctx);
+    turnQuestions.set(session, new Set(sideIssues.get(session)));
     const work = loadLatestWork(ctx.cwd, session);
-    if (work && work.issue.state !== "closed") return { issueId: work.issue.id, opened: false };
+    if (work && work.issue.state !== "closed" && !repliedQuestion(work.issue)) return { issueId: work.issue.id, opened: false };
     const issueId = createIssue(ctx.cwd, session, prompt).issue.id;
     currentIssue.set(session, issueId);
     return { issueId, opened: true };
@@ -3355,6 +3363,7 @@ function start(pi: ExtensionAPI): void {
     asksWrites.clear();
     asksRepairs.delete(session);
     sideIssues.delete(session);
+    turnQuestions.delete(session);
     toolCounts.delete(session);
     channels.delete(session);
     loops.delete(session);

@@ -54,6 +54,8 @@ export interface IssueRecord extends IssueSummary {
   child?: boolean;
   brief?: boolean;
   reminder?: string;
+  /** This question had its reply; see repliedQuestion. */
+  replied?: boolean;
   holdReleased?: boolean;
   /** A turn ended while this message's hold wording was in force. */
   heldTurn?: boolean;
@@ -614,7 +616,7 @@ export function selectCarriedDocket(issues: any[], options: {
   const outIssues: CarriedDocketIssue[] = [];
   const outRows: CarriedDocketRow[] = [];
   for (const issue of ordered) {
-    if (!issue.id || issue.state !== "open" || skip.has(String(issue.id))) continue;
+    if (!issue.id || issue.state !== "open" || skip.has(String(issue.id)) || repliedQuestion(issue)) continue;
     const rows = carriedOpenRows(issue);
     if (!rows.length) continue;
     const issueText = String(issue.askFull ?? issue.ask ?? issue.prompt ?? rows[0].ask ?? "").trim();
@@ -1143,104 +1145,33 @@ export function resolveCurrentWork(cwd: string, sessionId: string, preferredId?:
   return undefined;
 }
 
-/** Mark a side-question issue answered/closed and normalize its asks file.
- * Also repairs an already-closed issue that still carries an unfinished/tracked row. */
-export function answerSideIssue(cwd: string, sessionId: string, issueId: string, proof = ""): boolean {
-  return withStateLock(cwd, () => {
-    const session = safeId(sessionId);
-    const id = safeId(issueId);
-    const p = paths(cwd);
-    const target = join(p.issues, `${session}.${id}.json`);
-    if (!existsSync(target)) return false;
+/** Keep the first reply to a question with its request, which stays open until the session marks it.
+ * `replied`: that turn is over, also when it ended without a reply. */
+export function recordQuestionReply(cwd: string, sessionId: string, issueId: string, reply = ""): void {
+  const question = withStateLock(cwd, () => {
+    const target = join(paths(cwd).issues, `${safeId(sessionId)}.${safeId(issueId)}.json`);
     const issue = readJsonFile<IssueRecord>(target);
-    if (!issue || !issue.id) return false;
-    const reply = askCut(proof);
-    const fullReply = String(proof ?? "").trim();
-    const now = utcNow();
-    let issueChanged = false;
-    for (const item of issue.items ?? []) {
-      if (!item || item.channel || !item.ask) continue;
-      if (item.fallback === true) {
-        delete item.fallback;
-        issueChanged = true;
-      }
-      if (itemDone(item)) continue;
-      item.status = "answered";
-      if (reply) item.proof = reply;
-      issueChanged = true;
-    }
-    if (issue.state !== "closed") {
-      issue.state = "closed";
-      issue.closed_at = issue.closed_at || now;
-      issueChanged = true;
-    }
-    if (fullReply) {
-      const clipped = fullReply.length > ANSWER_REPLY_MAX ? fullReply.slice(0, ANSWER_REPLY_MAX) : fullReply;
-      const digest = replyDigest(fullReply);
-      if (issue.answerReply !== clipped || issue.answerDigest !== digest || !issue.answeredAt) {
-        issue.answerReply = clipped;
-        issue.answerDigest = digest;
-        issue.answeredAt = issue.answeredAt || now;
-        issueChanged = true;
-      }
-    }
-    if (issueChanged) issue.updatedAt = now;
-
-    // Normalize the side asks file too: mark its side rows answered, drop fallback
-    // markers and prune finished rows so no open/tracked row survives the closure.
-    const asksPath = join(p.asks, `${session}.${id}.json`);
-    let asksChanged = false;
-    let normalizedAsks: any | undefined;
-    if (existsSync(asksPath)) {
-      try {
-        const raw = readChecklist(readBytesNoFollow(asksPath).toString("utf8"));
-        if (raw) {
-          const items = raw.items.map((item) => {
-            if (item.channel) return item;
-            if (itemDone(item) && item.fallback !== true) return item;
-            const next: any = { ...item, status: "answered" };
-            delete next.fallback;
-            if (reply) next.proof = reply;
-            asksChanged = true;
-            return next;
-          });
-          const carried: any[] = [];
-          for (const row of raw.carried) {
-            if (row.issue !== id) {
-              carried.push(row);
-              continue;
-            }
-            // The side issue's own row is settled; prune it from carried as well.
-            asksChanged = true;
-          }
-          const pruned = pruneFile({ items });
-          if (pruned.items.length !== items.length) asksChanged = true;
-          normalizedAsks = {
-            version: 1, issue: raw.issue || id, prompt: raw.prompt,
-            ...(raw.promptFull ? { promptFull: raw.promptFull } : {}), title: raw.title,
-            items: pruned.items, carried, titles: raw.titles || {},
-          };
-        }
-      } catch { normalizedAsks = undefined; }
-    }
-
-    if (issueChanged) {
-      const asks = loadAskFile(cwd, session, id);
-      const index = existsSync(p.index) ? readJsonFile<IssueIndex>(p.index) : undefined;
-      const summary = index?.sessions[session]?.issues.find((row) => row.id === id);
-      if (summary) Object.assign(summary, summaryOf(issue, asks ?? {
-        version: STATE_VERSION, issue: id, prompt: "", title: issue.title, items: [], carried: [],
-      } as AskFile));
-      assertOwnedWritable(cwd, target);
-      if (summary && index) assertOwnedWritable(cwd, p.index);
-      writeOwnedJson(cwd, target, issue, "pwf/plugin/issues.ts:answerSideIssue");
-      if (summary && index) writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:answerSideIssue");
-    }
-    if (asksChanged && normalizedAsks) {
-      writeAsksFile(cwd, asksPath, normalizedAsks, "pwf/plugin/issues.ts:answerSideIssue");
-    }
-    return issueChanged || asksChanged;
+    if (openWrittenRow(issue)) return false;
+    issue.replied = true;
+    writeOwnedJson(cwd, target, issue, "pwf/plugin/issues.ts:recordQuestionReply");
+    return true;
   });
+  if (!question) return;
+  recordAnswerReply(cwd, sessionId, issueId, reply);
+  markReminderDue(cwd, sessionId, issueId);
+}
+
+/** A row that the session wrote itself and that is not finished. */
+export function openWrittenRow(issue: any): boolean {
+  return (issue?.items ?? []).some((item: any) =>
+    item && !item.channel && item.ask && item.fallback !== true && !itemDone(item));
+}
+
+/** A question that had its reply and got no row but its own mark: nothing about it is judged again. */
+export function repliedQuestion(issue: any): boolean {
+  return Boolean(issue?.replied) && (issue.items ?? []).every((item: any) => !item || item.channel ||
+    item.fallback === true || ["answered", "dropped"].includes(statusWord(item)) ||
+    (itemDone(item) && sameAskText(item.ask, issue.askFull || issue.ask)));
 }
 
 export function loadAskFile(cwd: string, sessionId: string, issueId: string): AskFile {
@@ -1753,6 +1684,8 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
       carried: raw.carried.filter(edited) }, { at, freed: splitMark }) || droppedRawWhole || droppedIssueWhole;
     let closed = 0;
     for (const row of issues) {
+      // Open rows make a question work, and work is judged when it is finished.
+      if (row.replied && openWrittenRow(row)) { delete row.replied; clearAnswer(row); }
       if (closeIfFinished(row, at)) closed += 1;
       if (issueIsAnswered(row) && !row.answerDigest) {
         const proof = (row.items || []).find((item: any) =>
