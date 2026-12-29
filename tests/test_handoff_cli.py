@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 FIXTURE = os.path.join(ROOT, "tests", "fixtures", "handoff-bundled")
@@ -20,6 +21,8 @@ sys.path.insert(0, ROOT)
 
 sys.path.insert(0, os.path.join(ROOT, "pwf", "bin"))
 import handoff_engine as handoff  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "tests", "fixtures", "handoff-origin"))
+import cases as origin_cases  # noqa: E402
 
 
 class Handoff(unittest.TestCase):
@@ -199,6 +202,25 @@ class Handoff(unittest.TestCase):
         self.assertFalse(handoff.tracked(self.folder), "no repository at all")
         os.mkdir(os.path.join(self.tmp, ".git"))
         self.assertEqual(3, self.load()[0], "a broken repository")
+
+    def test_every_project_of_the_table_is_placed_and_starts_no_program(self):
+        table = origin_cases.build(tempfile.mkdtemp(dir=self.tmp))
+        for case in table["cases"]:
+            with unittest.mock.patch.dict(os.environ, case["env"]):
+                self.assertEqual(case["came"], handoff.tracked(case["folder"]), case["name"])
+            self.assertFalse(os.path.exists(table["ran"]), "%s: started a program" % case["name"])
+
+    def test_an_older_git_starts_no_program_either(self):
+        table = origin_cases.build(tempfile.mkdtemp(dir=self.tmp))
+        case = [c for c in table["cases"] if c["name"].endswith("a remote that promises it")][0]
+        old = os.path.join(self.tmp, "old")
+        os.mkdir(old)
+        with open(os.path.join(old, "git"), "w") as handle:
+            handle.write("#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec '%s' \"$@\"\n" % shutil.which("git"))
+        os.chmod(os.path.join(old, "git"), 0o755)
+        with unittest.mock.patch.dict(os.environ, PATH=old + os.pathsep + os.environ["PATH"]):
+            self.assertTrue(handoff.tracked(case["folder"]))
+        self.assertFalse(os.path.exists(table["ran"]))
 
     def test_job_md_is_written_from_the_entries_and_keeps_the_rest(self):
         self.assertEqual(0, self.owf("render", self.folder)[0])

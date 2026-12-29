@@ -272,16 +272,28 @@ def tracked(folder):
     if real != os.path.join(os.path.realpath(project), os.path.relpath(folder, project)):
         return True  # a symlink on the way
     git, env = git_at(root)
+    for name in [name for name in env if name.startswith("GIT_")]:
+        if name not in ("GIT_CEILING_DIRECTORIES", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+                        "GIT_CONFIG_NOSYSTEM"):
+            del env[name]
+    # Git fetches an object that is missing, and the project's settings name the program for that.
+    # GIT_ALLOW_PROTOCOL stops an older git, which knows only that one (`GIT_ASKS` in the plugin).
+    env.update(LC_ALL="C", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     # A disk that ignores case also reads a job.md as JOB.md.
     names = [":(literal,icase)" + os.path.join(os.path.relpath(real, root), name)
              for name in ("JOB.md", "items.json")]
-    try:
-        with open(os.devnull, "r+") as null:
-            top, out = [subprocess.check_output(git + args, env=env, stdin=null, stderr=null)
-                        for args in (["rev-parse", "--show-toplevel"], ["ls-files", "--"] + names)]
-        return os.fsdecode(top).strip() != root or bool(out.strip())
-    except (OSError, subprocess.CalledProcessError):
-        return True
+    said = []
+    for args in (["rev-parse", "--show-toplevel"], ["ls-files", "--"] + names):
+        try:
+            done = subprocess.run(git + args, env=env, stdin=subprocess.DEVNULL, timeout=5,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except (OSError, subprocess.SubprocessError):
+            return True
+        # Git can print an error, list nothing and still exit 0.
+        if done.returncode or re.search(br"(?m)^(?:error|fatal):", done.stderr):
+            return True
+        said.append(os.fsdecode(done.stdout).strip())
+    return said[0] != root or bool(said[1])
 
 
 def loaded(asks_path, data):

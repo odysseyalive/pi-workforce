@@ -7,7 +7,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HANDOFF_MODEL_ENTRY, keyValue, namedHandoffs, withModelLines, asksToPickUp } from "../pwf/plugin/handoff-model.ts";
+import { cameWithRepository, HANDOFF_MODEL_ENTRY, keyValue, namedHandoffs, withModelLines, asksToPickUp } from "../pwf/plugin/handoff-model.ts";
 import { resetReportState } from "../pwf/plugin/report.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
@@ -460,6 +460,22 @@ test("a handoff counts as one that came with the repository when git cannot be a
     await h.type(`continue ${path}`);
     assert.deepEqual(h.switches, [], name);
     assert.match(h.lines().join("\n"), /came with the repository/, name);
+  }
+});
+
+test("every project of the table is placed as in handoff_engine.py, and starts no program", { concurrency: false }, (t) => {
+  const top = join(isolated(t), "..", "table");
+  mkdirSync(top);
+  const { ran, cases } = JSON.parse(execFileSync("python3", ["-B", join(ROOT, "tests/fixtures/handoff-origin/cases.py"), top], { encoding: "utf8" }));
+  for (const { name, came, project, folder, env } of cases) {
+    const saved = { ...process.env };
+    Object.assign(process.env, env);
+    try { assert.equal(cameWithRepository(project, folder), came, name); }
+    finally {
+      for (const key of Object.keys(env)) delete process.env[key];
+      Object.assign(process.env, saved);
+    }
+    assert.equal(existsSync(ran), false, `${name}: started a program`);
   }
 });
 

@@ -138,6 +138,14 @@ test("no repository, no commit, no git and a git that hangs are silence", { conc
     process.env.PATH = join(root, "home");
     assert.equal(staleHandoffLine(project), "");
   });
+  await t.test("a git that prints an error and exits 0", (t) => {
+    const { project, fakeGit } = setup(t);
+    job(project, "handoff-1", OLD);
+    const says = (line: string): string => (fakeGit(`echo '${line}' >&2; echo ${"f".repeat(40)}`), staleHandoffLine(project));
+    assert.equal(says("error: gone"), "");
+    assert.equal(says("fatal: gone"), "");
+    assert.equal(says("warning: error: only a word"), one("handoff-1", OLD.slice(0, 12)));
+  });
   await t.test("a git that hangs", (t) => {
     const { project, fakeGit, starts } = setup(t);
     job(project, "handoff-1", OLD);

@@ -1,6 +1,6 @@
 /** The model a handoff was written with: written into JOB.md, and selected again at pick-up. */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -8,6 +8,7 @@ import { onlyPicksUp } from "./checklist.ts";
 import { jobState } from "./heal.ts";
 import { askAboutList, visible } from "./hooks.ts";
 import { billingLinesForProviders, THINKING_LEVELS } from "./model-modes.ts";
+import { GIT_ASKS, GIT_FAILED } from "./removal-check.ts";
 import { reportDegrade, reportNotice } from "./report.ts";
 import { splitQuoted } from "./short-text.ts";
 import { atomicBytes, paths, readBytesNoFollow } from "./state.ts";
@@ -140,17 +141,19 @@ export function gitRoot(folder: string): string | undefined {
   }
 }
 
-/** What git prints at the root of a repository, started so that the project's settings and files start no program. */
+/** What git prints at the root of a repository, started so that the project's settings and files start no
+ * program and no connection. Throws when git fails or prints an error. */
 export function gitAtRoot(root: string, timeout: number, ...args: string[]): string {
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) };
-  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]) delete env[name];
-  return execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit",
-    ...args], { cwd: root, env, encoding: "utf8", timeout, stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const kept = Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_") || /^GIT_CONFIG_(?:GLOBAL|SYSTEM|NOSYSTEM)$/.test(name));
+  const result = spawnSync("git", ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit", ...args],
+    { cwd: root, env: { ...Object.fromEntries(kept), ...GIT_ASKS, GIT_CEILING_DIRECTORIES: dirname(root) }, encoding: "utf8", timeout });
+  if (result.error || result.status !== 0 || GIT_FAILED.test(result.stderr)) throw result.error ?? new Error("git gave no answer");
+  return result.stdout.trim();
 }
 
 /** True when the handoff came with the repository: git tracks it, or nobody can tell (`tracked` in
  * handoff_engine.py). Git is asked at the root of the project's own repository, nowhere below it. */
-function cameWithRepository(project: string, folder: string): boolean {
+export function cameWithRepository(project: string, folder: string): boolean {
   try {
     const top = realpathSync(project);
     const real = realpathSync(folder);

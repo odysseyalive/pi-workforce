@@ -9,6 +9,12 @@ import { realPath } from "./dispatch-guard.ts";
 const TIMEOUT_MS = 2000;
 const MAX_OUTPUT = 16 * 1024 * 1024;
 
+/** For a question to git that nobody asked for. Git fetches an object that is missing, and the project's
+ * settings name the program for that. GIT_ALLOW_PROTOCOL stops an older git, which knows only that one. */
+export const GIT_ASKS = { LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" };
+/** Git can print an error, list nothing and still exit 0: such an answer is none. */
+export const GIT_FAILED = /^(?:error|fatal):/m;
+
 function ask(program: string, args: string[], cwd: string): string | undefined {
   const result = spawnSync(program, args, { cwd, encoding: "utf8", timeout: TIMEOUT_MS, maxBuffer: MAX_OUTPUT,
     stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C" } });
