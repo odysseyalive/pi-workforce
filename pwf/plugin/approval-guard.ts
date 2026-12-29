@@ -1,12 +1,10 @@
 /** The shell commands that would answer for the user: `pwf convert --approve-hooks`,
- * `--forget-hooks` and `--undo`, and writes into the folder where the approvals and the picks of
- * models are kept.
+ * `--forget-hooks` and `--undo`, and writes into the folder where the approvals are kept.
  *
  * A filter on text. It stops the ways a model writes by itself, not every way there is. Behind it
  * stand the typed yes, which needs a terminal, and `pwf`, which refuses both options inside Pi.
  * Text that is only quoted, searched for or read is no command, so it passes.
  */
-import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { AGENT_DIR_VARIABLE, agentDir } from "./config.ts";
@@ -16,9 +14,8 @@ import { parseGuardShellCommands, scanBashRedirections } from "./guards.ts";
 import { APPROVAL_REASON } from "./hook-approval.ts";
 import { isWrapper, nestedShellCode, SHELLS, shellActions } from "./shell-words.ts";
 
-const FOLDER_REASON = "the workforce folder of the agent holds the user's approvals and the models they picked; a shell " +
-  "command may read it, and may change only its bin, references, agents, audit, data and skills (provider and agents rows " +
-  "of model-modes.json: with the edit tool)";
+const FOLDER_REASON = "the workforce folder of the agent holds the user's approvals; a shell command may read it, and " +
+  "may change only its bin, references, agents, audit, data and skills";
 
 const USER_OPTIONS = ["--approve-hooks", "--forget-hooks", "--undo"];
 const PWF = /(?:^|\/)(?:pwf|claude_convert(?:\.py)?)$/;
@@ -33,7 +30,7 @@ const STARTS_PROGRAM = /subprocess|system|popen|spawn|exec|fork|\bpty\b|\brun\s*
 const WRITES_FILE = /write|unlink|remove|rename|replace|copy|move|rmtree|symlink|truncate|dump|open\s*\((?:[^()]|\([^()]*\))*,\s*(?:mode\s*=\s*)?["']?[rwax+b]*[wax+]|>/i;
 
 /** Parts of the workforce agent folder a shell command may change: programs and texts, no state. */
-const OPEN_PARTS = /^(?:(?:bin|references|agents|audit|data|skills)(?:\/|$)|(?:platform\.md|provenance\.md|installed\.tsv|VERSION)$)/;
+const OPEN_PARTS = /^(?:(?:bin|references|agents|audit|data|skills)(?:\/|$)|(?:model-modes\.json|platform\.md|provenance\.md|installed\.tsv|VERSION)$)/;
 
 const isDynamic = (word: string): boolean => /[$`]/.test(word);
 /** A program or file whose name the text does not show. */
@@ -93,7 +90,6 @@ function writesApprovals(command: string, actions: string[][], code: string, sta
   for (const [program, ...args] of actions) {
     const name = basename(program);
     if (name === "cd" || name === "pushd") cwd = args[0] ? toolTargetPath(cwd, withKnownFolders(args[0])) : cwd;
-    if (copiesFolder(cwd, name, args) || (name === "xargs" || name === "parallel") && writesNamedInput(command, args)) return true;
     if (program !== ">" && (onlyReads(name, args) || isWrapper(name) || isGitText(name, args) && !args.includes("-C"))) continue;
     for (const word of program === ">" ? args : changedOperands(name, args)) {
       const value = withKnownFolders(word);
@@ -109,35 +105,6 @@ function onlyReads(name: string, args: string[]): boolean {
   if (/^[gm]?awk$/.test(name)) return !/[>|]|system|(?:^| )(?:-i ?|--include[= ])inplace/.test(args.join(" "));
   if (name === "find") return !args.some((arg) => /^-(?:delete|exec|ok|fprint|fls)/.test(arg));
   return READERS.has(name);
-}
-
-/** A copy or move that puts a workforce folder of its own over the closed one. */
-function copiesFolder(cwd: string, name: string, args: string[]): boolean {
-  if (!/^(?:cp|mv|rsync|install)$/.test(name)) return false;
-  const option = args.findIndex((arg) => /^(?:-[a-zA-Z]*t|--target-directory)$/.test(arg));
-  const words = args.filter((arg, index) => !arg.startsWith("-") && (option < 0 || index !== option + 1));
-  const target = option < 0 ? words.pop() : args[option + 1];
-  if (!target || name === "cp" && !args.some((arg) => /^(?:-[a-zA-Z]*[raR]|--recursive|--archive)/.test(arg))) return false;
-  const into = realPath(toolTargetPath(cwd, withKnownFolders(target)));
-  const place = realPath(join(agentDir(), "workforce"));
-  if (!place.startsWith(into === "/" ? into : `${into}/`)) return false;
-  const next = place.slice(into.length).split("/").find(Boolean)!;
-  return words.some((word) => {
-    const last = basename(word);
-    if (isDynamic(last)) return into === realPath(agentDir());
-    if (/[*?[{]/.test(last)) return next.startsWith(".") === last.startsWith(".") && globMatcher(last.replace(/\{.*\}/g, "*"), true).test(next);
-    // The content of a folder: one that is there and holds nothing of that name is harmless.
-    const content = /^\.{1,2}$/.test(last) || name === "rsync" && word.endsWith("/");
-    const source = toolTargetPath(cwd, withKnownFolders(word));
-    return last === next || content && (!existsSync(source) || existsSync(join(source, next)));
-  });
-}
-
-/** Whether xargs and the like start a program that writes, on names that lead to the closed files. */
-function writesNamedInput(command: string, args: string[]): boolean {
-  const start = args.findIndex((arg, index) => !arg.startsWith("-") && !/^(?:-[InPLdsaEj])$/.test(args[index - 1] ?? ""));
-  if (start < 0 || onlyReads(basename(args[start]), args.slice(start + 1))) return false;
-  return namesApprovals(command) || /approved-hooks|model-modes/.test(command) && namesAgentFolder(plainText(command));
 }
 
 /** The operands a program may change. Of a copy or a new archive only the target is. */
@@ -173,14 +140,10 @@ function namesApprovals(text: string): boolean {
   const plain = plainText(text);
   const agentIsPi = [agentDir(), realPath(agentDir())].some((dir) => basename(dir) === ".pi");
   const ofProject = (before: string): boolean => !agentIsPi && /(?:^|[^\w.-])\.pi\/$/.test(before);
-  return namesAgentFolder(plain) && [...plain.matchAll(/(?<=[\/, ])workforce(?:\/([^\s;|&<>(),]*))?/g)]
-    .some((match) => !OPEN_PARTS.test(match[1] ?? "") && !ofProject(plain.slice(0, match.index)));
-}
-
-/** Whether a plain text names the agent folder in one of the ways to write it. */
-function namesAgentFolder(plain: string): boolean {
-  return [agentDir(), realPath(agentDir()), ".pi/agent", ...homeSpellings()].some((dir) => plain.includes(dir)) ||
+  const agent = [agentDir(), realPath(agentDir()), ".pi/agent", ...homeSpellings()].some((dir) => plain.includes(dir)) ||
     new RegExp(`\\$\\{?${AGENT_DIR_VARIABLE}|environ\\W+(?:get\\W+)?${AGENT_DIR_VARIABLE}|env\\W+${AGENT_DIR_VARIABLE}`).test(plain);
+  return agent && [...plain.matchAll(/(?<=[\/, ])workforce(?:\/([^\s;|&<>(),]*))?/g)]
+    .some((match) => !OPEN_PARTS.test(match[1] ?? "") && !ofProject(plain.slice(0, match.index)));
 }
 
 /** An agent folder inside the home folder, as a text can write it without naming the home folder. */

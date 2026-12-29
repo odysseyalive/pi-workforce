@@ -981,9 +981,20 @@ function modelModesFile(cwd: string, target: string): string | undefined {
   return isModelModesPath(target) || isModelModesPath(path) ? path : undefined;
 }
 
+/** Whether a target is the user's own file, for all projects. */
+function isOwnModelModes(cwd: string, target: string): boolean {
+  const known = target.replace(/^\$\{?PI_CODING_AGENT_DIR\}?(?=\/)/, () => agentDir()).replace(/^\$\{?HOME\}?(?=\/)/, "~");
+  return modelModesFile(cwd, known) === realPath(join(agentDir(), "workforce", MODEL_MODES_FILENAME));
+}
+
 function readTextIfFile(path: string): string | undefined {
   try { return readFileSync(path, "utf8"); } catch { return undefined; }
 }
+
+const OWN_FILE_REASON =
+  "Refusing to write the user's own model-modes.json from the shell: the model_mode tool switches the mode and the login, " +
+  "and the edit tool changes provider and agents rows; both ask the user in Pi's window. A change made any other way is not " +
+  "used until the user said yes to it.";
 
 type GuardedField = "mode" | "picks";
 
@@ -1082,7 +1093,7 @@ function ownModelModesWrite(cwd: string, toolName: string, input: any): { path: 
   if (!["write", "edit"].includes(toolName)) return undefined;
   const target = String(input?.path ?? input?.file_path ?? "");
   const path = target ? modelModesFile(cwd, target) : undefined;
-  if (!path || path !== realPath(join(agentDir(), "workforce", MODEL_MODES_FILENAME))) return undefined;
+  if (!path || !isOwnModelModes(cwd, target)) return undefined;
   const before = readTextIfFile(path);
   if (toolName === "write") return { path, before, after: typeof input.content === "string" ? input.content : undefined };
   const single = typeof input.oldText === "string" ? [{ oldText: input.oldText, newText: input.newText }] : [];
@@ -1110,7 +1121,7 @@ async function ownModelModesReason(ctx: any, { path, before, after }: { path: st
 }
 
 function collectModelModeBashWrites(command: string, depth: number, initialCwd: string,
-  hits: Array<{ target: string; text: string }>): void {
+  hits: Array<{ target: string; text: string; cwd: string }>): void {
   let cwd = initialCwd;
   for (const segment of parseGuardShellCommands(command)) {
     const tokens = segment.tokens;
@@ -1118,7 +1129,7 @@ function collectModelModeBashWrites(command: string, depth: number, initialCwd: 
     const heredocText = segment.heredocs.join("\n");
     const segmentText = [tokens.map((token) => token.value).join(" "), heredocText].filter(Boolean).join("\n");
     for (const target of scan.targets) {
-      if (isModelModesPath(target)) hits.push({ target, text: segmentText });
+      if (isModelModesPath(target)) hits.push({ target, text: segmentText, cwd });
     }
     const words = tokens.filter((_token, index) => !scan.consumed.has(index)).map((token) => token.value);
     const start = bashCommandStart(words);
@@ -1148,12 +1159,12 @@ function collectModelModeBashWrites(command: string, depth: number, initialCwd: 
       const code = pythonInlineCodeArgument(args);
       if (code !== undefined) {
         for (const target of pythonWriteTargets(code)) {
-          if (isModelModesPath(target)) hits.push({ target, text: code });
+          if (isModelModesPath(target)) hits.push({ target, text: code, cwd });
         }
       }
       for (const body of segment.heredocs) {
         for (const target of pythonWriteTargets(body)) {
-          if (isModelModesPath(target)) hits.push({ target, text: body });
+          if (isModelModesPath(target)) hits.push({ target, text: body, cwd });
         }
       }
       continue;
@@ -1162,12 +1173,12 @@ function collectModelModeBashWrites(command: string, depth: number, initialCwd: 
       const code = nodeInlineCodeArgument(args);
       if (code !== undefined) {
         for (const target of nodeWriteTargets(code)) {
-          if (isModelModesPath(target)) hits.push({ target, text: code });
+          if (isModelModesPath(target)) hits.push({ target, text: code, cwd });
         }
       }
       for (const body of segment.heredocs) {
         for (const target of nodeWriteTargets(body)) {
-          if (isModelModesPath(target)) hits.push({ target, text: body });
+          if (isModelModesPath(target)) hits.push({ target, text: body, cwd });
         }
       }
       continue;
@@ -1176,7 +1187,7 @@ function collectModelModeBashWrites(command: string, depth: number, initialCwd: 
       const targets = inPlaceEditTargets(name, args);
       if (targets) {
         for (const target of targets) {
-          if (isModelModesPath(target)) hits.push({ target, text: segmentText });
+          if (isModelModesPath(target)) hits.push({ target, text: segmentText, cwd });
         }
       }
       continue;
@@ -1185,7 +1196,7 @@ function collectModelModeBashWrites(command: string, depth: number, initialCwd: 
     for (const target of bashWriteTargets(name, args)) {
       if (isModelModesPath(target)) {
         const text = name === "tee" || name === "mv" || name === "cp" ? command : segmentText;
-        hits.push({ target, text });
+        hits.push({ target, text, cwd });
       }
     }
   }
@@ -1193,10 +1204,12 @@ function collectModelModeBashWrites(command: string, depth: number, initialCwd: 
 
 export function modelModeBashWriteReason(cwd: string, command: string): string | undefined {
   let text = String(command || "");
-  const hits: Array<{ target: string; text: string }> = [];
+  const hits: Array<{ target: string; text: string; cwd: string }> = [];
   collectModelModeBashWrites(text, 0, cwd, hits);
   for (const hit of hits) {
     if (mentions(hit.text, "mode")) return MODEL_MODE_TOOL_REASON;
+    // A first hint, no protection: what is written there another way waits for the user's yes (accepted-models.ts).
+    if (isOwnModelModes(hit.cwd, hit.target)) return OWN_FILE_REASON;
   }
   // A redirection whose target is in sight is no write to the file: it would be a hit.
   text = text.replace(/\d*>{1,2}(?:&\d|\s*[\w./~-]+(?=[\s;|&)]|$))/g, " ");

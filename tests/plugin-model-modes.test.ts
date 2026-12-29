@@ -2467,25 +2467,18 @@ test("the model cannot write the user's picks into the file", { concurrency: fal
     ["edit", { path: file, edits: [{ oldText: "claude-opus-5-6", newText: "gpt-5.5" }] }],
     ["bash", { command: `echo '${changed.replace('"mode":"multi",', "")}' > ${file}` }],
     ["bash", { command: `jq '.picks.coding.model = "gpt-5.5"' ${file} > /tmp/x && mv /tmp/x ${file}` }],
-    // The command itself does not name the picks that it changes.
+    // A hint for the plain ways; what is written otherwise waits for a yes (plugin-accepted-models.test.ts).
     ["bash", { command: `sed -i s/claude-opus-5-6/gpt-5.5/ ${file}` }],
     ["bash", { command: `cd ${join(file, "..")} && sed -i s/claude-opus-5-6/gpt-5.5/ model-modes.json` }],
     ["bash", { command: 'sed -i s/claude-opus-5-6/gpt-5.5/ "$PI_CODING_AGENT_DIR/workforce/model-modes.json"' }],
     ["bash", { command: `rm ${file}` }],
     ["write", { path: join(project, "notes.json"), content: changed }],
-    ["bash", { command: `echo '${changed}' > notes.json` }],
   ] as Array<[string, any]>) {
     const result = await h.emit("tool_call", { toolName, input, toolCallId: "x" });
     assert.equal(result?.block, true, `${toolName} ${JSON.stringify(input)}`);
-    assert.match(result.reason, toolName === "bash" ? /holds the user's approvals and the models they picked/ : /P03_GUARD_MODEL_MODE: .*only the user picks/);
+    assert.match(result.reason, toolName === "bash" ? /P03_GUARD_MODEL_MODE: Refusing to (?:write the user's own|change the "mode" field in) model-modes\.json/ : /P03_GUARD_MODEL_MODE: .*only the user picks/);
   }
-  // Picks that lie ready in another file do not come in as a copy either, nor by a file that is new.
-  writeChoice(file, { mode: "multi" });
-  const ready = join(project, "model-modes.json");
-  writeFileSync(ready, changed);
-  for (const command of [`cp ${ready} ${file}`, `cp model-modes.json ${join(file, "..")}/`, `mv ${ready} ${file}`]) {
-    assert.match((await h.emit("tool_call", { toolName: "bash", input: { command }, toolCallId: "z" }))?.reason ?? "", /the models they picked/, command);
-  }
+  // Nor by a file that is new.
   rmSync(file);
   for (const content of [changed, JSON.stringify({ picks: PICKS })]) {
     assert.match((await h.emit("tool_call", { toolName: "write", input: { path: file, content }, toolCallId: "z" }))?.reason ?? "", /only the user picks/);
