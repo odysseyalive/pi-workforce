@@ -90,6 +90,10 @@ def build(top):
     project = case("tracked in a subfolder", True, project="mono/packages/app")
     handoff(project)
     commit(os.path.join(top, "mono"))
+    for name in (" blank", "\nline"):
+        project = case("tracked, in a project folder named %r" % name, True, project="above" + name.strip() + "/" + name)
+        handoff(project)
+        commit(os.path.dirname(project), os.path.join(project, JOB, "JOB.md"))  # one line, the first
     project = came("tracked but ignored")
     put(os.path.join(project, ".gitignore"), ".pi/\n")
     for flag in ("skip-worktree", "assume-unchanged"):
@@ -187,6 +191,11 @@ def build(top):
     project = here("a : and a [x] in the path", project="co:lon/a [x]")
     commit(project)
     handoff(project)
+    for name in ("blank ", "line\n", "lines\n\n"):
+        came("tracked, at a root named %r" % name, project="came " + name)
+        project = here("at a root named %r" % name, project=name)
+        commit(project)
+        handoff(project)
     project = here("its .git elsewhere")
     git(project, "init", "-q", "--separate-git-dir", os.path.join(top, "elsewhere.git"))
     handoff(project)

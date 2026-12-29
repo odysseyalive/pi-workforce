@@ -292,8 +292,8 @@ def tracked(folder):
         # Git can print an error, list nothing and still exit 0.
         if done.returncode or re.search(br"(?m)^(?:error|fatal):", done.stderr):
             return True
-        said.append(os.fsdecode(done.stdout).strip())
-    return said[0] != root or bool(said[1])
+        said.append(os.fsdecode(done.stdout))
+    return said[0] != root + "\n" or bool(said[1])  # a name can end with a blank
 
 
 def origin(folder):

@@ -1,6 +1,6 @@
 /** The model a handoff was written with: written into JOB.md, and selected again at pick-up. */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -141,14 +141,20 @@ export function gitRoot(folder: string): string | undefined {
   }
 }
 
-/** What git prints at the root of a repository, started so that the project's settings and files start no
- * program and no connection. Throws when git fails or prints an error. */
-export function gitAtRoot(root: string, timeout: number, ...args: string[]): string {
+/** Git, started at the root of a repository so that the project's settings and files start no program and
+ * no connection. */
+export function askAtRoot(root: string, timeout: number, ...args: string[]): SpawnSyncReturns<string> {
   const kept = Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_") || /^GIT_CONFIG_(?:GLOBAL|SYSTEM|NOSYSTEM)$/.test(name));
-  const result = spawnSync("git", ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit", ...args],
+  return spawnSync("git", ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit", ...args],
     { cwd: root, env: { ...Object.fromEntries(kept), ...GIT_ASKS, GIT_CEILING_DIRECTORIES: dirname(root) }, encoding: "utf8", timeout });
+}
+
+/** What it prints, without the line break that git puts at the end: a name can begin or end with a blank.
+ * Throws when git fails or prints an error. */
+export function gitAtRoot(root: string, timeout: number, ...args: string[]): string {
+  const result = askAtRoot(root, timeout, ...args);
   if (result.error || result.status !== 0 || GIT_FAILED.test(result.stderr)) throw result.error ?? new Error("git gave no answer");
-  return result.stdout.trim();
+  return result.stdout.replace(/\n$/, "");
 }
 
 /** Those of the handoffs that came with the repository: git tracks something in them, or nobody can tell
