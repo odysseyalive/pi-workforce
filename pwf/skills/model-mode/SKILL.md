@@ -78,8 +78,9 @@ the model. The chosen provider must itself have a configured login.
 Never edit `model-modes.json` by hand to change its `mode` field or its `picks`, and do not tell the model to do
 so: direct `mode` edits are refused and pointed back to the `model_mode` tool, which runs the
 required login and model checks. When the user explicitly asks to change an override provider
-or agent row, use the provider request above or edit only `provider` or `agents` and leave `mode`
-unchanged.
+or agent row, use the provider request above or edit only `provider` or `agents` with the edit tool and
+leave `mode` unchanged. In the all-projects file Pi then asks the user in the window; after a no the
+file stays as it is, so do not try another way.
 
 The shared Anthropic map is `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/data/agent-models.json`. Do not put model or thinking fields in agent handbooks;
 those remain refused.

@@ -207,8 +207,9 @@ model", "use my three models", "which login do my agents use?", "which models do
   questions for you and they say so; without a window it names the command to type.
 - The model cannot write your picks. A shell command may read your own `model-modes.json`, and is
   refused when it would write, move or delete it, whether or not the file is there. The edit and write
-  tools may change `provider` and `agents` rows in it, and are refused when `mode` or `picks` would
-  change, also in a new file. This is a filter on the text of a command, like the one for
+  tools are refused when `mode` or `picks` would change, also in a new file. When `provider` or
+  `agents` rows would change, Pi asks you in the window, with each login and row before and after and
+  who bills; without your yes, or without a window, nothing changes and the model is told so. This is a filter on the text of a command, like the one for
   `approved-hooks.json`: it does not see what a script that is there already does, or what an archive
   holds that is unpacked over the agent folder.
 - Provider model ids differ: anthropic and radius use `claude-opus-5-6`, openrouter uses
@@ -228,8 +229,9 @@ model", "use my three models", "which login do my agents use?", "which models do
   refused. Custom project agents use the session model unless they have an override row.
   Change `mode` only with the tool or command: direct edits and bash writes to a
   `model-modes.json` `mode` field are refused with a pointer to `model_mode`, while provider
-  and agent-row edits with no mode change remain allowed when the user asks: with the edit tool, and
-  in a project's file also from the shell.
+  and agent-row edits with no mode change remain allowed when the user asks: in your own file with the
+  edit tool and your yes, in a project's file also from the shell, as its choices count only after
+  your yes to them.
 - When the model calls `model_mode` to turn on `anthropic` or `multi` or to change the provider for
   all projects, Pi asks you in the window first, with the models, the logins and the billing, as it
   does for scope `project`. Without a window the tool changes nothing and names the command to type.

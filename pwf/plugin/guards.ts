@@ -11,6 +11,7 @@ import { approvalWriteReason } from "./hook-approval.ts";
 import { followLinks, globMatcher, toolTargetPath } from "./deny-rules.ts";
 import { inPlaceEditTargets, nodeWriteTargets, pythonWriteTargets, realPath } from "./dispatch-guard.ts";
 import { findHookProject } from "./hooks.ts";
+import { settingsEditReason } from "./model-consent.ts";
 import { findReaches, gitCleanReaches } from "./removal-check.ts";
 import { nestedShellCode, shellCommands } from "./shell-words.ts";
 import { findRunningScriptCommand } from "./activity.ts";
@@ -1075,6 +1076,39 @@ export function modelModeToolWriteReason(cwd: string, toolName: string, input: u
   return mentionReason(changedLines.join("\n"));
 }
 
+/** What a write or edit makes of the user's own model modes file, from the old text to the new one;
+ * undefined for any other file. */
+function ownModelModesWrite(cwd: string, toolName: string, input: any): { path: string; before?: string; after?: string } | undefined {
+  if (!["write", "edit"].includes(toolName)) return undefined;
+  const target = String(input?.path ?? input?.file_path ?? "");
+  const path = target ? modelModesFile(cwd, target) : undefined;
+  if (!path || path !== realPath(join(agentDir(), "workforce", MODEL_MODES_FILENAME))) return undefined;
+  const before = readTextIfFile(path);
+  if (toolName === "write") return { path, before, after: typeof input.content === "string" ? input.content : undefined };
+  const single = typeof input.oldText === "string" ? [{ oldText: input.oldText, newText: input.newText }] : [];
+  return { path, before, after: editedText(before ?? "", [...(Array.isArray(input.edits) ? input.edits : []), ...single]) };
+}
+
+/** The text after the edits, as Pi makes it: each old text is found in the original, and once.
+ * Undefined where Pi would refuse, or would take a text that only looks alike. */
+function editedText(text: string, edits: any[]): string | undefined {
+  if (!edits.length || edits.some((edit) => !edit?.oldText || typeof edit.oldText !== "string" || typeof edit.newText !== "string" ||
+    text.split(edit.oldText).length !== 2)) return undefined;
+  const places = edits.map(({ oldText, newText }) => ({ start: text.indexOf(oldText), end: text.indexOf(oldText) + oldText.length, newText }))
+    .sort((a, b) => a.start - b.start);
+  if (places.some(({ start }, index) => index > 0 && start < places[index - 1].end)) return undefined;
+  return places.reduceRight((out, { start, end, newText }) => out.slice(0, start) + newText + out.slice(end), text);
+}
+
+/** Why a write or edit of the user's own file may not go on. Its login and rows decide who bills
+ * for every project, so the user is asked; the mode and the picks are not for the model at all. */
+async function ownModelModesReason(ctx: any, { path, before, after }: { path: string; before?: string; after?: string }): Promise<string | undefined> {
+  if (after === undefined) {
+    return `the new text of ${path} cannot be told from this call; give the edit tool each old text exactly as it is there, once`;
+  }
+  return modelModeChangeReason(before, after) ?? await settingsEditReason(ctx, path, before, after);
+}
+
 function collectModelModeBashWrites(command: string, depth: number, initialCwd: string,
   hits: Array<{ target: string; text: string }>): void {
   let cwd = initialCwd;
@@ -1554,7 +1588,9 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
     const dispatchReason = dispatchBlockReason(ctx.cwd, event.toolName, event.input,
       Number(process.env.PI_WORKFORCE_DEPTH ?? "0"), process.env.PI_WORKFORCE_CHILD);
     if (dispatchReason) return { block: true, reason: `P03_DISPATCH_GUARD: ${dispatchReason}` };
-    const modelModeEditReason = modelModeToolWriteReason(ctx.cwd, event.toolName, event.input);
+    const ownModes = ownModelModesWrite(ctx.cwd, event.toolName, event.input);
+    const modelModeEditReason = ownModes ? await ownModelModesReason(ctx, ownModes)
+      : modelModeToolWriteReason(ctx.cwd, event.toolName, event.input);
     if (modelModeEditReason) return { block: true, reason: `P03_GUARD_MODEL_MODE: ${modelModeEditReason}` };
     const session = ctx?.sessionManager?.getSessionId?.();
     if (session && conversionSessions.has(session)) {

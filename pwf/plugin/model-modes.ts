@@ -1292,6 +1292,34 @@ export interface ModelConsentQuestion {
   wanted: ModelModesResolution;
   own: ModelModesResolution;
   loginOnly?: boolean;
+  /** An edit of the user's own file: its login and rows that change, before and after. */
+  edit?: string[];
+}
+
+/** The question for an edit of the user's own settings file, or undefined when neither the login nor
+ * a row changes. Throws when the old or the new text is no settings file. */
+export function settingsEdit(cwd: string, path: string, before: string | undefined, after: string): ModelConsentQuestion | undefined {
+  const parse = (text: string | undefined): ModelModesOverride => {
+    let value: unknown = {};
+    try { if (text !== undefined) value = JSON.parse(text); }
+    catch (error) { throw new Error(`model modes override ${path} is not valid JSON: ${error instanceof Error ? error.message : error}`); }
+    return parseOverrideObject(value, path);
+  };
+  const [old, next] = [parse(before), parse(after)];
+  const rows = [...new Set([...Object.keys(next.agents ?? {}), ...Object.keys(old.agents ?? {})])]
+    .filter((name) => !deepEqualJson(old.agents?.[name], next.agents?.[name]));
+  if (old.provider === next.provider && !rows.length) return undefined;
+  const { base, dataPath } = loadBase(process.env);
+  const [own, wanted] = [old, next].map((user) => assembleResolution(base, user, {}, modelModesPaths(cwd), dataPath));
+  const row = ({ agents, defaultAgent }: ModelModesResolution, name: string): string => {
+    const { model, thinking } = agents[name] ?? defaultAgent;
+    return `${model === SESSION_CHOICE ? "your session's model" : shown(model)}, ` +
+      (thinking === SESSION_CHOICE ? "your session's thinking level" : `thinking ${thinking}`);
+  };
+  return { scope: "all", own, wanted, edit: [
+    ...(old.provider === next.provider ? [] : [`the login for anthropic mode: ${shown(own.provider)} -> ${shown(wanted.provider)}`]),
+    ...rows.map((name) => `${shown(name, /^[\w.-]+$/)}: ${row(own, name)} -> ${row(wanted, name)}`),
+  ] };
 }
 
 export interface SetModelModeResult {

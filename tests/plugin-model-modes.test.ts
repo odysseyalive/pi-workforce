@@ -2478,9 +2478,6 @@ test("the model cannot write the user's picks into the file", { concurrency: fal
     assert.equal(result?.block, true, `${toolName} ${JSON.stringify(input)}`);
     assert.match(result.reason, toolName === "bash" ? /holds the user's approvals and the models they picked/ : /P03_GUARD_MODEL_MODE: .*only the user picks/);
   }
-  const row = await h.emit("tool_call", { toolName: "write", toolCallId: "y",
-    input: { path: file, content: JSON.stringify({ mode: "multi", picks: PICKS, agents: { coder: { thinking: "low" } } }) } });
-  assert.equal(row?.block, undefined);
   // Picks that lie ready in another file do not come in as a copy either, nor by a file that is new.
   writeChoice(file, { mode: "multi" });
   const ready = join(project, "model-modes.json");
@@ -2492,8 +2489,6 @@ test("the model cannot write the user's picks into the file", { concurrency: fal
   for (const content of [changed, JSON.stringify({ picks: PICKS })]) {
     assert.match((await h.emit("tool_call", { toolName: "write", input: { path: file, content }, toolCallId: "z" }))?.reason ?? "", /only the user picks/);
   }
-  assert.equal((await h.emit("tool_call", { toolName: "write", toolCallId: "z",
-    input: { path: file, content: '{"provider":"radius"}' } }))?.block, undefined, "a provider stays open to the write tool");
 });
 
 test("the agent view names the model in multi mode", { concurrency: false }, async () => {
@@ -2706,4 +2701,72 @@ test("a switch to multi mode names the settings file once", { concurrency: false
   assert.equal(text.split(paths.project).length, 2);
   assert.equal(text.split(paths.user).length, 2, "the picks are in the other file");
   assert.equal((await h.modelMode("multi --all")).split(paths.user).length, 2);
+});
+
+test("the model changes the login and the rows of the user's own file only with the user's yes", { concurrency: false }, async (t) => {
+  const { agent, project } = isolated(t);
+  const paths = modelModesPaths(project, agent);
+  const before = { mode: "anthropic", agents: { worker: { model: "costly-2" } } };
+  const write = (h: any, value: any, path = paths.user) => h.emit("tool_call", { toolName: "write", toolCallId: "w", input: { path, content: typeof value === "string" ? value : JSON.stringify(value) } });
+  const edit = (h: any, edits: any[], more: any = {}) => h.emit("tool_call", { toolName: "edit", toolCallId: "e", input: { path: paths.user, edits, ...more } });
+  writeChoice(paths.user, before);
+  let h = await toolSession(t, project, "Use these models");
+  assert.equal(await write(h, { ...before, provider: "paid", agents: { worker: { model: "costly-1", thinking: "max" }, coder: { thinking: "low" } } }), undefined, "the user agreed");
+  assert.equal(h.questions[0].title, "The model asks to change your own settings for the agents of all projects. This changes:\n" +
+    "  the login for anthropic mode: anthropic -> paid\n" +
+    "  worker: costly-2, thinking medium -> costly-1, thinking max\n" +
+    "  coder: claude-opus-5-6, thinking high -> claude-opus-5-6, thinking low\n" +
+    "Billed by paid.\nUse these models in all projects?");
+  assert.equal(await edit(h, [{ oldText: "costly-2", newText: "costly-1" }]), undefined);
+  assert.match(h.questions[1].title, /This changes:\n  worker: costly-2, thinking medium -> costly-1, thinking medium\nBilling: with a Claude/);
+  // Nothing of the login or the rows changes: nothing to ask. A name cannot pass for a line of ours.
+  assert.equal(await write(h, { ...before, note: "mine" }), undefined);
+  assert.equal(h.questions.length, 2);
+  await write(h, { ...before, agents: { ...before.agents, "x: fine\n  y": { model: "a\u001bb" } } });
+  assert.match(h.questions[2].title, /\n  "x: fine\\n  y": your session's model, your session's thinking level -> "a\\u001bb", your session's thinking level\n/);
+
+  const refused = /^P03_GUARD_MODEL_MODE: Only the user can change the login and the agents rows of their own settings, and has not: /;
+  for (const answer of ["Not now", undefined]) {
+    h = await toolSession(t, project, answer);
+    const result = await write(h, { ...before, provider: "paid" });
+    assert.equal(result.block, true);
+    assert.match(result.reason, refused);
+    assert.ok(result.reason.endsWith(`they can type /model-mode provider paid --all in Pi's window, or change ${paths.user} by hand. Nothing changed.`), result.reason);
+    assert.ok((await edit(h, [{ oldText: "costly-2", newText: "costly-1" }])).reason.endsWith(`and has not: they can change ${paths.user} by hand. Nothing changed.`));
+  }
+  for (const over of [{ hasUI: false, mode: "print" }, { hasUI: false, mode: "json" }, { mode: "rpc" }]) {
+    h = await toolSession(t, project, "Use these models", over);
+    assert.match((await write(h, { ...before, provider: "paid" })).reason, refused);
+    assert.deepEqual(h.questions, []);
+  }
+  // The question shows what Pi will write, so an edit that does not show that is refused.
+  h = await toolSession(t, project, "Use these models");
+  for (const edits of [[{ oldText: "costly", newText: "x" }, { oldText: "costly-2", newText: "costly-1" }], [{ oldText: '\u201cworker\u201d', newText: '"coder"' }],
+    [{ oldText: "e", newText: "x" }], [{ oldText: "", newText: "x" }], "not a list"] as any[]) {
+    assert.match((await edit(h, edits)).reason, /^P03_GUARD_MODEL_MODE: .*each old text exactly as it is there, once/, JSON.stringify(edits));
+  }
+  assert.equal((await write(h, "{ broken")).block, true);
+  assert.match((await write(h, { ...before, agents: 7 })).reason, /agents must be an object\. Nothing changed\.$/);
+  assert.deepEqual(h.questions, []);
+  await edit(h, [{ oldText: "costly-2", newText: "$&-$'" }]);
+  assert.match(h.questions[0].title, /-> "\$&-\$'", thinking medium/, "a dollar sign stays one");
+  assert.equal(await edit(h, [], { oldText: "costly-2", newText: 'a"}},"provider":"paid","x":{"y":{"z":"' }), undefined);
+  assert.match(h.questions[1].title, /anthropic -> paid/, "a single edit in the old form is looked at too");
+  // Under another name or not there yet; and the mode that is on is named.
+  symlinkSync(paths.user, join(project, "link.json"));
+  writeChoice(paths.user, { mode: "single" });
+  await write(h, { mode: "single", provider: "paid" }, "link.json");
+  assert.match(h.questions[2].title, /all projects\. Anthropic mode is off now; in it this changes:\n/);
+  writeFileSync(paths.user, "{ not json");
+  assert.match((await write(h, { provider: "paid" })).reason, /is not valid JSON: .* Nothing changed\.$/);
+  rmSync(paths.user);
+  await write(h, { agents: { worker: { model: "costly-1" } } });
+  assert.match(h.questions[3].title, /\n  worker: claude-sonnet-5-6, thinking medium -> costly-1, thinking medium\n/);
+  writeChoice(paths.user, { mode: "multi", picks: PICKS });
+  await write(h, { mode: "multi", picks: PICKS, agents: { coder: { thinking: "low" } } });
+  assert.match(h.questions[4].title, /all projects\. Multi mode is on, in which only the thinking levels of these rows count\. This changes:\n/);
+  // The project's own file stays open: its choices wait for the user's yes anyway.
+  const asked = h.questions.length;
+  assert.equal(await write(h, { agents: { worker: { model: "costly-1" } } }, paths.project), undefined);
+  assert.equal(h.questions.length, asked);
 });
