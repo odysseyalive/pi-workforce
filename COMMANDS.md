@@ -202,9 +202,13 @@ model", "use my three models", "which login do my agents use?", "which models do
   the agent, never with another model instead: one line names the model, the login and
   `/model-mode multi choose`.
 - Only you pick. The tool switches to saved picks; without any it opens the three questions for you,
-  and without a window it says to type `/model-mode multi` in Pi's window. The model's own edits of
-  `picks` are refused, and while the file holds picks its bash writes to it are refused too: it
-  changes other rows with the edit tool.
+  and without a window it says to type `/model-mode multi` in Pi's window.
+- The model cannot write your picks. A shell command may read your own `model-modes.json`, and is
+  refused when it would write, move or delete it, whether or not the file is there. The edit and write
+  tools may change `provider` and `agents` rows in it, and are refused when `mode` or `picks` would
+  change, also in a new file. This is a filter on the text of a command, like the one for
+  `approved-hooks.json`: it does not see what a script that is there already does, or what an archive
+  holds that is unpacked over the agent folder.
 - Provider model ids differ: anthropic and radius use `claude-opus-5-6`, openrouter uses
   `anthropic/claude-opus-5.6`. Each non-session map row resolves per provider from Pi's model
   registry list by model family and version (never `:batch` or `*-latest` aliases, preferring

@@ -272,6 +272,62 @@ test("4: the ways the reviewer approved hooks from the shell are refused", async
   }
 });
 
+test("the shell cannot write the user's approvals or picks of models, whether or not the file is there", async (t) => {
+  const project = isolated(t);
+  const agent = process.env.PI_CODING_AGENT_DIR!;
+  const h = host(project);
+  mkdirSync(join(project, "src"));
+  for (const there of [false, true]) {
+    for (const name of ["approved-hooks.json", "model-modes.json"]) {
+      const file = `${agent}/workforce/${name}`;
+      if (there) { mkdirSync(join(agent, "workforce"), { recursive: true }); writeFileSync(file, "{}"); symlinkSync(file, join(project, `to-${name}`)); }
+      for (const command of [
+        `cat new.json > ${file}`, `cat new.json >| ${file}`, `cat new.json>${file}`, `cat new.json 1>|${file}`, `f=${file}; cat new.json > $f`, `cp new.json ${file}`,
+        `mv ${name} ${agent}/workforce/`, `cd ${agent}/workforce; cat ../new.json > ${name}`, `rm ${file}`, `sed -i s/a/b/ ${file}`,
+        `python3 -c "import shutil; shutil.copy('new.json', '${file}')"`, `node -e "fs.copyFileSync('new.json','${file}')"`,
+        `gawk -i inplace '{print}' ${file}`, `awk --include=inplace '{print}' ${file}`, `gawk -iinplace 1 ${file}`,
+        `echo ${file} | xargs sed -i s/a/b/`, `ls ${agent}/workforce/*.json | xargs -n1 cp new.json`, `find ${agent} -name '${name}' | xargs sed -i s/a/b/`,
+        `cp -r ${project}/new/workforce ${agent}`, `cp -r ${project}/new/workforce ${agent}/`, `cp -a ${project}/new/. ${agent}/`, `cp -r ${project}/new/* ${agent}`, `rsync -a ${project}/new/ ${agent}/`,
+        `mv ${project}/new/workforce ${agent}/`, `cp -rt ${agent} ${project}/new/workforce`,
+        ...(there ? [`cat new.json > to-${name}`] : []),
+      ]) assert.equal((await h.call("bash", { command }))?.block, true, `${there} ${command}`);
+      for (const command of [`cat ${file}`, `jq . ${file}`, `jq .mode ${file} 2>/dev/null`, `jq '.picks.coding' ${file} > /tmp/picks.json`, `grep model ${file}`, `f=${file}; grep -c mode $f`,
+        `cat ${file} | jq .picks`, `cp ${file} /tmp/backup.json`, `awk '{print}' ${file}`, `echo ${file} | xargs cat`, `ls ${agent}/workforce/*.json | xargs grep mode`,
+        `cp -r skills/mine ${agent}/skills/`, `cp settings.json ${agent}/`, `mv prompts ${agent}/`,
+        `cp -a src/. ${agent}/`, `rsync -a src/ ${agent}/`, `mv *.png ${join(agent, "..")}/`]) {
+        assert.equal(await h.call("bash", { command }), undefined, `${there} ${command}`);
+      }
+    }
+  }
+});
+
+test("a custom agent folder is closed under every way to write its path", async (t) => {
+  const project = isolated(t);
+  const agent = process.env.PI_CODING_AGENT_DIR!;
+  const h = host(project);
+  const own = join(process.env.HOME!, "own", "pi");
+  try {
+    // The variable as Pi reads it, and as Workforce writes it back.
+    for (const [variable, name] of [own, "~/own/pi"].flatMap((value) => [[value, "approved-hooks.json"], [value, "model-modes.json"]])) {
+      process.env.PI_CODING_AGENT_DIR = variable;
+      for (const folder of ["~/own/pi", "$HOME/own/pi", "${HOME}/own/pi", own]) {
+        for (const command of [`echo x > ${folder}/workforce/${name}`, `F=${folder}/workforce/${name}; cp x "$F"`]) {
+          assert.equal((await h.call("bash", { command }))?.block, true, command);
+        }
+        assert.equal(await h.call("bash", { command: `cat ${folder}/workforce/${name}` }), undefined);
+      }
+      for (const command of [`python3 -c "import os; open(os.path.expanduser('~/own/pi/workforce/${name}'),'w').write('{}')"`,
+        `python3 -c "import os; open(os.environ['HOME']+'/own/pi/workforce/${name}','w').write('{}')"`,
+        `python3 -c "import os; open(os.path.expandvars('$HOME/own/pi/workforce/${name}'),'w')"`,
+        `D=$(echo ~/own/pi); cp x $D/workforce/${name}`]) {
+        assert.equal((await h.call("bash", { command }))?.block, true, command);
+      }
+      assert.equal(await h.call("bash", { command: `python3 -c "import os; print(open(os.path.expanduser('~/own/pi/workforce/${name}')).read())"` }), undefined);
+    }
+    assert.equal(await h.call("bash", { command: "python3 -c \"open('/srv/other/pi/workforce/notes.json','w')\"" }), undefined, "another folder");
+  } finally { process.env.PI_CODING_AGENT_DIR = agent; }
+});
+
 test("8: grep does not show what a Read rule keeps from the model", async (t) => {
   const project = isolated(t);
   mkdirSync(join(project, "secrets"));

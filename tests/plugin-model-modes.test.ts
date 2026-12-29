@@ -2476,20 +2476,24 @@ test("the model cannot write the user's picks into the file", { concurrency: fal
   ] as Array<[string, any]>) {
     const result = await h.emit("tool_call", { toolName, input, toolCallId: "x" });
     assert.equal(result?.block, true, `${toolName} ${JSON.stringify(input)}`);
-    assert.match(result.reason, /P03_GUARD_MODEL_MODE: .*only the user picks/);
+    assert.match(result.reason, toolName === "bash" ? /holds the user's approvals and the models they picked/ : /P03_GUARD_MODEL_MODE: .*only the user picks/);
   }
   const row = await h.emit("tool_call", { toolName: "write", toolCallId: "y",
     input: { path: file, content: JSON.stringify({ mode: "multi", picks: PICKS, agents: { coder: { thinking: "low" } } }) } });
   assert.equal(row?.block, undefined);
-  // Picks that lie ready in another file do not come in as a copy, under either way to name the target.
+  // Picks that lie ready in another file do not come in as a copy either, nor by a file that is new.
   writeChoice(file, { mode: "multi" });
   const ready = join(project, "model-modes.json");
   writeFileSync(ready, changed);
   for (const command of [`cp ${ready} ${file}`, `cp model-modes.json ${join(file, "..")}/`, `mv ${ready} ${file}`]) {
-    assert.match((await h.emit("tool_call", { toolName: "bash", input: { command }, toolCallId: "z" }))?.reason ?? "", /only the user picks/, command);
+    assert.match((await h.emit("tool_call", { toolName: "bash", input: { command }, toolCallId: "z" }))?.reason ?? "", /the models they picked/, command);
   }
-  assert.equal((await h.emit("tool_call", { toolName: "bash", toolCallId: "z",
-    input: { command: `sed -i s/anthropic/radius/ ${file}` } }))?.block, undefined, "without picks the provider can change as before");
+  rmSync(file);
+  for (const content of [changed, JSON.stringify({ picks: PICKS })]) {
+    assert.match((await h.emit("tool_call", { toolName: "write", input: { path: file, content }, toolCallId: "z" }))?.reason ?? "", /only the user picks/);
+  }
+  assert.equal((await h.emit("tool_call", { toolName: "write", toolCallId: "z",
+    input: { path: file, content: '{"provider":"radius"}' } }))?.block, undefined, "a provider stays open to the write tool");
 });
 
 test("the agent view names the model in multi mode", { concurrency: false }, async () => {
