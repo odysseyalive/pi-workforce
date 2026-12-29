@@ -407,7 +407,7 @@ function stripRequestLead(sentence: string): { text: string; explicit: boolean }
   let explicit = false;
   const leads = [
     /^(?:hi|hello|hey)\b[^,!.?]*[,.!?]\s*/i,
-    /^(?:please|kindly)\b[,\s]+/i,
+    /^(?:please|kindly)\b[,:\s]+/i,
     /^(?:(?:can|could|would|will)\s+you(?:\s+please)?)\b[,\s]+/i,
     /^(?:(?:i|we)\s+(?:need|want|would\s+like)\s+you\s+to)\b[,\s]+/i,
     /^(?:you\s+(?:should|need\s+to|must))\b[,\s]+/i,
@@ -427,9 +427,11 @@ function stripRequestLead(sentence: string): { text: string; explicit: boolean }
   }
   if (explicit) text = text.replace(/^help\s+(?=(?:to\s+)?[a-z])/i, "");
   if (!explicit) {
-    const mid = /\bplease[,\s]+(.+)$/i.exec(text);
-    if (mid) {
-      const after = mid[1].trim();
+    // "please:" also names a label or stands in a quote: a colon counts only after a comma or a full stop.
+    const colon = /[,.]\s+please\s*:\s*(?=\S)/i.exec(maskProtectedText(text));
+    const mid = colon ? undefined : /\bplease[,\s]+(.+)$/i.exec(text);
+    if (colon || mid) {
+      const after = (colon ? text.slice(colon.index + colon[0].length) : mid![1]).trim();
       const first = (/^[A-Za-z][A-Za-z'-]*/.exec(after)?.[0] ?? "").toLowerCase();
       if (REQUEST_VERBS.has(first)) { text = after; explicit = true; }
     }
@@ -462,7 +464,7 @@ function isLimitSentence(sentence: string): boolean {
 
 function shapeRequestShort(value: string, max: number): string {
   let text = stripLeadingItemCode(value).replace(/\s+/g, " ").trim();
-  text = text.replace(/^please[,\s]+/i, "").trim();
+  text = text.replace(/^please[,:\s]+/i, "").trim();
   if (!text) return "";
   const masked = maskProtectedText(text);
   const boundaries = [
@@ -491,9 +493,12 @@ function shapeRequestShort(value: string, max: number): string {
   return normalizeAgentDescription(text, Math.max(4, Math.floor(Number(max) || SHORT_ROW_MAX)));
 }
 
+/** What agent-say puts before a message: that the user allowed it, and a line with the task it is about. */
+const TRANSPORT_LEADS = /^\s*(?:\(introduction, allowed by the user on [^)\n]*\)\s*)?(?:re: [0-9a-f]{8}\/i\d{1,4}[^\S\n]*(?:\n|$))?/;
+
 /** A short row phrase drawn from a request body itself: its request sentence, never transport text. */
 export function requestShortText(value: unknown, max = SHORT_ROW_MAX, from?: string): string {
-  const raw = String(value ?? "");
+  const raw = String(value ?? "").replace(TRANSPORT_LEADS, "");
   const segments = requestSegments(raw);
   const limit = Math.max(4, Math.floor(Number(max) || SHORT_ROW_MAX));
   let best: { text: string; score: number } | undefined;

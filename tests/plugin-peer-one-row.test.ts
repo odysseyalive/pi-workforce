@@ -502,3 +502,30 @@ test("Q1 keeps the peer whole-message row when only workforce_done acts", { conc
   assert.ok(issue.items.some((row: any) => row.ask === MULTI_JOBS[0] && row.status === "done"));
   await host.shutdown();
 });
+
+test("a request after \"please:\" names the row", () => {
+  assert.equal(requestShortText("re: 0a1b2c3d/i7\nPlease: start with step 1 only.", 60, "peer-a"), "Start with step 1 only");
+  assert.equal(requestShortText("The build is green. When you can, please: update the lantern notes."), "Update the lantern notes");
+  assert.equal(requestShortText("The build is green, please: update the lantern notes."), "Update the lantern notes");
+});
+
+test("\"please:\" inside a sentence or a quote cuts nothing", () => {
+  for (const text of ['Translate "please: read this first" into French.', 'Translate "now, please: read this first" into French.',
+    "Translate \u201cnow, please: read this first\u201d into French.", "Translate 'now, please: read this first' into French.",
+    "Translate `now, please: read this first` into French.", "Translate the label please: read this first."]) {
+    assert.match(requestShortText(text), /^Translate /, text);
+  }
+  assert.equal(requestShortText('Translate "please: read this first" into French.'), 'Translate "please: read this first" into French');
+  assert.equal(requestShortText("It's the lantern's turn, please: update the notes."), "Update the notes");
+});
+
+test("the leads that the sending tool adds do not name the row, the same text of a person does", () => {
+  const intro = "(introduction, allowed by the user on some-host) ";
+  const text = "The lantern build is green again.";
+  for (const lead of [intro + "re: 0a1b2c3d/i7\n", intro, "re: 0a1b2c3d/i7\n"]) {
+    assert.equal(requestShortText(lead + text, 60, "peer-a"), "The lantern build is green again");
+    assert.equal(requestShortText(lead), requestShortText(""));
+  }
+  assert.equal(requestShortText("Re: the meeting"), "Re: the meeting");
+  assert.equal(requestShortText("(by the way) the lantern build is green."), "(by the way) the lantern build is green");
+});
