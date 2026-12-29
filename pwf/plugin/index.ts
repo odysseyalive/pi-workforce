@@ -29,7 +29,7 @@ import { registerGuards } from "./guards.ts";
 import { registerClaudeHooks } from "./hooks.ts";
 import { registerClaudeSessionHooks, registerClaudeStopHooks } from "./session-hooks.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
-import { handoffToLoad, onCommandLine, registerHandoffModel } from "./handoff-model.ts";
+import { cameWithRepository, handoffToLoad, onCommandLine, registerHandoffModel } from "./handoff-model.ts";
 import { absorbAllSessionChecklists, absorbSessionChecklist, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, openWrittenRow, queueForSession, recordAnswerReply, recordQuestionReply, repliedQuestion, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile, finishedReleasedRows, noteHeldTurn, settleReleased } from "./issues.ts";
 import { continuationReason, INCIDENT_QUESTIONS, incidentJurors, isJudged, judgeAndRecord, recordEnd, shouldContinue, turnsElsewhere, verdictRecord, type EvidenceRow, type SessionRecord } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
@@ -1695,8 +1695,8 @@ function start(pi: ExtensionAPI): void {
             .map((agent) => `- ${agent.name} (${agent.readonly ? "readonly" : "write"}, spawn=${agent.spawn}): ${agent.description}`)
             .join("\n");
       }
-      const jobs = discoverJobs(ctx.cwd);
-      const stale = inChildSession() ? "" : staleHandoffLine(ctx.cwd);
+      const jobs = discoverJobs(ctx.cwd, (project, folders) => cameWithRepository(project, folders, 2000));
+      const stale = inChildSession() ? "" : staleHandoffLine(ctx.cwd, jobs.came);
       if (jobs.note) _event.systemPromptOptions.sections["workforce-jobs"] = jobs.note + (stale && `\n${stale}`);
       const memory = readMemory(ctx.cwd);
       if (memory.error) degrade(ctx, "memory", new Error(memory.error));

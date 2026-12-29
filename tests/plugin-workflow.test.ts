@@ -123,7 +123,7 @@ test("job folders list the newest open handoff and hide closed ones", { concurre
     writeFileSync(join(dir, "JOB.md"),
       `handoff: ${name === "handoff-done" ? "closed" : name === "handoff-old" ? "consumed" : "open"} 2026-12-27\n`);
   }
-  const found = discoverJobs(root);
+  const found = discoverJobs(root, () => []);
   assert.equal(jobState("handoff: open\n"), "open");
   assert.equal(found.handoff?.name === "handoff-new", true);
   assert.equal(found.note.includes("newest handoff not yet picked up"), true);

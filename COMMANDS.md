@@ -62,7 +62,7 @@ A known word as the first one runs that command: `update`, `audit`, `org`, `hire
 
 The installer places 17 command markdown files under `.pi/prompts/` (project) or the agent dir's `prompts/` (user). They are Pi prompt templates: `/workforce`, `/wrap`, `/handoff`, `/blueprint`, `/code-eval`, `/text-eval`, `/security-evaluator`, `/ui-design`, `/app-demo`, `/build-as-you-go`, `/decompile`, `/notebooklm-prep`, `/reconcile-memory`, `/records-code-map`, `/shared-artifact`, `/timezone`, and `/working-files`. The extension also registers `/handoff`, `/blueprint`, `/workforce`, and `/org`; `/workforce` routes audit/org/hire/roster/checksums/conform/companion/ratchet/stamp/lint/legacy/ledger/issues/release/handoff, named skills and free text.
 
-The 15 source work skills (with references, templates, scripts, and evaluator catalogs) are installed alongside the 15 Pi support skills (30 total, including `convert-claude` and `model-mode`). `/wrap` uses `"$PWF" release`. Handoff has `"$PWF" handoff check|render|load`.
+The 15 source work skills (with references, templates, scripts, and evaluator catalogs) are installed alongside the 15 Pi support skills (30 total, including `convert-claude` and `model-mode`). `/wrap` uses `"$PWF" release`. Handoff has `"$PWF" handoff check|render|load|origin`.
 
 ## `/handoff [PATH]`
 
@@ -70,7 +70,7 @@ With the path of a handoff: load its rows onto the work list, switch to its mode
 
 Without a path, or with another wish (`/handoff update PATH`), the text goes to the handoff skill: it writes a handoff, or picks up the newest one.
 
-When an open handoff names another commit than the project's current one in its `head:` line, the main session's prompt says so after the list of job folders, with the names of at most five such handoffs. Agents do not get that line. Nothing is said when git, a commit or the `head:` line is missing, or when `.pi/workforce/jobs` or the handoff is reached through a symlink.
+When an open handoff names another commit than the project's current one in its `head:` line, the main session's prompt says so after the list of job folders, with the names of at most five such handoffs. Agents do not get that line. A handoff that came with the project is left out there: the list of job folders marks it as `came with the project or may have`, and it is never named as the newest one to pick up. Only a folder name of letters, digits, `.`, `_` and `-` is listed. `pwf handoff origin <folder>` says the same for one folder: exit 0 written here, 3 came with the project or git cannot rule it out, 2 not a job folder. Nothing is said when git, a commit or the `head:` line is missing, or when `.pi/workforce/jobs` or the handoff is reached through a symlink.
 
 ### The model of a handoff
 
@@ -82,7 +82,7 @@ The session keeps its model, and one line says why, when:
 
 - the provider has no login, or Pi does not have that model. No similar model is picked instead
 - you chose a model yourself in this session, with `/model`, `Ctrl+P` or `--model` on the command line. An extension or RPC client that sets the model counts as you, because Pi does not tell them apart
-- git tracks the handoff, so it came with the repository. It counts as that too when git cannot tell, or when its folder is reached through a symlink or lies in a repository of its own
+- git tracks a file in the handoff's folder, so it came with the repository. It counts as that too when git cannot tell, or when its folder is reached through a symlink or lies in a repository of its own
 - the lines cannot be read
 - you did not pick it up in Pi's window yourself, and did not say yes to the question
 
@@ -355,7 +355,7 @@ PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
 "$PWF" convert [--apply] [--accept-agents-md] [--accept-org-chart] [--accept-model-rows] [--copy-handoff NAME] [--project-wins NAME] [--rename-clash OLD=NEW] [--keep-clash NAME] [--text] --project DIR
 "$PWF" convert --undo --project DIR
 "$PWF" release --review --bump patch|minor|major
-"$PWF" handoff check|render <folder>
+"$PWF" handoff check|render|origin <folder>
 "$PWF" handoff load <folder> --asks <file> [--tracked-ok]
 ```
 

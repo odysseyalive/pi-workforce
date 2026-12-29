@@ -1,46 +1,28 @@
 /** Says when an open handoff names another commit than HEAD, ported from opencode-workforce stale.js.
  * Whatever cannot be read or asked is silence: this check never holds up a prompt. */
-import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { realpathSync } from "node:fs";
 import { gitAtRoot, gitRoot, keyValue } from "./handoff-model.ts";
-import { jobState } from "./heal.ts";
+import { jobFolders, jobState, startOfJob } from "./heal.ts";
 
-const READ_LIMIT = 16 * 1024; // the key lines stand at the top of JOB.md
 const NAMED = 5;
-
-function startOf(path: string): string {
-  // Without O_NONBLOCK a named pipe would hold up the prompt.
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    if (!fstatSync(fd).isFile()) return "";
-    const buffer = Buffer.alloc(READ_LIMIT);
-    return buffer.toString("utf8", 0, readSync(fd, buffer, 0, READ_LIMIT, 0));
-  } finally { closeSync(fd); }
-}
 
 /** The open handoffs with a usable `head:` line, newest first. No link is followed. */
 function openHandoffs(top: string): { name: string; head: string }[] {
-  const jobs = join(top, ".pi", "workforce", "jobs");
   const found: { name: string; head: string }[] = [];
-  for (const name of readdirSync(jobs).sort().reverse()) {
-    if (!/^handoff-[A-Za-z0-9._-]+$/.test(name)) continue;
-    try {
-      const path = join(jobs, name, "JOB.md");
-      if (realpathSync(path) !== path) continue;
-      const text = startOf(path);
-      const head = keyValue(text, "head").toLowerCase();
-      if (jobState(text) === "open" && /^[0-9a-f]{7,40}$/.test(head)) found.push({ name, head });
-    } catch { /* no readable JOB.md */ }
+  for (const name of jobFolders(top).sort().reverse()) {
+    const text = startOfJob(top, name) ?? "";
+    const head = keyValue(text, "head").toLowerCase();
+    if (jobState(text) === "open" && /^[0-9a-f]{7,40}$/.test(head)) found.push({ name, head });
   }
   return found;
 }
 
-/** The line for the system prompt, or "". It leaves out the current HEAD: a text that changes with
- * every commit would make the provider read the whole conversation anew. */
-export function staleHandoffLine(cwd: string): string {
+/** The line for the system prompt, or "", without the handoffs in `leaveOut`. It leaves out the current
+ * HEAD: a text that changes with every commit would make the provider read the whole conversation anew. */
+export function staleHandoffLine(cwd: string, leaveOut: string[] = []): string {
   try {
     const top = realpathSync(cwd);
-    const open = openHandoffs(top);
+    const open = openHandoffs(top).filter((row) => !leaveOut.includes(row.name));
     const root = open.length ? gitRoot(top) : undefined;
     if (!root) return "";
     const current = gitAtRoot(root, 2000, "rev-parse", "--verify", "HEAD");

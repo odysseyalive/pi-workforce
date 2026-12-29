@@ -77,6 +77,10 @@ def build(top):
     came("tracked")
     came("only JOB.md tracked", os.path.join(JOB, "JOB.md"))
     came("only items.json tracked", os.path.join(JOB, "items.json"))
+    project = case("only an attachment tracked", True)
+    put(os.path.join(project, JOB, "from-old", "run.sh"), "x")
+    commit(project)
+    handoff(project)
     for name in ("GIT_LITERAL_PATHSPECS=1", "GIT_ICASE_PATHSPECS=1", "GIT_NAMESPACE=x",
                  "GIT_DIR=/nowhere", "GIT_WORK_TREE=/", "GIT_COMMON_DIR=/nowhere",
                  "GIT_INDEX_FILE=/nowhere", "GIT_OBJECT_DIRECTORY=/nowhere", "GIT_CEILING_DIRECTORIES=/"):
@@ -174,6 +178,10 @@ def build(top):
     handoff(here("a subfolder of its repository", project="untracked/packages/app"))
     project = here("ignored")
     put(os.path.join(project, ".gitignore"), ".pi/\n")
+    commit(project)
+    handoff(project)
+    project = here("only the .gitignore of the jobs tracked")
+    put(os.path.join(project, os.path.dirname(JOB), ".gitignore"), "*\n")
     commit(project)
     handoff(project)
     project = here("a : and a [x] in the path", project="co:lon/a [x]")

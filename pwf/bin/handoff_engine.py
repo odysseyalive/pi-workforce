@@ -15,6 +15,7 @@ knows the work, into `items.json` beside JOB.md; picking up copies it row for ro
   pwf handoff check <folder>                 is items.json complete and well formed
   pwf handoff render <folder>                write JOB.md's three work sections from it
   pwf handoff load <folder> --asks <file>    one row per entry onto this message's checklist
+  pwf handoff origin <folder>                written here, or did it come with the project
 
 THE SHAPE is version 1, agreed with claude-workforce so a handoff reads the same in both:
 `{"version": 1, "items": [...]}`, unknown fields ignored. Every entry has `id`, `title` (one line,
@@ -32,8 +33,8 @@ that no entry `replaces`, so forgetting one takes ignoring a line that names it 
 LOADING TWICE ADDS NOTHING. A loaded row carries `from`, `<folder>#<id>`, and is looked for in the
 checklist and in the session's issue record, which also keeps the rows already finished.
 
-Exit 0 done, 1 the file is not valid, 2 usage or unreadable, 3 git tracks the handoff, so no session
-here wrote it and the user decides, 4 no items.json or a newer version: use the skill's prose step.
+Exit 0 done, 1 the file is not valid, 2 usage or unreadable, 3 git tracks the handoff or cannot rule
+it out, so maybe no session here wrote it and the user decides, 4 no items.json or a newer version: use the skill's prose step.
 Python 3.6 floor (owf/platform.md): no f-strings, no capture_output=, no text=.
 """
 
@@ -58,7 +59,7 @@ RESUME_BANNED = re.compile(
 ROW_MAX = 200
 SECTIONS = (("## Stopped at handoff", "resume"), ("## Open items", "open"),
             ("## Waiting on the user", "decision"))
-USAGE = "usage: %s check|render <folder> | load <folder> --asks <file> [--tracked-ok]\n" % pwf_cmd("handoff")
+USAGE = "usage: %s check|render|origin <folder> | load <folder> --asks <file> [--tracked-ok]\n" % pwf_cmd("handoff")
 
 
 ANSI_RX = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
@@ -280,10 +281,9 @@ def tracked(folder):
     # GIT_ALLOW_PROTOCOL stops an older git, which knows only that one (`GIT_ASKS` in the plugin).
     env.update(LC_ALL="C", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     # A disk that ignores case also reads a job.md as JOB.md.
-    names = [":(literal,icase)" + os.path.join(os.path.relpath(real, root), name)
-             for name in ("JOB.md", "items.json")]
+    name = ":(literal,icase)" + os.path.relpath(real, root)
     said = []
-    for args in (["rev-parse", "--show-toplevel"], ["ls-files", "--"] + names):
+    for args in (["rev-parse", "--show-toplevel"], ["ls-files", "--", name]):
         try:
             done = subprocess.run(git + args, env=env, stdin=subprocess.DEVNULL, timeout=5,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -294,6 +294,22 @@ def tracked(folder):
             return True
         said.append(os.fsdecode(done.stdout).strip())
     return said[0] != root or bool(said[1])
+
+
+def origin(folder):
+    """Say where a job folder comes from. A path that is none gets no answer, but an error."""
+    path = os.path.abspath(folder)
+    jobs, name = os.path.split(path)
+    if not folder or not re.match(r"[A-Za-z0-9._-]+\Z", name) or not os.path.isdir(path) \
+            or not jobs.endswith(os.path.join(os.sep, ".pi", "workforce", "jobs")):
+        sys.stderr.write("pwf handoff: this is no folder in .pi/workforce/jobs with a plain name "
+                         "(letters, digits, . _ -)\n")
+        return 2
+    if tracked(path):
+        print("%s came with the project, or git cannot rule that out" % name)
+        return 3
+    print("%s was written here" % name)
+    return 0
 
 
 def loaded(asks_path, data):
@@ -351,11 +367,19 @@ def run(argv):
         at = args.index("--asks")
         asks = args[at + 1]
         del args[at:at + 2]
-    if len(args) != 2 or args[0] not in ("check", "render", "load") or \
+    if len(args) != 2 or args[0] not in ("check", "render", "load", "origin") or \
             (args[0] == "load") != bool(asks):
         sys.stderr.write(USAGE)
         return 2
     command, folder = args
+    if command == "origin":
+        return origin(folder)
+    # Before the file is read: what is wrong with it is said in its own words.
+    if command == "load" and "--tracked-ok" not in argv and tracked(folder):
+        sys.stderr.write("pwf handoff: git tracks this handoff, or cannot rule it out, so "
+                         "it may not be from a session here. Ask the user, and load it "
+                         "with --tracked-ok on their yes\n")
+        return 3
     items, wrong = read(folder)
     many = [] if wrong else bundled(items)
     if many and command != "load":
@@ -385,11 +409,6 @@ def run(argv):
             else:
                 print("handoff: every open row on this session's list is covered")
         else:
-            if tracked(folder) and "--tracked-ok" not in argv:
-                sys.stderr.write("pwf handoff: git tracks this handoff, or cannot rule it out, so "
-                                 "it may not be from a session here. Ask the user, and load it "
-                                 "with --tracked-ok on their yes\n")
-                return 3
             added, there = load(folder, items, asks)
             print("handoff: %d row(s) added, %d already there" % (len(added), there))
             print("handoff: loaded %s" % os.path.abspath(folder))

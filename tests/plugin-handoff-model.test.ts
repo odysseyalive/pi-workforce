@@ -470,7 +470,7 @@ test("every project of the table is placed as in handoff_engine.py, and starts n
   for (const { name, came, project, folder, env } of cases) {
     const saved = { ...process.env };
     Object.assign(process.env, env);
-    try { assert.equal(cameWithRepository(project, folder), came, name); }
+    try { assert.deepEqual(cameWithRepository(project, [folder]), came ? [folder] : [], name); }
     finally {
       for (const key of Object.keys(env)) delete process.env[key];
       Object.assign(process.env, saved);

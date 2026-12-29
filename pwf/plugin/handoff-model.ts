@@ -151,20 +151,30 @@ export function gitAtRoot(root: string, timeout: number, ...args: string[]): str
   return result.stdout.trim();
 }
 
-/** True when the handoff came with the repository: git tracks it, or nobody can tell (`tracked` in
- * handoff_engine.py). Git is asked at the root of the project's own repository, nowhere below it. */
-export function cameWithRepository(project: string, folder: string): boolean {
+/** Those of the handoffs that came with the repository: git tracks something in them, or nobody can tell
+ * (`tracked` in handoff_engine.py). Git is asked once for all, at the root of the project's own
+ * repository, nowhere below it. */
+export function cameWithRepository(project: string, folders: string[], timeout = 5000): string[] {
   try {
     const top = realpathSync(project);
-    const real = realpathSync(folder);
     const root = gitRoot(top);
-    if (gitRoot(real) !== root) return true;
-    if (!root) return false;
-    if (real !== join(top, relative(project, folder))) return true; // a symlink on the way
-    return gitAtRoot(root, 5000, "rev-parse", "--show-toplevel") !== root ||
+    const places = new Map<string, string>();
+    for (const folder of folders) {
+      const real = realpathSync(folder);
+      if (gitRoot(real) !== root || root && real !== join(top, relative(project, folder))) continue; // a symlink on the way
+      places.set(folder, relative(root ?? real, real));
+    }
+    if (root && places.size) {
+      if (gitAtRoot(root, timeout, "rev-parse", "--show-toplevel") !== root) return folders;
       // A disk that ignores case also reads a job.md as JOB.md.
-      gitAtRoot(root, 5000, "ls-files", "--", ...["JOB.md", "items.json"].map((name) => `:(literal,icase)${join(relative(root, real), name)}`)) !== "";
-  } catch { return true; }
+      const listed = gitAtRoot(root, timeout, "ls-files", "-z", "--", ...[...places.values()].map((place) => `:(literal,icase)${place}`))
+        .toLowerCase().split("\0");
+      for (const [folder, place] of places) {
+        if (listed.some((name) => `${name}/`.startsWith(`${place.toLowerCase()}/`))) places.delete(folder);
+      }
+    }
+    return folders.filter((folder) => !places.has(folder));
+  } catch { return folders; }
 }
 
 /** Whether these words were given to Pi when it was started. Any shell command can do that, so they are
@@ -271,7 +281,7 @@ export function registerHandoffModel(pi: ExtensionAPI): HandoffModel {
     }
     const level = pi.getThinkingLevel();
     if (wanted === now && (!thinking || thinking === level)) return;
-    if (cameWithRepository(ctx.cwd, dirname(job.path))) {
+    if (cameWithRepository(ctx.cwd, [dirname(job.path)]).length) {
       say(`The handoff names ${wanted}, but it came with the repository, ${stays}. /model switches.`);
       return;
     }
