@@ -874,6 +874,9 @@ export function isProtectedBashWrite(command: string, base?: string): string | u
 const REMOVERS = new Set(["rm", "rmdir", "mv", "unlink", "shred", "trash", "trash-put"]);
 const PLACERS = new Set(["mv", "cp", "install", "ln", "rsync"]);
 const GUARD_FOLDER_REASON = "it holds the project's Claude hooks and deny rules or the user's approvals";
+const GIT_UNSURE_REASON = "git cannot say whether this would remove the project's Claude hooks and deny rules: this is a partial clone, " +
+  "where a .gitignore can be missing and git does not mention it, or git's settings cannot be read. So every forced git clean is refused here, " +
+  "also with -e .pi. Delete what should go by name, or ask the user to run the command in their own terminal";
 
 /** Removing, moving or linking a folder above the hook list or the approval file, also under a
  * pattern such as .pi/w*. A filter on text; what it misses, Pi notices with the next call. */
@@ -927,7 +930,9 @@ function guardFolderReason(command: string, commands: string[][], base: string):
       const paths = operands.slice(operands.indexOf("clean") + 1);
       const onlyIgnored = args.some((arg) => /^-[a-zA-Z]*X/.test(arg));
       const spares = !onlyIgnored && / (?:-e |--exclude[= ])\/?\.pi\/?(?= |$)/.test(` ${args.join(" ")}`);
-      if (forced && (gitCleanReaches(args, cwd, real) ?? (!spares && (!paths.length || paths.some((word) => hit(word)))))) {
+      const reaches = forced && (gitCleanReaches(args, cwd, real) ?? (!spares && (!paths.length || paths.some((word) => hit(word)))));
+      if (reaches === "unsure") return GIT_UNSURE_REASON;
+      if (reaches) {
         return `${GUARD_FOLDER_REASON}; git clean leaves it with -e ${onlyIgnored ? "'!.pi'" : ".pi"}`;
       }
     }

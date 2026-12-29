@@ -2356,8 +2356,36 @@ test("asking git what a clean would remove starts no program of the project", (t
     const { project } = cases.find((row: any) => row.name === name);
     return gitCleanReaches(["clean", "-fdx"], project, [join(project, ".pi", "workforce")]);
   };
-  assert.equal(reaches("sparse index, tree gone, a remote that promises it"), undefined, "an error is no answer");
+  assert.equal(reaches("sparse index, tree gone"), undefined, "an error is no answer");
+  assert.equal(reaches("sparse index, tree gone, a remote that promises it"), "unsure");
+  assert.equal(reaches("a partial clone, blob:none"), "unsure");
   assert.equal(reaches("settings that name programs"), false);
   assert.equal(reaches("a sparse checkout"), true);
   assert.equal(existsSync(ran), false);
+});
+
+test("in a partial clone a git clean that says nothing is no answer", (t) => {
+  const top = mkdtempSync(join(tmpdir(), "pwf-clean-"));
+  t.after(() => rmSync(top, { recursive: true, force: true }));
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com",
+    "-c", "protocol.file.allow=always", ...args], { cwd, stdio: ["ignore", "ignore", "pipe"] });
+  const [from, clone] = [join(top, "from"), join(top, "clone")];
+  for (const folder of [".pi", "keep"]) mkdirSync(join(from, folder), { recursive: true });
+  writeFileSync(join(from, ".pi", ".gitignore"), "workforce/\n");
+  writeFileSync(join(from, "keep", "k"), "k");
+  git(from, "init", "-q", "-b", "main");
+  git(from, "config", "uploadpack.allowFilter", "true");
+  git(from, "add", "-A");
+  git(from, "commit", "-qm", "i");
+  git(top, "clone", "-q", "--filter=blob:none", "--no-checkout", `file://${from}`, clone);
+  git(clone, "sparse-checkout", "set", "--cone", "keep");
+  git(clone, "checkout", "-q", "main");
+  const state = join(clone, ".pi", "workforce", "state.json");
+  mkdirSync(join(clone, ".pi", "workforce"), { recursive: true });
+  writeFileSync(state, "{}");
+  git(clone, "config", "remote.origin.uploadpack", `touch '${join(top, "ran")}'; git-upload-pack`);
+  assert.equal(gitCleanReaches(["clean", "-fdX"], clone, [state]), "unsure");
+  assert.equal(existsSync(join(top, "ran")), false, "the question fetched");
+  git(clone, "clean", "-fdX");
+  assert.equal(existsSync(state), false, "the real command removes it");
 });

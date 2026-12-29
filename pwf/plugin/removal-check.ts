@@ -1,6 +1,7 @@
 /** Whether a `git clean` or a removing `find` reaches a file that must stay. The programs are asked
  * themselves, in a form that only prints: their options have too many corners to repeat here. */
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { toolTargetPath } from "./deny-rules.ts";
 import { realPath } from "./dispatch-guard.ts";
@@ -32,15 +33,32 @@ function removed(cwd: string, name: string): string {
   return name.endsWith("/") ? realPath(path) : join(realPath(dirname(path)), basename(path));
 }
 
-/** `args`: what follows `git`; `kept`: real paths. Undefined when git cannot say it. */
-export function gitCleanReaches(args: string[], cwd: string, kept: string[]): boolean | undefined {
+/** Whether git can lack an object here and say nothing: a remote promises to send it, and a question
+ * fetches nothing. True as well when the settings cannot be read. `git config` starts no program. */
+function mayLackObjects(folder: string): boolean {
+  let at = folder; // a folder that the command makes first
+  while (!existsSync(at) && at !== dirname(at)) at = dirname(at);
+  return ask("git", ["config", "-z", "--includes", "--list"], at)?.split("\0").some((row) => {
+    const [key, value] = row.split(/\n([\s\S]*)/);
+    return /^(?:extensions\.partialclone|remote\.[\s\S]*\.partialclonefilter)$/.test(key) ||
+      // A key without a value is true.
+      /^remote\.[\s\S]*\.promisor$/.test(key) && !/^(?:false|no|off|0|)$/i.test(value ?? "true");
+  }) ?? true;
+}
+
+/** `args`: what follows `git`; `kept`: real paths. Undefined when git cannot say it, "unsure" where
+ * even its no can be wrong: without a .gitignore that it cannot read, git names too little. */
+export function gitCleanReaches(args: string[], cwd: string, kept: string[]): boolean | "unsure" | undefined {
   let index = 0;
   let folder = cwd;
-  for (; args[index] !== "clean"; index++) {
+  let plain = true;
+  for (; index < args.length && args[index] !== "clean"; index++) {
     if (args[index] === "--no-pager") continue;
-    if (args[index] !== "-C" || args[index + 1] === undefined) return undefined;
-    folder = toolTargetPath(folder, args[++index]);
+    if (args[index] === "-C" && args[index + 1] !== undefined) folder = toolTargetPath(folder, args[++index]);
+    else plain = false;
   }
+  if (mayLackObjects(folder)) return "unsure";
+  if (!plain) return undefined;
   const rest = args.slice(index + 1);
   // --no-dry-run, also shortened, would make this question the real thing.
   if (rest.some((arg) => /^--no-|[$`]/.test(arg))) return undefined;

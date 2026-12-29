@@ -632,6 +632,37 @@ test("daily use: git clean and find are refused only when they reach the list", 
   await all(false, ["git clean -fdx"]);
 });
 
+test("a forced git clean is refused where git can lack a .gitignore, and only there", async (t) => {
+  const project = isolated(t);
+  converted(project, SETTINGS);
+  mkdirSync(join(project, "sub"));
+  const h = host(project);
+  const spared = ["git clean -fdX", "git clean -fdx -e .pi", "git clean -fd sub", "git -C sub clean -fdx", "cd sub && git clean -fdx",
+    "git -c a.b=c clean -fdx -e .pi", "cd new && git clean -fd -e .pi"];
+  const all = async (blocked: boolean, when: string) => {
+    for (const command of spared) {
+      const said = await h.call("bash", { command });
+      assert.equal(said?.block === true, blocked, `${when}: ${command}`);
+      if (blocked) assert.match(said.reason, /partial clone.*settings cannot be read.*also with -e \.pi.*by name.*own terminal/, command);
+    }
+    assert.equal((await h.call("bash", { command: "git clean -ndX" }))?.block, undefined, `${when}: a dry run`);
+  };
+  const [ran, include, config] = [join(project, "..", "ran"), join(project, "..", "more.cfg"), join(project, ".git", "config")];
+  const plain = readFileSync(config, "utf8") + `[core]\n\tfsmonitor = "touch '${ran}'; false"\n\tpager = "touch '${ran}'"\n` +
+    `[alias]\n\tconfig = "!touch '${ran}'"\n[pager]\n\tconfig = true\n[remote "origin"]\n\turl = /nowhere\n\tuploadpack = "touch '${ran}'"\n`;
+  const uses = async (more: string, blocked: boolean) => { writeFileSync(config, plain + more); await all(blocked, more || "ordinary"); };
+  await uses("", false);
+  await uses("[remote \"origin\"]\n\tpromisor = false\n[remote \"b\"]\n\tpromisor =\n", false);
+  await uses("[remote \"a.b\"]\n\tpromisor\n", true);
+  await uses("[remote \"origin\"]\n\tpromisor = yes\n", true);
+  await uses("[remote \"origin\"]\n\tpartialCloneFilter = blob:none\n", true);
+  await uses("[extensions]\n\tpartialClone = origin\n", true);
+  writeFileSync(include, "[remote \"origin\"]\n\tpromisor = true\n");
+  await uses(`[include]\n\tpath = ${include}\n`, true);
+  await uses("[broken\n", true);
+  assert.equal(existsSync(ran), false, "a program of the project ran");
+});
+
 test("the way back: git stash -u takes the list away, and git stash pop brings it back", async (t) => {
   const project = isolated(t);
   writeFileSync(join(project, "a.txt"), "1\n");

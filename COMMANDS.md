@@ -426,7 +426,8 @@ of a session says so.
 
 A session may not change that file: the write tools and the usual shell commands that would write,
 move or delete it or its folder are refused. `git clean` and `find -delete` are refused only when they
-reach it. What gets past that is noticed: the agent folder keeps a record of the deny rules and hooks a
+reach it. In a partial clone, or where git's settings cannot be read, git cannot tell, so there every
+forced `git clean` is refused. What gets past that is noticed: the agent folder keeps a record of the deny rules and hooks a
 project has, and when the file is gone or has lost one of them, Pi stops every call that can change or
 start something. Reading goes on, and so do the commands that bring the list back, as far as the known
 deny rules allow. The ways out, in this order:
