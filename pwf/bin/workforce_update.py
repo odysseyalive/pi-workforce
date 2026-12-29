@@ -26,9 +26,8 @@ DEFAULT_ARCHIVE = "https://codeload.github.com/odysseyalive/pi-workforce/tar.gz/
 
 
 def has_install(project, user=False):
-    if user:
-        return (workforce_install.user_agent_root() / "workforce" / "installed.tsv").exists()
-    return (project / ".pi" / "workforce" / "installed.tsv").exists()
+    root = workforce_install.user_agent_root() if user else project
+    return os.path.exists(str(root / workforce_install.ownership_relative(user)))
 
 
 def installed_file(scope, project, source):
@@ -38,9 +37,14 @@ def installed_file(scope, project, source):
 
 
 def installed_version(scope, project):
-    """The version of an install, None when there is none. The file of a project can say anything."""
+    """The version of an install, None when there is none. The file of a project can say anything,
+    and be a link to a device that never ends."""
+    path = installed_file(scope, project, "VERSION")
     try:
-        text = installed_file(scope, project, "VERSION").read_text(encoding="utf-8").strip()
+        if not path.is_file():
+            return None
+        with path.open("rb") as handle:
+            text = handle.read(64).decode("utf-8").strip()
     except (OSError, ValueError):
         return None
     return text if VERSION_RX.match(text) else None
@@ -49,7 +53,7 @@ def installed_version(scope, project):
 def is_own(scope, project):
     """Whether this updater is part of that install, also through a linked folder."""
     updater = installed_file(scope, project, "pwf/bin/workforce_update.py")
-    return has_install(project, scope == "user") and updater.resolve() == Path(__file__).resolve()
+    return has_install(project, scope == "user") and os.path.realpath(str(updater)) == os.path.realpath(__file__)
 
 
 def own_install(project):

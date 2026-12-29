@@ -131,6 +131,17 @@ class DualInstallTests(unittest.TestCase):
         self.assert_active(self.agent)
         self.assertEqual(len(self.notices()), 2)
 
+    def test_no_version_file_of_a_project_holds_up_the_start(self):
+        self.install("--user")
+        self.install("--project", str(self.project))
+        version = self.project / ".pi" / "workforce" / "VERSION"
+        version.unlink()
+        os.mkfifo(str(version))  # Like a link to an endless device: a plain read never ends.
+        self.open("--approve")
+        self.assert_active(self.agent)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertIn("This project's copy (version unknown) is not used.", self.notices()[0])
+
     def test_both_installs_with_saved_trust_and_agents(self):
         self.install("--user")
         self.install("--project", str(self.project))

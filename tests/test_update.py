@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
 import subprocess
 import sys
@@ -239,9 +240,11 @@ class ScopeTests(UpdateCase):
                 for path in base.rglob("*") if path.is_file() and "__pycache__" not in path.parts}
 
     def update_from(self, base, *args, **options):
-        """Run the updater that lies in `base` from the project folder; returns (exit code, output)."""
+        """Run the updater that lies in `base` from the project folder; returns (exit code, output).
+        A read without end stops at the memory limit instead of filling the computer."""
         result = subprocess.run([sys.executable, "-B", str(base / "bin" / "workforce_update.py")] + list(args),
                                 env=dict(self.env, **options.get("env", {})), cwd=str(options.get("cwd", self.project)),
+                                preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (2 ** 30, 2 ** 30)),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
         return result.returncode, result.stdout.decode()
 
@@ -351,6 +354,27 @@ class ScopeTests(UpdateCase):
         code, out = self.update_from(self.agent / "workforce")
         self.assertEqual(code, 0, out)
         self.assertIn("This project's own copy (version unknown) was not updated.", out)
+
+    def test_no_file_of_the_other_copy_can_fail_or_hold_up_an_update(self):
+        def endless(path):
+            path.symlink_to("/dev/zero")
+        files = {"a link to an endless file": endless, "a link to itself": lambda path: path.symlink_to(path),
+                 "a pipe": lambda path: os.mkfifo(str(path)), "a folder": lambda path: path.mkdir(),
+                 "a big file": lambda path: path.write_bytes(b"1.0.0" + b"0" * 5000)}
+        self.both()
+        workforce = self.project / ".pi" / "workforce"
+        for name in ("VERSION", "installed.tsv"):
+            (workforce / name).rename(workforce / (name + ".kept"))
+            for what, plant in sorted(files.items()):
+                with self.subTest(file=name, what=what):
+                    plant(workforce / name)
+                    code, out = self.update_from(self.agent / "workforce")
+                    self.assertEqual((code, self.version(self.agent)), (0, "99.0.0"), out)
+                    self.assertNotIn("failed", out)
+                    if name == "VERSION":
+                        self.assertIn("This project's own copy (version unknown) was not updated.", out)
+                (shutil.rmtree if what == "a folder" else os.unlink)(str(workforce / name))
+            (workforce / (name + ".kept")).rename(workforce / name)
 
     def test_check_reads_the_version_of_the_install_and_not_of_the_project(self):
         self.both()

@@ -6,7 +6,7 @@
  * every copy that really loaded (P14.COPY_VISIBLE), so no marker of ours can be stale or false, and
  * what a copy registers then still works (P14.LATE_REGISTRATION). */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { readFileSync, realpathSync } from "node:fs";
+import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CHECKOUT, agentDir, ownPath } from "./config.ts";
@@ -60,7 +60,14 @@ function notice(): string {
   return `Workforce runs from your personal install${ofPersonal}, because your own copy goes before a project's. This project's copy${ofOwn} is not used.`;
 }
 
-/** The project's file can say anything; only a version is shown. */
+/** The project's file can say anything, and be a link to a device that never ends; only a version is shown. */
 function version(path: string): string {
-  try { return /^[0-9][\w.+-]{0,30}$/.exec(readFileSync(path, "utf8").trim())?.[0] ?? "unknown"; } catch { return "unknown"; }
+  let file: number | undefined;
+  try {
+    if (!statSync(path).isFile()) return "unknown";
+    file = openSync(path, "r");
+    const bytes = Buffer.alloc(64);
+    const text = bytes.toString("utf8", 0, readSync(file, bytes)).trim();
+    return /^[0-9][\w.+-]{0,30}$/.exec(text)?.[0] ?? "unknown";
+  } catch { return "unknown"; } finally { if (file !== undefined) closeSync(file); }
 }
