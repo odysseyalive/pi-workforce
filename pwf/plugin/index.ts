@@ -1519,7 +1519,7 @@ function start(pi: ExtensionAPI): void {
     loops.set(session, loop);
   }
 
-  const receiveInput = async (event: any, ctx: ExtensionContext): Promise<{ action: "continue" }> => {
+  const receiveInput = async (event: any, ctx: ExtensionContext, whole = String(event.text || "")): Promise<{ action: "continue" }> => {
     const session = sessionId(ctx);
     rememberTurnOrigin(session, {
       source: event.source, text: event.text,
@@ -1527,7 +1527,7 @@ function start(pi: ExtensionAPI): void {
       details: (event as any).details,
     });
     if (event.source === "extension") return { action: "continue" };
-    if (!PEER_NOTE_INPUT.test(String(event.text || ""))) await handoffModel.typed(ctx, String(event.text || ""));
+    if (!PEER_NOTE_INPUT.test(String(event.text || ""))) await handoffModel.typed(ctx, String(event.text || ""), whole);
     rememberSkillMessage(session, { role: "user", content: event.text });
     waitingMarked.delete(session);
     sessionContexts.set(session, ctx);
@@ -1598,7 +1598,7 @@ function start(pi: ExtensionAPI): void {
     } catch (error) { degrade(ctx, "input", error); }
     return { action: "continue" };
   };
-  pi.on("input", receiveInput);
+  pi.on("input", (event, ctx) => receiveInput(event, ctx));
 
   pi.on("before_agent_start", async (_event, ctx) => {
     const session = sessionId(ctx);
@@ -2880,7 +2880,7 @@ function start(pi: ExtensionAPI): void {
         try {
           const message = ownPrompt("workforce", trimmed);
           // The work list takes the request as if it was typed without the command.
-          await receiveInput({ source: "interactive", text: trimmed }, ctx);
+          await receiveInput({ source: "interactive", text: trimmed }, ctx, `/workforce ${trimmed}`);
           await pi.sendUserMessage(message, ctx.isIdle?.() === false ? { deliverAs: "followUp" } : undefined);
           if (ctx.hasUI) return;
           // Without a window Pi ends after the command: wait for the answer, which starts a moment later.

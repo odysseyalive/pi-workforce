@@ -294,10 +294,11 @@ test("a handoff that the model loads switches only with the user's yes", { concu
   // Words on the command line of a window can be the model's as well.
   const argv = process.argv;
   t.after(() => { process.argv = argv; });
-  for (const [name, words, arg] of [["words", `continue ${folder}`], ["command", `/handoff pick up ${folder}`], ["file", `<file name="/n">\ncontinue ${folder}\n</file>\n`, "@n"]]) {
+  for (const [name, words, arg] of [["words", `continue ${folder}`], ["command", `/handoff pick up ${folder}`], ["workforce", `/workforce continue from ${folder}`], ["file", `<file name="/n">\ncontinue ${folder}\n</file>\n`, "@n"]]) {
     process.argv = [...argv.slice(0, 2), arg ?? words];
     const h = await host(project, { session: name });
-    if (words.startsWith("/")) await h.commands.get("handoff")(words.slice(9), h.ctx);
+    const [, command, args] = /^\/(\w+) (.*)$/.exec(words) ?? [];
+    if (command) await h.commands.get(command)(args, h.ctx);
     else await h.type(words);
     assert.deepEqual([h.now(), h.questions.length], [`${A} medium`, 1], words);
   }
