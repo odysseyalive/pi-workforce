@@ -1485,6 +1485,20 @@ export interface SubagentToolOptions {
 
 export const SUBAGENT_RESULT_CUSTOM_TYPE = "workforce-subagent-result";
 
+/** The session's own model, which agents inherit in single mode. */
+interface SessionModel { model: string; login: string; thinking: string }
+
+/** The model that is in force now for an agent, and why it cannot start on it. */
+async function modelInForce(agent: AgentDefinition, session: SessionModel, cwd: string, root: string, modelRegistry: any) {
+  const resolution = loadModelModes({ cwd, agentDir: root });
+  const registry = await registryWithLogin(modelRegistry,
+    resolveAgentModelChoice(resolution, agent.name, session.model, session.thinking, agent.work).provider);
+  const choice = await resolveAgentModelChoiceWithRegistry(resolution, agent.name, session.model, session.thinking, registry, agent.work);
+  const problems = choice.mode === "single" || choice.usesSessionModel ? [] : await validateAgentModelChoice(registry, choice);
+  return { resolution, choice, login: choice.usesSessionModel ? session.login : choice.provider,
+    refusal: problems.length ? formatAgentStartFailure(agent.name, choice, problems, resolution.modeSource) : undefined };
+}
+
 interface BackgroundAgentMeta {
   spawnId: string;
   agent: string;
@@ -1515,6 +1529,8 @@ interface BackgroundAgentMeta {
 interface BackgroundAgentEntry extends BackgroundAgentMeta {
   controller: AbortController;
   prompt: string;
+  /** Missing when the user writes to a finished agent: it goes on with the model it had. */
+  session?: SessionModel;
   state: "queued" | "running";
   pid?: number;
   latestTool?: string;
@@ -1950,6 +1966,14 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           entry.state = "running";
           notifyAgents(ctx, entry.ownerSession, "running");
           reportActivity(ctx, entry.ownerSession, "subagent-acquired");
+          // The user can have changed the mode while the agent waited; `single` stops spending at once.
+          if (entry.session) {
+            const { resolution, choice, login, refusal } = await modelInForce(entry.agentDef, entry.session, entry.cwd, entry.agentDir, registry);
+            Object.assign(entry, { model: choice.model, login, thinking: choice.thinking, modelMode: choice.mode,
+              modelModeSource: resolution.modeSource, modelMapped: !choice.usesSessionModel });
+            Object.assign(entry.transcript, choice.mode === "single" ? { model: undefined, modelMode: undefined } : { model: choice.model, modelMode: choice.mode });
+            if (refusal) throw new Error(refusal);
+          }
           const stepCap = extendedStepCap(entry.baseStepCap, entry.userMessages.length);
           result = await runChild({
             cwd: entry.cwd, agentDir: entry.agentDir, sessionDir: entry.sessionDir,
@@ -2285,32 +2309,24 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       const session = ctx.sessionManager.getSessionId();
       const sessionModel = `${ctx.model.provider}/${ctx.model.id}`;
       const sessionThinking = String(ctx.thinkingLevel ?? "off");
-      let modelModeResolution: ReturnType<typeof loadModelModes>;
+      const inherited: SessionModel = { model: sessionModel, login: ctx.model.provider, thinking: sessionThinking };
+      let picked: Awaited<ReturnType<typeof modelInForce>>;
       try {
         await askOwnSettings(ctx);
-        modelModeResolution = loadModelModes({ cwd: ctx.cwd, agentDir: agentDir() });
+        picked = await modelInForce(agent, inherited, ctx.cwd, agentDir(), ctx.modelRegistry);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         return { content: [{ type: "text", text: `SUBAGENT_UNAVAILABLE: model mode configuration failed: ${reason}` }],
           details: { status: "failed", agent: agent.name, error: reason }, isError: true };
       }
-      reportIgnoredChoice({ ctx }, modelModeResolution);
-      const registry = await registryWithLogin(ctx.modelRegistry,
-        resolveAgentModelChoice(modelModeResolution, agent.name, sessionModel, sessionThinking, agent.work).provider);
-      const modelChoice = await resolveAgentModelChoiceWithRegistry(modelModeResolution, agent.name, sessionModel, sessionThinking, registry, agent.work);
-      const login = modelChoice.usesSessionModel ? ctx.model.provider : modelChoice.provider;
-      if (modelChoice.mode !== "single" && !modelChoice.usesSessionModel) {
-        const problems = await validateAgentModelChoice(registry, modelChoice);
-        if (problems.length) {
-          const text = formatAgentStartFailure(agent.name, modelChoice, problems, modelModeResolution.modeSource);
-          return {
-            content: [{ type: "text", text: `SUBAGENT_FAILED: ${text}` }],
-            details: { status: "failed", agent: agent.name, model: modelChoice.model, thinking: modelChoice.thinking,
-              error: text, modelMode: modelChoice.mode },
-            isError: true,
-          };
-        }
-      }
+      reportIgnoredChoice({ ctx }, picked.resolution);
+      const startFailure = ({ choice, refusal }: typeof picked) => ({
+        content: [{ type: "text", text: `SUBAGENT_FAILED: ${refusal}` }],
+        details: { status: "failed", agent: agent.name, model: choice.model, thinking: choice.thinking,
+          error: refusal, modelMode: choice.mode },
+        isError: true,
+      });
+      if (picked.refusal) return startFailure(picked);
       const notifyActivity = (reason: string) => {
         try { options.onActivityChange?.(ctx, session, reason); } catch { /* UI refresh is advisory */ }
       };
@@ -2375,6 +2391,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         }
         const startedAt = Date.now();
         const task = description;
+        const { choice: modelChoice, login, resolution } = picked;
         const transcript = createAgentTranscript({
           spawnId, agent: agent.name, task, description, startedAt,
           ...(modelChoice.mode !== "single" ? { model: modelChoice.model, modelMode: modelChoice.mode } : {}),
@@ -2384,8 +2401,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           controller, cwd: ctx.cwd, agentDir: agentDir(),
           sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
           model: modelChoice.model, login, thinking: modelChoice.thinking, modelMode: modelChoice.mode,
-          modelModeSource: modelModeResolution.modeSource,
-          modelMapped: !modelChoice.usesSessionModel,
+          modelModeSource: resolution.modeSource,
+          modelMapped: !modelChoice.usesSessionModel, session: inherited,
           ownerSession, issueId: heldIssueId, heldItems: [...heldItems],
           task, description, startedAt, parentSession: ownerSession,
           baseStepCap, stepsFile, userMessages: [], deliveredUserMessages: 0, transcript,
@@ -2434,6 +2451,10 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       let syncTranscript: AgentTranscript | undefined;
       let syncResult: ChildResult | undefined;
       try {
+        // As in a background run: the mode can be another one after the wait for a slot.
+        picked = await modelInForce(agent, inherited, ctx.cwd, agentDir(), ctx.modelRegistry);
+        if (picked.refusal) return startFailure(picked);
+        const { choice: modelChoice, login, resolution } = picked;
         startSpawn(ctx.cwd, ownerSession, heldIssueId, { id: spawnId, agent: agent.name,
           description, state: "running", childSession: spawnId, items: heldItems });
         syncEntry = {
@@ -2475,7 +2496,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
             }
           } });
         if (result.status === "failed" && modelChoice.mode !== "single" && !modelChoice.usesSessionModel) {
-          result = { ...result, error: formatAgentRunFailure(agent.name, modelChoice, result.error || result.status, modelModeResolution.modeSource) };
+          result = { ...result, error: formatAgentRunFailure(agent.name, modelChoice, result.error || result.status, resolution.modeSource) };
         }
         syncResult = result;
         finalizeAgentTranscript(syncTranscript, result);
