@@ -97,6 +97,7 @@ pwf/plugin/bash-refusal.ts	0644
 pwf/plugin/bash-tool.ts	0644
 pwf/plugin/blueprint.ts	0644
 pwf/plugin/checklist.ts	0644
+pwf/plugin/child-model.ts	0644
 pwf/plugin/child-stuck.ts	0644
 pwf/plugin/classify.ts	0644
 pwf/plugin/config.ts	0644

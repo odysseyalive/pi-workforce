@@ -13,6 +13,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { WORK_KINDS, type AgentDefinition, type WorkKind } from "./agents.ts";
 import { agentDir, ownPath } from "./config.ts";
 import { modelDecision, storeModelDecision } from "./hook-approval.ts";
+import { notStarted } from "./child-model.ts";
 import { visible } from "./hooks.ts";
 import { sha256 } from "./state.ts";
 
@@ -1224,6 +1225,7 @@ export function formatAgentStartFailure(agentName: string, choice: ResolvedModel
 
 export function formatAgentRunFailure(agentName: string, choice: ResolvedModelChoice,
   reason: string, modeSource?: ModelModeSource): string {
+  if (String(reason ?? "").startsWith(notStarted(agentName))) return reason;
   const provider = choice.provider || providerFromSession(choice.model) || "anthropic";
   const detail = String(reason ?? "").trim() || "the model was refused";
   const other = choice.mode === "multi" ? `type ${choosePicksCommand(modeSource)} to pick another model`

@@ -14,6 +14,7 @@ import { isRefusedResult } from "./bash-refusal.ts";
 import { agentDir } from "./config.ts";
 import { jurorGitSettings } from "./guards.ts";
 import { heavyQueuedSessions, SCRIPT_DESCRIPTION_GUIDANCE } from "./heavy.ts";
+import { childModelArgs, childModelEnv, childModelRefusal } from "./child-model.ts";
 import { reportIgnoredChoice } from "./model-consent.ts";
 import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice, type ModelMode, type ModelModeSource, type ResolvedModelChoice } from "./model-modes.ts";
 import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, resumeSpawn, spawnHasWaitingRow, startSpawn } from "./issues.ts";
@@ -1170,7 +1171,7 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
     "--no-skills", "--no-prompt-templates"];
   if (request.agent.readonly) args.push("--no-context-files");
   args.push("--no-mcp", "--offline",
-    "--model", request.model, "--thinking", request.thinking,
+    ...childModelArgs(request.model), "--thinking", request.thinking,
     "--append-system-prompt", request.agent.systemPrompt);
   if (request.sessionDir) args.push("--session-dir", request.sessionDir);
   if (request.agent.readonly && request.agent.tools.length === 0) args.push("--no-tools");
@@ -1195,6 +1196,7 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
     PI_WORKFORCE_DEPTH: childDepth,
     PI_WORKFORCE_PARENT: request.parentSession ?? spawnId,
     PI_WORKFORCE_STEPS: effectiveStepCap ? String(effectiveStepCap) : "",
+    ...childModelEnv(request.model),
   };
   if (env.PI_WORKFORCE_JUROR) Object.assign(env, jurorGitSettings(env));
   if (request.stepsFile) env[PI_WORKFORCE_STEPS_FILE_ENV] = request.stepsFile;
@@ -1340,7 +1342,7 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
       partialText: summary.partialText,
       partialNote: summary.partialNote,
       exitCode: outcome.code,
-      error: summary.error,
+      error: childModelRefusal(request.agent.name, request.model, stderr) ?? summary.error,
       transcriptPath: outputPath,
     };
   } finally {

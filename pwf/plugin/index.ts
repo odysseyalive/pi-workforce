@@ -38,6 +38,7 @@ import { startOneCopy } from "./one-copy.ts";
 import { registerQuestionTool } from "./question.ts";
 import { bindReportContext, currentReportContext, reportDegrade, reportNotice } from "./report.ts";
 import { DELEGATION_GUIDANCE, registerNestedStepCap, registerSubagentTool, type LiveAgentSnapshot } from "./subagent.ts";
+import { registerChildModelCheck } from "./child-model.ts";
 import { registerChildStuckCheck } from "./child-stuck.ts";
 import { appendOwnedJsonl, paths, readBytesNoFollow, readJsonFile, safeId, sha256, withStateLock, writeOwnedJson } from "./state.ts";
 import { causeAskBlocker, claimTrips, evidenceHearing, failedAttempt, failedWebSearch, gateTrips, hasLimitText, hasWebSearchTool, loadThresholds, seat, sampleRate } from "./seating.ts";
@@ -244,6 +245,7 @@ function start(pi: ExtensionAPI): void {
       if (agentWait) recordWaitingMark(session, targetSession, issueId, String(item.ask || ""));
     }
   };
+  registerChildModelCheck(pi);
   const nestedStepCap = registerNestedStepCap(pi);
   registerChildStuckCheck(pi, { stepCap: nestedStepCap });
   const subagentRuntime = registerSubagentTool(pi, {
