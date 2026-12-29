@@ -21,12 +21,12 @@ registerHooks({
 });
 
 const subagent = await import("../pwf/plugin/subagent.ts");
-const { createIssue, loadIssue } = await import("../pwf/plugin/issues.ts");
+const { appendAskItems, createIssue, loadIssue } = await import("../pwf/plugin/issues.ts");
 
 const SESSION = "session-main";
 
 // Answers every prompt with DONE:<prompt>. HOLD waits for the release file, CUT is aborted at the
-// cap, LEFT answers on the last step after a notice, LAST answers on it without one. A run that the
+// cap, LEFT answers on the last step after a notice, LAST answers on it without one, FAIL dies. A run that the
 // caller waits for (json) is always cut.
 const FAKE_PI = `#!/usr/bin/env node
 const fs = require("node:fs");
@@ -62,6 +62,7 @@ process.stdin.on("data", (chunk) => {
     emit({ type: "session", id });
     emit({ type: "message_end", message: { role: "user", content: [{ type: "text", text }] } });
     const finish = () => {
+      if (text.includes("FAIL")) process.exit(1);
       if (text.includes("CUT") || text.includes("LEFT")) process.stderr.write("PWF_STEP_CAP_WARNING: sent\\n");
       if (text.includes("CUT")) process.stderr.write("PWF_STEP_CAP_REACHED: step cap reached\\n");
       if (text.includes("LEFT") || text.includes("LAST")) process.stderr.write("PWF_STEP_CAP_COMPLETED: completed on the last allowed step\\n");
@@ -142,7 +143,7 @@ async function boot(t: any, options: { steps?: number } = {}) {
     await waitFor(() => messages.length > count && runtime.liveAgents().length === 0, "result");
     return { id: started.details.spawnId, started, ...messages[messages.length - 1] };
   };
-  const spawnRow = (id: string) => loadIssue(project, SESSION, issue).spawns.find((row: any) => row.id === id);
+  const spawnRow = (id: string, from = issue) => loadIssue(project, SESSION, from).spawns.find((row: any) => row.id === id);
   const userWrites = async (id: string, text: string) => {
     const count = messages.length;
     const sent = await runtime.sendAgentMessage(ctx, id, text, SESSION);
@@ -182,9 +183,42 @@ test("the main session continues a finished agent in the same child session", op
   assert.equal(loadIssue(h.project, SESSION, h.issue).spawns.length, 1, "no second spawn row");
 });
 
+test("a resume holds the rows that its order line names, and keeps its rows without a line", options, async (t) => {
+  const h = await boot(t);
+  const asks = (...names: string[]): any[] => names.map((ask) => ({ ask, status: "open" }));
+  appendAskItems(h.project, SESSION, h.issue, asks("item one", "item two"));
+  const { id } = await h.run({ prompt: "order\nIssue: i1 items 1" });
+  assert.deepEqual(h.spawnRow(id)?.items, ["item one"]);
+  const heldDuring = async (prompt: string, from = h.issue) => {
+    const count = h.messages.length;
+    rmSync(h.release, { force: true });
+    await h.call({ resume: id, prompt: `HOLD ${prompt}` });
+    const row = h.spawnRow(id, from);
+    writeFileSync(h.release, "go");
+    await waitFor(() => h.messages.length > count && h.runtime.liveAgents().length === 0, "result");
+    return [row?.state, row?.items];
+  };
+  assert.deepEqual(await heldDuring("two\nIssue: i1 items 2"), ["running", ["item two"]]);
+  assert.deepEqual(await heldDuring("no line"), ["running", ["item two"]]);
+  assert.deepEqual(await heldDuring("both\nIssue: i1 items 1 and 2"), ["running", ["item one", "item two"]]);
+
+  const other = createIssue(h.project, SESSION, "Other work").issue.id;
+  appendAskItems(h.project, SESSION, other, asks("other one", "other two"));
+  assert.deepEqual(await heldDuring(`there\nIssue: ${other} items 2`, other), ["running", ["other two"]]);
+  assert.equal(h.spawnRow(id)?.state, "returned", "the rows of the first issue are free");
+  assert.equal(h.spawnRow(id, other)?.state, "returned");
+  assert.deepEqual(await heldDuring("no line", other), ["running", ["other two"]], "it stays with the other issue");
+  assert.deepEqual(await heldDuring("back\nIssue: i1 items 1"), ["running", ["item one"]]);
+  assert.equal(loadIssue(h.project, SESSION, h.issue).spawns.length, 1);
+  assert.ok(h.rows("prompt").every((row) => !row.message.includes("Issue:")));
+});
+
 test("text of the main session is never shown as the user's, whatever the user typed before and after", options, async (t) => {
   const h = await boot(t);
-  const { id } = await h.run({ prompt: "first order" });
+  const first = await h.run({ prompt: "first order" });
+  const { id } = first;
+  assert.deepEqual(first.message.details.userMessages, []);
+  assert.doesNotMatch(first.message.content, /typed these messages/);
   const before = await h.userWrites(id, "same words");
   assert.deepEqual(before.message.details.userMessages, ["same words"]);
   assert.equal(before.options.triggerTurn, false);
@@ -217,10 +251,11 @@ test("text of the main session is never shown as the user's, whatever the user t
 
   const transcript = h.runtime.agentTranscript(id)!;
   const shown = transcript.entries.filter((entry) => entry.kind === "user").map((entry) => [entry.from, entry.text]);
-  assert.deepEqual(shown.slice(1), [[undefined, "same words"], ["main", "same words"], ["main", "HOLD main words"],
+  assert.deepEqual(shown, [["main", "first order"], [undefined, "same words"], ["main", "same words"], ["main", "HOLD main words"],
     [undefined, "typed meanwhile"], [undefined, "typed after"]]);
   const theme: any = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
   const lines = renderTranscriptLines(transcript, { width: 80, theme, name: "coder", spawnId: id });
+  assert.ok(lines.some((line) => line.includes("main> first order")));
   assert.ok(lines.some((line) => line.includes("main> HOLD main words")));
   assert.equal(lines.some((line) => line.includes("user> HOLD main words")), false);
   assert.ok(lines.some((line) => line.includes("user> typed meanwhile")));
@@ -268,6 +303,10 @@ const cutNote = (id: string, cap: number): string =>
   `The coder subagent (${id}) used all ${cap} of its steps, so its reply may describe unfinished work. If ` +
   `anything is left, continue that same agent: call \`subagent\` with resume "${id}" and the next action. It ` +
   "keeps its context and gets a fresh allowance. A new agent would start the work over.";
+const failedNote = (id: string): string =>
+  `The coder subagent (${id}) was cut at its step cap before, and this run did not finish either, so its work may ` +
+  `be unfinished. If anything is left, continue that same agent: call \`subagent\` with resume "${id}" and the next ` +
+  "action. It keeps its context and gets a fresh allowance. A new agent would start the work over.";
 const refusal = (...ids: string[]): string =>
   "Stopped once: a coder subagent used all of its steps on this work and still holds its context " +
   `(${ids.join(", ")}). Continue it by calling \`subagent\` with resume, that id and the next action. If it had ` +
@@ -278,8 +317,7 @@ test("the result of a cut agent ends with one note that names the call to contin
   const aborted = await h.run({ prompt: "CUT order" });
   assert.equal(aborted.message.details.status, "aborted");
   assert.ok(aborted.message.content.endsWith(`\n\n${cutNote(aborted.id, 10)}`), aborted.message.content);
-  const again = await h.run({ resume: aborted.id, prompt: "LEFT order" });
-  assert.equal(again.message.details.status, "partial");
+  const again = await h.run({ resume: aborted.id, prompt: "CUT again" });
   assert.ok(again.message.content.endsWith(`\n\n${cutNote(aborted.id, 10)}`));
   assert.equal(again.message.content.split("used all").length, 2);
   const done = await h.run({ resume: aborted.id, prompt: "finish" });
@@ -288,7 +326,7 @@ test("the result of a cut agent ends with one note that names the call to contin
 
 test("no note for a run that ended by itself, on its last step, for a juror, or for an agent that is not kept", options, async (t) => {
   const h = await boot(t);
-  for (const params of [{ prompt: "order" }, { prompt: "LAST order" }, { agent: "juror", prompt: "CUT judge" }]) {
+  for (const params of [{ prompt: "order" }, { prompt: "LAST order" }, { prompt: "LEFT order" }, { agent: "juror", prompt: "CUT judge" }]) {
     const result = await h.run(params);
     assert.doesNotMatch(result.message.content, /used all|resume/, params.prompt);
   }
@@ -298,6 +336,44 @@ test("no note for a run that ended by itself, on its last step, for a juror, or 
   assert.equal(waited.details.status, "aborted");
   assert.doesNotMatch(waited.content[0].text, /used all|resume/);
   assert.match(refusedText(await h.call({ resume: waited.details.spawnId, prompt: "go on" })), /^No finished agent /);
+});
+
+test("an agent that answered on its last step is not cut: partial, usual time on the list, no refusal", options, async (t) => {
+  const h = await boot(t);
+  const left = await h.run({ prompt: "LEFT order" });
+  assert.equal(left.message.details.status, "partial");
+  assert.match(left.message.content, /Partial note: wrapped up at the step cap, may be unfinished, see Left$/);
+  await h.run({ prompt: "order" }); // not refused
+  assert.deepEqual(h.runtime.listedAgentSnapshots(SESSION, "main", Date.now() + 6 * 60_000), []);
+});
+
+test("a cut agent stays cut until a run finishes its work, whoever continues it", options, async (t) => {
+  const h = await boot(t);
+  const cut = await h.run({ prompt: "CUT order" });
+  const failed = await h.run({ resume: cut.id, prompt: "FAIL now" });
+  assert.equal(failed.message.details.status, "failed");
+  assert.ok(failed.message.content.endsWith(`\n\n${failedNote(cut.id)}`), failed.message.content);
+  assert.equal(refusedText(await h.call({ prompt: "order" })), refusal(cut.id), "it was not told before");
+
+  // The 30 minutes begin again with the end of the failed run; what was told once stays told.
+  const realNow = Date.now;
+  t.after(() => { Date.now = realNow; });
+  Date.now = () => realNow() + 20 * 60_000;
+  const byUser = await h.userWrites(cut.id, "FAIL again");
+  assert.ok(byUser.message.content.endsWith(`\n\n${failedNote(cut.id)}`), byUser.message.content);
+  await waitFor(() => h.runtime.liveAgents().length === 0, "the user's run");
+  Date.now = realNow;
+  const minutes = (count: number) => h.runtime.listedAgentSnapshots(SESSION, "main", realNow() + count * 60_000).length;
+  assert.equal(minutes(45), 1);
+  await h.run({ agent: "coder", prompt: "order" }); // not refused a second time
+
+  const anew = await h.run({ resume: cut.id, prompt: "CUT again" });
+  assert.ok(anew.message.content.endsWith(`\n\n${cutNote(cut.id, 10)}`));
+  assert.equal(refusedText(await h.call({ prompt: "order" })), refusal(cut.id), "cut anew by the cap");
+
+  const done = await h.run({ resume: cut.id, prompt: "LEFT order" });
+  assert.doesNotMatch(done.message.content, /step cap before|used all/);
+  assert.deepEqual(h.runtime.listedAgentSnapshots(SESSION, "main", realNow() + 6 * 60_000), [], "a run that finishes takes the mark away");
 });
 
 test("a cut agent is kept for 30 minutes, or longer when the setting asks for it", options, async (t) => {

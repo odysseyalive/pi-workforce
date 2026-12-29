@@ -166,12 +166,21 @@ of an agent that is still listed. It is the same resume as above (same session, 
 at its start) with one fresh allowance of steps each time, and the result starts a turn like that of
 a new agent. Such a message is shown as `main>` in the agent's view and never counts as the user's words. The
 call is refused, without an error, for an agent that is unknown or no longer kept, still running,
-stopped by the user, of another session or of another role than `agent` names, and for a juror.
+stopped by the user, of another session or of another role than `agent` names, and for a juror. An
+`Issue:` line in the prompt gives the agent the rows it names in place of those it held; without one
+it keeps its rows.
 
-An agent that its step cap ended before it was done is cut. Its result ends with a note that names
-the `resume` call, it stays listed for 30 minutes (longer when `PI_WORKFORCE_FINISHED_TTL_MS` says
-so), and in that time a new agent of the same role for the same issue is refused once per cut agent;
-the same call again passes.
+An agent that its step cap stopped is cut; one that gave its answer on its last step is not. The
+result of a cut agent ends with a note that names the `resume` call, it stays listed for 30 minutes
+(longer when `PI_WORKFORCE_FINISHED_TTL_MS` says so), and in that time a new agent of the same role
+for the same issue is refused once per cut agent; the same call again passes. A cut agent stays cut
+until a run of it, continued by the main session or by the user, ends with an answer: when that run
+fails, the note comes again and the 30 minutes start again.
+
+All of this (continuing by the main session, the note, the 30 minutes, the refusal) is only there for
+background agents of a main session with a window. An agent that the caller waits for (in an agent, in
+print or JSON mode) is gone when it has answered.
+
 While an agent view is open, a main question/select/confirm/input/editor dialog is announced in
 the overlay title line (custom extension dialogs are not intercepted).
 

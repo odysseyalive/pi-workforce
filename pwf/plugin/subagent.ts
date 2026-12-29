@@ -77,7 +77,7 @@ export interface ChildResult {
   finalText: string;
   partialText?: string;
   partialNote?: string;
-  /** The step cap ended the run before its work was finished, as far as can be told. */
+  /** The step cap aborted the run; one that answered on its last step is not cut. */
   cut?: boolean;
   exitCode: number | null;
   error?: string;
@@ -159,9 +159,11 @@ export function finishedAgentTtlMs(): number {
 }
 
 // A cut agent is continued, not replaced: a new one would start its work over.
-export function cutNote(agent: string, spawnId: string, cap: number): string {
-  return `The ${agent} subagent (${spawnId}) used all ${cap} of its steps, so its reply may describe ` +
-    "unfinished work. If anything is left, continue that same agent: call `subagent` with resume " +
+// `cap`: missing for a cut agent whose continuation ended early for another reason.
+export function cutNote(agent: string, spawnId: string, cap?: number): string {
+  return `The ${agent} subagent (${spawnId}) ` + (cap === undefined
+    ? "was cut at its step cap before, and this run did not finish either, so its work may be unfinished."
+    : `used all ${cap} of its steps, so its reply may describe unfinished work.`) + " If anything is left, continue that same agent: call `subagent` with resume " +
     `"${spawnId}" and the next action. It keeps its context and gets a fresh allowance. A new agent ` +
     "would start the work over.";
 }
@@ -269,7 +271,7 @@ export function summarizeChildRun(input: {
         ? "wrapped up at the step cap, may be unfinished, see Left"
         : (stepCapCompleted || "step cap reached; returned the final answer on the last allowed step (partial if scope remained)"),
       error: undefined,
-      ...(unfinished ? { cut: true } : {}),
+      ...(stepCap ? { cut: true } : {}),
     };
   }
   if (!stepCap && !failed && !stepCapCompleted) {
@@ -639,7 +641,7 @@ export interface AgentTranscriptEntry {
   timestamp?: number;
   source?: "client" | "event";
   confirmed?: boolean;
-  /** Set on a message with which the main session continued the agent; the user's have none. */
+  /** Set on every message that the user did not type in the agent's view; the user's have none. */
   from?: "main";
 }
 
@@ -975,7 +977,7 @@ export function applyAgentTranscriptEvent(transcript: AgentTranscript,
         } else {
           transcript.entries.push({
             id: newId(), kind: "user", text: clipped,
-            timestamp: Date.now(), source: "event", confirmed: true,
+            timestamp: Date.now(), source: "event", confirmed: true, from: "main", // what the user types is there before its echo
           });
           changed = true;
         }
@@ -1603,6 +1605,9 @@ interface BackgroundAgentEntry extends BackgroundAgentMeta {
   control?: ChildRunControl;
   pendingSteers: string[];
   resumedBy?: "user" | "main";
+  /** Taken over from the finished agent that is continued. */
+  cut?: boolean;
+  told?: boolean;
 }
 
 interface RetainedFinishedAgent {
@@ -1924,7 +1929,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       ? `Subagent ${entry.agent} (${entry.spawnId}) stopped by user.`
       : `Subagent ${entry.agent} (${entry.spawnId}) ${result.status}.\n${formatSubagentOutput(result)}`;
     const note = retainedAgents.get(entry.spawnId)?.cut
-      ? `\n\n${cutNote(entry.agent, entry.spawnId, extendedStepCap(entry.baseStepCap, messageCount(entry)))}` : "";
+      ? `\n\n${cutNote(entry.agent, entry.spawnId,
+        result.cut ? extendedStepCap(entry.baseStepCap, messageCount(entry)) : undefined)}` : "";
     const content = (userSection ? `${userSection}\n\n${statusOutput}` : statusOutput) + note;
     const details = {
       ...result,
@@ -2138,6 +2144,9 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       entry.finished = true;
       backgroundAgents.delete(entry.spawnId);
       if (!entry.stopReason) {
+        // A cut agent stays cut until a run ends with its own answer; only a new cut is told again.
+        const cutNow = Boolean(result.cut) && entry.agent !== "juror";
+        const finishedWork = result.status === "completed" || result.status === "partial";
         retainedAgents.set(entry.spawnId, {
           meta: {
             spawnId: entry.spawnId, agent: entry.agent, agentDef: entry.agentDef,
@@ -2158,7 +2167,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           limit: runLimit,
           lastResult: result,
           lastLatestTool: entry.latestTool,
-          cut: Boolean(result.cut) && entry.agent !== "juror",
+          cut: cutNow || (Boolean(entry.cut) && !finishedWork),
+          told: Boolean(entry.told) && !cutNow,
         });
       } else {
         retainedAgents.delete(entry.spawnId);
@@ -2209,10 +2219,24 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     return resumeAgent(ctx, retained, message, "user");
   };
 
-  /** A finished agent goes on in its own child session, with a fresh allowance of steps. */
+  const ownOpenRows = (cwd: string, session: string, issueId: string): string[] =>
+    queueForSession(cwd, session, issueId, { liveSpawnIds: new Set([...backgroundAgents.keys(), ...syncAgents.keys()]) }).rows
+      .filter((row) => row.issue === issueId)
+      .map((row) => row.ask);
+
+  /** The issue and the rows that the order line of a prompt names, or null without such a line. */
+  const namedRows = (cwd: string, session: string, prompt: string): { issue: string; items: string[] } | null => {
+    const issues = loadOneSessionLedger(cwd, session)?.issues ?? [];
+    const work = loadLatestWork(cwd, session)?.issue;
+    const named = orderRows(prompt, { issues: !work || issues.some((row) => row.id === work.id) ? issues : [...issues, work] });
+    return named && { issue: named.issue, items: named.items ?? ownOpenRows(cwd, session, named.issue) };
+  };
+
+  /** A finished agent goes on in its own child session, with a fresh allowance of steps. It holds the rows
+   * that `named` gives it, in that issue, and the rows it had without. */
   const resumeAgent = (ctx: any, retained: RetainedFinishedAgent, message: string,
-    from: "user" | "main"): AgentMessageResult => {
-    const meta = retained.meta;
+    from: "user" | "main", named?: { issue: string; items: string[] } | null): AgentMessageResult => {
+    const meta = named ? { ...retained.meta, issueId: named.issue, heldItems: named.items } : retained.meta;
     const id = meta.spawnId;
     retainedAgents.delete(id);
     const userMessages = from === "user" ? [...meta.userMessages, message] : [...meta.userMessages];
@@ -2247,6 +2271,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       prompt: message,
       state: "queued",
       resumedBy: from,
+      cut: retained.cut,
+      told: retained.told,
       tokenState: { completed: meta.transcript.tokens ?? 0, current: 0 },
       pendingSteers: [],
       finished: false,
@@ -2431,7 +2457,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         const refusal = typeof found === "string" ? found
           : message ? "" : `The prompt is empty; write the next action for agent ${resumeId}.`;
         if (typeof found === "string" || refusal) return subagentRefusal(agent.name, refusal);
-        const resumed = resumeAgent(ctx, found, message, "main");
+        const resumed = resumeAgent(ctx, found, message, "main",
+          namedRows(found.meta.cwd, ownerSession, params.prompt));
         if (!resumed.ok) return { content: [{ type: "text", text: `SUBAGENT_FAILED: ${resumed.error}` }],
           details: { status: "failed", agent: agent.name, error: resumed.error }, isError: true };
         return backgroundStarted(agent.name, resumeId, "continued", slots.limit);
@@ -2461,26 +2488,16 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       };
       const work = loadLatestWork(ctx.cwd, ownerSession);
       if (!work) return { content: [{ type: "text", text: "SUBAGENT_UNAVAILABLE: no parent issue" }], details: {}, isError: true };
-      const sessionIssues = loadOneSessionLedger(ctx.cwd, ownerSession)?.issues ?? [];
-      const ledgerIssues = sessionIssues.some((row) => row.id === work.issue.id)
-        ? sessionIssues : [...sessionIssues, work.issue];
-      const named = orderRows(params.prompt, { issues: ledgerIssues });
-      const liveHere = new Set<string>([...backgroundAgents.keys(), ...syncAgents.keys()]);
-      const ownOpenRows = (issueId: string): string[] =>
-        queueForSession(ctx.cwd, ownerSession, issueId, { liveSpawnIds: liveHere }).rows
-          .filter((row) => row.issue === issueId)
-          .map((row) => row.ask);
+      const named = namedRows(ctx.cwd, ownerSession, params.prompt);
       let heldIssueId = work.issue.id;
       let heldItems: string[];
-      if (named && Array.isArray(named.items)) {
+      if (named) {
         heldIssueId = named.issue;
         heldItems = named.items;
-      } else if (named) {
-        heldIssueId = named.issue;
-        heldItems = ownOpenRows(heldIssueId);
       } else {
         let current: { issue: string; ask: string } | null = options.currentWorkRow?.(ownerSession, ctx.cwd) ?? null;
         if (!current) {
+          const liveHere = new Set<string>([...backgroundAgents.keys(), ...syncAgents.keys()]);
           const rows = queueForSession(ctx.cwd, ownerSession, work.issue.id, { liveSpawnIds: liveHere }).rows;
           const candidates = workable(rows, {
             current: work.issue.id, prompt: "", passed: [], running: false, wrote: true,
@@ -2492,10 +2509,10 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           heldIssueId = current.issue;
           heldItems = [current.ask];
         } else {
-          heldItems = ownOpenRows(work.issue.id);
+          heldItems = ownOpenRows(ctx.cwd, ownerSession, work.issue.id);
         }
       }
-      // Once per cut agent: one that finished on its very last step looks the same, and the order can be other work.
+      // Once per cut agent: the order can be other work.
       const held = [...retainedAgents.values()].filter((retained) => retained.cut && !retained.told &&
         retained.meta.agent === agent.name && retained.meta.ownerSession === ownerSession &&
         retained.meta.issueId === heldIssueId && Date.now() - retained.finishedAt <= CUT_STALE_MS);
