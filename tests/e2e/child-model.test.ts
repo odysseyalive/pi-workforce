@@ -19,11 +19,13 @@ registerHooks({
 const { runChild } = await import("../../pwf/plugin/subagent.ts");
 
 const requests: string[] = [];
+const asked: string[] = []; // the same with the login as it is written
 const server = createServer((request, response) => {
   let body = "";
   request.on("data", (chunk) => { body += chunk; });
   request.on("end", () => {
     requests.push(`${request.url!.split("/")[1]}: ${JSON.parse(body).model}`);
+    asked.push(`${decodeURIComponent(request.url!.split("/")[1])}: ${JSON.parse(body).model}`);
     response.writeHead(200, { "content-type": "text/event-stream" });
     const chunk = (delta: any, finish: string | null) => `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
     response.end(chunk({ role: "assistant", content: "done" }, null) + chunk({}, "stop") + "data: [DONE]\n\n");
@@ -41,13 +43,13 @@ test.after(() => { server.close(); rmSync(root, { recursive: true, force: true }
 function logins(models: Record<string, string[]>): void {
   const { port } = server.address() as any;
   writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: Object.fromEntries(Object.entries(models).map(([provider, ids]) =>
-    [provider, { baseUrl: `http://127.0.0.1:${port}/${provider}`, apiKey: "none", api: "openai-completions", models: ids.map((id) => ({ id })) }])) }));
+    [provider, { baseUrl: `http://127.0.0.1:${port}/${encodeURIComponent(provider)}`, apiKey: "none", api: "openai-completions", models: ids.map((id) => ({ id })) }])) }));
 }
 
 async function start(model: string, over: any = {}) {
   requests.length = 0;
   const agent = { name: "worker", description: "work", tools: ["read"], spawn: false, readonly: true, systemPrompt: "Work.", filePath: "", ...over.agent };
-  return runChild({ cwd, agentDir, model, thinking: "off", agent, prompt: "work", mode: over.mode });
+  return runChild({ cwd, agentDir, model, thinking: "off", agent, prompt: "work", mode: over.mode, login: over.login });
 }
 
 // [what the logins offer, the model to start, whether there is one]
@@ -95,5 +97,23 @@ test("a project's copy that starts late in the child checks the model as well", 
     assert.match(refused.error!, /would have used router\/foo-1-max instead/, mode);
     assert.equal((await start("acme/coder-1", { mode })).status, "completed", mode);
     assert.deepEqual(requests, ["acme: coder-1"], mode);
+  }
+});
+
+test("a login with a slash in its name, and names that differ only in capitals", { concurrency: false, timeout: 120000 }, async () => {
+  asked.length = 0;
+  logins({ a: ["b/c"], "a/b": ["c"], Acme: ["Coder-1"], acme: ["coder-1"], mixed: ["Big", "big"] });
+  for (const [login, id] of [["a", "b/c"], ["a/b", "c"]]) {
+    assert.equal((await start(`${login}/${id}`, { login })).status, "completed");
+    assert.deepEqual(asked.splice(0), [`${login}: ${id}`]);
+  }
+  for (const [login, id] of [["Acme", "Coder-1"], ["acme", "coder-1"], ["mixed", "Big"], ["mixed", "big"]]) {
+    const result = await start(`${login}/${id}`, { login });
+    const sent = asked.splice(0);
+    if (result.status === "completed") assert.deepEqual(sent, [`${login}: ${id}`]);
+    else {
+      assert.deepEqual(sent, []);
+      assert.match(result.error!, /two names that differ only in capitals/);
+    }
   }
 });

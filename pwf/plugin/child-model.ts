@@ -11,14 +11,19 @@ import { visible } from "./hooks.ts";
 const WANTED_ENV = "PI_WORKFORCE_MODEL";
 const OTHER_MODEL = "WORKFORCE_OTHER_MODEL ";
 
-/** The arguments that name `login/id` as closely as Pi can take it. */
-export function childModelArgs(model: string): string[] {
-  const slash = model.indexOf("/");
-  return [...(slash > 0 ? ["--provider", model.slice(0, slash)] : []), "--model", model];
+/** The login of `login/id` and the id. Both can hold a slash, so the login says where it ends. */
+export function loginAndId(model: string, login = model.slice(0, Math.max(0, model.indexOf("/")))): [string, string] {
+  return [login, login ? model.slice(login.length + 1) : model];
 }
 
-export function childModelEnv(model: string): Record<string, string> {
-  return { [WANTED_ENV]: model };
+/** The arguments that name `login/id` as closely as Pi can take it. */
+export function childModelArgs(model: string, login?: string): string[] {
+  const [provider] = loginAndId(model, login);
+  return [...(provider ? ["--provider", provider] : []), "--model", model];
+}
+
+export function childModelEnv(model: string, login?: string): Record<string, string> {
+  return { [WANTED_ENV]: JSON.stringify(loginAndId(model, login)) };
 }
 
 /** In the child: end before anything is sent when Pi found another model. */
@@ -27,20 +32,25 @@ export function registerChildModelCheck(pi: any): void {
   delete process.env[WANTED_ENV]; // it is not about a Pi that this child starts itself
   if (!wanted) return;
   pi.on("session_start", (_event: any, ctx: any) => {
-    const found = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
+    const found = JSON.stringify(ctx.model ? [ctx.model.provider, ctx.model.id] : []);
     if (found === wanted) return;
-    writeSync(2, `\n${OTHER_MODEL}${JSON.stringify(found)}\n`);
+    writeSync(2, `\n${OTHER_MODEL}${found}\n`);
     process.exit(1);
   });
 }
 
 /** Why a child did not start on its model, from what it left on stderr. */
-export function childModelRefusal(agent: string, model: string, stderr: string): string | undefined {
+export function childModelRefusal(agent: string, model: string, stderr: string, login?: string): string | undefined {
   const other = stderr.split("\n").find((line) => line.startsWith(OTHER_MODEL));
   if (!other && !/^Error: Unknown provider "/m.test(stderr)) return undefined;
-  const found = other ? JSON.parse(other.slice(OTHER_MODEL.length)) : "";
+  const [provider, id]: string[] = other ? JSON.parse(other.slice(OTHER_MODEL.length)) : [];
+  const [wantedLogin] = loginAndId(model, login);
+  const found = provider ? `${shown(`${provider}/${id}`)}${`${provider}/${id}` === model ? ` through the login ${shown(provider)}, not ${shown(wantedLogin)},` : ""}` : "";
+  if (found && `${provider}/${id}`.toLowerCase() === model.toLowerCase() && `${provider}/${id}` !== model) {
+    return `${notStarted(agent)} there are two names that differ only in capitals, ${shown(model)} and ${found}, and Pi takes the second for the first. ${OTHER_WAYS}`;
+  }
   return `${notStarted(agent)} an agent's own Pi has no ${shown(model)}` +
-    (found ? `, and would have used ${shown(found)} instead. ` : ". ") +
+    (found ? `, and would have used ${found} instead. ` : ". ") +
     `Agents start without the other extensions of your session, so what one of them adds is not there for them. ${OTHER_WAYS}`;
 }
 

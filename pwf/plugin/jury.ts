@@ -533,6 +533,8 @@ export async function runJuror(request: {
   agentDir: string;
   sessionDir?: string;
   model: string;
+  /** The login of `model`, when it can hold a slash (child-model.ts). */
+  login?: string;
   thinking: string;
   prompt: string;
   agent?: any;
@@ -561,7 +563,7 @@ export async function runJuror(request: {
   try {
     const child = await runChild({
       cwd: request.cwd, agentDir: request.agentDir, sessionDir: request.sessionDir,
-      model: choice.model, thinking: choice.thinking, registry: request.modelRegistry, agent, prompt: request.prompt,
+      model: choice.model, login: choice.usesSessionModel ? request.login : choice.provider, thinking: choice.thinking, registry: request.modelRegistry, agent, prompt: request.prompt,
     });
     const verdict = child.finalText ? parseVerdict(child.finalText) ?? null : null;
     let diagnostic = verdict ? "" : (child.error ?? (child.finalText ? "out-of-contract verdict" : "no verdict"));
@@ -593,6 +595,7 @@ export interface JuryOptions {
   trips?: string[];
   sampled?: boolean;
   model: string;
+  login?: string;
   thinking: string;
   agentDir: string;
   sessionDir?: string;
@@ -621,7 +624,7 @@ export async function judgeAndRecord(options: JuryOptions): Promise<JuryOutcome>
   });
   const request = {
     cwd: options.cwd, agentDir: options.agentDir, sessionDir: options.sessionDir,
-    model: options.model, thinking: options.thinking, prompt,
+    model: options.model, login: options.login, thinking: options.thinking, prompt,
     ...(options.modelRegistry ? { modelRegistry: options.modelRegistry } : {}),
   };
   let result = await runJuror(request);
