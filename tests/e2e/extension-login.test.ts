@@ -61,7 +61,9 @@ exec ${JSON.stringify(pi)} "$@"
   for (const [name, text] of Object.entries(files.own ?? {})) put(join(agent, name), text);
   for (const [name, text] of Object.entries(files.project ?? {})) put(join(project, ".pi", name), text);
   put(join(agent, "settings.json"), JSON.stringify(files.settings ?? {}));
-  put(join(agent, "workforce", "model-modes.json"), JSON.stringify(files.modes ?? {}));
+  /** Settings that the user agreed to: the record beside them says the same (accepted-models.ts). */
+  const agree = (modes: any) => { for (const name of ["model-modes.json", "accepted-models.json"]) put(join(agent, "workforce", name), JSON.stringify(modes)); };
+  agree(files.modes ?? {});
   put(join(agent, "models.json"), JSON.stringify({ providers: Object.fromEntries(["main", "other"].map((provider) =>
     [provider, { baseUrl: `http://127.0.0.1:${port}/${provider}`, apiKey: "none", api: "openai-completions", models: [{ id: "steps" }] }])) }));
   /** The main session calls the subagent tool; `out` is all that it wrote. */
@@ -77,7 +79,7 @@ exec ${JSON.stringify(pi)} "$@"
       .replaceAll(join(agent, "extensions", "workforce", "login-look.ts"), "LOOK").replaceAll(root + "/", "")) : [];
     return { out, looks: starts.filter((line) => line.startsWith("look")), agents: starts.filter((line) => line.startsWith("agent")), asked: requests.slice(1) };
   };
-  return { root, agent, project, run };
+  return { root, agent, project, run, agree };
 }
 
 const order = (agent: string, prompt = "Say done") => ({ agent, prompt, description: agent });
@@ -94,12 +96,12 @@ test("an extension in the user's folder: the agent gets it, in every mode and as
   // An agent whose login needs no extension gets none, and nobody looks.
   r = await p.run(order("coder"));
   assert.deepEqual([r.asked, r.agents, r.looks], [["main: steps"], ["agent main/steps WORKFORCE"], []]);
-  writeFileSync(join(p.agent, "workforce", "model-modes.json"), '{"mode":"single"}');
+  p.agree({"mode":"single"});
   for (const name of ["worker", "juror"]) {
     r = await p.run(order(name), "acme/coder-1");
     assert.deepEqual([r.asked, r.agents], [["mine: coder-1"], ["agent acme/coder-1 agent/extensions/acme.ts WORKFORCE"]], name);
   }
-  writeFileSync(join(p.agent, "workforce", "model-modes.json"), '{"mode":"anthropic","provider":"acme"}');
+  p.agree({"mode":"anthropic","provider":"acme"});
   r = await p.run(order("worker"));
   assert.deepEqual([r.asked, r.agents], [["mine: claude-sonnet-5-6"], ["agent acme/claude-sonnet-5-6 agent/extensions/acme.ts WORKFORCE"]]);
 });
@@ -117,7 +119,7 @@ test("an extension of the project is never used and never looked at, in a truste
   const r = await p.run(order("worker"));
   assert.deepEqual([r.asked, r.agents, r.looks], [[], [], []]);
   assert.match(r.out, /it comes from an extension that is not one of your own/);
-  writeFileSync(join(p.agent, "workforce", "model-modes.json"), '{"mode":"single"}');
+  p.agree({"mode":"single"});
   const single = await p.run(order("worker"), "acme/coder-1");
   assert.deepEqual([single.asked, single.agents, single.looks], [[], [], []]);
   assert.match(single.out, /Agent worker did not start, and nothing was sent: no agent can use the login of acme\/coder-1: it comes from an extension that is not one of your own/);
@@ -157,7 +159,7 @@ test("an agent that an agent starts gets the extension too", slow, async (t) => 
   let r = await p.run(order("lead", `CALL ${JSON.stringify(order("coder"))}`));
   assert.deepEqual(r.asked, ["other: steps", "mine: coder-1"], r.out.slice(-3000));
   assert.deepEqual(r.agents, ["agent other/steps WORKFORCE", "agent acme/coder-1 agent/extensions/acme.ts WORKFORCE"]);
-  writeFileSync(join(p.agent, "workforce", "model-modes.json"), '{"mode":"single"}');
+  p.agree({"mode":"single"});
   r = await p.run(order("lead", `CALL ${JSON.stringify(order("coder"))}`), "acme/coder-1");
   assert.deepEqual(r.asked, ["mine: coder-1", "mine: coder-1"], r.out.slice(-3000));
 });
