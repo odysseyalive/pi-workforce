@@ -380,7 +380,7 @@ export function waitingLine({ waiting, userOverride }: ModelModesResolution): st
   const now = userOverride.mode ?? "single";
   return `Your settings for the agents' models ${waiting.first ? "wait for your first yes" : "were changed, and the change waits for your yes"}. ` +
     `Until then your agents run ${now === "single" ? "on your session's model" : `in ${now} mode, as you agreed to before`}. ` +
-    "Pi asks you in its window: at the start, before an agent starts, and at /model-mode.";
+    "Pi asks you about it in its window, once in a session.";
 }
 
 /** The one line for a project whose choices are not in effect, or not all of them. */
