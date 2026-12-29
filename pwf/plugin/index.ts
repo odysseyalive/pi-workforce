@@ -31,7 +31,7 @@ import { registerClaudeSessionHooks, registerClaudeStopHooks } from "./session-h
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
 import { handoffToLoad, onCommandLine, registerHandoffModel } from "./handoff-model.ts";
 import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile, finishedReleasedRows, noteHeldTurn, settleReleased } from "./issues.ts";
-import { continuationReason, isJudged, judgeAndRecord, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
+import { continuationReason, INCIDENT_QUESTIONS, incidentJurors, isJudged, judgeAndRecord, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
 import { startOneCopy } from "./one-copy.ts";
@@ -807,6 +807,11 @@ function start(pi: ExtensionAPI): void {
     Object.assign(snapshot, { askText: ask, asks: asks.length > 1 ? asks : [],
       sources: (snapshot.sources ?? []).filter((source: any) => keep(source?.sense)) });
     for (const field of ["useKinds", "useSenses", "seats", "missing"]) snapshot[field] = (snapshot[field] ?? []).filter(keep);
+    if (!incidentJurors(snapshot.useKinds).length) {
+      // The incident went with the rows that stand apart, and its questions go with it.
+      snapshot.seats = snapshot.seats.filter((seat: string) => !(seat in INCIDENT_QUESTIONS));
+      snapshot.sources = snapshot.sources.filter((source: any) => !(source?.sense in INCIDENT_QUESTIONS));
+    }
     return snapshot.seats.length > 0;
   }
 
@@ -2211,6 +2216,13 @@ function start(pi: ExtensionAPI): void {
             }
           }
           if (!decision.seats.length) return { continue: false, entries: event.entries };
+          // An incident adds four questions to the run that is made anyway. They are no channels:
+          // they come after seat(), so they never start a run, and stay out of useSenses.
+          for (const name of incidentJurors(useKinds)) {
+            if (decision.seats.includes(name)) continue;
+            decision.seats.push(name);
+            decision.sources.push({ kind: "docket", name: "incident", sense: name });
+          }
           const targetKey = rowOptions.rowAsk ? `${targetId}\u0000${rowOptions.rowAsk}` : targetId;
           if (juryRowKeys.get(session) !== targetKey) {
             juryRowKeys.set(session, targetKey);
