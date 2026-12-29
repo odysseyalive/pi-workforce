@@ -220,28 +220,6 @@ test("the next user message frees a held row, and a mark made after that stays",
   await host.shutdown();
 });
 
-test("a mark on another session's row holds against both sessions' files", { concurrency: false }, (t) => {
-  const { project } = isolated(t);
-  createIssue(project, "ses-other", "Oil the gate and lock it");
-  editAsks(project, "i1", (data) => { data.items = [{ ask: "Oil the gate", status: "open" }, { ask: "Lock it", status: "open" }]; }, "ses-other");
-  absorbSessionChecklist(project, "ses-other", "i1");
-  const carried = { issue: "i1", session: "ses-other", ask: "Oil the gate", status: "open" };
-  for (const name of ["one", "two", "three"]) {
-    const { issue } = createIssue(project, S, `Look at part ${name}`);
-    editAsks(project, issue.id, (data) => { data.carried.push({ ...carried }); });
-  }
-  absorbAllSessionChecklists(project, S);
-  markAskRow(project, S, "i3", { item: "Oil the gate", status: "blocked", proof: "No oil" });
-  for (let n = 1; n <= 4; n += 1) {
-    const home = readAsks(project, "i1", "ses-other").items.find((row: any) => row.ask === "Oil the gate");
-    assert.deepEqual([home.status, home.proof], ["blocked", "No oil"], `round ${n}: home file`);
-    absorbAllSessionChecklists(project, S);
-    absorbAllSessionChecklists(project, "ses-other");
-    const row = rowOf(project, "i1", "Oil the gate", "ses-other");
-    assert.deepEqual([row.status, row.proof], ["blocked", "No oil"], `round ${n}`);
-  }
-});
-
 test("a returned agent's write does not undo a later mark, nor lose an edit that was still unread", { concurrency: false }, (t) => {
   const { project } = isolated(t);
   fiveIssues(project);

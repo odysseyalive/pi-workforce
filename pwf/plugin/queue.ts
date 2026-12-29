@@ -3,11 +3,9 @@ import { agentSpawnIdFor, askCut, fromAgent, isUserHeld, itemDone, pendingFallba
 import { shortRowText } from "./short-text.ts";
 
 export const HEAD = 5;
-export const QUIET_MS = 24 * 60 * 60 * 1000;
 export const SHORT_ASK_MAX = 120;
 
 const OWN = { agent: 0, message: 1, user: 2, handoff: 3, peer: 4 };
-const ELSEWHERE = 5;
 const TRIED = 6;
 export const WAITING = 7;
 
@@ -30,7 +28,6 @@ export interface QueueLedger {
   issues: QueueIssue[];
 }
 export interface QueueRow {
-  session: string | null;
   issue: string;
   ask: string;
   short: string;
@@ -46,11 +43,6 @@ export interface QueueRow {
 export function shortAsk(value: unknown): string {
   const text = String(value || "").replace(/\s+/g, " ").trim();
   return text.length > SHORT_ASK_MAX ? text.slice(0, SHORT_ASK_MAX - 3) + "..." : text;
-}
-
-export function quiet(ledger: QueueLedger | null | undefined, now: number): boolean {
-  const at = Date.parse(String((ledger && ledger.updated) || ""));
-  return !Number.isFinite(at) || now - at > QUIET_MS;
 }
 
 function liveSpawn(issue: QueueIssue, spawnId: string, liveSpawnIds?: Set<string>): boolean {
@@ -89,81 +81,74 @@ function statusOf(item: any, _issue: QueueIssue): string {
   return statusWord(item) || (itemDone(item) ? "done" : "open");
 }
 
-function rankOf(issue: QueueIssue, item: any, status: string, elsewhere: boolean,
+function rankOf(issue: QueueIssue, item: any, status: string,
   current: string | null | undefined, liveSpawnIds?: Set<string>, waitActive = false): number {
-  if (!elsewhere && (waitActive || agentHolds(issue, item, liveSpawnIds))) return OWN.agent;
+  if (waitActive || agentHolds(issue, item, liveSpawnIds)) return OWN.agent;
   if (["blocked", "decision", "standing"].includes(status) || item.asked) return WAITING;
   if (item.tries) return TRIED;
-  if (elsewhere) return ELSEWHERE;
   if (item.from) return OWN.handoff;
   if (issue.id === current) return OWN.message;
   return fromAgent(issue) ? OWN.peer : OWN.user;
 }
 
 export function queueRows(ledger: QueueLedger, options: any = {}): QueueRow[] {
-  const free = options.free || (() => true);
   const rows: QueueRow[] = [];
-  const add = (from: QueueLedger | null | undefined, session: string | null) => {
-    for (const issue of Array.isArray(from && from.issues) ? from.issues : []) {
-      if (!issue || issue.state !== "open") continue;
-      if (session && (issue.child || /^You are a subagent spawned by/.test(issue.ask || ""))) continue;
-      const written = (issue.items || []).filter((item: any) =>
-        item && !item.channel && item.fallback !== true && typeof item.ask === "string" && item.ask.trim());
-      const writtenAt = new Map<any, number>();
-      written.forEach((item: any, index: number) => writtenAt.set(item, index));
-      const holdSpec = !(issue as any).holdReleased
-        ? promptHoldSpec(String((issue as any).askFull || (issue as any).ask || "").trim())
-        : promptHoldSpec("");
-      for (const item of issue.items || []) {
-        if (!item || item.channel || !item.ask || itemDone(item) || !free(item)) continue;
-        if (item.fallback === true && session && fromAgent(issue)) continue;
-        const isWritten = item.fallback !== true && writtenAt.has(item);
-        const untouched = !session && issue.id === options.current &&
-          pendingFallbackRow(issue, item);
-        const promptHeld = Boolean(isWritten && holdSpec.active &&
-          promptHoldsRow(holdSpec, writtenAt.get(item) ?? -1, written.length));
-        if (!untouched && (isUserHeld(item) || promptHeld)) {
-          const heldItem = { ...item, status: "waiting: user" };
-          delete heldItem.waitingOn;
-          rows.push({
-            session: session || null, issue: issue.id, ask: item.ask,
-            short: shortRowText(heldItem.short, heldItem.ask), status: "waiting: user",
-            item: heldItem, label: "waiting: user", rank: WAITING,
-            at: String(item.at || issue.createdAt || issue.opened_at || ""), order: rows.length,
-          });
-          continue;
-        }
-        let status = untouched ? "open"
-          : item.fallback === true ? TRACKED : statusWord(item) || "open";
-        const wait = untouched ? { active: false, released: false }
-          : waitState(issue, item, status, options.liveSpawnIds);
-        if (wait.active) status = "waiting";
-        else if (wait.released) status = "open";
-        const itemRow = wait.released
-          ? { ...item, status: "open", waitingOn: undefined }
-          : wait.active ? { ...item, status: "waiting", ...(wait.spawnId ? { waitingOn: wait.spawnId } : {}) }
-            : item;
-        if (wait.released && "waitingOn" in itemRow) delete itemRow.waitingOn;
+  for (const issue of Array.isArray(ledger && ledger.issues) ? ledger.issues : []) {
+    if (!issue || issue.state !== "open") continue;
+    const written = (issue.items || []).filter((item: any) =>
+      item && !item.channel && item.fallback !== true && typeof item.ask === "string" && item.ask.trim());
+    const writtenAt = new Map<any, number>();
+    written.forEach((item: any, index: number) => writtenAt.set(item, index));
+    const holdSpec = !(issue as any).holdReleased
+      ? promptHoldSpec(String((issue as any).askFull || (issue as any).ask || "").trim())
+      : promptHoldSpec("");
+    for (const item of issue.items || []) {
+      if (!item || item.channel || !item.ask || itemDone(item)) continue;
+      const isWritten = item.fallback !== true && writtenAt.has(item);
+      const untouched = issue.id === options.current &&
+        pendingFallbackRow(issue, item);
+      const promptHeld = Boolean(isWritten && holdSpec.active &&
+        promptHoldsRow(holdSpec, writtenAt.get(item) ?? -1, written.length));
+      if (!untouched && (isUserHeld(item) || promptHeld)) {
+        const heldItem = { ...item, status: "waiting: user" };
+        delete heldItem.waitingOn;
         rows.push({
-          session: session || null, issue: issue.id, ask: item.ask, short: shortRowText(itemRow.short, itemRow.ask),
-          status, item: itemRow,
-          label: untouched ? "open" : wait.active ? "waiting" : wait.released ? "open" : statusOf(item, issue),
-          rank: rankOf(issue, item, status, Boolean(session), options.current, options.liveSpawnIds, wait.active),
+          issue: issue.id, ask: item.ask,
+          short: shortRowText(heldItem.short, heldItem.ask), status: "waiting: user",
+          item: heldItem, label: "waiting: user", rank: WAITING,
           at: String(item.at || issue.createdAt || issue.opened_at || ""), order: rows.length,
-          ...(untouched ? { untouched: true } : {}),
         });
+        continue;
       }
+      let status = untouched ? "open"
+        : item.fallback === true ? TRACKED : statusWord(item) || "open";
+      const wait = untouched ? { active: false, released: false }
+        : waitState(issue, item, status, options.liveSpawnIds);
+      if (wait.active) status = "waiting";
+      else if (wait.released) status = "open";
+      const itemRow = wait.released
+        ? { ...item, status: "open", waitingOn: undefined }
+        : wait.active ? { ...item, status: "waiting", ...(wait.spawnId ? { waitingOn: wait.spawnId } : {}) }
+          : item;
+      if (wait.released && "waitingOn" in itemRow) delete itemRow.waitingOn;
+      rows.push({
+        issue: issue.id, ask: item.ask, short: shortRowText(itemRow.short, itemRow.ask),
+        status, item: itemRow,
+        label: untouched ? "open" : wait.active ? "waiting" : wait.released ? "open" : statusOf(item, issue),
+        rank: rankOf(issue, item, status, options.current, options.liveSpawnIds, wait.active),
+        at: String(item.at || issue.createdAt || issue.opened_at || ""), order: rows.length,
+        ...(untouched ? { untouched: true } : {}),
+      });
     }
-  };
-  add(ledger, null);
-  for (const other of options.others || []) add(other, other.sessionID || null);
+  }
   return rows.sort((a, b) => a.rank - b.rank ||
     (Number(a.item.tries) || 0) - (Number(b.item.tries) || 0) ||
     (a.at < b.at ? -1 : a.at > b.at ? 1 : a.order - b.order));
 }
 
+/** The first part is empty: every row is this session's own. */
 export function rowKey(row: QueueRow): string {
-  return [row.session || "", row.issue, row.ask].join("\n");
+  return ["", row.issue, row.ask].join("\n");
 }
 
 export function heldByAgent(row: QueueRow): boolean {
@@ -211,14 +196,13 @@ function rowTags(item: any): { kinds?: string[]; senses?: string[] } {
 export function carriedRow(row: QueueRow): Record<string, unknown> {
   const short = explicitShort(row);
   return { issue: row.issue, ask: row.ask, ...(short ? { short } : {}), status: row.status,
-    ...rowTags(row.item),
-    ...(row.session ? { session: row.session } : {}) };
+    ...rowTags(row.item) };
 }
 
 export function fileRows(rows: QueueRow[], issueID: string | null | undefined): {
   items: any[]; carried: any[];
 } {
-  const own = (row: QueueRow) => !row.session && row.issue === issueID;
+  const own = (row: QueueRow) => row.issue === issueID;
   const head = rows.slice(0, HEAD);
   return {
     items: head.filter((row) => own(row) && row.status !== TRACKED && !row.untouched).map((row) => ({
@@ -239,12 +223,12 @@ export function workable(rows: QueueRow[], options: any = {}): QueueRow[] {
   const passed: string[] = options.passed || [];
   const found = rows.filter((row) => row.rank !== OWN.agent && row.rank !== WAITING &&
     passed.indexOf(rowKey(row)) === -1 &&
-    !(row.status === TRACKED && !row.session && row.issue === options.current));
+    !(row.status === TRACKED && row.issue === options.current));
   const prompt = String(options.prompt || "");
   if (options.running) return found;
   if (/\?\s*$/.test(prompt) && !options.wrote) {
     return QUESTION_REQUEST.test(prompt) ? found : [];
   }
   if (QUEUE_REQUEST.test(prompt)) return found;
-  return options.wrote || found.some((row) => !row.session && row.status !== TRACKED) ? found : [];
+  return options.wrote || found.some((row) => row.status !== TRACKED) ? found : [];
 }

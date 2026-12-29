@@ -595,6 +595,25 @@ test("a held row is skipped while its agent runs, another row is worked, and the
   }
 });
 
+test("an agent of this session holds the parent's row, by its order line and without one", { concurrency: false, timeout: 15000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  installAgent(agent, "worker");
+  installAgent(agent, "lead", "spawn: true\n");
+  installFakePi(root);
+  createIssue(project, "ses-parent", "Implement two rows");
+  setRows(project, "ses-parent", "i1", ["First row", "Second row"]);
+  createIssue(project, "ses-other", "Oil the gate");
+  Object.assign(process.env, { PI_WORKFORCE_CHILD: "lead", PI_WORKFORCE_DEPTH: "1", PI_WORKFORCE_PARENT: "ses-parent" });
+  const child = await createSubagentHost(project, "ses-child", { hasUI: false });
+  for (const [prompt, held] of [["work\nIssue: i1 items 2\n", "Second row"], ["work", "First row"]]) {
+    const result = await child.tools.get("subagent").execute("call-child",
+      { agent: "worker", prompt, description: held }, undefined, undefined, child.ctx);
+    assert.equal(result.details.status, "completed", JSON.stringify(result));
+    assert.deepEqual(loadIssue(project, "ses-parent", "i1").spawns.at(-1)?.items, [held]);
+  }
+  assert.equal(loadIssue(project, "ses-other", "i1").spawns.length, 0);
+});
+
 function setRows(project: string, session: string, issueId: string, rows: string[]): void {
   const asksPath = join(project, ".pi", "workforce", "asks", `${session}.${issueId}.json`);
   const asks = JSON.parse(readFileSync(asksPath, "utf8"));

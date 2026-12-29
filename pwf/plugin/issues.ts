@@ -3,9 +3,9 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ASK_STATUSES, clipAskText, type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
 import { classifyPrompt, hitForKind, SENSES, type Sense, type TaskKind } from "./classify.ts";
-import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, fromAgent, headLine, isUserHeld, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, promptHoldSpec, pruneFile, readFile as readChecklist, reminderLine, statusWord, tagRow, TRACKED, untitledIssues, wantsChecklist, countAsks, holdsWholeMessage, releaseUnchecked, replacesRequest, stampItem } from "./checklist.ts";
+import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, foreignCarried, fromAgent, headLine, isUserHeld, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, promptHoldSpec, pruneFile, readFile as readChecklist, reminderLine, statusWord, tagRow, TRACKED, untitledIssues, wantsChecklist, countAsks, holdsWholeMessage, releaseUnchecked, replacesRequest, stampItem } from "./checklist.ts";
 import { asksPathFor, earlierRowStates, knownRows, readLastGood, reconstructAskFile, rememberRows, rowState, saveLastGood, writeAsksFile } from "./asks-recovery.ts";
-import { fileRows, queueRows, quiet, carriedRow } from "./queue.ts";
+import { fileRows, queueRows, carriedRow } from "./queue.ts";
 import { SHORT_ROW_MAX, requestShortText, shortRowText } from "./short-text.ts";
 import { peerFrom, peerShownWords, peerWords, shownPeerBody, type PeerInfo } from "./peer.ts";
 import {
@@ -293,9 +293,9 @@ function persistReopenedIssue(cwd: string, target: string): IssueRecord | undefi
   }
 }
 
-/** Read every session's per-issue files (not just index summaries) and reopen closed issues
- * that still carry a user's unfinished row. */
-export function loadAllSessionLedgers(cwd: string, includeSession?: string): Map<string, SessionLedger> {
+/** Read the per-issue files (not just index summaries) of every session, or of `only` one, and
+ * reopen closed issues that still carry a user's unfinished row. */
+export function loadAllSessionLedgers(cwd: string, only?: string): Map<string, SessionLedger> {
   const directory = paths(cwd).issues;
   const groups = new Map<string, IssueRecord[]>();
   const seen = new Set<string>();
@@ -303,6 +303,7 @@ export function loadAllSessionLedgers(cwd: string, includeSession?: string): Map
   try { names = readdirSync(directory); } catch { names = []; }
   for (const name of names) {
     if (name === "index.json" || !name.endsWith(".json")) continue;
+    if (only && !name.startsWith(safeId(only) + ".i")) continue;
     let data: any;
     try { data = readJsonFile<any>(join(directory, name)); } catch { continue; }
     if (!data || typeof data !== "object" || !data.id) continue;
@@ -325,10 +326,6 @@ export function loadAllSessionLedgers(cwd: string, includeSession?: string): Map
     const list = groups.get(session) || [];
     list.push(data as IssueRecord);
     groups.set(session, list);
-  }
-  if (includeSession) {
-    const sid = safeId(includeSession);
-    if (!groups.has(sid)) groups.set(sid, []);
   }
   const out = new Map<string, SessionLedger>();
   for (const [session, issues] of groups) {
@@ -369,27 +366,19 @@ export function loadOneSessionLedger(cwd: string, sessionId: string): SessionLed
   return { sessionID: session, updated: stamps.length ? stamps[stamps.length - 1] : null, issues };
 }
 
+/** The open rows of this session. Another session's work comes here through a handoff only. */
 export function queueForSession(cwd: string, sessionId: string, currentIssueId?: string | null,
   options: { liveSpawnIds?: Set<string> } = {}): {
-  current: SessionLedger; rows: any[]; others: SessionLedger[];
+  current: SessionLedger; rows: any[];
 } {
   const session = safeId(sessionId);
-  const ledgers = loadAllSessionLedgers(cwd, session);
-  const current = ledgers.get(session) || { sessionID: session, updated: null, issues: [] };
-  const others = [...ledgers.values()].filter((ledger) => ledger.sessionID !== session);
-  const now = Date.now();
-  const busy = new Set(others.filter((ledger) => !quiet(ledger, now)).map((ledger) => ledger.sessionID));
-  const quietOthers = others.filter((ledger) => quiet(ledger, now));
-  const rows = queueRows(current, {
-    current: currentIssueId ?? null, others: quietOthers,
-    free: (item: any) => !item.held || !busy.has(item.held),
-    liveSpawnIds: options.liveSpawnIds,
-  });
-  return { current, rows, others };
+  const current = loadAllSessionLedgers(cwd, session).get(session) || { sessionID: session, updated: null, issues: [] };
+  const rows = queueRows(current, { current: currentIssueId ?? null, liveSpawnIds: options.liveSpawnIds });
+  return { current, rows };
 }
 
-/** Write the first five queue rows into this issue's checklist file: own rows as items, others as
- * carried rows with their session. Rows left out stay on the issue record. */
+/** Write the first five queue rows into this issue's checklist file: its rows as items, those of the
+ * session's other issues as carried rows. Rows left out stay on the issue record. */
 export function writeQueueFile(cwd: string, sessionId: string, issueId?: string | null, queued?: any[]): any[] {
   const session = safeId(sessionId);
   const issue = issueId ? loadIssue(cwd, session, issueId) : undefined;
@@ -1515,15 +1504,13 @@ export function releaseUserHeld(cwd: string, sessionId: string): number {
   });
 }
 
-/** Released rows that are finished but not checked: this session's, and those of an earlier
- * session that were finished here. */
+/** This session's released rows that are finished but not checked. */
 export function finishedReleasedRows(cwd: string, sessionId: string):
   Array<{ session: string; issue: IssueRecord; row: any }> {
   const session = safeId(sessionId);
-  return [...loadAllSessionLedgers(cwd).values()].flatMap((ledger) => ledger.issues.flatMap((issue) =>
-    (issue.items ?? []).filter((row) => row && !row.channel && releaseUnchecked(row) && itemDone(row) &&
-      (ledger.sessionID === session || row.finishedIn === session))
-      .map((row) => ({ session: ledger.sessionID, issue, row }))));
+  return (loadOneSessionLedger(cwd, session)?.issues ?? []).flatMap((issue) =>
+    (issue.items ?? []).filter((row) => row && !row.channel && releaseUnchecked(row) && itemDone(row))
+      .map((row) => ({ session, issue, row })));
 }
 
 /** End one row's check, unless the row was reopened or released again since it was read. */
@@ -1655,20 +1642,18 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
     // Only what the session edited is a mark. Every other row is a copy, maybe an old one: it takes
     // the status of the issue record instead of overwriting it. So does an edit that only repeats
     // an earlier state, where it would reopen a finished row or free one that the user holds.
-    const others = new Map<string, SessionLedger | null>();
     const recorded = (row: any, carried: boolean): any => {
-      let owner: any = issue;
-      if (carried) {
-        const from = row.session && row.session !== session ? String(row.session) : "";
-        if (from && !others.has(from)) others.set(from, loadOneSessionLedger(cwd, from));
-        owner = (from ? others.get(from)?.issues ?? [] : issues).find((entry) => entry.id === row.issue);
-      }
+      const owner = carried ? issues.find((entry) => entry.id === row.issue) : issue;
       const rows = (owner?.items ?? []).filter((item: any) => item && !item.channel && askCut(item.ask) === row.ask);
       return rows.find((item: any) => item.fallback !== true) ?? rows[0];
     };
     const undoes = (row: any, item: any) => !itemDone(row) && !sameAskText(row.ask, marked) &&
       (itemDone(item) || (isUserHeld(item) && !isUserHeld(row))) && earlier.has(rowState(row));
     const rawBefore = JSON.stringify(raw);
+    // Rows of another session leave the file. Only the one that a handoff has just replaced counts.
+    const replaced = foreignCarried(raw.carried.filter((row: any) =>
+      statusWord(row) === "superseded" && !known.has(JSON.stringify(row))), session);
+    raw.carried = raw.carried.filter((row: any) => !row.session || row.session === session);
     const copies = new Map<any, boolean>();
     for (const [rows, carried] of [[raw.items, false], [raw.carried, true]] as const) {
       for (const row of rows) {
@@ -1697,22 +1682,11 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
         }
       }
     }
-    // A carried row may name another session's issue; land it in that session's own file.
-    const foreign = new Map<string, any[]>();
-    for (const row of raw.carried || []) {
-      if (!row || !row.session || row.session === session || copies.has(row)) continue;
-      const list = foreign.get(row.session) || [];
-      list.push(row);
-      foreign.set(row.session, list);
-    }
-    for (const [foreignSession, copies] of foreign) {
+    // Close the replaced rows in the session where they live.
+    for (const [foreignSession, rows] of Object.entries(replaced)) {
       try {
         const target = loadOneSessionLedger(cwd, foreignSession);
         if (!target) continue;
-        // A copy from before the user released the row in its own session does not hold it again.
-        const rows = copies.filter((copy) => !isUserHeld(copy) || sameAskText(copy.ask, marked) ||
-          !target.issues.some((row) => row.id === copy.issue &&
-            row.items?.some((item) => item.freed && sameAskText(item.ask, copy.ask))));
         const beforeForeign = new Map(target.issues.map((row) => [row.id, JSON.stringify(row)]));
         const oldUpdated = new Map(target.issues.map((row) => [row.id, row.updatedAt]));
         if (absorbCarried(target as any, rows, { at })) {
@@ -1723,10 +1697,6 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
           const changedForeign = target.issues.filter((row) =>
             beforeForeign.get(row.id) !== JSON.stringify(row));
           for (const row of changedForeign) {
-            for (const item of row.items ?? []) {
-              if (item.freed && rows.some((copy) => copy.issue === row.id && itemDone(copy) &&
-                sameAskText(copy.ask, item.ask))) item.finishedIn = session;
-            }
             const path = join(paths(cwd).issues, `${safeId(foreignSession)}.${safeId(row.id)}.json`);
             assertOwnedWritable(cwd, path);
             writeOwnedJson(cwd, path, row, "pwf/plugin/issues.ts:absorbSessionChecklist");
@@ -1734,7 +1704,6 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
         }
       } catch { /* a missing foreign record is not a reason to fail this turn */ }
     }
-    others.clear();
     for (const [row, carried] of copies) {
       const item = recorded(row, carried);
       if (!item) continue;
@@ -1969,6 +1938,10 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
     for (const row of data.carried) {
       if (row && typeof row === "object" && !row.channel) tagRow(row);
     }
+    // No text finds a row of another session; the absorb below takes these out of the file.
+    const isForeign = (row: any) => Boolean(row?.session) && row.session !== session;
+    const foreign = data.carried.filter(isForeign);
+    data.carried = data.carried.filter((row: any) => !isForeign(row));
     const norm = (value: unknown) => String(value ?? "").replace(/\s+/g, " ").trim().toLowerCase();
     const normalizeNeedle = (value: unknown) => {
       let text = norm(value);
@@ -2018,7 +1991,7 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
     let queued: any[] | undefined;
     const hiddenRow = (matches: (entry: any) => boolean): any => {
       queued ??= queueForSession(cwd, session, id).rows
-        .filter((entry: any) => entry?.item && (entry.session || entry.issue !== id));
+        .filter((entry: any) => entry?.item && entry.issue !== id);
       const hits = queued.filter(matches);
       if (hits.length !== 1) return undefined;
       const found = carriedRow(hits[0]);
@@ -2069,14 +2042,12 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
       fallback: entry.item.fallback === true &&
         (countAsks(entry.ask).count >= 2 || /(?:^|\s)2[.)]\s/.test(String(entry.ask))) }));
     let targetIssue = id;
-    let targetSession = session;
     if (!row) {
       row = tagRow({ ask: itemText, status, toolAdded: true });
       data.items.push(row);
       location = "added";
     } else if (location === "carried") {
       if (typeof row.issue === "string" && row.issue.trim()) targetIssue = row.issue.trim();
-      if (typeof row.session === "string" && row.session.trim()) targetSession = row.session.trim();
     }
     row.status = status;
     if (proof !== undefined) {
@@ -2086,9 +2057,10 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
     // A new proof says what the row waits on now, not the old reason or link.
     if (proof) { delete row.reason; delete row.waitingOn; }
     if (row.fallback === true) delete row.fallback;
+    data.carried.push(...foreign);
     writeAsksFile(cwd, asksPath, data, "pwf/plugin/issues.ts:workforce_done", row);
     const ask = String(row.ask || itemText);
-    return { ask, short: shortRowText(row.short, ask), targetIssue, targetSession, location };
+    return { ask, short: shortRowText(row.short, ask), targetIssue, targetSession: session, location };
   });
   // Absorb outside the lock so the mark, carried issue closure, and prune all land at once.
   absorbSessionChecklist(cwd, session, id, result.ask);

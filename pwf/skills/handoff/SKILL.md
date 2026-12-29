@@ -298,8 +298,9 @@ copied.
    `../../references/work-list.md` says: one for each separate thing under `## Stopped at handoff`,
    `## Open items` and `## Waiting on the user`. A bullet that bundles things becomes one row for
    each: "join a, b, c and d" is four. An entry that starts with an issue id is already on the
-   checklist's `carried` list, so it is not added again, and a folder held by another session
-   stays with that session.
+   checklist's `carried` list when this session wrote the handoff, and is not added again; from
+   another session's handoff it becomes a row too. A folder held by another session stays with
+   that session.
    **Never one summary row.** `continue the handoff` is not an ask: it names none of the entries,
    so the list cannot show which one is next, nothing can be ticked off, and the close-out and
    the continuation both have no row to name. The `next:` line is not a row either; it is what

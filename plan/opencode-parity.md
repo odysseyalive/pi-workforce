@@ -346,6 +346,9 @@ installed E2E, and 152 Node tests passing.
 
 ## Work-list five-row queue — 2026-12-27
 
+**Changed 2026-12-29, decision of the user:** the port also showed the rows of quiet sessions. A
+session now shows and works only its own rows; other sessions' work moves here through a handoff.
+
 Ported the queue behaviour from `opencode-workforce` 0.7.0 / the agreed worklist-queue spec:
 
 - `pwf/plugin/queue.ts` builds one queue over the current session and quiet ended sessions

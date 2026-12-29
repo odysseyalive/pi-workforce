@@ -2348,7 +2348,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       const liveHere = new Set<string>([...backgroundAgents.keys(), ...syncAgents.keys()]);
       const ownOpenRows = (issueId: string): string[] =>
         queueForSession(ctx.cwd, ownerSession, issueId, { liveSpawnIds: liveHere }).rows
-          .filter((row) => !row.session && row.issue === issueId)
+          .filter((row) => row.issue === issueId)
           .map((row) => row.ask);
       let heldIssueId = work.issue.id;
       let heldItems: string[];
@@ -2365,8 +2365,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           const candidates = workable(rows, {
             current: work.issue.id, prompt: "", passed: [], running: false, wrote: true,
           });
-          const pick = candidates.find((row: any) => !row.session && row.issue === work.issue.id)
-            ?? candidates.find((row: any) => !row.session) ?? candidates[0];
+          const pick = candidates.find((row: any) => row.issue === work.issue.id) ?? candidates[0];
           if (pick) current = { issue: pick.issue, ask: pick.ask };
         }
         if (current) {

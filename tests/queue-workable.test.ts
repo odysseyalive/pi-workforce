@@ -5,13 +5,13 @@ import { workable } from "../pwf/plugin/queue.ts";
 
 function row(ask: string, order: number, overrides: any = {}): any {
   return {
-    session: null, issue: "i1", ask, status: "open",
+    issue: "i1", ask, status: "open",
     item: { ask, status: "open" }, label: "open", rank: 2,
     at: "2026-12-27T00:00:00Z", order, ...overrides,
   };
 }
 
-const rows = [row("first", 0), row("second", 1), row("remote", 2, { session: "ses_other" })];
+const rows = [row("first", 0), row("second", 1), row("earlier", 2, { issue: "i0" })];
 
 function options(prompt: string): any {
   return { current: "i1", prompt, passed: [], running: false, wrote: false };

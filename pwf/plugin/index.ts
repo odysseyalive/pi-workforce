@@ -292,21 +292,20 @@ function start(pi: ExtensionAPI): void {
         if (parts.length >= 3) {
           const issue = parts[1];
           const ask = parts.slice(2).join("\n");
-          const hit = rows.find((row: any) => !row.session && row.issue === issue && row.ask === ask);
+          const hit = rows.find((row: any) => row.issue === issue && row.ask === ask);
           if (hit) return { issue: hit.issue, ask: hit.ask };
         }
       }
       if (loop?.planned) {
-        const hit = rows.find((row: any) => !row.session && row.issue === issueId && row.ask === loop.planned)
-          ?? rows.find((row: any) => !row.session && row.ask === loop.planned);
+        const hit = rows.find((row: any) => row.issue === issueId && row.ask === loop.planned)
+          ?? rows.find((row: any) => row.ask === loop.planned);
         if (hit) return { issue: hit.issue, ask: hit.ask };
       }
       const candidates = workable(rows, {
         current: issueId, prompt: loop?.prompt || "", passed: loop?.passed ?? [],
         running: loop ? loop.count > 0 : false, wrote: true,
       });
-      const pick = candidates.find((row: any) => !row.session && row.issue === issueId)
-        ?? candidates.find((row: any) => !row.session) ?? candidates[0];
+      const pick = candidates.find((row: any) => row.issue === issueId) ?? candidates[0];
       return pick ? { issue: pick.issue, ask: pick.ask } : null;
     },
   });
@@ -2740,8 +2739,7 @@ function start(pi: ExtensionAPI): void {
       }
       const waiting = rows.filter((row: any) => row.rank === WAITING && row.status !== "standing")
         .map((row: any) => modelRowName(row));
-      const blockedOwn = rows.filter((row: any) => !row.session && row.rank === WAITING &&
-        row.status === "blocked");
+      const blockedOwn = rows.filter((row: any) => row.rank === WAITING && row.status === "blocked");
       loop.blockedHandled ??= [];
       // One extra hand-out per row, whichever of the two states it is in by then.
       const handled = (row: any) => [loop.blockedHandled, loop.passedHandled].some((keys) => keys?.includes(rowKey(row)));

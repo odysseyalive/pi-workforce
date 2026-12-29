@@ -2,7 +2,7 @@
 // own kinds and senses decide the WIDEN line, the channel gate and the juror, whatever was typed.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1020,62 +1020,6 @@ test("a disabled jury or a row that needs no juror ends the check; a finished ea
   assert.equal(line.jurors.length, 0);
   assert.equal((await quiet.stop()).line, EMPTY_LINE);
   await quiet.host.shutdown();
-});
-
-test("2: another session's held row stays held here until its own user writes or the model marks it", SLOW, async (t) => {
-  const held = await heldSession(t, "freed-foreign", "acknowledged", [TOUCH_ROW, WHY_ROW]);
-  // Rows of another session are handed out once it was quiet for a day.
-  const age = async () => {
-    const { writeOwnedJson, withStateLock } = await import("../pwf/plugin/state.ts");
-    const old = new Date(Date.now() - 48 * 3600 * 1000);
-    for (const issue of loadSessionIssues(held.project, held.session)) {
-      const record = join(held.project, ".pi", "workforce", "issues", `${held.session}.${issue.id}.json`);
-      issue.updatedAt = issue.createdAt = old.toISOString();
-      withStateLock(held.project, () => writeOwnedJson(held.project, record, issue, "test"));
-      utimesSync(record, old, old);
-    }
-  };
-  await age();
-  const next = driver(await createHost(held.project, "ses-freed-next"), held.project, "ses-freed-next");
-  t.after(() => next.host.shutdown());
-  await next.say("acknowledged");
-  const copies = () => JSON.parse(readFileSync(join(held.project, ".pi", "workforce", "asks", next.session + ".i1.json"), "utf8"))
-    .carried.filter((row: any) => row.ask !== "acknowledged").map((row: any) => [row.ask, row.status]);
-  const both = [[TOUCH_ROW, "waiting: user"], [WHY_ROW, "waiting: user"]];
-  assert.deepEqual(copies(), both);
-  for (const word of ["yes", "go on"]) {
-    await next.say(word);
-    await next.stop("Noted.");
-    assert.deepEqual(copies(), both, word);
-    for (const row of [TOUCH_ROW, WHY_ROW]) {
-      assert.deepEqual([held.row(row).status, held.row(row).freed], ["waiting: user", undefined], word);
-    }
-  }
-  // On the user's order the model marks one row itself; its own file then drops it, as it drops finished rows.
-  const own = join(held.project, ".pi", "workforce", "asks", held.session + ".i1.json");
-  const ownStatus = (ask: string) => JSON.parse(readFileSync(own, "utf8")).items.find((row: any) => row.ask === ask)?.status;
-  assert.equal(ownStatus(TOUCH_ROW), "waiting: user");
-  await next.mark(WHY_ROW, "done");
-  assert.deepEqual([held.row(WHY_ROW).status, ownStatus(WHY_ROW)], ["done", undefined]);
-  // The user writes in the row's own session: the copy kept here does not hold it again.
-  await held.say("yes");
-  assert.equal(held.row(TOUCH_ROW).status, "open");
-  assert.deepEqual([held.row(WHY_ROW).status, held.row(WHY_ROW).freed], ["done", "checked"]);
-  await next.stop("Noted.");
-  await age();
-  await next.say("acknowledged");
-  assert.equal(held.row(TOUCH_ROW).status, "open");
-  // The model can still hold it from here, and what is finished here is checked here.
-  await next.mark(TOUCH_ROW, "waiting: user");
-  assert.equal(held.row(TOUCH_ROW).status, "waiting: user");
-  await held.say("go on");
-  await age();
-  await next.say("acknowledged");
-  await next.run();
-  await next.mark(TOUCH_ROW, "done");
-  const done = await next.finish();
-  assert.equal(done.jurors.filter(judges(TOUCH_ROW)).length, 1);
-  assert.deepEqual(seatsFiled(held.project, held.session, "i1").at(-1), ["touch"], "filed under the row's own session");
 });
 
 test("every rebuild of the issue's rows keeps the mark", SLOW, async (t) => {

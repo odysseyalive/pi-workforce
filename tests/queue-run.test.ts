@@ -116,7 +116,7 @@ async function createHost(cwd: string) {
   };
 }
 
-test("every row that can be worked is closed, and none is lost", { timeout: 600000, concurrency: false }, async () => {
+test("every row of this session that can be worked is closed, none is lost, and no other session's changes", { timeout: 600000, concurrency: false }, async () => {
   const saved = {
     HOME: process.env.HOME,
     PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
@@ -142,22 +142,27 @@ test("every row that can be worked is closed, and none is lost", { timeout: 6000
       await host.emit("input", { source: "interactive", text });
       return loadLatestWork(cwd, ME)!.issue.id;
     };
+    // Earlier messages of this session that were never split, one of them closed too early.
+    for (const part of ["first", "second", "third"]) await emitInput(`Please look at the ${part} part of the plan and report`);
+    seedIssue(cwd, ME, { ...loadIssue(cwd, ME, "i2"), state: "closed" });
     let currentIssueId = await emitInput("Please pick up the latest handoff and work through all of it.");
     const asksPath = path.join(paths(cwd).asks, `${ME}.${currentIssueId}.json`);
     const file0 = JSON.parse(fs.readFileSync(asksPath, "utf8"));
     file0.title = "Handoff queue";
     file0.items = Array.from({ length: HANDOFF }, (_, n) => ({
-      ask: "handoff row " + n, status: "open", from: "handoff-1#r" + n, at: WEEKS_AGO,
+      ask: "handoff row " + n, status: n === 10 ? "blocked" : n === 11 ? "decision" : "open", from: "handoff-1#r" + n, at: WEEKS_AGO,
     }));
     fs.writeFileSync(asksPath, JSON.stringify(file0, null, 2) + "\n");
     absorbSessionChecklist(cwd, ME, currentIssueId);
 
     writeLines(cwd, ME, currentIssueId);
     const expected = everyRow(cwd);
+    const others = [...expected].filter(([key]) => !key.startsWith(ME + " | "));
     let rounds = 0;
     let messages = 0;
     let shown = 0;
     let choiceSeen = 0;
+    let settled = 0;
     const stuck = (ask: string) => /^handoff row (3|4|5|6|7|8|9)$/.test(ask);
     const currentLog = () => path.join(paths(cwd).asks, `${ME}.${currentIssueId}.json`);
     const readAsks = () => JSON.parse(fs.readFileSync(currentLog(), "utf8"));
@@ -227,8 +232,8 @@ test("every row that can be worked is closed, and none is lost", { timeout: 6000
       if (!turn.continue || turn.choice || /present the user with the choice now/.test(turn.text)) {
         if (turn.text) choiceSeen += 1;
         const now = [...everyRow(cwd).values()].filter((row) =>
-          ["done", "answered"].includes(row.status)).length;
-        nothing = now > closed + 1 ? 0 : nothing + 1;
+          ["done", "answered"].includes(row.status) && row.ask !== "continue with the work list").length;
+        nothing = now > closed ? 0 : nothing + 1;
         if (nothing >= 6) break;
         closed = now;
         await userSays("continue with the work list");
@@ -253,6 +258,7 @@ test("every row that can be worked is closed, and none is lost", { timeout: 6000
       if (!work && !settle) assert.fail("unknown continuation: " + text);
       if (work && stuck(work[1])) { reply = "Finished that one."; continue; }
       if (settle) {
+        settled += 1;
         const ok = writeMark([], true);
         assert.ok(ok, "no tracked row in file for settle: " + text);
       } else {
@@ -282,13 +288,13 @@ test("every row that can be worked is closed, and none is lost", { timeout: 6000
     });
     const left = [...after].filter(([, row]) => !["done", "answered"].includes(row.status));
     const waiting = ([, row]: [string, any]) => ["blocked", "decision"].includes(row.status);
-    const untouched = ([key]: [string, any]) => /^ses_(busy|helper)/.test(key);
+    const untouched = ([key]: [string, any]) => !key.startsWith(ME + " | ");
     const last = ([key]: [string, any]) => key.endsWith("| continue with the work list");
-    const odd = left.filter((entry) => !waiting(entry) && !untouched(entry) && !last(entry) && !stuck(entry[1].ask));
+    const odd = left.filter((entry) => !untouched(entry) && !waiting(entry) && !last(entry) && !stuck(entry[1].ask));
     // eslint-disable-next-line no-console
     console.log("queue run: " + expected.size + " rows seen, " + after.size + " on disk after, " +
       lost.length + " lost\n  closed " + (after.size - left.length) +
-      ", waiting on the user or blocked " + left.filter(waiting).length +
+      ", waiting on the user or blocked " + left.filter((entry) => !untouched(entry) && waiting(entry)).length +
       ", never moved " + left.filter((entry) => stuck(entry[1].ask)).length +
       ", not this session's " + left.filter(untouched).length +
       ", last message " + left.filter(last).length + ", other open " + odd.length +
@@ -296,9 +302,10 @@ test("every row that can be worked is closed, and none is lost", { timeout: 6000
       " lists shown, each at most five rows with the true count, " + choiceSeen + " cap/stuck choices");
     assert.deepEqual(lost, []);
     assert.deepEqual(odd.map(([key]) => key), []);
-    assert.equal(left.filter(waiting).length, SESSIONS * 2);
+    assert.equal(left.filter((entry) => !untouched(entry) && waiting(entry)).length, 2);
     assert.equal(left.filter((entry) => stuck(entry[1].ask)).length, 7);
-    assert.equal(left.filter(untouched).length, 2);
+    assert.deepEqual([...after].filter(untouched), others, "a row of another session changed");
+    assert.ok(settled > 0, "no message without a status was handed out");
     assert.ok([...after.values()].some((row) => row.proof), "no proof was kept");
   } finally {
     restoreEnv("HOME", saved.HOME);

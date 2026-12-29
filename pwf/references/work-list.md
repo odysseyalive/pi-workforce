@@ -103,9 +103,11 @@ the next request of the turn. Do not hand-edit the JSON to add or change rows.
 `handoff` § Pick up step 4: `"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" handoff load` copies the handoff's `items.json` onto the list, one
 row per entry, so nothing is left to split. A handoff without that file is split by hand: each
 separate thing under `## Stopped at handoff`, `## Open items` and `## Waiting on the user` becomes
-one row, and a bullet that bundles four things becomes four. An entry that starts with an issue id (`i7 …`) is already on `carried`,
-so it is not added again. A folder held by another session stays with that session. The
-handoff's `next:` line is not a row of its own; it is what its first entry turns into.
+one row, and a bullet that bundles four things becomes four. An entry that starts with an issue
+id (`i7 …`) is already on `carried` when this session wrote the handoff, and is not added again;
+from another session's handoff it becomes a row like the others. A folder held by another session
+stays with that session. The handoff's `next:` line is not a row of its own; it is what its first
+entry turns into.
 
 **Pickup and update are different acts.** Starting from a handoff (the session start names one,
 or the user says to continue it) makes the work list the handoff's representative: its entries
@@ -133,10 +135,12 @@ never points at a deleted job.
   true. Use only the `workforce_done` tool with `{item, status, proof}` (it updates the current
   issue or a carried row atomically and absorbs the mark at once); do not edit the asks
   checklist by hand.
-- The visible list shows the first five open rows of the whole session/project queue, one line
+- The visible list shows the first five open rows of this session, over all its issues, one line
   each (`status  shortened ask`), followed by `and N more items` when the queue is larger. The
   rows shown are the rows the session can mark; rows outside the head stay on the record and
-  move up as rows close. Nothing is dropped for age or a count.
+  move up as rows close. Nothing is dropped for age or a count. A row of another session is
+  never among them, however long that session has been quiet: its work comes here through a
+  handoff only, and an entry's `replaces` closes the old row in the session where it lives.
 - **A row being worked says `working` and stays on the list.** Only a closed row (done,
   answered, dropped) leaves it (user direction, 2026-12-13): a disappearing row reads as
   dropped work, and the list is the confirmation of what is in hand.
