@@ -467,17 +467,22 @@ def scenario_flow():
     say("== flow: item 13 + item 12 at 80x24 (regular) ==")
     with LiveTUI("flow", 80, 24, mode="regular", prompt="AV_BANANA_START", child_delay_ms=5000) as tui:
         tui.wait_text("Write the agent view report", timeout=20, label="agent row/start")
-        tui.wait_text("bash printf", timeout=12, label="child busy tool in list")
-        initial = tui.screen()
+        tui.wait_trace(lambda records: any(record.get("child") for record in records), 12, "child request")
+        initial = tui.wait_until(lambda capture: agent_rows(capture), 12, "agent row in list")
         assert_agent_rows(initial, 80, "80-column list screen", expected_tasks=["Write the agent view report"])
         if tui.sentinel not in tui.history():
             raise AssertionError("pre-Pi terminal sentinel missing from history")
 
-        overlay = tui.open_overlay("coder")
+        tui.open_overlay("coder")
+        overlay = tui.wait_text("CHILD_TOOL_ACTIVE", timeout=12, label="child tool in overlay")
         assert_overlay_screen(overlay, 80, "80-column busy overlay")
-        for sentinel in ["user> AV_CHILD_BUSY", "CHILD_TOOL_ACTIVE", "Message @coder"]:
+        # The order came from the main session, not from the user.
+        for sentinel in ["main> AV_CHILD_BUSY", "Message @coder"]:
             if sentinel not in overlay:
                 raise AssertionError("busy overlay missing %r\n%s" % (sentinel, overlay))
+        # The transcript shows the running tool call; the list below it says only what the agent does.
+        if any("bash" in row or "printf" in row for row in agent_rows(overlay)):
+            raise AssertionError("raw tool call in the agent list\n%s" % overlay)
 
         before = tui.requests()
         before_child = len([record for record in before if record.get("child")])
@@ -708,11 +713,22 @@ def main():
     if not PROVIDER.exists():
         raise SystemExit("missing fixture provider: %s" % PROVIDER)
     started = time.monotonic()
-    scenario_flow()
-    scenario_stop_all()
-    scenario_sentinel(80, 24, resize_to=(130, 45))
-    scenario_sentinel(130, 45)
-    scenario_fullscreen()
+    failed = []
+    for name, scenario in [
+        ("flow", scenario_flow),
+        ("stop-all", scenario_stop_all),
+        ("sentinel 80x24", lambda: scenario_sentinel(80, 24, resize_to=(130, 45))),
+        ("sentinel 130x45", lambda: scenario_sentinel(130, 45)),
+        ("fullscreen", scenario_fullscreen),
+    ]:
+        # A failed scenario is noted and the others still run.
+        try:
+            scenario()
+        except AssertionError as error:
+            say("FAIL %s: %s" % (name, error))
+            failed.append("%s: %s" % (name, str(error).splitlines()[0]))
+    if failed:
+        raise SystemExit("LIVE AGENT-VIEW CHECKS FAILED: %s" % "; ".join(failed))
     say("ALL LIVE AGENT-VIEW CHECKS PASSED (including STALE-ROW check) in %.1fs" %
         (time.monotonic() - started))
 
