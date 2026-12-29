@@ -36,8 +36,8 @@ The same commands work from the prompt: `/model-mode status`,
 
 ## Multi mode
 
-Only the user picks the three models. `"action": "multi"` uses the picks they saved before; when
-there are none, it opens three questions for them in Pi's window. It takes no model from you: do not
+Only the user picks the three models. `"action": "multi"` uses the picks they saved before, after the
+user agreed in the window; when there are none, it opens three questions for them in Pi's window. It takes no model from you: do not
 suggest one in the call, and do not write `picks` into a file, which is refused. Without a window and
 without picks, tell the user to type `/model-mode multi` in Pi's window. To pick other models they
 type `/model-mode multi choose`: Enter keeps a pick, Esc stops and changes nothing. The picks serve
@@ -49,6 +49,10 @@ the user asks (`"$PWF" hire --work design` writes it for a new one). When a pick
 does not start: pass on the line that names the model, the login and the command.
 
 ## Scope, providers and files
+
+A switch to `anthropic` or `multi` and another provider need the user's yes: the tool asks them in
+Pi's window. After a no or without a window nothing changes; then tell the user the command from
+the answer, and do not ask again or type it for them. `single` and `status` ask nothing.
 
 `scope` is optional and defaults to `all` for a switch. A project choice wins over the
 all-projects choice, once the user agreed to it: with scope `project` the tool asks them in the

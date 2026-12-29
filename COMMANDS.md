@@ -201,8 +201,10 @@ model", "use my three models", "which login do my agents use?", "which models do
 - A picked model that is gone (logged out, or no longer offered) stops the switch and the start of
   the agent, never with another model instead: one line names the model, the login and
   `/model-mode multi choose`.
-- Only you pick. The tool switches to saved picks; without any it opens the three questions for you,
-  and without a window it says to type `/model-mode multi` in Pi's window.
+- The list leaves out logins and models that one of your extensions brings (Pi's own llama.cpp too)
+  and names them: agents start without your other extensions, so they do not have those.
+- Only you pick. When the model asks for the mode without saved picks, the tool opens the three
+  questions for you and they say so; without a window it names the command to type.
 - The model cannot write your picks. A shell command may read your own `model-modes.json`, and is
   refused when it would write, move or delete it, whether or not the file is there. The edit and write
   tools may change `provider` and `agents` rows in it, and are refused when `mode` or `picks` would
@@ -226,7 +228,15 @@ model", "use my three models", "which login do my agents use?", "which models do
   refused. Custom project agents use the session model unless they have an override row.
   Change `mode` only with the tool or command: direct edits and bash writes to a
   `model-modes.json` `mode` field are refused with a pointer to `model_mode`, while provider
-  and agent-row edits with no mode change remain allowed when the user asks.
+  and agent-row edits with no mode change remain allowed when the user asks: with the edit tool, and
+  in a project's file also from the shell.
+- When the model calls `model_mode` to turn on `anthropic` or `multi` or to change the provider for
+  all projects, Pi asks you in the window first, with the models, the logins and the billing, as it
+  does for scope `project`. Without a window the tool changes nothing and names the command to type.
+  The same goes for a Pi that the model starts from its shell. `single` and `status` ask nothing,
+  and neither does a command that you type.
+- An agent runs on exactly its login and model, in every mode, or it sends nothing and one line says
+  why. Its own Pi compares what it found with what was chosen before the first request.
 - The choices in a project's file (mode, provider, and each agent's model and thinking) are used
   only when you agreed to exactly these on this computer. Anything else, such as the text of a
   handbook, is not part of them, and choices that leave your agents as your own settings have them
@@ -250,8 +260,9 @@ model", "use my three models", "which login do my agents use?", "which models do
   anthropic fallback above); it makes no model call or token-spending network request. If not,
   nothing changes and the message says to run `/login <provider>`, then the same scoped command
   again; no auth file is read or key requested in chat. Switching to `single` never validates a
-  login or model list and always succeeds, even when the project choice was `anthropic` and the
-  provider login is gone.
+  login or model list and always succeeds when you type it, even when the project choice was
+  `anthropic` and the provider login is gone. A settings file that cannot be read is kept beside the
+  new one as `model-modes.json.broken-<time>`, and the answer names it.
 - Billing lines belong to each provider in use, including an anthropic fallback, and multiple
   lines are joined. For `anthropic` the line is exactly: "Billing: with a Claude subscription
   login, Pi's use is billed per token as extra usage, not from your plan limits

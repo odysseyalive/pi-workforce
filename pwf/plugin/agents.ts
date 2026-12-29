@@ -51,14 +51,27 @@ export function parseAgent(filePath: string): AgentDefinition {
   };
 }
 
-function agentsIn(dir: string): AgentDefinition[] {
+/** A handbook that cannot be read, and why. */
+export interface BrokenHandbook { file: string; reason: string }
+
+function agentsIn(dir: string, broken?: BrokenHandbook[]): AgentDefinition[] {
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter((name) => name.endsWith(".md")).map((name) => parseAgent(join(dir, name)));
+  return readdirSync(dir).filter((name) => name.endsWith(".md")).flatMap((name) => {
+    const file = join(dir, name);
+    try { return [parseAgent(file)]; }
+    catch (error) {
+      if (!broken) throw error;
+      broken.push({ file, reason: error instanceof Error ? error.message : String(error) });
+      return [];
+    }
+  });
 }
 
-export function discoverAgents(cwd: string): AgentDefinition[] {
+/** The agents with a handbook here. The first one that cannot be read stops this, unless the
+ * caller takes the list of them. */
+export function discoverAgents(cwd: string, broken?: BrokenHandbook[]): AgentDefinition[] {
   const user = join(agentDir(), "workforce", "agents");
-  const found = [...agentsIn(user), ...agentsIn(join(cwd, ".pi", "agents"))];
+  const found = [...agentsIn(user, broken), ...agentsIn(join(cwd, ".pi", "agents"), broken)];
   const unique = new Map<string, AgentDefinition>();
   for (const agent of found) unique.set(agent.name, agent);
   return [...unique.values()];

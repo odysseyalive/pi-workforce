@@ -9,7 +9,7 @@ import { activityCounts, listSessionScripts } from "./activity.ts";
 import { AGENT_LIST_WIDGET, MAIN_AGENT_ID, createAgentListState, createAgentListWidgetComponent, formatStoppedAgentLine, formatStoppedAgentsLine, renderAgentListLines, syncAgentListState, type AgentListState } from "./agents-ui.ts";
 import { installAgentListEditor, type AgentListEditorBinding } from "./agent-editor.ts";
 import { AgentViewComponent, agentOverlayOptions, withRetainedAgentSnapshots, type MainPromptNotice } from "./agent-view.ts";
-import { discoverAgents } from "./agents.ts";
+import { discoverAgents, type BrokenHandbook } from "./agents.ts";
 import { openCount } from "./asks.ts";
 import { asksPathFor, captureAsks, checkAsksFile, recoverAsksFile, resolveAsksTarget } from "./asks-recovery.ts";
 import { blueprintAskItems, blueprintToLoad, currentBlueprintSteps } from "./blueprint.ts";
@@ -19,7 +19,7 @@ import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts"
 import { AGENT_DIR_VARIABLE, agentDir, ownProgram, ownPrompt } from "./config.ts";
 import { confirmModelChoice } from "./model-consent.ts";
 import { askModelPicks } from "./model-picker.ts";
-import { loadModelModes, renderModelModeStatus, setModelMode, type ModelMode, type ModelModeScope, type ModelModesResolution, type ModelPicks } from "./model-modes.ts";
+import { brokenHandbookLines, loadModelModes, renderModelModeStatus, setModelMode, type ModelConsentQuestion, type ModelMode, type ModelModeScope, type ModelPicks } from "./model-modes.ts";
 import { delegationReminder, file_change, inChildSession, isCountedTool, isSubagentTool, INLINE_REASON, REMINDER_EVERY, workItemIdentity, type WorkItemGuardState } from "./dispatch-guard.ts";
 import { blockerScope, blockingSenses, claimWidenFire, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck, reasonFor, widenFireKey } from "./gate.ts";
 import { listInstruments, unusedInstruments, usedSources } from "./instruments.ts";
@@ -3060,7 +3060,8 @@ function start(pi: ExtensionAPI): void {
     const action = String(actionInput ?? "status").trim().toLowerCase() || "status";
     const rawScope = scopeInput === undefined || scopeInput === null ? "" : String(scopeInput).trim().toLowerCase();
     const rawProvider = providerInput === undefined || providerInput === null ? "" : String(providerInput).trim();
-    const sessionModel = `${ctx.model.provider}/${ctx.model.id}`;
+    const sessionModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
+    const broken: BrokenHandbook[] = [];
     if (rawScope && !["all", "project", "--all", "--project", "user", "--user"].includes(rawScope)) {
       return {
         ok: false, kind: "warning", text: `Unknown scope ${rawScope}. ${MODEL_MODE_USAGE}`,
@@ -3071,14 +3072,15 @@ function start(pi: ExtensionAPI): void {
       const text = await renderModelModeStatus({
         cwd: ctx.cwd, agentDir: agentDir(),
         sessionModel, sessionThinking: String(ctx.thinkingLevel ?? "off"),
-        agents: discoverAgents(ctx.cwd), registry: ctx.modelRegistry,
+        agents: discoverAgents(ctx.cwd, broken), registry: ctx.modelRegistry,
       });
-      return { ok: true, kind: "info", text, details: { status: "ok", action } };
+      return { ok: true, kind: "info", text: [text, ...brokenHandbookLines(ctx.cwd, broken)].join("\n"), details: { status: "ok", action } };
     }
     const scope: ModelModeScope = rawScope === "project" || rawScope === "--project" ? "project" : "all";
-    // Only a window has a user at it. Any shell command of the model can type into the other modes.
-    const confirm = byModel || ctx.mode !== "tui"
-      ? (resolution: ModelModesResolution) => confirmModelChoice(ctx, resolution) : undefined;
+    // Only a window has a user at it. Into the other modes any shell command of the model can type
+    // too: a Pi that it starts has the id of the session around it.
+    const typed = !byModel && (ctx.mode === "tui" || scope === "all" && !process.env.PI_SESSION_ID);
+    const confirm = typed ? undefined : (question: ModelConsentQuestion) => confirmModelChoice(ctx, question);
     if (action === "provider") {
       if (!rawProvider) {
         return {
@@ -3107,13 +3109,13 @@ function start(pi: ExtensionAPI): void {
         details: { status: "error", action, provider: rawProvider },
       };
     }
-    const agents = action === "multi" ? discoverAgents(ctx.cwd) : undefined;
+    const agents = action === "multi" ? discoverAgents(ctx.cwd, broken) : undefined;
     let picks: ModelPicks | undefined;
     if (agents) {
       // Only the user picks, also when the model asks for the mode. Without a window setModelMode says so.
       const current = loadModelModes(ctx.cwd);
       if (choose || (!current.picks && ctx.mode === "tui")) {
-        const answer = await askModelPicks(ctx, agents, scope);
+        const answer = await askModelPicks(ctx, agents, scope, byModel);
         if (typeof answer === "string") {
           return { ok: false, kind: "warning", text: `${answer}Nothing changed; the mode is still ${current.mode}.`,
             details: { status: "error", action } };
@@ -3123,12 +3125,12 @@ function start(pi: ExtensionAPI): void {
     }
     const result = await setModelMode({
       cwd: ctx.cwd, agentDir: agentDir(), scope, mode: action as ModelMode,
-      ...(rawProvider ? { provider: rawProvider } : {}), picks, agents,
+      ...(rawProvider ? { provider: rawProvider } : {}), picks, agents, typed: !byModel,
       sessionModel,
       registry: ctx.modelRegistry, confirm,
     });
     return {
-      ok: result.ok, text: result.message, kind: result.ok ? "info" : "warning",
+      ok: result.ok, text: [result.message, ...brokenHandbookLines(ctx.cwd, broken)].join("\n"), kind: result.ok ? "info" : "warning",
       details: { status: result.ok ? "ok" : "error", action, ...result },
     };
   }
@@ -3234,7 +3236,13 @@ function start(pi: ExtensionAPI): void {
         }
         const outcome = await executeModelMode(first, scope, provider, ctx, false, choose);
         notify(ctx, outcome.text, outcome.kind);
-      } catch (error) { degrade(ctx, "model_mode_command", error); }
+      } catch (error) {
+        degrade(ctx, "model_mode_command", error);
+        const reason = screenText(error instanceof Error ? error.message : error);
+        if (/model modes override/.test(reason)) {
+          notify(ctx, `${reason}\n/model-mode single always works: it keeps a broken settings file under another name.`, "warning");
+        }
+      }
     },
   });
 

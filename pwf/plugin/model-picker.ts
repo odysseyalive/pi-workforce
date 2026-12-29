@@ -2,12 +2,15 @@
  * Only the user answers them, in Pi's window; what they pick is stored by setModelMode. */
 import { WORK_KINDS } from "./agents.ts";
 import {
-  agentsByWork, choosePicksCommand, loadModelModes, offeredModels, pickText, WORK_LABELS,
+  agentsByWork, choosePicksCommand, isVirtual, loadModelModes, offeredModels, pickText, WORK_LABELS,
   type AgentRef, type ModelModeScope, type ModelPicks,
 } from "./model-modes.ts";
 import { cutToWidth, screenText, visibleWidth } from "./short-text.ts";
 
 const MAX_VISIBLE = 10; // as in Pi's own /model
+const MIN_VISIBLE = 3;
+/** Two borders, title, input, count, keys, and Pi's own lines below. */
+const OTHER_LINES = 9;
 
 interface ModelRow {
   provider: string;
@@ -20,10 +23,22 @@ interface ModelRow {
 interface ModelQuestion {
   title: string;
   detail: string;
+  /** The agents that follow the detail, as many as there is room for. */
+  names?: string[];
+  /** Who asks, and what is not in the list. */
+  notes?: string[];
   warning?: string;
   rows: ModelRow[];
   /** The row the cursor is on while nothing is typed. */
   selected: number;
+}
+
+/** As many names as fit into about `room` columns, and how many more there are. */
+function fitNames(names: string[], room: number): string {
+  let count = 0;
+  for (let used = " and 000 more".length; count < names.length && used + names[count].length <= room; count++) used += names[count].length + 2;
+  const shown = names.slice(0, Math.max(1, count)).join(", ");
+  return count && count < names.length ? `${shown} and ${names.length - count} more` : shown;
 }
 
 /** One question. `done` gets the row, or undefined after Esc. `lib` is Pi's package pi-tui. */
@@ -46,17 +61,24 @@ export function modelPicker(lib: any, tui: any, theme: any, keybindings: any, do
     set focused(value: boolean) { input.focused = value; },
     invalidate() { input.invalidate?.(); },
     render(width: number): string[] {
-      const first = Math.max(0, Math.min(at - MAX_VISIBLE / 2, rows.length - MAX_VISIBLE));
       const wrapped = (color: string, text: string): string[] =>
         lib.wrapTextWithAnsi(text, width).map((part: string) => theme.fg(color, part));
       const border = theme.fg("border", "─".repeat(width));
+      const about = [
+        ...(question.notes ?? []).flatMap((note) => wrapped("muted", note)),
+        ...wrapped("muted", question.detail + fitNames(question.names ?? [], width * 2 - question.detail.length)).slice(0, 3),
+        ...(question.warning ? wrapped("warning", question.warning) : []),
+      ];
+      // The models matter most: in a low window there are fewer of them, then less text above them.
+      const free = (tui.terminal?.rows ?? 40) - OTHER_LINES;
+      const visible = Math.max(MIN_VISIBLE, Math.min(MAX_VISIBLE, free - about.length));
+      const first = Math.max(0, Math.min(at - Math.floor(visible / 2), rows.length - visible));
       return [
         border,
         theme.fg("accent", theme.bold(question.title)),
-        ...wrapped("muted", question.detail),
-        ...(question.warning ? wrapped("warning", question.warning) : []),
+        ...about.slice(0, Math.max(0, free - visible)),
         ...input.render(width),
-        ...rows.slice(first, first + MAX_VISIBLE).map((row, index) => line(row, first + index === at, width)),
+        ...rows.slice(first, first + visible).map((row, index) => line(row, first + index === at, width)),
         theme.fg("muted", rows.length ? `  (${at + 1}/${rows.length})` : "  No matching models"),
         theme.fg("dim", "Type to search · Enter picks · Esc stops, nothing changes"),
         border,
@@ -87,12 +109,16 @@ export function modelPicker(lib: any, tui: any, theme: any, keybindings: any, do
 }
 
 /** Ask the user for the three models. A text is the reason why there are none. */
-export async function askModelPicks(ctx: any, agents: AgentRef[], scope: ModelModeScope): Promise<ModelPicks | string> {
+export async function askModelPicks(ctx: any, agents: AgentRef[], scope: ModelModeScope, byModel: boolean): Promise<ModelPicks | string> {
   if (ctx.mode !== "tui" || !ctx.hasUI || typeof ctx.ui?.custom !== "function") {
     return `Only you can pick the models: type ${choosePicksCommand(scope)} in Pi's window.\n`;
   }
-  const offered = await offeredModels(ctx.modelRegistry);
-  if (!offered.length) return "Pi has no model to pick from. Log in with /login first.\n";
+  const leftOut: Awaited<ReturnType<typeof offeredModels>> = [];
+  const offered = await offeredModels(ctx.modelRegistry, leftOut);
+  const without = [...new Set(leftOut.map((entry) => screenText(isVirtual(entry) ? `${entry.provider}/${entry.id}` : entry.provider)))].join(", ");
+  const notes = [...(byModel ? ["The model asks for multi mode. Only you pick the models."] : []),
+    ...(without ? [`Not listed, because agents start without your other extensions: ${cutToWidth(without, 160, "…")}`] : [])];
+  if (!offered.length) return ["Pi has no model to pick from. Log in with /login first.", ...notes.slice(byModel ? 1 : 0), ""].join("\n");
   const resolution = loadModelModes(ctx.cwd);
   const names = agentsByWork(resolution, agents);
   const lib = await import("@earendil-works/pi-tui");
@@ -109,7 +135,7 @@ export async function askModelPicks(ctx: any, agents: AgentRef[], scope: ModelMo
     const title = `${WORK_LABELS[kind]}: which model? (${WORK_KINDS.indexOf(kind) + 1} of ${WORK_KINDS.length})`;
     const row = await ctx.ui.custom((tui: any, theme: any, keybindings: any, done: any) =>
       modelPicker(lib, tui, theme, keybindings, done, {
-        title, detail: `For ${names[kind].join(", ")}`, rows, selected: Math.max(0, at),
+        title, detail: "For ", names: names[kind], notes, rows, selected: Math.max(0, at),
         warning: saved && at < 0 ? `Your saved pick is not available now: ${pickText(saved)}` : undefined,
       }), { blocked: { kind: "question", message: title } }) as ModelRow | undefined;
     if (!row) return "No models picked. ";

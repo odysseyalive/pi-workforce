@@ -1,22 +1,29 @@
-/** The user's yes to the models a project chooses for its agents: the question, and the line that
+/** The user's yes to other models for their agents, chosen by a project or asked for by the model: the question, and the line that
  * says that a project's choices are not used. What counts is decided in model-modes.ts. */
-import { discoverAgents } from "./agents.ts";
+import { discoverAgents, type BrokenHandbook } from "./agents.ts";
 import { storeModelDecision } from "./hook-approval.ts";
 import { askAboutList, listRows, MAX_LIST_ROWS } from "./hooks.ts";
-import { describeProjectChoice, loadModelModes, projectChoiceLine, type ModelModesResolution } from "./model-modes.ts";
+import {
+  brokenHandbookLines, describeProjectChoice, loadModelModes, projectChoiceLine, type ModelConsentQuestion, type ModelModesResolution,
+} from "./model-modes.ts";
 import { reportDegrade, reportNotice } from "./report.ts";
 
 const NOT_NOW = "Not now";
 const USE_MODELS = "Use these models";
 
-/** Show the choices that are not in effect and ask. Undefined: no window, or no answer. */
-async function answerFor(ctx: any, resolution: ModelModesResolution, intro: string): Promise<boolean | undefined> {
-  if (!resolution.ignored || resolution.ignored.unpicked || ctx?.mode !== "tui" || !ctx.hasUI || typeof ctx.ui?.select !== "function") return undefined;
+/** Show the models that the agents would start on and ask. Undefined: no window, or no answer. */
+async function answerFor(ctx: any, { scope, wanted, own, loginOnly }: ModelConsentQuestion, intro: string): Promise<boolean | undefined> {
+  if (wanted.mode === "multi" && !wanted.picks || ctx?.mode !== "tui" || !ctx.hasUI || typeof ctx.ui?.select !== "function") return undefined;
   const sessionModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
-  const { lines, billing } = await describeProjectChoice(resolution.ignored.wanted, resolution, sessionModel, ctx.modelRegistry, discoverAgents(ctx.cwd));
+  // A login is for anthropic mode, also while that is off.
+  const [then, now] = loginOnly ? [wanted, own].map((resolution) => ({ ...resolution, mode: "anthropic" as const })) : [wanted, own];
+  const broken: BrokenHandbook[] = [];
+  const agents = discoverAgents(ctx.cwd, broken);
+  const { lines, billing } = await describeProjectChoice(then, now, sessionModel, ctx.modelRegistry, agents);
+  if (then.mode === "multi") lines.push(...brokenHandbookLines(ctx.cwd, broken));
   if (listRows(lines) > MAX_LIST_ROWS) return undefined;
-  const answer = await askAboutList(ctx, { intro, lines, noun: "line",
-    question: [...billing, "Use these models in this project?"].join("\n"), answers: [NOT_NOW, USE_MODELS] });
+  const answer = await askAboutList(ctx, { intro, lines, noun: "line", answers: [NOT_NOW, USE_MODELS],
+    question: [...billing, `Use ${loginOnly ? "this login" : "these models"} in ${scope === "all" ? "all projects" : "this project"}?`].join("\n") });
   return answer === USE_MODELS ? true : answer === NOT_NOW ? false : undefined;
 }
 
@@ -26,7 +33,7 @@ export async function askModelChoice(ctx: any, asked: Set<string>): Promise<void
   const open = resolution.ignored;
   if (!open || open.refused || open.unpicked || asked.has(open.sha256)) return;
   asked.add(open.sha256);
-  const yes = await answerFor(ctx, resolution, open.wanted.mode === "multi"
+  const yes = await answerFor(ctx, { scope: "project", wanted: open.wanted, own: resolution }, open.wanted.mode === "multi"
     ? "This project uses multi mode: your agents would run on the models that you picked for it yourself:"
     : "This project chooses other models for your agents than your own settings do:");
   if (yes === undefined) return;
@@ -35,11 +42,15 @@ export async function askModelChoice(ctx: any, asked: Set<string>): Promise<void
   if (!yes) reportIgnoredChoice({ ctx }, loadModelModes(ctx.cwd));
 }
 
-/** Whether the user agrees to a change of the project's choices that they did not type in the window. */
-export async function confirmModelChoice(ctx: any, resolution: ModelModesResolution): Promise<boolean> {
-  return await answerFor(ctx, resolution, resolution.ignored?.wanted.mode === "multi"
-    ? "The model asks to give the agents of this project the models that you picked for multi mode:"
-    : "The model asks to give the agents of this project these models:") === true;
+/** Whether the user agrees to a change of the models of their agents that they did not type themselves. */
+export async function confirmModelChoice(ctx: any, question: ModelConsentQuestion): Promise<boolean> {
+  const { scope, wanted, loginOnly } = question;
+  const asks = scope === "project" ? "The model asks to give the agents of this project" : "The model asks to switch your agents in all projects to";
+  const intro = scope === "all" && loginOnly
+    ? "The model asks to use another login for anthropic mode in all projects. " +
+      (wanted.mode === "anthropic" ? "Your agents would start on:" : "The mode is off now; in it your agents would start on:")
+    : `${asks} ${wanted.mode === "multi" ? "the models that you picked for multi mode" : "these models"}:`;
+  return await answerFor(ctx, question, intro) === true;
 }
 
 /** Say once in a session that the agents do not run on what the project chooses. */

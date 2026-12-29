@@ -10,12 +10,13 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
-import { WORK_KINDS, type AgentDefinition, type WorkKind } from "./agents.ts";
+import { WORK_KINDS, type AgentDefinition, type BrokenHandbook, type WorkKind } from "./agents.ts";
 import { agentDir, ownPath } from "./config.ts";
 import { modelDecision, storeModelDecision } from "./hook-approval.ts";
 import { notStarted } from "./child-model.ts";
 import { visible } from "./hooks.ts";
-import { sha256 } from "./state.ts";
+import { screenText } from "./short-text.ts";
+import { sha256, utcNow } from "./state.ts";
 
 export type ModelMode = "single" | "anthropic" | "multi";
 export type ModelModeSource = "default" | "user" | "project";
@@ -124,6 +125,8 @@ export interface ModelRegistryLike {
   getModels?: (...args: any[]) => any;
   listModels?: (...args: any[]) => any;
   getProviders?: () => any;
+  getRegisteredNativeProvider?: (id: string) => any;
+  getRegisteredProviderConfig?: (id: string) => any;
 }
 
 function isRecord(value: unknown): value is Record<string, any> {
@@ -167,7 +170,7 @@ function parseAgentRow(value: unknown, where: string, requireBoth: boolean): { m
 
 function parseAgentsMap(value: unknown, where: string, requireBoth: boolean): Record<string, { model?: string; thinking?: string }> {
   if (!isRecord(value)) throw new Error(`${where}: agents must be an object`);
-  const rows: Record<string, { model?: string; thinking?: string }> = {};
+  const rows: Record<string, { model?: string; thinking?: string }> = Object.create(null); // looked up by names from handbooks
   for (const [name, row] of Object.entries(value)) {
     if (!name.trim()) throw new Error(`${where}: agent name must not be empty`);
     rows[name.trim()] = parseAgentRow(row, `${where}: agents.${name}`, requireBoth);
@@ -177,7 +180,7 @@ function parseAgentsMap(value: unknown, where: string, requireBoth: boolean): Re
 
 function parseWork(value: unknown, where: string): Record<string, WorkKind | "session"> {
   if (!isRecord(value)) throw new Error(`${where}: work must be an object`);
-  const work: Record<string, WorkKind | "session"> = Object.create(null); // looked up by names from handbooks
+  const work: Record<string, WorkKind | "session"> = Object.create(null);
   for (const kind of [...WORK_KINDS, SESSION_CHOICE] as const) {
     for (const name of Array.isArray(value[kind]) ? value[kind] : []) work[String(name)] = kind;
   }
@@ -291,8 +294,8 @@ function mergeOverrides(base: AgentModelBase, user: ModelModesOverride, project:
   let modeSource: ModelModeSource = "default";
   let provider = base.provider;
   let providerSource: ModelProviderSource = "data";
-  const agents: Record<string, { model: string; thinking: string }> = {};
-  const agentRowPaths: Record<string, string> = {};
+  const agents: Record<string, { model: string; thinking: string }> = Object.create(null);
+  const agentRowPaths: Record<string, string> = Object.create(null);
   for (const [name, row] of Object.entries(base.agents)) {
     agents[name] = { model: row.model, thinking: row.thinking };
     agentRowPaths[name] = dataPath;
@@ -399,6 +402,12 @@ export function agentsByWork(resolution: ModelModesResolution, agents: AgentRef[
 
 export function pickText(pick: ModelPick): string {
   return `${shown(pick.model)} through your ${shown(pick.provider)} login`;
+}
+
+/** One line for each handbook that keeps its agent out of the lists. */
+export function brokenHandbookLines(cwd: string, broken: BrokenHandbook[]): string[] {
+  return broken.map(({ file, reason }) =>
+    `Handbook not read, so its agent is not listed: ${shown(file.startsWith(`${cwd}/`) ? file.slice(cwd.length + 1) : file)} (${visible(screenText(reason))})`);
 }
 
 /** The picks, one line each, with the agents that run on them. */
@@ -1052,25 +1061,43 @@ export async function validateMappedModels(registry: ModelRegistryLike | undefin
   return { ok: plan.problems.length === 0, problems: plan.problems, models: plan.models };
 }
 
-/** The models that the user's logins offer now, as Pi has them; no network request. */
-export async function offeredModels(registry: ModelRegistryLike | undefined): Promise<RegistryModelEntry[]> {
+/** The models that the user's logins offer now, as Pi has them; no network request. Those that an
+ * extension brings are put into `leftOut` instead: an agent's own Pi does not have them. */
+export async function offeredModels(registry: ModelRegistryLike | undefined, leftOut: RegistryModelEntry[] = []): Promise<RegistryModelEntry[]> {
   const list = registry ? await callRegistryList(registry, "getAvailable") : undefined;
-  return (list ?? []).flatMap((value) => normalizeRegistryModel(value) ?? []);
+  const entries = (list ?? []).flatMap((value) => normalizeRegistryModel(value) ?? []);
+  leftOut.push(...entries.filter((entry) => isVirtual(entry) || isExtensionLogin(registry, entry.provider)));
+  return entries.filter((entry) => !leftOut.includes(entry));
+}
+
+/** A model that an extension routes to others (docs/virtual-models.md). */
+export function isVirtual(entry: { raw: any }): boolean {
+  return entry.raw?.api === "pi-virtual";
+}
+
+/** Whether an extension brings this login with its models, as Pi's own llama.cpp does. One that only
+ * changes the address of a login Pi has is another thing. */
+function isExtensionLogin(registry: ModelRegistryLike | undefined, provider: string): boolean {
+  if (process.env.PWF_PROVIDER_EXTENSION) return false; // a test's own logins, which children load too
+  return Boolean(registry?.getRegisteredNativeProvider?.(provider) || registry?.getRegisteredProviderConfig?.(provider)?.models?.length);
 }
 
 /** What keeps agents from their picks; `kinds` are the picks to look at. */
 async function pickProblems(registry: ModelRegistryLike | undefined, picks: ModelPicks,
   kinds: readonly WorkKind[] = WORK_KINDS): Promise<ModelValidationProblem[]> {
-  const offered = await offeredModels(registry);
+  const leftOut: RegistryModelEntry[] = [];
+  const offered = await offeredModels(registry, leftOut);
   const problems: ModelValidationProblem[] = [];
   for (const kind of kinds) {
     const { provider, model } = picks[kind];
-    if (offered.some((entry) => entry.provider === provider && entry.id === model)) continue;
-    const login = await providerLoggedIn(await createRegistryContext(registry), provider);
+    const isPick = (entry: RegistryModelEntry): boolean => entry.provider === provider && entry.id === model;
+    if (offered.some(isPick)) continue;
+    const added = leftOut.some(isPick);
+    const login = added || await providerLoggedIn(await createRegistryContext(registry), provider);
     problems.push({
       kind: "pick", provider, model, agents: [],
       message: `Your pick for ${WORK_LABELS[kind].replace(/^./, (first) => first.toLowerCase())}, ${pickText(picks[kind])}, is not available: ` +
-        (login ? "the login does not offer this model now." : `there is no ${shown(provider)} login now.`),
+        (added ? "it comes from an extension of yours, and agents start without that." : login ? "the login does not offer this model now." : `there is no ${shown(provider)} login now.`),
       ...(login ? {} : { loginMissing: provider }),
     });
   }
@@ -1250,9 +1277,21 @@ export interface SetModelModeOptions {
   sessionModel?: string;
   registry?: ModelRegistryLike;
   env?: NodeJS.ProcessEnv;
-  /** Set unless the user typed this in Pi's window: whether they agree to choices of the project
-   * that are not in effect yet. Without it the call itself is the user's yes. */
-  confirm?: (resolution: ModelModesResolution) => Promise<boolean>;
+  /** Set unless the user typed this: whether they agree to other models for their agents, in all
+   * projects or by choices of this one that are not in effect yet. Without it the call itself is
+   * the user's yes. */
+  confirm?: (question: ModelConsentQuestion) => Promise<boolean>;
+  /** The user typed this. Going to single then always works: a settings file that cannot be read is
+   * kept under another name. */
+  typed?: boolean;
+}
+
+/** What the user is asked to agree to: `wanted` instead of `own`, and whether only the login changes. */
+export interface ModelConsentQuestion {
+  scope: ModelModeScope;
+  wanted: ModelModesResolution;
+  own: ModelModesResolution;
+  loginOnly?: boolean;
 }
 
 export interface SetModelModeResult {
@@ -1294,6 +1333,28 @@ function assembleResolution(base: AgentModelBase, user: ModelModesOverride, proj
   };
 }
 
+/** The question for a change of the user's own file, or undefined when the mode and the login stay. */
+function changeForAll(base: AgentModelBase, before: ModelModesOverride, after: ModelModesOverride,
+  paths: { user: string; project: string }, dataPath: string, loginOnly: boolean): ModelConsentQuestion | undefined {
+  const [own, wanted] = [before, after].map((user) => assembleResolution(base, user, {}, paths, dataPath));
+  return own.mode === wanted.mode && own.provider === wanted.provider ? undefined : { scope: "all", wanted, own, loginOnly };
+}
+
+/** Keep a settings file that cannot be read under another name, and go on with what is sound in it. */
+function withoutBrokenFile(path: string, error: unknown, setAside: string[]): { raw: Record<string, any>; override: ModelModesOverride } {
+  let sound: Record<string, any> = {};
+  try {
+    const { mode: _mode, ...rest } = JSON.parse(readFileSync(path, "utf8"));
+    parseOverrideObject(rest, path);
+    sound = rest;
+  } catch { /* nothing of it can be used */ }
+  const kept = `${path}.broken-${utcNow().replace(/\D/g, "").slice(0, 14)}-${randomBytes(3).toString("hex")}`;
+  renameSync(path, kept);
+  setAside.push(`${screenText(error instanceof Error ? error.message : error)}. The file is kept as ${kept}.`);
+  if (Object.keys(sound).length) writeOverrideRaw(path, sound);
+  return { raw: sound, override: parseOverrideObject(sound, path) };
+}
+
 export async function setModelMode(options: SetModelModeOptions): Promise<SetModelModeResult> {
   const cwd = resolve(options.cwd);
   const agentRoot = options.agentDir ?? agentDir();
@@ -1301,8 +1362,16 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   const scope: ModelModeScope = options.scope === "project" ? "project" : "all";
   const paths = modelModesPaths(cwd, agentRoot);
   const { base, dataPath } = loadBase(env);
-  const userRead = readOverrideRaw(paths.user);
-  const projectRead = readOverrideRaw(paths.project);
+  const setAside: string[] = [];
+  const read = (path: string): ReturnType<typeof readOverrideRaw> => {
+    try { return readOverrideRaw(path); }
+    catch (error) {
+      if (!options.typed || options.mode !== "single") throw error;
+      return withoutBrokenFile(path, error, setAside);
+    }
+  };
+  const userRead = read(paths.user);
+  const projectRead = read(paths.project);
   const user = options.picks ? { ...userRead.override, picks: options.picks } : userRead.override;
   const confirm = options.picks ? undefined : options.confirm;
   const targetPath = scope === "project" ? paths.project : paths.user;
@@ -1367,10 +1436,13 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   }
   const nextOverride = parseOverrideObject(prospectiveRaw, targetPath);
   const next = scope === "project" ? buildResolution(cwd, agentRoot, env, user, nextOverride) : undefined;
-  if (!errors.length && next?.ignored && confirm && !await confirm(next)) {
+  const question = next?.ignored ? { scope, wanted: next.ignored.wanted, own: next }
+    : scope === "all" && requestedMode !== "single" ? changeForAll(base, userRead.override, nextOverride, paths, dataPath, requestedMode === undefined) : undefined;
+  if (!errors.length && question && confirm && !await confirm(question)) {
     const command = requestedProvider !== undefined ? scopedProviderCommand(requestedProvider, scope, requestedMode)
       : scopedModeCommand(requestedMode!, scope);
-    errors.push(`Only the user can agree to models for the agents of a project, and has not: they can type ${command} in Pi's window.`);
+    errors.push(`Only the user can ${scope === "all" ? "switch the agents of all projects to other models" : "agree to models for the agents of a project"}, ` +
+      `and has not: they can type ${command} in Pi's window.`);
   }
   if (errors.length) {
     const current = buildResolution(cwd, agentRoot, env, userRead.override, projectRead.override);
@@ -1405,20 +1477,23 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
       lines.push(`Anthropic mode is off (${final.mode}). Run ${scopedModeCommand("anthropic", scope)} to turn it on.`);
     }
   }
+  lines.push(...setAside);
   const multi = requestedMode === "multi" || final.mode === "multi";
   if (multi && final.picks) lines.push(...pickLines(final, options.agents ?? []).map((line) => `- ${line}`));
   if (requestedMode === "multi") {
-    lines.push(options.picks ? `Your three models are saved for all projects (${paths.user}).`
-      : `These are the models you saved for all projects (${paths.user}).`);
+    lines.push((options.picks ? "Your three models are saved for all projects" : "These are the models you saved for all projects") +
+      `${scope === "project" ? ` (${paths.user})` : ""}.`);
   }
+  // In multi mode the file that was just named is not named again.
+  const file = (path: string): string => requestedMode === "multi" && path === targetPath ? "" : path;
   if (final.modeSource === "project") {
-    let effect = `Choice in effect: ${final.mode} for this project (project choice wins; ${paths.project}).`;
+    let effect = `Choice in effect: ${final.mode} for this project (project choice wins${file(paths.project) && `; ${paths.project}`}).`;
     if (requestedMode && scope === "all" && final.mode !== requestedMode) {
       effect += ` This project keeps ${final.mode} until you run /model-mode ${requestedMode} --project.`;
     }
     lines.push(effect);
   } else if (final.modeSource === "user") {
-    lines.push(`Choice in effect: ${final.mode} for all projects (${paths.user}).`);
+    lines.push(`Choice in effect: ${final.mode} for all projects${file(paths.user) && ` (${paths.user})`}.`);
   } else {
     lines.push(`Choice in effect: ${final.mode} for all projects (default; no mode override file yet).`);
   }
