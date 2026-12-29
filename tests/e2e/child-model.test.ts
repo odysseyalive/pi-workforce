@@ -3,6 +3,7 @@
 // Run: node --test tests/e2e/child-model.test.ts (needs Pi; no network, no paid model).
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
@@ -81,3 +82,18 @@ for (const mode of ["json", "rpc"]) {
     }
   });
 }
+
+test("a project's copy that starts late in the child checks the model as well", { concurrency: false, timeout: 120000 }, async () => {
+  // The files of a personal install are there, so the project's copy starts inside session_start (one-copy.ts).
+  const install = join(import.meta.dirname, "..", "..", "install");
+  for (const args of [["--user"], ["--project", cwd]]) execFileSync("bash", [install, ...args], { stdio: "ignore" });
+  process.env.PWF_WORKFORCE_EXTENSION = join(cwd, ".pi", "extensions", "workforce", "index.ts");
+  logins({ router: ["foo-1-max"], acme: ["coder-1"] });
+  for (const mode of ["json", "rpc"]) {
+    const refused = await start("router/foo-1", { mode });
+    assert.deepEqual(requests, [], mode);
+    assert.match(refused.error!, /would have used router\/foo-1-max instead/, mode);
+    assert.equal((await start("acme/coder-1", { mode })).status, "completed", mode);
+    assert.deepEqual(requests, ["acme: coder-1"], mode);
+  }
+});

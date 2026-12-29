@@ -186,7 +186,7 @@ function namesAgentFolder(plain: string): boolean {
 /** An agent folder inside the home folder, as a text can write it without naming the home folder. */
 function homeSpellings(): string[] {
   const home = process.env.HOME || homedir();
-  const inside = [agentDir().replace(/^~(?=\/)/, () => home), realPath(agentDir())]
+  const inside = [agentDir(), realPath(agentDir())]
     .flatMap((dir) => [home, realPath(home)].filter((place) => dir.startsWith(`${place}/`)).map((place) => dir.slice(place.length + 1)));
   // Code often takes the home folder from somewhere and adds the rest: only the rest is there to see.
   return inside.flatMap((rest) => [`~/${rest}`, `$HOME/${rest}`, `\${HOME}/${rest}`, `/${rest}/workforce`]);
