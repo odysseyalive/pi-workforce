@@ -68,7 +68,7 @@ export const EVIDENCE_OLD_INPUT_LIMIT = 160;
 export const EVIDENCE_NEWEST_CALLS = 40;
 export const PROMPT_LIMIT = 60000;
 /** The whole section about earlier turns. The jury is paid per token, so it gets no more, and only
- * what the current turn leaves of PROMPT_LIMIT. */
+ * what the current turn leaves of PROMPT_LIMIT; the note that they are missing always fits. */
 export const RECORD_LIMIT = 12000;
 /** What one item of an earlier turn may show, widest first; older turns are cut harder. */
 const RECORD_NEWEST_CAPS = [900, 600, 400, 240, 120];
@@ -282,7 +282,13 @@ export function recordOpenCommand(file: string, id: string): string {
   return `grep -m1 -F '"id":"${id}"' '${file.replace(/'/g, "'\\''")}' | cut -c1-20000`;
 }
 
-/** What the juror reads of the earlier turns, in at most `room` characters; "" without any. */
+/** The command that prints the text around a word. The first grep and -P keep it fast: -oE can take minutes on a long line. */
+export function recordSearchCommand(file: string, word: string): string {
+  return `grep -F '${word}' '${file.replace(/'/g, "'\\''")}' | grep -oP '.{0,300}${word}.{0,300}' | head -20`;
+}
+
+/** What the juror reads of the earlier turns; "" without any. It keeps to `room` characters, but the
+ * short note that turns are missing comes back also when it is longer. */
 export function recordSection(record: SessionRecord | undefined, turnComplete: boolean, room: number): string {
   if (!record) return "";
   const turns = recordTurns(record.entries).map((items, index) => ({ number: index + 1, items }));
@@ -293,7 +299,12 @@ export function recordSection(record: SessionRecord | undefined, turnComplete: b
     `whole session: ${whole ? "yes" : "no"}; this turn complete: ${complete}\n`;
   const missing = "Earlier turns exist that are not shown here. For a run that is missing, abstain, unless the claim is " +
     "about this turn and this turn is complete.";
-  const bare = top(false) + missing;
+  const search = record.file
+    ? "Items left out are in the session file. Before an abstain, search there with a plain word of the claim for WORD, " +
+      `both times: ${recordSearchCommand(record.file, "WORD")}\n` +
+      "That file also holds the reply that is judged and what came after it: they are no proof."
+    : "Items that are cut or left out cannot be opened here: abstain when a claim turns on one.";
+  const bare = `${top(false)}${missing}\n${search}`;
   const rules = [
     "The turns before this one, the newest first. A line is an entry id, then USER, SAID, CALL <tool> or RESULT, " +
       "then its text. SAID is a claim of the model, not proof.",
@@ -302,10 +313,11 @@ export function recordSection(record: SessionRecord | undefined, turnComplete: b
     record.file
       ? "[cut, N chars] marks a cut item. When a claim turns on one, open it before a no and before an abstain. This prints " +
         `the item with the entry id ID (cut -c20001-40000 prints more): ${recordOpenCommand(record.file, "ID")}`
-      : "[cut, N chars] marks a cut item. This session has no file, so cut items cannot be opened: abstain when a claim turns on one.",
+      : "[cut, N chars] marks a cut item. This session has no file.",
+    search,
   ].join("\n") + "\n";
   const space = limit - top(false).length - rules.length - 60; // 60: the line about what was left out
-  if (record.error || space < 200) return bare.length <= limit ? bare : "";
+  if (record.error || space < 200) return bare;
 
   const newestFirst = turns.reverse();
   const title = (number: number) => `-- turn ${number} --`;
@@ -340,7 +352,8 @@ export function recordSection(record: SessionRecord | undefined, turnComplete: b
   return top(!left && !removed && (!cut || Boolean(record.file))) + rules + lines.join("\n");
 }
 
-export function composePrompt(input: any): string {
+/** `reserve`: what the evidence leaves free for the note about earlier turns. */
+export function composePrompt(input: any, reserve = 0): string {
   const source = input || {};
   const ask = source.ask || {};
   const docket = source.docket || {};
@@ -411,7 +424,7 @@ export function composePrompt(input: any): string {
     }
   }
   const prefix = beforeEvidence.join("\n") + "\n\n## evidence\n";
-  const evidenceBudget = Math.max(0, Math.min(EVIDENCE_LIMIT, PROMPT_LIMIT - prefix.length));
+  const evidenceBudget = Math.max(0, Math.min(EVIDENCE_LIMIT, PROMPT_LIMIT - prefix.length - reserve));
   let body: string;
   let complete = true;
   if (!evidence.length) {
@@ -595,6 +608,8 @@ export function composePrompt(input: any): string {
     reportDegrade({ where: "jury_record", error });
     record = recordSection({ ...source.record, entries: [], error: String(error) }, complete, room);
   }
+  // Only when not even the note fits is the evidence laid out again, with that much less.
+  if (record && record.length > room && !reserve) return composePrompt(input, record.length);
   return prefix + body + record;
 }
 export function shouldContinue(verdict: any): boolean {

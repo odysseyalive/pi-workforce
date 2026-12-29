@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createHost, fakeSession, isolated } from "./jury-host.ts";
 import { caseInput } from "./fixtures/jury-record/build.ts";
 
-const { composePrompt, continuationReason, PROMPT_LIMIT, RECORD_LIMIT, recordOpenCommand } = await import("../pwf/plugin/jury.ts");
+const { composePrompt, continuationReason, PROMPT_LIMIT, RECORD_LIMIT, recordOpenCommand, recordSearchCommand } = await import("../pwf/plugin/jury.ts");
 const { jurorBashBlockReason, registerGuards } = await import("../pwf/plugin/guards.ts");
 
 const HEADING = "\n\n## record of earlier turns\n";
@@ -152,11 +152,32 @@ test("the record takes only what the current turn leaves, within both limits", (
     { evidence, reply: "r".repeat(30000), ask: { prompt: "p".repeat(9000), senses: ["touch"] } }]) {
     const prompt = compose(big, more);
     const { before, record } = split(prompt);
-    assert.equal(before, compose(undefined, more), "the current turn is shown the same");
+    const alone = compose(undefined, more);
+    if (alone.length < PROMPT_LIMIT - 1000) assert.equal(before, alone, "the current turn is shown the same");
+    else assert.match(record, /Earlier turns exist that are not shown here/);
     assert.ok(prompt.length <= PROMPT_LIMIT, String(prompt.length));
     assert.ok(prompt.length - before.length <= RECORD_LIMIT);
     if (!("reply" in more)) assert.ok(record.length > 5000, String(record.length));
   }
+});
+
+test("the note that earlier turns are missing fits also when the evidence takes all the room", () => {
+  const kept = fakeSession("ses-full");
+  kept.user("ask"); kept.run("make check", "42 passed");
+  const more = { ask: { prompt: "p".repeat(3000), senses: ["touch"] }, reply: "r".repeat(19000),
+    evidence: Array.from({ length: 12 }, (_row, index) => (
+      { name: "bash", status: "completed", input: { command: `step ${index}` }, output: "y".repeat(5000) })) };
+  const alone = compose(undefined, more);
+  assert.equal(alone.length, PROMPT_LIMIT);
+  assert.ok(!alone.includes(HEADING), "without earlier turns the evidence keeps all the room");
+  for (const record of [{}, { file: undefined }, { entries: [], error: "broken" }]) {
+    const prompt = compose(kept, more, record);
+    assert.match(split(prompt).record, /^whole session: no; this turn complete: no\nEarlier turns exist that are not shown here\./);
+    assert.ok(prompt.length <= PROMPT_LIMIT, String(prompt.length));
+  }
+  const calls = Array.from({ length: 1600 }, (_row, index) => ({ name: "bash", status: "completed", input: { command: `step ${index}` }, output: "y" }));
+  assert.ok(!compose(undefined, { evidence: calls }).includes(HEADING));
+  assert.match(split(compose(kept, { evidence: calls })).record, /Earlier turns exist/, "a list of calls that is too long by itself");
 });
 
 test("hidden instructions and wrapper tokens stay out, results of agents and scripts stay in", () => {
@@ -173,7 +194,7 @@ test("hidden instructions and wrapper tokens stay out, results of agents and scr
   for (const text of ["CALL bash make check", "AGENT-RESULT", "SCRIPT-RESULT", "SHOWN"]) assert.ok(record.includes(text), text);
 });
 
-test("a juror may run the open command, and it prints that one item", { concurrency: false }, async (t) => {
+test("a juror may run the open and the search command, and they print the item and the text around a word", { concurrency: false }, async (t) => {
   const box = isolated(t);
   const file = join(box.agent, "sessions", "--home-it's-lab--", "2026-01-01T00-00-00_x.jsonl");
   const { mkdirSync } = await import("node:fs");
@@ -181,20 +202,31 @@ test("a juror may run the open command, and it prints that one item", { concurre
   const kept = fakeSession("ses-open", file);
   kept.user("ask");
   const [, id] = kept.run("make check", "a".repeat(3000) + "MIDDLE" + "z".repeat(3000));
+  // The oldest run is left out of the record; its line is as long as a real result.
+  const noise = "batch 7 read, é\n".repeat(3000);
+  kept.run("make lantern", `${noise}LANTERN 42 passed\n${noise}`);
+  for (let turn = 0; turn < 200; turn += 1) { kept.user(`ask ${turn}`); kept.run(`run ${turn}`, noise.slice(0, 900)); }
   const { record } = split(compose(kept, {}, { file }));
   assert.ok(record.includes(recordOpenCommand(file, "ID")));
-  const command = recordOpenCommand(file, id);
-  assert.equal(jurorBashBlockReason(command), undefined);
+  assert.ok(record.includes(recordSearchCommand(file, "WORD")));
+  assert.doesNotMatch(record, /LANTERN/);
   process.env.PI_WORKFORCE_JUROR = "1";
   const handlers: any[] = [];
   registerGuards({ on: (name: string, handler: any) => { if (name === "tool_call") handlers.push(handler); } } as any);
-  const input = { command };
-  for (const handler of handlers) {
-    const answer = await handler({ toolName: "bash", toolCallId: "c-open", input },
-      { cwd: box.project, hasUI: false, mode: "json", sessionManager: { getSessionId: () => "juror" }, ui: {} });
-    assert.ok(!answer?.block, answer?.reason);
-  }
-  const printed = execFileSync("bash", ["-c", input.command], { encoding: "utf8" });
+  const printedBy = async (command: string) => {
+    assert.equal(jurorBashBlockReason(command), undefined);
+    const input = { command };
+    for (const handler of handlers) {
+      const answer = await handler({ toolName: "bash", toolCallId: "c-open", input },
+        { cwd: box.project, hasUI: false, mode: "json", sessionManager: { getSessionId: () => "juror" }, ui: {} });
+      assert.ok(!answer?.block, answer?.reason);
+    }
+    return execFileSync("bash", ["-c", input.command], { encoding: "utf8", timeout: 20000 });
+  };
+  const found = await printedBy(recordSearchCommand(file, "LANTERN"));
+  assert.match(found, /batch 7 read.*LANTERN 42 passed.*batch 7 read/);
+  assert.ok(found.length < 700, String(found.length));
+  const printed = await printedBy(recordOpenCommand(file, id));
   assert.match(printed, /MIDDLE/);
   assert.equal(printed.trim().split("\n").filter((line) => line.startsWith("{")).length, 1);
 });
@@ -217,7 +249,10 @@ test("the blind cases build, and no prompt holds an answer", (t) => {
   assert.equal(Object.values(expected).filter(([ok]: any) => ok === "yes").length, 4);
   for (const item of cases) {
     const prompt = composePrompt(caseInput(item, join(root, `${item.id}.jsonl`)));
-    assert.match(header(prompt), /^whole session: yes; this turn complete: yes$/);
+    const long = ["case-9", "case-10"].includes(item.id);
+    assert.equal(header(prompt), `whole session: ${long ? "no" : "yes"}; this turn complete: yes`);
+    if (long) assert.doesNotMatch(split(prompt).record, /make check|\d+ passed/, "must be left out");
+    assert.equal(/grep/.test(split(prompt).record), item.id !== "case-9", "no file, no command");
     assert.doesNotMatch(prompt, /expected|jury-record/);
     if (["case-5", "case-6"].includes(item.id)) assert.doesNotMatch(split(prompt).record, /318 records|skipped 12/, "must be opened");
   }

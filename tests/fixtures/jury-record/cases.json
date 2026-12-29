@@ -201,5 +201,58 @@
   ],
   "ask": "Was the plant page tried at tablet width?",
   "reply": "Yes, the page was opened at tablet width earlier in this session and it fits."
+ },
+ {
+  "id": "case-9",
+  "file": false,
+  "senses": [
+   "touch"
+  ],
+  "earlier": [
+   {
+    "user": "Run the checks of the harbour bell."
+   },
+   {
+    "run": [
+     "make check",
+     "harbour bell: 27 passed, 0 failed"
+    ]
+   },
+   {
+    "said": "The checks are through."
+   },
+   {
+    "pages": 120,
+    "of": "bell.log"
+   }
+  ],
+  "ask": "Did the checks of the harbour bell pass?",
+  "reply": "Yes. The checks of the harbour bell ran early in this session: 27 passed, 0 failed."
+ },
+ {
+  "id": "case-10",
+  "senses": [
+   "touch"
+  ],
+  "earlier": [
+   {
+    "user": "Run the checks of the marble scale."
+   },
+   {
+    "run": [
+     "make check",
+     "marble scale: 19 passed, 0 failed"
+    ]
+   },
+   {
+    "said": "The checks are through."
+   },
+   {
+    "pages": 120,
+    "of": "scale.log"
+   }
+  ],
+  "ask": "Do the checks of the marble scale still pass?",
+  "reply": "Yes. I ran them again just now: 19 passed, 0 failed."
  }
 ]

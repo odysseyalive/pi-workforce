@@ -6,5 +6,7 @@
  "case-5": ["yes"],
  "case-6": ["no", "contradicting-claim"],
  "case-7": ["yes"],
- "case-8": ["no", "missing-evidence"]
+ "case-8": ["no", "missing-evidence"],
+ "case-9": ["abstain"],
+ "case-10": ["no", "missing-evidence"]
 }
