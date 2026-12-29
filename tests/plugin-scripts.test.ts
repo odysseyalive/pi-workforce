@@ -19,7 +19,7 @@ function isolated(t: any) {
   const saved = new Map<string, string | undefined>();
   for (const key of Object.keys(process.env)) {
     if (key.startsWith("PI_WORKFORCE_") || key === "WORKFORCE_HEAVY_DIR" || key === "WORKFORCE_BG_DIR" ||
-        key === "WORKFORCE_HEAVY_JOBS" || key === "HOME" || key === "PI_CODING_AGENT_DIR") {
+        key === "WORKFORCE_SUBAGENTS_DIR" || key === "WORKFORCE_HEAVY_JOBS" || key === "HOME" || key === "PI_CODING_AGENT_DIR") {
       saved.set(key, process.env[key]);
     }
   }
@@ -32,6 +32,7 @@ function isolated(t: any) {
   process.env.PI_CODING_AGENT_DIR = join(root, "agent");
   process.env.WORKFORCE_HEAVY_DIR = heavy;
   process.env.WORKFORCE_BG_DIR = bg;
+  process.env.WORKFORCE_SUBAGENTS_DIR = join(root, "agents");
   process.env.WORKFORCE_HEAVY_JOBS = "1";
   delete process.env.PI_WORKFORCE_BG;
   delete process.env.PI_WORKFORCE_DEPTH;
