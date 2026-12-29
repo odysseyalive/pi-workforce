@@ -1,5 +1,6 @@
-/** The user's yes to other models for their agents, chosen by a project or asked for by the model: the question, and the line that
- * says that a project's choices are not used. What counts is decided in model-modes.ts. */
+/** The user's yes to other models for their agents, chosen by a project or asked for by the model:
+ * the question, and the line that says that a project's choices are not used. What counts is
+ * decided in model-modes.ts. */
 import { discoverAgents, type BrokenHandbook } from "./agents.ts";
 import { storeModelDecision } from "./hook-approval.ts";
 import { askAboutList, listRows, MAX_LIST_ROWS } from "./hooks.ts";

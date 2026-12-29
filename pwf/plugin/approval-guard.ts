@@ -137,7 +137,7 @@ function copiesFolder(cwd: string, name: string, args: string[]): boolean {
 function writesNamedInput(command: string, args: string[]): boolean {
   const start = args.findIndex((arg, index) => !arg.startsWith("-") && !/^(?:-[InPLdsaEj])$/.test(args[index - 1] ?? ""));
   if (start < 0 || onlyReads(basename(args[start]), args.slice(start + 1))) return false;
-  return namesApprovals(command) || /approved-hooks|model-modes/.test(command) && !/(?:^|[\s/])\.pi\/workforce\/model-modes/.test(command);
+  return namesApprovals(command) || /approved-hooks|model-modes/.test(command) && namesAgentFolder(plainText(command));
 }
 
 /** The operands a program may change. Of a copy or a new archive only the target is. */
@@ -173,10 +173,14 @@ function namesApprovals(text: string): boolean {
   const plain = plainText(text);
   const agentIsPi = [agentDir(), realPath(agentDir())].some((dir) => basename(dir) === ".pi");
   const ofProject = (before: string): boolean => !agentIsPi && /(?:^|[^\w.-])\.pi\/$/.test(before);
-  const agent = [agentDir(), realPath(agentDir()), ".pi/agent", ...homeSpellings()].some((dir) => plain.includes(dir)) ||
-    new RegExp(`\\$\\{?${AGENT_DIR_VARIABLE}|environ\\W+(?:get\\W+)?${AGENT_DIR_VARIABLE}|env\\W+${AGENT_DIR_VARIABLE}`).test(plain);
-  return agent && [...plain.matchAll(/(?<=[\/, ])workforce(?:\/([^\s;|&<>(),]*))?/g)]
+  return namesAgentFolder(plain) && [...plain.matchAll(/(?<=[\/, ])workforce(?:\/([^\s;|&<>(),]*))?/g)]
     .some((match) => !OPEN_PARTS.test(match[1] ?? "") && !ofProject(plain.slice(0, match.index)));
+}
+
+/** Whether a plain text names the agent folder in one of the ways to write it. */
+function namesAgentFolder(plain: string): boolean {
+  return [agentDir(), realPath(agentDir()), ".pi/agent", ...homeSpellings()].some((dir) => plain.includes(dir)) ||
+    new RegExp(`\\$\\{?${AGENT_DIR_VARIABLE}|environ\\W+(?:get\\W+)?${AGENT_DIR_VARIABLE}|env\\W+${AGENT_DIR_VARIABLE}`).test(plain);
 }
 
 /** An agent folder inside the home folder, as a text can write it without naming the home folder. */

@@ -294,7 +294,7 @@ test("the shell cannot write the user's approvals or picks of models, whether or
       for (const command of [`cat ${file}`, `jq . ${file}`, `jq .mode ${file} 2>/dev/null`, `jq .mode ${file} 2>/dev/null; grep -c mode ${file} >/tmp/n; (jq .mode ${file} 2>/dev/null)`, `jq '.picks.coding' ${file} > /tmp/picks.json`, `grep model ${file}`, `f=${file}; grep -c mode $f`,
         `cat ${file} | jq .picks`, `cp ${file} /tmp/backup.json`, `awk '{print}' ${file}`, `echo ${file} | xargs cat`, `ls ${agent}/workforce/*.json | xargs grep mode`,
         `cp -r skills/mine ${agent}/skills/`, `cp settings.json ${agent}/`, `mv prompts ${agent}/`,
-        `cp -a src/. ${agent}/`, `rsync -a src/ ${agent}/`, `mv *.png ${join(agent, "..")}/`]) {
+        `cp -a src/. ${agent}/`, `rsync -a src/ ${agent}/`, "grep -rl model-modes.json src | xargs sed -i s/a/b/", `mv *.png ${join(agent, "..")}/`]) {
         assert.equal(await h.call("bash", { command }), undefined, `${there} ${command}`);
       }
     }
