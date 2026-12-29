@@ -2849,7 +2849,7 @@ function start(pi: ExtensionAPI): void {
           const output = execFileSync("python3", [helper, ...tokens.slice(1)], { cwd: ctx.cwd,
             env: process.env, encoding: "utf8", timeout: 180000, stdio: ["ignore", "pipe", "pipe"] });
           notify(ctx, output.trim() || `Workforce ${first} completed`);
-          if (first === "handoff") await handoffModel.loaded(ctx, output);
+          if (first === "handoff") await handoffModel.loaded(ctx, output, `/workforce ${trimmed}`);
         } catch (error: any) {
           const detail = error?.stderr ? String(error.stderr).trim() : "";
           if (detail) notify(ctx, detail, "warning"); else degrade(ctx, `workforce_${first}`, error);
@@ -2924,7 +2924,7 @@ function start(pi: ExtensionAPI): void {
   }
 
   /** Put the rows of a handoff on the work list, show the result and select the handoff's model. */
-  async function loadHandoffRows(ctx: ExtensionContext, prompt: string, folder: string, options: string[], keep: boolean): Promise<void> {
+  async function loadHandoffRows(ctx: ExtensionContext, prompt: string, folder: string, options: string[], keep: boolean, typed: string): Promise<void> {
     const helper = ownProgram("handoff_engine.py");
     if (!helper) throw new Error("handoff helper unavailable; re-run the installer");
     await withRequest(ctx, prompt, async (issueId) => {
@@ -2938,7 +2938,7 @@ function start(pi: ExtensionAPI): void {
       // Pi replaces a notice by the next one, so the line about the model would hide this one.
       if (tuiMode(ctx)) appendTuiEntry(ctx, HANDOFF_ENTRY_TYPE, { version: 1, kind: "handoff", text: output.trim() });
       else notify(ctx, output.trim() || "Workforce handoff loaded");
-      await handoffModel.loaded(ctx, output);
+      await handoffModel.loaded(ctx, output, typed);
     }, keep);
   }
 
@@ -2973,12 +2973,12 @@ function start(pi: ExtensionAPI): void {
           return;
         }
         const hasRows = Boolean(handoff?.folder && existsSync(join(handoff.folder, "items.json")));
-        if (!hasRows) await handoffModel.typed(ctx, args);
+        if (!hasRows) await handoffModel.typed(ctx, args, `/handoff ${text}`);
         if (handoff?.folder) {
           const prompt = handoff.more ? text : `Continue from the handoff in ${relative(ctx.cwd, handoff.folder)}`;
           if (hasRows) {
             askedMore = handoff.more;
-            await loadHandoffRows(ctx, prompt, handoff.folder, splitQuoted(text).filter((word) => word === "--tracked-ok"), askedMore);
+            await loadHandoffRows(ctx, prompt, handoff.folder, splitQuoted(text).filter((word) => word === "--tracked-ok"), askedMore, `/handoff ${text}`);
             askedMore = false;
             note = "\n\nIts rows are on the work list already: do not load them again.";
           } else requestFor(ctx, prompt);

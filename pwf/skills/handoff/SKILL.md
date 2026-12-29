@@ -309,5 +309,5 @@ copied.
    `session:` line to `${PI_WORKFORCE_SESSION_ID}` and its `account:` line to this session's. It is now
    this session's job: `working-files` § Finishing deletes the folder when the work is done, or
    the next handoff folds it in. Leave its `model:` and `thinking:` lines alone: the plugin has
-   already read them and switched this session to that model, or said why it did not.
+   already read them and switched this session to that model, asked the user, or said why it did not.
 6. Continue from `next:`.

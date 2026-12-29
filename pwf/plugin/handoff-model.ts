@@ -6,7 +6,8 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { onlyPicksUp } from "./checklist.ts";
 import { jobState } from "./heal.ts";
-import { THINKING_LEVELS } from "./model-modes.ts";
+import { askAboutList, visible } from "./hooks.ts";
+import { billingLinesForProviders, THINKING_LEVELS } from "./model-modes.ts";
 import { reportDegrade, reportNotice } from "./report.ts";
 import { splitQuoted } from "./short-text.ts";
 import { atomicBytes, paths, readBytesNoFollow } from "./state.ts";
@@ -159,13 +160,22 @@ function cameWithRepository(project: string, folder: string): boolean {
   } catch { return true; }
 }
 
-interface SessionState { seen: Map<string, string>; done: Set<string>; chosen: boolean }
+/** Whether these words were given to Pi when it was started. Any shell command can do that, so they are
+ * not words that the user typed in the window. */
+export function onCommandLine(text: string): boolean {
+  const plain = (words: string): string => words.trim().replace(/\s+/g, " ");
+  // Pi puts the text of an @file before the first message, between tags of its own.
+  return process.argv.slice(2).some((arg) => plain(arg) === plain(text) || arg.startsWith("@") && text.trimStart().startsWith("<file name="));
+}
+
+interface SessionState { seen: Map<string, string>; done: Set<string>; refused: Set<string>; chosen: boolean }
 
 export interface HandoffModel {
-  /** The user typed this text: switch when it names an open handoff. */
-  typed: (ctx: ExtensionContext, text: string) => Promise<void>;
-  /** The load command printed this: switch to the model of the handoff it loaded. */
-  loaded: (ctx: ExtensionContext, output: string) => Promise<void>;
+  /** The user typed this text: switch when it names an open handoff. `whole` is all they typed. */
+  typed: (ctx: ExtensionContext, text: string, whole?: string) => Promise<void>;
+  /** The load command printed this: switch to the model of the handoff it loaded. `typed` is the
+   * command of the user that loaded it; without it the model did, and the user is asked. */
+  loaded: (ctx: ExtensionContext, output: string, typed?: string) => Promise<void>;
 }
 
 /** Main session only: the caller registers this after the return for child sessions. */
@@ -184,7 +194,7 @@ export function registerHandoffModel(pi: ExtensionAPI): HandoffModel {
     let state = states.get(session);
     if (!state) {
       state = { seen: new Map(handoffJobs(ctx.cwd).map((job) => [job.name, job.signature])),
-        done: new Set(), chosen: false };
+        done: new Set(), refused: new Set(), chosen: false };
       for (const entry of (ctx.sessionManager.getEntries?.() ?? []) as any[]) {
         if (entry?.type !== "custom" || entry.customType !== HANDOFF_MODEL_ENTRY) continue;
         if (entry.data?.chosen) state.chosen = true;
@@ -219,12 +229,31 @@ export function registerHandoffModel(pi: ExtensionAPI): HandoffModel {
     }
   };
 
-  const pickUp = async (ctx: ExtensionContext, job: Job, text: string): Promise<void> => {
+  /** Only words typed in the window are the user's: elsewhere any shell command can write them. */
+  const byUser = (ctx: ExtensionContext, words: string | undefined): boolean =>
+    words !== undefined && ctx.mode === "tui" && !onCommandLine(words);
+  const maySwitch = async (ctx: ExtensionContext, wanted: string, thinking: string): Promise<boolean> => {
+    if (ctx.mode !== "tui" || !ctx.hasUI || typeof ctx.ui?.select !== "function") return false;
+    const named = (login: string, id: string, level: string): string => {
+      const [model, provider] = [id, login].map((word) => /^[\w./:@+-]+$/.test(word) ? word : visible(JSON.stringify(word)));
+      return `${model} through your ${provider} login, thinking ${level}`;
+    };
+    const slash = wanted.indexOf("/");
+    const level = pi.getThinkingLevel();
+    return await askAboutList(ctx, { noun: "line", answers: ["Not now", "Switch to it"],
+      intro: "A handoff was loaded, and not by you in this window. It was written with another model or thinking level than this session has:",
+      lines: [`The handoff names: ${named(wanted.slice(0, slash), wanted.slice(slash + 1), thinking || level)}`,
+        `This session has: ${ctx.model ? named(ctx.model.provider, ctx.model.id, level) : "no model"}`],
+      question: [...billingLinesForProviders([wanted.slice(0, slash)]), "Switch this session to it?"].join("\n") }) === "Switch to it";
+  };
+
+  const pickUp = async (ctx: ExtensionContext, job: Job, text: string, agreed: boolean): Promise<void> => {
     const state = stateOf(ctx);
     const wanted = keyValue(text, "model");
-    if (!wanted || state.done.has(job.name)) return;
+    // The user can still pick up a handoff themselves that they did not agree to when the model loaded it.
+    if (!wanted || state.done.has(job.name) && !(agreed && state.refused.delete(job.name))) return;
     state.done.add(job.name);
-    remember({ handoff: job.name });
+    if (agreed) remember({ handoff: job.name });
     const say = (message: string): void => reportNotice({ ctx, message });
     const thinking = keyValue(text, "thinking");
     const now = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
@@ -243,14 +272,20 @@ export function registerHandoffModel(pi: ExtensionAPI): HandoffModel {
       if (wanted !== now) say(`The handoff was written with ${wanted}; you chose ${now}, ${stays}. /model switches.`);
       return;
     }
+    const slash = wanted.indexOf("/");
+    const provider = wanted.slice(0, slash);
+    const model = ctx.modelRegistry.find(provider, wanted.slice(slash + 1));
+    if (wanted !== now && !model) {
+      say(`The handoff was written with ${wanted}, which Pi does not have here, ${stays}.`);
+      return;
+    }
+    if (!agreed && !await maySwitch(ctx, wanted, thinking)) {
+      state.refused.add(job.name);
+      say(`The handoff was written with ${wanted}, so far without your yes, ${stays}. /model switches.`);
+      return;
+    }
+    if (!agreed) remember({ handoff: job.name });
     if (wanted !== now) {
-      const slash = wanted.indexOf("/");
-      const provider = wanted.slice(0, slash);
-      const model = ctx.modelRegistry.find(provider, wanted.slice(slash + 1));
-      if (!model) {
-        say(`The handoff was written with ${wanted}, which Pi does not have here, ${stays}.`);
-        return;
-      }
       switching = true;
       try {
         if (!await pi.setModel(model)) {
@@ -264,20 +299,20 @@ export function registerHandoffModel(pi: ExtensionAPI): HandoffModel {
     say(`Model from the handoff: ${wanted}, thinking ${pi.getThinkingLevel()}${was ? ` (was ${was})` : ""}`);
   };
 
-  const typed = async (ctx: ExtensionContext, text: string): Promise<void> => {
+  const typed = async (ctx: ExtensionContext, text: string, whole = text): Promise<void> => {
     try {
       if (!asksToPickUp(text)) return;
       for (const job of namedHandoffs(ctx.cwd, text)) {
         const body = readBytesNoFollow(job.path).toString("utf8");
         // This session's own handoff is being updated, not picked up.
         if (jobState(body) !== "open" || keyValue(body, "session") === ctx.sessionManager.getSessionId()) continue;
-        await pickUp(ctx, job, body);
+        await pickUp(ctx, job, body, byUser(ctx, whole));
         return;
       }
     } catch (error) { degrade(ctx, error); }
   };
 
-  const loaded = async (ctx: ExtensionContext, output: string): Promise<void> => {
+  const loaded = async (ctx: ExtensionContext, output: string, typed?: string): Promise<void> => {
     try {
       const folder = LOADED_RX.exec(output)?.[1].trim();
       if (!folder) return;
@@ -288,7 +323,7 @@ export function registerHandoffModel(pi: ExtensionAPI): HandoffModel {
       // One command can load a handoff and mark it consumed by this session.
       const own = keyValue(body, "session") === ctx.sessionManager.getSessionId();
       if (jobState(body) !== (own ? "consumed" : "open")) return;
-      await pickUp(ctx, job, body);
+      await pickUp(ctx, job, body, byUser(ctx, typed));
     } catch (error) { degrade(ctx, error); }
   };
 

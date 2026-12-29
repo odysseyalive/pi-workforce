@@ -74,7 +74,7 @@ Without a path, or with another wish (`/handoff update PATH`), the text goes to 
 
 At the end of each turn the extension writes two key lines into an open handoff that this session wrote or changed, after `account:`: `model: <provider>/<model id>` and `thinking: <level>`. Pi's session model at that moment is what they say.
 
-Picking the handoff up switches the main session to that model and thinking level, once per handoff and session. This happens before the first request when your message, or the text after `/handoff`, names the handoff's folder or `JOB.md` by path and asks to go on with it (continue, resume, pick up). Asking to see a handoff does not switch. Otherwise it happens when `"$PWF" handoff load` or `/handoff PATH` loads it, and the next request uses the model. One line says so: `Model from the handoff: anthropic/claude-opus-5-6, thinking high (was openrouter/some/model)`. Pi's default model for new sessions does not change.
+Picking the handoff up yourself switches the main session to that model and thinking level, once per handoff and session. This happens before the first request when your message in Pi's window, or the text after `/handoff`, names the handoff's folder or `JOB.md` by path and asks to go on with it (continue, resume, pick up), and when `/handoff PATH` loads it. Asking to see a handoff does not switch. When the model loads the handoff, or the words come from the command line that started Pi, Pi asks you first: it names the model and login of the handoff, those of the session, and who bills. Without a window the session keeps its model and one line names `/model`. When it switches, one line says so: `Model from the handoff: anthropic/claude-opus-5-6, thinking high (was openrouter/some/model)`. Pi's default model for new sessions does not change.
 
 The session keeps its model, and one line says why, when:
 
@@ -82,6 +82,7 @@ The session keeps its model, and one line says why, when:
 - you chose a model yourself in this session, with `/model`, `Ctrl+P` or `--model` on the command line. An extension or RPC client that sets the model counts as you, because Pi does not tell them apart
 - git tracks the handoff, so it came with the repository. It counts as that too when git cannot tell, or when its folder is reached through a symlink or lies in a repository of its own
 - the lines cannot be read
+- you did not pick it up in Pi's window yourself, and did not say yes to the question
 
 A handoff that came with the repository never switches the model. One copied in outside git, from a zip for example, can switch to any provider you are logged in to, at that provider's price.
 
