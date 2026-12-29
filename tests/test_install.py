@@ -106,6 +106,14 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(workforce_install.uninstall(self.project), 0)
         self.assertEqual([p.name for p in cache.iterdir()], ["someone_else.cpython-314.pyc"])
 
+    def test_an_ownership_list_that_cannot_be_read_is_one_message(self):
+        ownership = self.project / workforce_install.OWNERSHIP
+        ownership.parent.mkdir(parents=True)
+        for content in (b"a\tb\tc\trw-r--r--\n", b"\xff\n"):
+            ownership.write_bytes(content)
+            with self.assertRaisesRegex(workforce_install.InstallError, "installed.tsv"):
+                workforce_install.parse_ownership(self.project)
+
     def test_unchanged_uninstall_removes_ownership(self):
         workforce_install.install(self.project)
         self.assertEqual(workforce_install.uninstall(self.project), 0)

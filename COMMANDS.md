@@ -48,7 +48,7 @@ Equivalent to `./install --project DIR --uninstall`.
 
 ## `/workforce update [--user|--project DIR|--all]` inside Pi
 
-Re-run the published installer for the existing install (never creates an install that was not there). Without a scope it updates the copy that runs. When the other copy, personal or project, is installed too, a line after the update names it, its version and the command that updates it. `--check` and `--dry-run` choose the same copy. `"$PWF" update` in a terminal updates the copy that `pwf` belongs to; from a checkout it updates the project's copy, or the personal one when the project has none. Uses `PI_WORKFORCE_REPO_DIR` when set for a local checkout, otherwise fetches the published archive.
+Re-run the published installer for the existing install (never creates an install that was not there). Without a scope it updates the copy that runs. When the other copy, personal or project, is installed too, a line after the update names it, its version and the command that updates it. `--check` and `--dry-run` choose the same copy. `"$PWF" update` in a terminal updates the copy that `pwf` belongs to. When it does not find that install, for example a personal one in another folder without `PI_CODING_AGENT_DIR`, it changes nothing and asks for `--user` or `--project`. From a checkout it updates the project's copy, or the personal one when the project has none. Uses `PI_WORKFORCE_REPO_DIR` when set for a local checkout, otherwise fetches the published archive.
 
 ## `/workforce [COMMAND|TEXT]` inside Pi
 

@@ -376,6 +376,52 @@ class ScopeTests(UpdateCase):
                 (shutil.rmtree if what == "a folder" else os.unlink)(str(workforce / name))
             (workforce / (name + ".kept")).rename(workforce / name)
 
+    def refused(self, updater, *args, **options):
+        """An installed updater that finds no install of its own changes nothing and says so."""
+        before = self.files(self.root)
+        for mode, expected in (((), 1), (("--dry-run",), 1), (("--check",), 2)):
+            code, out = self.update_from(updater, *(mode + args), **options)
+            self.assertEqual(code, expected, out)
+            self.assertEqual(len(out.splitlines()), 1, out)
+            self.assertIn("Nothing was changed. Say which copy to update: --user or --project DIR.", out)
+        self.assertEqual(self.files(self.root), before)
+
+    def test_an_installed_updater_without_its_install_does_not_guess(self):
+        self.both()
+        # A personal install elsewhere, and a terminal that does not name its folder.
+        default = self.root / "home" / ".pi" / "agent"
+        self.refused(self.agent / "workforce", env={"PI_CODING_AGENT_DIR": ""})
+        shutil.copytree(str(self.agent), str(default))
+        self.refused(self.agent / "workforce", env={"PI_CODING_AGENT_DIR": ""}, cwd=self.root)
+        shutil.rmtree(str(self.root / "home"))
+        # The ownership list is gone.
+        listed = self.agent / "workforce" / "installed.tsv"
+        listed.rename(self.root / "listed")
+        self.refused(self.agent / "workforce")
+        (self.root / "listed").rename(listed)
+        # The project's folder is a link, and the terminal is in a folder below.
+        below = self.project / "src"
+        below.mkdir()
+        (self.project / ".pi" / "workforce").rename(self.root / "linked")
+        (self.project / ".pi" / "workforce").symlink_to(self.root / "linked")
+        self.refused(self.project / ".pi" / "workforce", cwd=below)
+        # From the project's own folder it is found.
+        code, out = self.update_from(self.project / ".pi" / "workforce", "--dry-run")
+        self.assertIn("(project: %s)" % self.project, out)
+
+    def test_an_ownership_list_that_cannot_be_read_gives_one_message(self):
+        self.both()
+        listed = self.agent / "workforce" / "installed.tsv"
+        for content in (b"a\tb\tc\trw-r--r--\n", b"\xff\xfe\n"):
+            listed.write_bytes(content)
+            before = self.files(self.project)
+            code, out = self.update_from(self.agent / "workforce")
+            self.assertEqual(code, 1, out)
+            self.assertNotIn("Traceback", out)
+            self.assertEqual([line for line in out.splitlines() if str(listed) in line],
+                             [line for line in out.splitlines() if not line.startswith(("Updating", "using"))], out)
+            self.assertEqual(self.files(self.project), before)
+
     def test_check_reads_the_version_of_the_install_and_not_of_the_project(self):
         self.both()
         (self.checkout / "VERSION").write_text(self.old + "\n", encoding="utf-8")
@@ -406,9 +452,28 @@ class AgentFolderTests(UpdateCase):
         code = "import sys; sys.path.insert(0, sys.argv[1]); from audit import agent_dir; print(agent_dir())"
         for written, meant in (("~", self.home), ("~/x", self.agent), ("~/x/", self.agent), ("~//x", self.agent),
                                ("~/../y", self.root / "y"), ("~x", "~x"), ("a/~/x", "a/~/x"), ("agent", "agent"),
-                               ("", self.home / ".pi" / "agent"), ("file:///a%20b/c", "/a b/c")):
+                               ("", self.home / ".pi" / "agent"), ("file:///a%20b/c", "/a b/c"), ("file:///a/%2e%2e/b?c", "/b")):
             self.env["PI_CODING_AGENT_DIR"] = written
             self.assertEqual(self.at_project("-c", code, ROOT / "pwf"), (0, "%s\n" % meant), written)
+
+    def test_an_address_that_pi_refuses_is_refused_with_one_message(self):
+        self.assertEqual(self.at_project(self.checkout / "pwf" / "bin" / "workforce_install.py", "--project", ".", "--quiet")[0], 0)
+        programs = self.project / ".pi" / "workforce" / "bin"
+        before = sorted(self.root.rglob("*"))
+        for address in ("file://~/x", "file://host/x", "file:///a%2Fb", "file:///a%2fb", "file:///a%zz", "file:///a%", "file:///a%ff",
+                        "file:///a%00", "file:///a\\b", "file://"):
+            self.env["PI_CODING_AGENT_DIR"] = address
+            said = "PI_CODING_AGENT_DIR does not name a folder on this computer: %s\n" % address
+            for command, code in (((programs / "workforce_install.py", "--user", "--dry-run"), 1), ((programs / "pwf", "verify", "--user"), 1),
+                                  ((programs / "host_engine.py", "doctor"), 1), ((programs / "workforce_update.py",), 1),
+                                  ((programs / "workforce_update.py", "--check", "--user"), 2)):
+                found, out = self.at_project(*command)
+                self.assertEqual(found, code, out)
+                self.assertTrue(out.endswith(said) and "Traceback" not in out, out)
+        self.assertEqual(sorted(self.root.rglob("*")), before)
+        self.env["PI_CODING_AGENT_DIR"] = "file://localhost" + str(self.agent)
+        self.assertEqual(self.at_project(self.checkout / "pwf" / "bin" / "workforce_install.py", "--user", "--quiet")[0], 0)
+        self.assertTrue((self.agent / "workforce" / "VERSION").is_file())
 
     def test_install_update_and_uninstall_stay_out_of_a_folder_named_tilde(self):
         planted = self.project / "~" / "x"

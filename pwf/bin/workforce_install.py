@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tempfile
@@ -118,11 +119,15 @@ def parse_ownership_file(path):
     if path.is_symlink() or not path.is_file():
         raise InstallError("ownership file is not a regular file: %s" % path)
     rows = {}
-    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError) as error:
+        raise InstallError("ownership file cannot be read: %s (%s)" % (path, error))
+    for number, raw in enumerate(text.splitlines(), 1):
         if not raw or raw.startswith("#"):
             continue
         fields = raw.split("\t")
-        if len(fields) != 4:
+        if len(fields) != 4 or not re.match(r"[0-7]{1,4}\Z", fields[3]):
             raise InstallError("%s:%d: malformed ownership row" % (path, number))
         target, source, expected, mode = fields
         target_path = Path(target)

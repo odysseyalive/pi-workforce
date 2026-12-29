@@ -1,6 +1,8 @@
 """Pi Workforce audit mechanisms ported from OpenCode 0.6.0."""
 import os
-from urllib.parse import unquote, urlsplit
+import re
+import sys
+from urllib.parse import unquote
 
 
 def installed_launcher():
@@ -28,7 +30,9 @@ def pwf_command(args):
 
 def agent_dir():
     """The Pi agent folder. PI_CODING_AGENT_DIR is read as Pi reads it, and as agentDir() in
-    pwf/plugin/config.ts does: `~` and `~/...` are in the home folder, a file:// address is its path."""
+    pwf/plugin/config.ts does: `~` and `~/...` are in the home folder, a file:// address is its path.
+    Pi does not start with the address of another host or with a wrong % code; the command ends
+    here then, before it takes another folder."""
     home = os.path.expanduser("~")
     configured = os.environ.get("PI_CODING_AGENT_DIR")
     if not configured:
@@ -36,7 +40,11 @@ def agent_dir():
     if configured == "~" or configured.startswith("~/"):
         return os.path.normpath(home + configured[1:])
     if configured.startswith("file://"):
-        return unquote(urlsplit(configured).path)
+        address = re.match(r"file://(?:localhost)?(/(?:[^%?#\\\x00-\x1f]|%(?!00|2f)[0-9a-f]{2})*)(?:[?#]|\Z)", configured, re.I)
+        try:
+            return os.path.normpath(unquote(address.group(1), errors="strict"))
+        except (AttributeError, UnicodeDecodeError):
+            sys.exit("PI_CODING_AGENT_DIR does not name a folder on this computer: %s" % configured)
     return configured
 
 

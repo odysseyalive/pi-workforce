@@ -58,14 +58,21 @@ def is_own(scope, project):
 
 def own_install(project):
     """(scope, project) of the install this updater is part of, None in a checkout. It is the copy
-    that runs in Pi. The agent folder can be a project's .pi; the ownership list says which it is."""
+    that runs in Pi. The agent folder can be a project's .pi; the ownership list says which it is.
+    Another copy is never taken in its place."""
+    if workforce_install.CHECKOUT_ROOT is not None:
+        return None
+    personal = workforce_install.user_agent_root()  # A wrong folder ends the update before it starts.
     places = [("user", None)]
     if workforce_install.payload_user_install_root() is None:
         places = [("project", project), ("project", ROOT.parent)] + places
     for place in places:
         if is_own(*place):
             return place
-    return None
+    raise workforce_install.InstallError(
+        "the copy in %s is neither the personal install in %s nor the install of the project %s. "
+        "Nothing was changed. Say which copy to update: --user or --project DIR." % (
+            workforce_install.PAYLOAD, personal, project))
 
 
 def name_other_install(own, project):
@@ -233,40 +240,39 @@ def main(argv=None):
     project = Path(args.project or ".").resolve()
     targets = []
     own = None
-    if args.all:
-        if has_install(project, False):
-            targets.append(("project", project))
-        if has_install(None, True):
-            targets.append(("user", None))
-        if not targets:
-            print("Workforce update: no existing install found.", file=sys.stderr)
-            return 1
-    elif args.user:
-        if not has_install(None, True):
-            print("Workforce update: no personal install found. Install first.", file=sys.stderr)
-            return 1
-        targets = [("user", None)]
-    elif args.project is not None:
-        if not has_install(project, False):
-            print("Workforce update: no project install found at %s. Install first." % project, file=sys.stderr)
-            return 1
-        targets = [("project", project)]
-    else:
-        own = own_install(project)
-        if own:
-            targets = [own]
-        elif has_install(project, False):
-            targets = [("project", project)]
-        elif has_install(None, True):
-            targets = [("user", None)]
-        else:
-            print("Workforce update: no existing install found. Install with the one-line installer first.", file=sys.stderr)
-            return 1
-
     source = None
     temporary = None
     override = args.source or os.environ.get("PI_WORKFORCE_REPO_DIR")
     try:
+        if args.all:
+            if has_install(project, False):
+                targets.append(("project", project))
+            if has_install(None, True):
+                targets.append(("user", None))
+            if not targets:
+                print("Workforce update: no existing install found.", file=sys.stderr)
+                return 1
+        elif args.user:
+            if not has_install(None, True):
+                print("Workforce update: no personal install found. Install first.", file=sys.stderr)
+                return 1
+            targets = [("user", None)]
+        elif args.project is not None:
+            if not has_install(project, False):
+                print("Workforce update: no project install found at %s. Install first." % project, file=sys.stderr)
+                return 1
+            targets = [("project", project)]
+        else:
+            own = own_install(project)
+            if own:
+                targets = [own]
+            elif has_install(project, False):
+                targets = [("project", project)]
+            elif has_install(None, True):
+                targets = [("user", None)]
+            else:
+                print("Workforce update: no existing install found. Install with the one-line installer first.", file=sys.stderr)
+                return 1
         if override:
             source = Path(override).resolve()
             if not (source / "pwf" / "bin" / "workforce_install.py").exists() or not (source / "VERSION").exists():
@@ -293,7 +299,7 @@ def main(argv=None):
         if own and status == 0 and not args.dry_run:
             name_other_install(own, project)
         return status
-    except Exception as error:
+    except (Exception, SystemExit) as error:
         print("Workforce update failed: %s" % error, file=sys.stderr)
         return 2 if args.check else 1
     finally:
