@@ -907,7 +907,7 @@ export function wantsChecklist(prompt: string): boolean {
 export function briefLine(filePath: string, issueId: string, count = 0): string {
   return "Asks checklist for this message: " + filePath + ". It is recorded as \"" + issueId +
     "\". When this turn answers or settles it, use workforce_done { item: <the user's words>, status: \"answered\" (or " +
-    "\"done\", \"dropped\") }; if it asks for work, add one \"open\" item per ask to \"items\"." +
+    "\"done\", \"dropped\") }; if it asks for work, add one \"open\" item per ask to \"items\", with \"short\": 3-7 plain words starting with a verb." +
     (count ? " \"carried\" holds " + count + " still-open item(s) from earlier messages: mark " +
       "the ones this turn settles." : "");
 }
