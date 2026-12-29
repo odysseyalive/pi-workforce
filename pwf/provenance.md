@@ -42,6 +42,7 @@ The `/workforce` RPC command-response behavior remains an open observation recor
 | Mechanism | Origin | Defect it prevents | Proof |
 |---|---|---|---|
 | Source skill and command payload | opencode-workforce 0.6.0 `owf/skills` and `owf/commands` | Work skills, catalogs, commands, and helper scripts missing from the port | `tests/test_payload_parity.py`; installed prompt/skill checks |
+| Turn budget: last notice, continue a cut agent, one refusal of a new one | opencode-workforce `owf/plugin/turn-budget.js` | Agents cut before they wrote what was done; a second agent that starts the work of a cut one over | `tests/plugin-subagent-stepcap.test.ts`; `tests/plugin-agent-resume.test.ts` |
 | Source references and evaluator catalogs | opencode-workforce 0.6.0 `owf/references` and skill references | Reduced 3-line references and no code/text/security/UI evaluation catalogs | `tests/test_payload_parity.py`; skill payload validation |
 | `pwf release` and `/wrap` | `bin/owf cmd_release` and `owf/commands/wrap.md` | Releases had no version census or changelog cut from commits | `tests/test_release_cli.py` |
 | Source task-kind classifier and gate | `owf/plugin/classify.js`, `gate.js` | Closure-word gate and 4-sense approximation instead of the 7-kind/6-sense docket | `tests/plugin-classify-source.test.ts`, `tests/plugin-classify-fixture.test.ts`, `tests/plugin-gate-source.test.ts`; Phase 1b E2E |

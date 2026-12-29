@@ -167,6 +167,11 @@ of steps, model and login as at its start), and the result starts a turn like th
 Such a message is shown as `main>` in the agent's view and never counts as the user's words. The
 call is refused, without an error, for an agent that is unknown or no longer kept, still running,
 stopped by the user, of another session or of another role than `agent` names, and for a juror.
+
+An agent that its step cap ended before it was done is cut. Its result ends with a note that names
+the `resume` call, it stays listed for 30 minutes (longer when `PI_WORKFORCE_FINISHED_TTL_MS` says
+so), and in that time a new agent of the same role for the same issue is refused once per cut agent;
+the same call again passes.
 While an agent view is open, a main question/select/confirm/input/editor dialog is announced in
 the overlay title line (custom extension dialogs are not intercepted).
 

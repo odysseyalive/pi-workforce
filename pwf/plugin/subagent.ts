@@ -77,6 +77,8 @@ export interface ChildResult {
   finalText: string;
   partialText?: string;
   partialNote?: string;
+  /** The step cap ended the run before its work was finished, as far as can be told. */
+  cut?: boolean;
   exitCode: number | null;
   error?: string;
   transcriptPath?: string;
@@ -89,6 +91,8 @@ export const STEP_CAP_WARNING_TYPE = "workforce-step-cap-warning";
 export const STEP_CAP_REASON = "step cap reached";
 export const PI_WORKFORCE_STEPS_FILE_ENV = "PI_WORKFORCE_STEPS_FILE";
 export const DEFAULT_FINISHED_TTL_MS = 5 * 60 * 1000;
+/** How long a cut agent is kept, and holds back a new one of its role (OpenCode Workforce, `turn-budget.js`). */
+export const CUT_STALE_MS = 30 * 60 * 1000;
 
 /** A user message extends the step cap by one base budget; extra messages add another. */
 export function extendedStepCap(baseCap: number, userMessageCount: number): number {
@@ -152,6 +156,20 @@ export function finishedAgentTtlMs(): number {
     if (Number.isFinite(value) && value >= 0) return Math.floor(value);
   }
   return DEFAULT_FINISHED_TTL_MS;
+}
+
+// A cut agent is continued, not replaced: a new one would start its work over.
+export function cutNote(agent: string, spawnId: string, cap: number): string {
+  return `The ${agent} subagent (${spawnId}) used all ${cap} of its steps, so its reply may describe ` +
+    "unfinished work. If anything is left, continue that same agent: call `subagent` with resume " +
+    `"${spawnId}" and the next action. It keeps its context and gets a fresh allowance. A new agent ` +
+    "would start the work over.";
+}
+
+export function cutRefusal(agent: string, spawnIds: string[]): string {
+  return `Stopped once: a ${agent} subagent used all of its steps on this work and still holds its context ` +
+    `(${spawnIds.join(", ")}). Continue it by calling \`subagent\` with resume, that id and the next action. ` +
+    "If it had finished, or this order is different work, run the same call again; it will pass.";
 }
 
 export interface ChildOutcome {
@@ -227,7 +245,7 @@ export function summarizeChildRun(input: {
   stderr: string;
   outcome: ChildOutcome;
   aborted?: boolean;
-}): Pick<ChildResult, "status" | "finalText" | "partialText" | "partialNote" | "error"> {
+}): Pick<ChildResult, "status" | "finalText" | "partialText" | "partialNote" | "error" | "cut"> {
   const assistants = input.events.filter((event) =>
     event?.type === "message_end" && event.message?.role === "assistant");
   const lastMessage = assistants.length ? assistants[assistants.length - 1].message : undefined;
@@ -251,6 +269,7 @@ export function summarizeChildRun(input: {
         ? "wrapped up at the step cap, may be unfinished, see Left"
         : (stepCapCompleted || "step cap reached; returned the final answer on the last allowed step (partial if scope remained)"),
       error: undefined,
+      ...(unfinished ? { cut: true } : {}),
     };
   }
   if (!stepCap && !failed && !stepCapCompleted) {
@@ -271,6 +290,7 @@ export function summarizeChildRun(input: {
     finalText: partialText || lastText,
     partialText: partialText || undefined,
     error,
+    ...(stepCap ? { cut: true } : {}),
   };
 }
 
@@ -1381,6 +1401,7 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
       finalText: summary.finalText,
       partialText: summary.partialText,
       partialNote: summary.partialNote,
+      ...(summary.cut ? { cut: true } : {}),
       exitCode: outcome.code,
       error: childModelRefusal(request.agent.name, request.model, stderr, request.login) ?? summary.error,
       transcriptPath: outputPath,
@@ -1587,6 +1608,9 @@ interface RetainedFinishedAgent {
   limit: number;
   lastResult?: ChildResult;
   lastLatestTool?: string;
+  cut?: boolean;
+  /** The main session was told once to continue this cut agent instead of starting a new one. */
+  told?: boolean;
 }
 
 interface SyncAgentEntry {
@@ -1814,7 +1838,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     const ttl = finishedAgentTtlMs();
     for (const [id, retained] of retainedAgents) {
       if (keep.has(id)) continue;
-      if (now - retained.finishedAt < ttl) continue;
+      if (now - retained.finishedAt < (retained.cut ? Math.max(ttl, CUT_STALE_MS) : ttl)) continue;
       retainedAgents.delete(id);
       cleanupStepCapFile(retained.meta.stepsFile);
     }
@@ -1896,7 +1920,9 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     const statusOutput = stopped
       ? `Subagent ${entry.agent} (${entry.spawnId}) stopped by user.`
       : `Subagent ${entry.agent} (${entry.spawnId}) ${result.status}.\n${formatSubagentOutput(result)}`;
-    const content = userSection ? `${userSection}\n\n${statusOutput}` : statusOutput;
+    const note = retainedAgents.get(entry.spawnId)?.cut
+      ? `\n\n${cutNote(entry.agent, entry.spawnId, extendedStepCap(entry.baseStepCap, messageCount(entry)))}` : "";
+    const content = (userSection ? `${userSection}\n\n${statusOutput}` : statusOutput) + note;
     const details = {
       ...result,
       spawnId: entry.spawnId,
@@ -2128,6 +2154,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           limit: runLimit,
           lastResult: result,
           lastLatestTool: entry.latestTool,
+          cut: Boolean(result.cut) && entry.agent !== "juror",
         });
       } else {
         retainedAgents.delete(entry.spawnId);
@@ -2461,6 +2488,14 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         } else {
           heldItems = ownOpenRows(work.issue.id);
         }
+      }
+      // Once per cut agent: one that finished on its very last step looks the same, and the order can be other work.
+      const held = [...retainedAgents.values()].filter((retained) => retained.cut && !retained.told &&
+        retained.meta.agent === agent.name && retained.meta.ownerSession === ownerSession &&
+        retained.meta.issueId === heldIssueId && Date.now() - retained.finishedAt <= CUT_STALE_MS);
+      if (held.length) {
+        for (const retained of held) retained.told = true;
+        return subagentRefusal(agent.name, cutRefusal(agent.name, held.map((retained) => retained.meta.spawnId)));
       }
       const spawnId = `wf-${Date.now()}-${randomBytes(4).toString("hex")}`;
       let limit = slots.limit;
