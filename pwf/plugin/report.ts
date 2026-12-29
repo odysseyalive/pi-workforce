@@ -57,6 +57,7 @@ const PLAIN_WHERE: Record<string, string> = {
   queue_item: "a work item could not be saved",
   handoff_model: "the model of the handoff could not be saved or selected",
   memory: "the project memory could not be read",
+  jury_record: "the earlier turns could not be read; the juror judges without them",
   heavy: "the heavy queue is unavailable; the command runs without it",
   background_sample: "background jobs could not be checked",
   background_delivery: "a background result could not be delivered",

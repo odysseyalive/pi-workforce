@@ -31,7 +31,7 @@ import { registerClaudeSessionHooks, registerClaudeStopHooks } from "./session-h
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
 import { handoffToLoad, onCommandLine, registerHandoffModel } from "./handoff-model.ts";
 import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile, finishedReleasedRows, noteHeldTurn, settleReleased } from "./issues.ts";
-import { continuationReason, INCIDENT_QUESTIONS, incidentJurors, isJudged, judgeAndRecord, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
+import { continuationReason, INCIDENT_QUESTIONS, incidentJurors, isJudged, judgeAndRecord, recordEnd, shouldContinue, verdictRecord, type EvidenceRow, type SessionRecord } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
 import { startOneCopy } from "./one-copy.ts";
@@ -345,6 +345,8 @@ function start(pi: ExtensionAPI): void {
   const skipGateTurn = new Set<string>();
   const widenFired = new Map<string, Set<string>>();
   const rowEvidenceStarts = new Map<string, Map<string, number>>();
+  // The last session entry before the evidence of the current turn, null for the first turn.
+  const turnStarts = new Map<string, string | null>();
   const failedAttempts = new Map<string, Map<string, number>>();
   const askRowCalls = new Map<string, Map<string, { ids: Set<string>; rows: any[] }>>();
   const askWidenRows = new Map<string, Set<string>>();
@@ -399,6 +401,11 @@ function start(pi: ExtensionAPI): void {
     }
     channels.set(session, emptyChannels());
     evidence.set(session, []);
+    turnStarts.delete(session);
+    try {
+      const leaf = ctx.sessionManager.getLeafId?.();
+      if (leaf !== undefined) turnStarts.set(session, leaf);
+    } catch (error) { degrade(ctx, "jury_record", error); }
     if (!kept.includes(juryRowKeys.get(session) ?? "")) {
       juryRounds.set(session, 0);
       juryRowKeys.delete(session);
@@ -1159,6 +1166,31 @@ function start(pi: ExtensionAPI): void {
     } catch (error) { degrade(ctx, "jury_unjudged_record", error); }
     return record;
   }
+  /** Where the record of a reply that is judged now ends. A held check keeps only this. */
+  function recordMark(ctx: ExtensionContext, session: string): { end: string | null; known: boolean; error?: string } | undefined {
+    if (typeof ctx.sessionManager?.getBranch !== "function") return undefined;
+    try { return recordEnd(ctx.sessionManager.getBranch(), turnStarts.get(session)); }
+    catch (error) {
+      degrade(ctx, "jury_record", error);
+      return { end: null, known: turnStarts.has(session), error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+  /** The session up to that mark. Without it the jury still judges, and is told that turns are missing. */
+  function recordUpTo(ctx: ExtensionContext, mark: ReturnType<typeof recordMark>): SessionRecord | undefined {
+    if (!mark) return undefined;
+    if (mark.error) return { entries: [], turnKnown: mark.known, error: mark.error };
+    if (mark.end === null) return undefined;
+    try {
+      const branch = ctx.sessionManager.getBranch(mark.end);
+      const last = branch.findIndex((entry) => entry.id === mark.end);
+      if (last < 0) throw new Error(`session entry ${mark.end} not found`);
+      const file = ctx.sessionManager.getSessionFile();
+      return { entries: branch.slice(0, last + 1), turnKnown: mark.known, ...(file && existsSync(file) ? { file } : {}) };
+    } catch (error) {
+      degrade(ctx, "jury_record", error);
+      return { entries: [], turnKnown: mark.known, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
   function addPendingJury(ctx: ExtensionContext, snapshot: any): void {
     for (const [key, entry] of [...pendingJury.entries()]) {
       if (entry && entry.session === snapshot.session && entry.issueId === snapshot.issueId) {
@@ -1245,6 +1277,7 @@ function start(pi: ExtensionAPI): void {
                 ? { sources: snapshot.sources } : {}) },
             earlierReplies: snapshotEarlierReplies,
             missing: Array.isArray(snapshot.missing) ? snapshot.missing : [],
+            record: recordUpTo(ctx, snapshot.recordMark),
             trips: Array.isArray(snapshot.trips) ? snapshot.trips : [],
             sampled: Boolean(snapshot.sampled), model: `${ctx.model.provider}/${ctx.model.id}`, login: ctx.model.provider,
             thinking: ctx.thinkingLevel, agentDir: agentDir(),
@@ -2277,6 +2310,7 @@ function start(pi: ExtensionAPI): void {
             carried: decision.carried ?? null,
             seatOnly: Boolean(decision.seatOnly),
             missing: missingChannels, counts: { ...seenCounts }, unused, rounds,
+            recordMark: recordMark(ctx, session),
             turn: (event as any).turnIndex ?? (event as any).turn ?? null,
           };
           if (ownSessionBusy(ctx, session)) {
@@ -2291,6 +2325,7 @@ function start(pi: ExtensionAPI): void {
               issue: { ...targetIssue, id: targetId, kinds: useKinds, senses: useSenses },
               ask: askText, reply, evidence: seenRows, docket, missing: missingChannels,
               earlierReplies: earlierRepliesOf(targetIssue),
+              record: recordUpTo(ctx, snapshot.recordMark),
               trips: decision.trips, sampled: decision.sampled,
               model: `${ctx.model.provider}/${ctx.model.id}`, login: ctx.model.provider, thinking: ctx.thinkingLevel,
               agentDir: agentDir(), sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
@@ -3321,6 +3356,7 @@ function start(pi: ExtensionAPI): void {
     loops.delete(session);
     widenFired.delete(session);
     rowEvidenceStarts.delete(session);
+    turnStarts.delete(session);
     askRowCalls.delete(session);
     askWidenRows.delete(session);
     issueInputText.delete(session);
