@@ -536,7 +536,8 @@ test("S2 non-auto-wrapped commands are observed, silent commands register nothin
 test("S2 leftover script end produces a background notice and keeps the session busy while running", { concurrency: false, timeout: 20000 }, async (t) => {
   const { project } = isolated(t);
   installScriptSidecars(project);
-  process.env.WORKFORCE_BG_NOTIFY_MS = "40";
+  // Long: the timer that wakes a quiet session must not take the notice before the prompt does.
+  process.env.WORKFORCE_BG_NOTIFY_MS = "60000";
   writeSlowScript(project, "slow_finish.py");
   const session = "ses-s2-end";
   const harness = scriptGuardHarness(project, session);
