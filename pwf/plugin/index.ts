@@ -112,6 +112,9 @@ interface AgentOverlayController {
   listAgents: () => any[];
 }
 
+/** The process id of the outermost Pi with Workforce, for every program that it starts. */
+const OUTER_PID = "PI_WORKFORCE_OUTER_PID";
+
 export default function workforce(pi: ExtensionAPI): void {
   startOneCopy(pi, start);
 }
@@ -120,6 +123,7 @@ function start(pi: ExtensionAPI): void {
   process.env.PWF_WORKFORCE_EXTENSION = fileURLToPath(import.meta.url);
   // A shell line of a skill uses the variable as it is; a ~ in it would be a folder of the project there.
   if (process.env[AGENT_DIR_VARIABLE]) process.env[AGENT_DIR_VARIABLE] = agentDir();
+  process.env[OUTER_PID] ??= String(process.pid);
   registerTuiLineRenderers(pi);
   let activityChanged: ((ctx: ExtensionContext, session: string, reason?: string) => void) | undefined;
   const reportActivityChange = (ctx: any, session: string, reason?: string) => {
@@ -3078,8 +3082,8 @@ function start(pi: ExtensionAPI): void {
     }
     const scope: ModelModeScope = rawScope === "project" || rawScope === "--project" ? "project" : "all";
     // Only a window has a user at it. Into the other modes any shell command of the model can type
-    // too: a Pi that it starts has the id of the session around it.
-    const typed = !byModel && (ctx.mode === "tui" || scope === "all" && !process.env.PI_SESSION_ID);
+    // too: a Pi that it starts has the process id of this one.
+    const typed = !byModel && (ctx.mode === "tui" || scope === "all" && process.env[OUTER_PID] === String(process.pid));
     const confirm = typed ? undefined : (question: ModelConsentQuestion) => confirmModelChoice(ctx, question);
     if (action === "provider") {
       if (!rawProvider) {
@@ -3140,7 +3144,8 @@ function start(pi: ExtensionAPI): void {
     label: "Model Mode",
     description: "Show or switch the Workforce agent model mode: single inherits the session model, " +
       "anthropic uses the shared Anthropic agent map, multi uses the three models the user picked for coding, " +
-      "for design and web UI, and for general work (only the user picks them, in Pi's window). provider chooses the login used for Anthropic models, " +
+      "for design and web UI, and for general work (only the user picks them, in Pi's window). Turning on anthropic or multi and " +
+      "changing the provider asks the user in the window first. provider chooses the login used for Anthropic models, " +
       "and action provider changes only the provider. Runs the same code as /model-mode without a model turn.",
     promptSnippet: "Use model_mode to check or switch agent model modes or the Anthropic-mode provider; never edit the mode field by hand",
     promptGuidelines: [

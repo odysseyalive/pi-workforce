@@ -9,8 +9,9 @@ import { cutToWidth, screenText, visibleWidth } from "./short-text.ts";
 
 const MAX_VISIBLE = 10; // as in Pi's own /model
 const MIN_VISIBLE = 3;
-/** Two borders, title, input, count, keys, and Pi's own lines below. */
-const OTHER_LINES = 9;
+/** Two borders, title, input, count and keys, and ten lines that Pi shows around the question. What is
+ * too much for the window, Pi cuts off below. */
+const OTHER_LINES = 6 + 10;
 
 interface ModelRow {
   provider: string;

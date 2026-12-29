@@ -66,7 +66,7 @@ function restoreEnv(name: string, value: string | undefined): void {
 
 function isolated(t: any) {
   const keys = new Set<string>(["HOME", "PI_CODING_AGENT_DIR", "PATH", "WORKFORCE_SUBAGENTS_DIR",
-    "PWF_AGENT_MODELS_FILE", "PWF_TEST_ARGV", "PWF_TEST_STARTS", "PWF_TEST_RELEASE", "PI_SESSION_ID"]);
+    "PWF_AGENT_MODELS_FILE", "PWF_TEST_ARGV", "PWF_TEST_STARTS", "PWF_TEST_RELEASE", "PI_WORKFORCE_OUTER_PID"]);
   for (const key of Object.keys(process.env)) {
     if (key.startsWith("PI_WORKFORCE_") || key.startsWith("PWF_")) keys.add(key);
   }
@@ -2560,15 +2560,12 @@ test("a Pi that the model starts from its shell cannot type the command for the 
   const { agent, project } = isolated(t);
   const paths = modelModesPaths(project, agent);
   const h = await toolSession(t, project, "Use these models", { mode: "rpc" });
-  const session = process.env.PI_SESSION_ID;
-  try {
-    process.env.PI_SESSION_ID = "outer";
-    assert.match(await h.modelMode("anthropic"), /^Only the user can switch/);
-    assert.equal(existsSync(paths.user), false);
-  } finally { restoreEnv("PI_SESSION_ID", session); }
-  delete process.env.PI_SESSION_ID;
+  assert.equal(process.env.PI_WORKFORCE_OUTER_PID, String(process.pid), "every program that this Pi starts can see it");
+  process.env.PI_WORKFORCE_OUTER_PID = "1";
+  assert.match(await h.modelMode("anthropic"), /^Only the user can switch/);
+  assert.equal(existsSync(paths.user), false);
+  process.env.PI_WORKFORCE_OUTER_PID = String(process.pid);
   assert.match(await h.modelMode("anthropic"), /Model mode set to anthropic for all projects/, "a program that drives Pi speaks for its user");
-  restoreEnv("PI_SESSION_ID", session);
 });
 
 test("logins and models that an extension brings are not offered, and a pick of one says why", { concurrency: false }, async (t) => {
@@ -2661,13 +2658,13 @@ test("the models stay in sight with many agents and in a low window", { concurre
   const { modelPicker } = await import("../pwf/plugin/model-picker.ts");
   const rows = Array.from({ length: 40 }, (_row, index) => ({ provider: "login", id: `model-${index}`, notes: [] }));
   const many = Array.from({ length: 150 }, (_row, index) => `agent-number-${index}`);
-  for (const [names, height, width, shows] of [[many, 40, 60, 10], [many, 16, 60, 3], [["coder"], 12, 60, 3], [["x".repeat(900)], 24, 120, 8], [["coder", "tester"], 50, 120, 10]] as Array<[string[], number, number, number]>) {
+  for (const [names, height, width, shows] of [[many, 40, 60, 10], [many, 16, 60, 3], [["coder"], 12, 60, 3], [["x".repeat(900)], 24, 120, 5], [many, 24, 60, 3], [["coder"], 24, 60, 6], [["coder", "tester"], 50, 120, 10]] as Array<[string[], number, number, number]>) {
     const component = modelPicker(await import("@earendil-works/pi-tui"), { requestRender() {}, terminal: { rows: height } },
       { fg: (_color: string, text: string) => text, bold: (text: string) => text }, { matches: () => false }, () => {},
       { title: "Coding", detail: "For ", names, rows, selected: 20, notes: ["The model asks for multi mode. Only you pick the models."] });
     const lines = component.render(width);
     const label = `${names.length} agents, ${height} rows:\n${lines.join("\n")}`;
-    assert.ok(lines.length <= height - 3, label);
+    assert.ok(lines.length <= Math.max(9, height - 10), label);
     assert.ok(lines.filter((line: string) => /model-\d+ \[login\]/.test(line)).length >= shows, label);
     assert.ok(lines.some((line: string) => line.startsWith("\u2192 model-20 ")), label);
     if (names === many && height === 40) assert.match(lines.join(" "), /For agent-number-0, .* and 14\d more /);

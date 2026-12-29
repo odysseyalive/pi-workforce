@@ -1165,7 +1165,7 @@ export function modelModeBashWriteReason(cwd: string, command: string): string |
     if (mentions(hit.text, "mode")) return MODEL_MODE_TOOL_REASON;
   }
   // A redirection whose target is in sight is no write to the file: it would be a hit.
-  text = text.replace(/\d*>{1,2}(?:&\d|\s*[\w./~-]+(?=\s|$))/g, " ");
+  text = text.replace(/\d*>{1,2}(?:&\d|\s*[\w./~-]+(?=[\s;|&)]|$))/g, " ");
   if (!hits.length && /model-modes\.json/.test(text) && mentions(text, "mode")
     && /(?:>|>>|\btee\b|\bsed\b[^\n]*\s-i|\bperl\b[^\n]*\s-i|write_text|write_bytes|writeFile|json\.dump|\bopen\s*\([^)]*['"][wax])/.test(text)) {
     return MODEL_MODE_TOOL_REASON;
