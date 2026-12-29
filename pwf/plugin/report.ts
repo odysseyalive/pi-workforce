@@ -20,6 +20,8 @@ export interface ReportDegradeOptions {
   message?: string;
   short?: string;
   stderrLine?: string;
+  /** The answer to something the user typed: shown every time, not once per session. */
+  answer?: boolean;
 }
 
 export interface ReportNoticeOptions {
@@ -262,7 +264,7 @@ export function reportDegrade(options: ReportDegradeOptions): void {
   }
   const identity = identityKey(cwd, session);
   const dedupeKey = `${where}\n${message}`;
-  if (duplicate(identity, dedupeKey)) return;
+  if (duplicate(identity, dedupeKey) && !options.answer) return;
   const item: PendingItem = {
     kind: "warning",
     text: options.short ? String(options.short) : plainWarning(where, message),

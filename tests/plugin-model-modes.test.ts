@@ -2621,7 +2621,13 @@ test("a typed /model-mode single gets the user out of a broken settings file", {
     [paths.user, JSON.stringify({ mode: "multi", agents: 7 }), {}], [paths.user, "[]", {}],
   ] as Array<[string, string, any]>) {
     put(path, text);
-    assert.match(await h.modelMode("status"), /\/model-mode single always works: it keeps a broken settings file under another name\./);
+    for (const words of ["status", "status", "anthropic", "multi", "multi", "provider paid"]) {
+      const before = h.notices.length;
+      const answer = await h.modelMode(words);
+      assert.equal(h.notices.length, before + 1, `one answer, every time: ${words}`);
+      assert.ok(answer.startsWith(`/model-mode ${words} did nothing: model modes override ${path}`), answer);
+      assert.ok(answer.endsWith("\nTo get out of it, type /model-mode single. The broken file is kept under another name."), answer);
+    }
     const said = await h.modelMode("single");
     assert.deepEqual(readFile(paths.user), { ...rest, mode: "single" });
     assert.equal(kept(path).length, 1);
@@ -2631,6 +2637,10 @@ test("a typed /model-mode single gets the user out of a broken settings file", {
     rmSync(join(path, "..", kept(path)[0]));
   }
   // The other file of the two blocks as well.
+  put(paths.project, "{ not json");
+  assert.match(await h.modelMode("status"), /project\/\.pi\/workforce\/model-modes\.json is not valid JSON: .*\nTo get out of it, type \/model-mode single --project\./);
+  assert.match(await h.modelMode("single --project"), /The file is kept as /);
+  rmSync(join(paths.project, "..", kept(paths.project)[0]));
   put(paths.project, "{ not json");
   assert.match(await h.modelMode("single --all"), /The file is kept as /);
   assert.equal(existsSync(paths.project), false);

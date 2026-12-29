@@ -262,7 +262,9 @@ model", "use my three models", "which login do my agents use?", "which models do
   again; no auth file is read or key requested in chat. Switching to `single` never validates a
   login or model list and always succeeds when you type it, even when the project choice was
   `anthropic` and the provider login is gone. A settings file that cannot be read is kept beside the
-  new one as `model-modes.json.broken-<time>`, and the answer names it.
+  new one as `model-modes.json.broken-<time>`, and the answer names it. Every other command says each
+  time which file it cannot read, what is wrong with it, and to type `/model-mode single`, or
+  `/model-mode single --project` for a project's file.
 - Billing lines belong to each provider in use, including an anthropic fallback, and multiple
   lines are joined. For `anthropic` the line is exactly: "Billing: with a Claude subscription
   login, Pi's use is billed per token as extra usage, not from your plan limits

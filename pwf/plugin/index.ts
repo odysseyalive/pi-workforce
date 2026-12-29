@@ -19,7 +19,7 @@ import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts"
 import { AGENT_DIR_VARIABLE, agentDir, ownProgram, ownPrompt } from "./config.ts";
 import { confirmModelChoice } from "./model-consent.ts";
 import { askModelPicks } from "./model-picker.ts";
-import { brokenHandbookLines, loadModelModes, renderModelModeStatus, setModelMode, type ModelConsentQuestion, type ModelMode, type ModelModeScope, type ModelPicks } from "./model-modes.ts";
+import { brokenHandbookLines, loadModelModes, modelModesPaths, renderModelModeStatus, scopedModeCommand, setModelMode, type ModelConsentQuestion, type ModelMode, type ModelModeScope, type ModelPicks } from "./model-modes.ts";
 import { delegationReminder, file_change, inChildSession, isCountedTool, isSubagentTool, INLINE_REASON, REMINDER_EVERY, workItemIdentity, type WorkItemGuardState } from "./dispatch-guard.ts";
 import { blockerScope, blockingSenses, claimWidenFire, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck, reasonFor, widenFireKey } from "./gate.ts";
 import { listInstruments, unusedInstruments, usedSources } from "./instruments.ts";
@@ -3242,11 +3242,11 @@ function start(pi: ExtensionAPI): void {
         const outcome = await executeModelMode(first, scope, provider, ctx, false, choose);
         notify(ctx, outcome.text, outcome.kind);
       } catch (error) {
-        degrade(ctx, "model_mode_command", error);
         const reason = screenText(error instanceof Error ? error.message : error);
-        if (/model modes override/.test(reason)) {
-          notify(ctx, `${reason}\n/model-mode single always works: it keeps a broken settings file under another name.`, "warning");
-        }
+        const scope = reason.includes(modelModesPaths(ctx.cwd).project) ? "project" : undefined;
+        const message = `/model-mode ${args} did nothing: ${reason}` + (/^model modes override/.test(reason)
+          ? `\nTo get out of it, type ${scopedModeCommand("single", scope)}. The broken file is kept under another name.` : "");
+        reportDegrade({ ctx, where: "model_mode_command", error, short: message, stderrLine: message, answer: true });
       }
     },
   });
