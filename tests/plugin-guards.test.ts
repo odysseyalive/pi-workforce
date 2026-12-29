@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createAskFile } from "../pwf/plugin/asks.ts";
 import { backgroundGraceMs, extractBackgroundLog, extractBackgroundPid, isBackgroundCommand, isLongScriptCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand } from "../pwf/plugin/background.ts";
 import { dispatchBlockReason } from "../pwf/plugin/dispatch.ts";
@@ -12,6 +13,7 @@ import { isFetchCommand, isJurorRole, isProtectedBashWrite, isTestCommand, juror
 import { commandDigest, heavyAdvisory, heavyLane, isHeavyCommand, isHeavyReleaseCommand, releaseAdvisory, waitForHeavySlot } from "../pwf/plugin/heavy.ts";
 import { readMemory } from "../pwf/plugin/memory.ts";
 import { parsePeerEnvelope, peerFrom, peerWords } from "../pwf/plugin/peer.ts";
+import { gitCleanReaches } from "../pwf/plugin/removal-check.ts";
 import { ownInstall } from "./own-install.ts";
 
 function isolated(t: any): string {
@@ -2343,4 +2345,19 @@ test("peer envelopes are cleaned and the issue keeps peer metadata", () => {
   const file = createAskFile("i1", "From peer-1: Inspect the fixture");
   assert.deepEqual(file.items, []);
   assert.equal(file.prompt, "From peer-1: Inspect the fixture");
+});
+
+test("asking git what a clean would remove starts no program of the project", (t) => {
+  const top = mkdtempSync(join(tmpdir(), "pwf-clean-"));
+  t.after(() => rmSync(top, { recursive: true, force: true }));
+  const table = fileURLToPath(new URL("fixtures/handoff-origin/cases.py", import.meta.url));
+  const { ran, cases } = JSON.parse(execFileSync("python3", ["-B", table, top], { encoding: "utf8" }));
+  const reaches = (name: string) => {
+    const { project } = cases.find((row: any) => row.name === name);
+    return gitCleanReaches(["clean", "-fdx"], project, [join(project, ".pi", "workforce")]);
+  };
+  assert.equal(reaches("sparse index, tree gone, a remote that promises it"), undefined, "an error is no answer");
+  assert.equal(reaches("settings that name programs"), false);
+  assert.equal(reaches("a sparse checkout"), true);
+  assert.equal(existsSync(ran), false);
 });

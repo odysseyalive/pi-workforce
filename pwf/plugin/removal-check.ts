@@ -17,8 +17,8 @@ export const GIT_FAILED = /^(?:error|fatal):/m;
 
 function ask(program: string, args: string[], cwd: string): string | undefined {
   const result = spawnSync(program, args, { cwd, encoding: "utf8", timeout: TIMEOUT_MS, maxBuffer: MAX_OUTPUT,
-    stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C" } });
-  return result.error || result.status !== 0 ? undefined : result.stdout;
+    stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...GIT_ASKS } });
+  return result.error || result.status !== 0 || GIT_FAILED.test(result.stderr) ? undefined : result.stdout;
 }
 
 const isAbove = (folder: string, path: string): boolean => {
