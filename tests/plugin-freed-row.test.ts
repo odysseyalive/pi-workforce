@@ -1106,7 +1106,7 @@ test("every rebuild of the issue's rows keeps the mark", SLOW, async (t) => {
   assert.equal(peer.issue.peer?.show, "1234-5678");
   markAskRow(held.project, held.session, peer.issue.id, { item: peer.issue.items[0].ask, status: "waiting: user" });
   releaseUserHeld(held.project, held.session);
-  resolvePeerShow(held.project, held.session, "1234-5678", "[agent-msg from=peer-a re=x] " + TOUCH_ROW);
+  resolvePeerShow(held.project, held.session, "1234-5678", "## [peer-a -> pi 2026-01-01T09:00:00Z] #1234-5678\n" + TOUCH_ROW);
   const shown: any = loadIssue(held.project, held.session, peer.issue.id).items[0];
   assert.match(shown.ask, /Run the gateway tests now/);
   assert.ok(shown.freed);

@@ -113,15 +113,11 @@ export function parseAgentSayShow(output: string): ShownMailboxMessage[] {
   return entries;
 }
 
-/** The shown mailbox body for one id; tolerates a raw body when no mailbox header is present. */
+/** The shown mailbox body for one id. Without its mailbox header the output is some other text, as
+ * when the message went into a file. */
 export function shownPeerBody(output: string, id: string): { from?: string; body: string } | undefined {
-  const entries = parseAgentSayShow(output);
-  const match = entries.find((entry) => entry.id === id);
-  if (match) return { ...(match.from ? { from: match.from } : {}), body: match.body };
-  if (entries.length) return undefined;
-  const raw = String(output || "").trim();
-  if (!raw || /^agent-say:/i.test(raw)) return undefined;
-  return { body: raw };
+  const match = parseAgentSayShow(output).find((entry) => entry.id === id);
+  return match && { ...(match.from ? { from: match.from } : {}), body: match.body };
 }
 
 function shellCodeArgument(args: string[]): string | undefined {
