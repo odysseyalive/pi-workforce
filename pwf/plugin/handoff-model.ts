@@ -133,11 +133,19 @@ export function handoffToLoad(cwd: string, text: string): NamedHandoff | undefin
 
 /** The nearest folder at or above this one with a .git. A clone cannot bring a .git, but it can bring
  * a folder that git takes for a repository, with settings of its own that start programs. */
-function gitRoot(folder: string): string | undefined {
+export function gitRoot(folder: string): string | undefined {
   for (let dir = folder; ; dir = dirname(dir)) {
     if (lstatSync(join(dir, ".git"), { throwIfNoEntry: false })) return dir;
     if (dir === dirname(dir)) return undefined;
   }
+}
+
+/** What git prints at the root of a repository, started so that the project's settings and files start no program. */
+export function gitAtRoot(root: string, timeout: number, ...args: string[]): string {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) };
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]) delete env[name];
+  return execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit",
+    ...args], { cwd: root, env, encoding: "utf8", timeout, stdio: ["ignore", "pipe", "ignore"] }).trim();
 }
 
 /** True when the handoff came with the repository: git tracks it, or nobody can tell (`tracked` in
@@ -150,13 +158,9 @@ function cameWithRepository(project: string, folder: string): boolean {
     if (gitRoot(real) !== root) return true;
     if (!root) return false;
     if (real !== join(top, relative(project, folder))) return true; // a symlink on the way
-    const env: NodeJS.ProcessEnv = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) };
-    for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]) delete env[name];
-    const git = (...args: string[]): string => execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit",
-      ...args], { cwd: root, env, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return git("rev-parse", "--show-toplevel") !== root ||
+    return gitAtRoot(root, 5000, "rev-parse", "--show-toplevel") !== root ||
       // A disk that ignores case also reads a job.md as JOB.md.
-      git("ls-files", "--", ...["JOB.md", "items.json"].map((name) => `:(literal,icase)${join(relative(root, real), name)}`)) !== "";
+      gitAtRoot(root, 5000, "ls-files", "--", ...["JOB.md", "items.json"].map((name) => `:(literal,icase)${join(relative(root, real), name)}`)) !== "";
   } catch { return true; }
 }
 

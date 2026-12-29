@@ -70,6 +70,8 @@ With the path of a handoff: load its rows onto the work list, switch to its mode
 
 Without a path, or with another wish (`/handoff update PATH`), the text goes to the handoff skill: it writes a handoff, or picks up the newest one.
 
+When an open handoff names another commit than the project's current one in its `head:` line, the main session's prompt says so after the list of job folders, with the names of at most five such handoffs. Agents do not get that line. Nothing is said when git, a commit or the `head:` line is missing, or when `.pi/workforce/jobs` or the handoff is reached through a symlink.
+
 ### The model of a handoff
 
 At the end of each turn the extension writes two key lines into an open handoff that this session wrote or changed, after `account:`: `model: <provider>/<model id>` and `thinking: <level>`. Pi's session model at that moment is what they say.

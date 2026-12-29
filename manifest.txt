@@ -140,6 +140,7 @@ pwf/plugin/seating.ts	0644
 pwf/plugin/session-hooks.ts	0644
 pwf/plugin/shell-words.ts	0644
 pwf/plugin/short-text.ts	0644
+pwf/plugin/stale.ts	0644
 pwf/plugin/state.ts	0644
 pwf/plugin/stop.ts	0644
 pwf/plugin/stoplines.ts	0644

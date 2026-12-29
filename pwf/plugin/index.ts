@@ -48,6 +48,7 @@ import { HEAD, WAITING, fileRows, heldByAgent, rowKey, signature, workable } fro
 import { agentSayShowIds } from "./peer.ts";
 import { modelRowName, normalizeAgentDescription, renderCommand, renderSystemSection, renderVisibleList, renderWidget, shortAgentDescription, shortRowText } from "./worklist.ts";
 import { renderStop as renderWidenStop } from "./widenline.ts";
+import { staleHandoffLine } from "./stale.ts";
 import { groundingLine } from "./stoplines.ts";
 import { HANDOFF_ENTRY_TYPE, JURY_ENTRY_TYPE, JUDGE_STATUS_KEY, STOP_ENTRY_TYPE, WHY_ENTRY_TYPE, registerTuiLineRenderers, stopEntryData, verdictEntryData, whyEntryData } from "./tui-lines.ts";
 
@@ -1695,7 +1696,8 @@ function start(pi: ExtensionAPI): void {
             .join("\n");
       }
       const jobs = discoverJobs(ctx.cwd);
-      if (jobs.note) _event.systemPromptOptions.sections["workforce-jobs"] = jobs.note;
+      const stale = inChildSession() ? "" : staleHandoffLine(ctx.cwd);
+      if (jobs.note) _event.systemPromptOptions.sections["workforce-jobs"] = jobs.note + (stale && `\n${stale}`);
       const memory = readMemory(ctx.cwd);
       if (memory.error) degrade(ctx, "memory", new Error(memory.error));
       else if (memory.lines.length) {
