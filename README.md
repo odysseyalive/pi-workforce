@@ -6,7 +6,7 @@
 
 You use one AI assistant for everything. It writes the copy, debugs the build, reviews the design. It does all of it, and none of it well enough. You've probably noticed already: you switch models in the middle of a session without thinking about it, because the coder can't write and the writer can't debug.
 
-Pi Workforce turns that instinct into a company. One command installs a team, each with a handbook and a lane to stay in, and you hire the rest as your project needs them. By default every employee runs on the model you already picked in Pi; an opt-in Anthropic mode can give each default agent its own model from one shared map. Nothing closes on a claim alone: not "looks good," evidence has to show up.
+Pi Workforce turns that instinct into a company. One command installs a team, each with a handbook and a lane to stay in, and you hire the rest as your project needs them. By default every employee runs on the model you already picked in Pi; an opt-in Anthropic mode can give each default agent its own model from one shared map. Or pick three models yourself, one for coding, one for design and one for everything else. Nothing closes on a claim alone: not "looks good," evidence has to show up.
 
 > **PAIRS WELL WITH:** [e2e-proof-mcp](https://github.com/odysseyalive/e2e-proof-mcp) (formerly playwright-mcp). Web-facing employees are the hardest to hire, because clicking around a page rarely leaves behind a clean pass-or-fail signal the way finished code does. This tool records you logging into a site once, then turns that recording into a repeatable test the employee can run, so the proof is a test that passes, not a model's say-so. It also opens and reads web pages for them.
 
