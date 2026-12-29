@@ -1,0 +1,169 @@
+// The write and edit tools and a block that the user marked immutable, through the registered
+// tool_call handler. The guard only answers: the file on disk is never changed here.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { registerGuards } from "../pwf/plugin/guards.ts";
+
+const OPEN = "<!-- origin: user | immutable: true -->";
+const CLOSE = "<!-- /origin -->";
+const BLOCK = [OPEN, "This paragraph belongs to the user.", "A second protected line.", CLOSE].join("\n");
+const DOC = ["# Notes", "", BLOCK, "", "Free text below.", ""].join("\n");
+
+const VARIABLES = ["HOME", "PI_CODING_AGENT_DIR", "PI_WORKFORCE_CHILD", "PI_WORKFORCE_DEPTH", "PI_WORKFORCE_JUROR"];
+
+function host(t: any) {
+  const previous = new Map(VARIABLES.map((name) => [name, process.env[name]]));
+  const root = mkdtempSync(join(tmpdir(), "pwf-directives-test-"));
+  for (const name of VARIABLES) delete process.env[name];
+  process.env.HOME = join(root, "home");
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  t.after(() => {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const project = join(root, "project");
+  mkdirSync(process.env.HOME, { recursive: true });
+  mkdirSync(project);
+  const handlers = new Map<string, any>();
+  registerGuards({ on(event: string, handler: any) { handlers.set(event, handler); } } as any, {});
+  const ctx = { cwd: project, hasUI: false, sessionManager: { getSessionId: () => "directives" }, ui: { notify() {} } };
+  const file = join(project, "notes.md");
+  const call = (toolName: string, input: any, more: any = {}) =>
+    handlers.get("tool_call")({ toolName, toolCallId: "call-1", input, ...more }, ctx);
+  return { root, project, file, call,
+    async refused(before: string, toolName: string, input: any, more?: any) {
+      writeFileSync(file, before);
+      const result = await call(toolName, { path: "notes.md", ...input }, more);
+      assert.equal(result?.block, true, JSON.stringify(input));
+      assert.match(result.reason, /^P03_GUARD_IMMUTABLE_BLOCK: /);
+      assert.equal(readFileSync(file, "utf8"), before);
+      return result.reason as string;
+    },
+    async allowed(before: string, toolName: string, input: any) {
+      writeFileSync(file, before);
+      assert.equal(await call(toolName, { path: "notes.md", ...input }), undefined, JSON.stringify(input));
+    } };
+}
+
+const edit = (oldText: string, newText: string) => ({ edits: [{ oldText, newText }] });
+
+test("a change inside the block is refused, and the refusal names the block", { concurrency: false }, async (t) => {
+  const { refused } = host(t);
+  const reason = await refused(DOC, "edit", edit("second protected", "second changed"));
+  assert.match(reason, /notes\.md/);
+  assert.match(reason, /lines 3-6/);
+  assert.match(reason, /"This paragraph belongs to the user\."/);
+  assert.match(reason, /Do not retry this edit\. Edit around the block, or state in one line why the block itself must change and let the user make that edit\.$/);
+  await refused(DOC, "edit", { oldText: "second protected", newText: "second changed" });
+  const long = DOC.replace("This paragraph", "word ".repeat(80));
+  assert.ok((await refused(long, "edit", edit("second protected", "x"))).length < 500);
+});
+
+test("an insertion, a deletion and a removed marker are refused", { concurrency: false }, async (t) => {
+  const { refused } = host(t);
+  await refused(DOC, "edit", edit("user.\nA second", "user.\nInjected.\nA second"));
+  await refused(DOC, "edit", edit(BLOCK + "\n", ""));
+  await refused(DOC, "edit", edit(OPEN + "\n", ""));
+  await refused(DOC, "edit", edit(CLOSE, ""));
+  await refused(DOC, "edit", edit("immutable: true", "immutable: false"));
+  await refused(DOC, "edit", edit(OPEN, "  " + OPEN));
+});
+
+test("a whole-file write that drops, changes, reorders or thins out blocks is refused", { concurrency: false }, async (t) => {
+  const { refused, allowed } = host(t);
+  await refused(DOC, "write", { content: "# Notes\n" });
+  await refused(DOC, "write", { content: DOC.replace("second", "third") });
+  const other = BLOCK.replace("second", "other");
+  await refused(BLOCK + "\n" + other + "\n", "write", { content: other + "\n" + BLOCK + "\n" });
+  await refused(BLOCK + "\n" + BLOCK + "\n", "write", { content: BLOCK + "\n" });
+  await allowed(BLOCK + "\n" + other + "\n", "write", { content: "New top.\n" + BLOCK + "\nBetween.\n" + other });
+});
+
+test("one of two edits inside the block refuses the call", { concurrency: false }, async (t) => {
+  const { refused } = host(t);
+  await refused(DOC, "edit", { edits: [
+    { oldText: "Free text", newText: "Other text" }, { oldText: "belongs to", newText: "is for" }] });
+  await refused(DOC, "edit", { ...edit("Free text", "Other text"), oldText: "belongs to", newText: "is for" });
+});
+
+test("an edit whose result cannot be told is refused only in a file with a block", { concurrency: false }, async (t) => {
+  const { refused, allowed } = host(t);
+  for (const oldText of ["not there", "o", "Free text  below."]) {
+    assert.match(await refused(DOC, "edit", edit(oldText, "x")), /each old text exactly as it is there, once/);
+    await allowed("Free text below. o o\n", "edit", edit(oldText, "x"));
+  }
+});
+
+test("changes outside the block, next to it, and new blocks are allowed", { concurrency: false }, async (t) => {
+  const { allowed } = host(t);
+  await allowed(DOC, "edit", edit("Free text below.", "Changed."));
+  await allowed(DOC, "edit", edit("# Notes\n\n", "# Notes\nDirectly before.\n"));
+  await allowed(DOC, "edit", edit("\n\nFree", "\nDirectly after.\nFree"));
+  await allowed(DOC, "edit", edit("Free text below.", BLOCK.replace("second", "new")));
+  await allowed(DOC, "edit", edit(BLOCK, "Before.\n" + BLOCK + "\nAfter."));
+  await allowed(DOC, "write", { content: BLOCK });
+});
+
+test("a file without a block, an indented marker and an unclosed block are free", { concurrency: false }, async (t) => {
+  const { allowed, call } = host(t);
+  await allowed("# Notes\ntext\n", "edit", edit("text", "x"));
+  await allowed("# Notes\ntext\n", "write", { content: "" });
+  await allowed(BLOCK.replace(/^/gm, "  "), "edit", edit("second", "x"));
+  await allowed(OPEN + "\ntext\n", "edit", edit("text", "x"));
+  await allowed(DOC.replace("immutable: true", "immutable: false"), "edit", edit("second", "x"));
+  assert.equal(await call("write", { path: "new.md", content: BLOCK }), undefined);
+});
+
+test("a CRLF file and one with a byte order mark: outside is free, inside is not", { concurrency: false }, async (t) => {
+  const { allowed, refused } = host(t);
+  for (const before of [DOC.replace(/\n/g, "\r\n"), "\uFEFF" + BLOCK + "\n\nFree text below.\n"]) {
+    await allowed(before, "edit", edit(CLOSE + "\n\nFree text", CLOSE + "\n\nOther\ntext"));
+    await allowed(before, "edit", edit("Free text", "Other text"));
+    assert.match(await refused(before, "edit", edit("user.\nA second", "user.\nA third")), /"This paragraph/);
+    await allowed(before, "write", { content: DOC });
+  }
+});
+
+test("the file is found the way Pi finds it", { concurrency: false }, async (t) => {
+  const { root, project, call } = host(t);
+  const inside = edit("second protected", "x");
+  writeFileSync(join(root, "home", "own.md"), DOC);
+  writeFileSync(join(project, "@at.md"), DOC);
+  symlinkSync(join(root, "home", "own.md"), join(project, "link.md"));
+  for (const path of ["~/own.md", join(root, "home", "own.md"), "../home/own.md", "link.md", "@at.md"]) {
+    assert.match((await call("edit", { path, ...inside }))?.reason ?? "", /^P03_GUARD_IMMUTABLE_BLOCK: /, path);
+  }
+});
+
+test("a file that cannot be read says nothing", { concurrency: false }, async (t) => {
+  const { project, file, call } = host(t);
+  mkdirSync(join(project, "folder"));
+  assert.equal(await call("edit", { path: "folder", ...edit("a", "b") }), undefined);
+  writeFileSync(file, DOC);
+  chmodSync(file, 0);
+  if (process.getuid?.() !== 0) assert.equal(await call("edit", { path: "notes.md", ...edit("second", "x") }), undefined);
+  chmodSync(file, 0o600);
+});
+
+test("a failure of the check is reported and does not stop the write", { concurrency: false }, async (t) => {
+  const { project, file, call } = host(t);
+  writeFileSync(file, DOC);
+  const input = { path: "notes.md", get edits(): any { throw new Error("no edits today"); } };
+  assert.equal(await call("edit", input), undefined);
+  assert.match(readFileSync(join(project, ".pi", "workforce", "ledger", "directives.jsonl"), "utf8"), /"directives".*no edits today/);
+});
+
+test("a call from codemode and one in a child agent are refused too", { concurrency: false }, async (t) => {
+  const { refused } = host(t);
+  await refused(DOC, "edit", edit("second", "x"), { parentToolCallId: "call-codemode" });
+  await refused(DOC, "write", { content: "" }, { parentToolCallId: "call-codemode" });
+  process.env.PI_WORKFORCE_CHILD = "coder";
+  process.env.PI_WORKFORCE_DEPTH = "1";
+  await refused(DOC, "edit", edit("second", "x"));
+  await refused(DOC, "write", { content: "" });
+});

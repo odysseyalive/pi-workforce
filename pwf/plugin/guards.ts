@@ -9,6 +9,7 @@ import { dispatchBlockReason } from "./dispatch.ts";
 import { approvalBashReason } from "./approval-guard.ts";
 import { approvalWriteReason } from "./hook-approval.ts";
 import { followLinks, globMatcher, toolTargetPath } from "./deny-rules.ts";
+import { immutableBlockReason, plainText } from "./directives.ts";
 import { inPlaceEditTargets, nodeWriteTargets, pythonWriteTargets, realPath } from "./dispatch-guard.ts";
 import { findHookProject } from "./hooks.ts";
 import { askOwnSettings, settingsEditDone, settingsEditOpen, settingsEditReason } from "./model-consent.ts";
@@ -991,6 +992,11 @@ function readTextIfFile(path: string): string | undefined {
   try { return readFileSync(path, "utf8"); } catch { return undefined; }
 }
 
+/** The text of an ordinary file; reading a pipe or a device could wait for ever. */
+function regularFileText(path: string): string | undefined {
+  try { return statSync(path).isFile() ? readFileSync(path, "utf8") : undefined; } catch { return undefined; }
+}
+
 const OWN_FILE_REASON =
   "Refusing to write the user's own model-modes.json from the shell: the model_mode tool switches the mode and the login, " +
   "and the edit tool changes provider and agents rows; both ask the user in Pi's window. A change made any other way is not " +
@@ -1096,8 +1102,25 @@ function ownModelModesWrite(cwd: string, toolName: string, input: any): { path: 
   if (!path || !isOwnModelModes(cwd, target)) return undefined;
   const before = readTextIfFile(path);
   if (toolName === "write") return { path, before, after: typeof input.content === "string" ? input.content : undefined };
+  return { path, before, after: editedText(before ?? "", callEdits(input)) };
+}
+
+/** All edits of a call: its list, and the older form with one old and one new text. */
+function callEdits(input: any): any[] {
   const single = typeof input.oldText === "string" ? [{ oldText: input.oldText, newText: input.newText }] : [];
-  return { path, before, after: editedText(before ?? "", [...(Array.isArray(input.edits) ? input.edits : []), ...single]) };
+  return [...(Array.isArray(input.edits) ? input.edits : []), ...single];
+}
+
+/** Why a write or edit may not go on because of a block that the user marked immutable. */
+function immutableWriteReason(cwd: string, toolName: string, input: any): string | undefined {
+  const target = String(input?.path ?? input?.file_path ?? "");
+  const text = target ? regularFileText(toolTargetPath(cwd, target)) : undefined;
+  if (text === undefined) return undefined;
+  const before = plainText(text);
+  const plain = (value: unknown) => typeof value === "string" ? plainText(value) : value;
+  const after = toolName === "write" ? plainText(String(input.content ?? ""))
+    : editedText(before, callEdits(input).map((edit) => ({ oldText: plain(edit?.oldText), newText: plain(edit?.newText) })));
+  return immutableBlockReason(target, before, after);
 }
 
 /** The text after the edits, as Pi makes it: each old text is found in the original, and once.
@@ -1637,6 +1660,10 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
       const target = String((event.input as any)?.path ?? (event.input as any)?.file_path ?? "");
       const reason = target ? protectedPathReason(ctx.cwd, target) ?? approvalWriteReason(ctx.cwd, target) : undefined;
       if (reason) return { block: true, reason: `P03_GUARD_PROTECTED_WRITE: ${reason}` };
+      let blockReason: string | undefined;
+      try { blockReason = immutableWriteReason(ctx.cwd, event.toolName, event.input); }
+      catch (error) { reportDegrade({ ctx, where: "directives", error }); }
+      if (blockReason) return { block: true, reason: `P03_GUARD_IMMUTABLE_BLOCK: ${blockReason}` };
     }
     if (event.toolName === "bash" || event.toolName === "powershell") {
       let command = String((event.input as any)?.command ?? "");

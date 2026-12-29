@@ -509,6 +509,23 @@ PYTHONDONTWRITEBYTECODE=1 python3 tools/audit_rules.py [--project DIR]
 
 Reports manifest file count, agent/skill validation, measured/documented platform counts, provenance counts, and forbidden layout paths.
 
+## Blocks you marked immutable
+
+```markdown
+<!-- origin: user | immutable: true -->
+Your own words.
+<!-- /origin -->
+```
+
+Pi's `write` and `edit` tools refuse to change or delete such a block, markers included, and to put two
+of them in another order; in the session, in its agents and from codemode. The refusal names the block and its lines.
+Everything around the block stays free, and so are new blocks. Both markers start at the first column;
+an indented marker is an example, and a block without its end marker protects nothing. In a file with
+such a block, `edit` is also refused when an old text is not there exactly once. To change the block,
+edit the file yourself.
+
+Known limit: shell commands (`sed -i`, `>`, a script) are not checked and can still change the block.
+
 ## Heavy queue/background sidecars
 
 The extension overrides Pi's built-in bash tool with an optional `description` string parameter (three to six plain words starting with a verb; no codes, ids, hashes, paths or flags) and delegates execution to `createBashTool`; rendering is inherited from the built-in renderer. Script description precedence is explicit `event.input.description` (sanitized), then a first-line `# ...` comment, then a command fallback that names the script or program (never shell words, and wait-only sleep/kill/tail loops become `Wait for running scripts`). When one bash call tracks more than one script, each row is named from its own process command (for example `Run slow_report.py`, `Run build_index.py`) instead of reusing the command-level description; a description that only says something starts in the background gives way to the per-process fallback, and the guidance asks what the script does.
