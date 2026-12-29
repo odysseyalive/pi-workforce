@@ -52,25 +52,29 @@ rows in place, and absorbs changes made with the `workforce_done` tool.
 
 ## What closes a request
 
-The session closes a request the user typed, with `workforce_done`. The plugin closes only two kinds
-itself:
+The session closes a request the user typed, with `workforce_done`; a question it answered gets the
+status `answered`. The plugin never closes one because of the reply: words cannot tell a question
+from a request. It closes only one kind itself: a request that a handoff or blueprint command opened,
+when the command put no row on the list. That one stays open when the user asked for more in the same
+command, and when the handoff folder has no `items.json`: it is split by hand then (see Handoffs).
 
-- a message that is nothing but a question, with the reply to it. A greeting, thanks or a limit on
-  the answer ("Just the number.") may stand beside the question. A message that also states a problem
-  or asks for work stays open, and so does one where the plugin is in doubt.
-- a request that a handoff or blueprint command opened for itself, when the command put no row on the
-  list. It stays open when the user asked for more in the same command, and when the handoff folder
-  has no `items.json`: that one is split by hand (see Handoffs).
-
-A message the session never split into rows stays on the list, as `tracked` once a later message is
-the current one. Name that row in `workforce_done` with a finished word to close it; any other word
+A message the session never split into rows stays on the list, as `tracked` once other work is the
+current one. Name that row in `workforce_done` with a finished word to close it; any other word
 (`standing`, `blocked`) makes it a row of the session's own.
 
-As a rule a request the user typed does not let its turn end with nothing written about it: the plugin
-says that it has not been started and continues. There are exceptions, for example a message that ends
-in a question mark, a reply that asks the user something, and the continuation cap. If the request
-still has no row when the next message comes, the plugin names it once. A message another session sent
-is neither held nor named this way, and the plugin does not close it by itself.
+A request the user typed does not let its turn end with nothing written about it: the plugin says
+that it has not been started and continues. It does not, for example, when:
+
+- the message reads as a question. A request that is worded like one is not continued either, but it
+  stays on the list;
+- the message ends in a question mark, unless it asks to go on ("can you continue?");
+- the reply asks the user something;
+- the plugin has already offered the choice to stop or go on, at the continuation cap.
+
+A message that still has no row is named once at the start of the next turn. It is named once more at
+the end of a later turn, when the rows of that turn are finished or it only answered a question; a day
+later that can be a turn of another session in the project. This second time costs an extra reply, a
+mark in time saves it. A message that another session sent is named only the second time.
 
 ## Adding a block of work
 
