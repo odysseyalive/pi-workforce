@@ -14,9 +14,10 @@ import { isRefusedResult } from "./bash-refusal.ts";
 import { agentDir } from "./config.ts";
 import { jurorGitSettings } from "./guards.ts";
 import { heavyQueuedSessions, SCRIPT_DESCRIPTION_GUIDANCE } from "./heavy.ts";
-import { childModelArgs, childModelEnv, childModelRefusal } from "./child-model.ts";
+import { childLoginRefusal, childModelArgs, childModelEnv, childModelRefusal } from "./child-model.ts";
+import { extensionLogin, loginHints, registryWithLogin } from "./login-extension.ts";
 import { reportIgnoredChoice } from "./model-consent.ts";
-import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice, type ModelMode, type ModelModeSource, type ResolvedModelChoice } from "./model-modes.ts";
+import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, loginsOfAgents, resolveAgentModelChoice, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice, type ModelMode, type ModelModeSource, type ResolvedModelChoice } from "./model-modes.ts";
 import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, resumeSpawn, spawnHasWaitingRow, startSpawn } from "./issues.ts";
 import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
 import { ISSUE_ORDER_LINE_RE, orderRows } from "./peer.ts";
@@ -51,6 +52,8 @@ export interface ChildRequest {
   sessionDir?: string;
   model: string;
   thinking: string;
+  /** The models of the session, to find out whether an extension brings the login. */
+  registry?: any;
   agent: AgentDefinition;
   prompt: string;
   mode?: "json" | "rpc";
@@ -1167,6 +1170,12 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
   const spawnId = request.spawnId ?? `wf-${Date.now()}-${randomBytes(4).toString("hex")}`;
   const childSessionId = spawnId;
   const mode = request.mode ?? "json";
+  const depth = Number(process.env.PI_WORKFORCE_DEPTH ?? "0");
+  const login = request.registry ? await extensionLogin(request.registry, request.model.split("/")[0]) : undefined;
+  if (login?.reason) {
+    return { status: "failed", spawnId, finalText: "", exitCode: null,
+      error: childLoginRefusal(request.agent.name, request.model, login.reason) };
+  }
   const args = ["--mode", mode, "--agent-dir", request.agentDir, "--session-id", childSessionId,
     "--no-skills", "--no-prompt-templates"];
   if (request.agent.readonly) args.push("--no-context-files");
@@ -1178,14 +1187,14 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
   else args.push("--tools", request.agent.tools.join(","));
   const workforceExtension = process.env.PWF_WORKFORCE_EXTENSION ||
     fileURLToPath(new URL("./index.ts", import.meta.url));
-  const extensions = [process.env.PWF_PROVIDER_EXTENSION, workforceExtension]
+  const extensions = [process.env.PWF_PROVIDER_EXTENSION, login?.file, workforceExtension]
     .filter((value): value is string => Boolean(value));
   if (extensions.length) {
     args.push("--no-extensions");
     for (const extension of extensions) args.push("-e", extension);
   }
   if (mode === "json") args.push(request.prompt);
-  const childDepth = String(Number(process.env.PI_WORKFORCE_DEPTH ?? "0") + 1);
+  const childDepth = String(depth + 1);
   const effectiveStepCap = request.stepCap !== undefined
     ? request.stepCap
     : request.agent.steps;
@@ -1197,6 +1206,8 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
     PI_WORKFORCE_PARENT: request.parentSession ?? spawnId,
     PI_WORKFORCE_STEPS: effectiveStepCap ? String(effectiveStepCap) : "",
     ...childModelEnv(request.model),
+    ...(request.registry && depth === 0 && request.agent.spawn ? await loginHints(request.registry,
+      [request.model.split("/")[0], ...loginsOfAgents(loadModelModes({ cwd: request.cwd, agentDir: request.agentDir }))]) : {}),
   };
   if (env.PI_WORKFORCE_JUROR) Object.assign(env, jurorGitSettings(env));
   if (request.stepsFile) env[PI_WORKFORCE_STEPS_FILE_ENV] = request.stepsFile;
@@ -1913,6 +1924,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
   };
 
   const launchBackgroundRun = (ctx: any, entry: BackgroundAgentEntry): void => {
+    const registry = ctx?.modelRegistry; // the session can be another one when a slot is free
     entry.promise = (async () => {
       let release: (() => void | Promise<void>) | undefined;
       let runLimit = slots.limit;
@@ -1937,7 +1949,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           const stepCap = extendedStepCap(entry.baseStepCap, entry.userMessages.length);
           result = await runChild({
             cwd: entry.cwd, agentDir: entry.agentDir, sessionDir: entry.sessionDir,
-            model: entry.model, thinking: entry.thinking, agent: entry.agentDef,
+            model: entry.model, thinking: entry.thinking, registry, agent: entry.agentDef,
             prompt: entry.prompt, mode: "rpc", spawnId: entry.spawnId,
             parentSession: entry.parentSession, signal: entry.controller.signal,
             ...(stepCap > 0 ? { stepCap } : {}),
@@ -2278,9 +2290,11 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           details: { status: "failed", agent: agent.name, error: reason }, isError: true };
       }
       reportIgnoredChoice({ ctx }, modelModeResolution);
-      const modelChoice = await resolveAgentModelChoiceWithRegistry(modelModeResolution, agent.name, sessionModel, sessionThinking, ctx.modelRegistry, agent.work);
+      const registry = await registryWithLogin(ctx.modelRegistry,
+        resolveAgentModelChoice(modelModeResolution, agent.name, sessionModel, sessionThinking, agent.work).provider);
+      const modelChoice = await resolveAgentModelChoiceWithRegistry(modelModeResolution, agent.name, sessionModel, sessionThinking, registry, agent.work);
       if (modelChoice.mode !== "single" && !modelChoice.usesSessionModel) {
-        const problems = await validateAgentModelChoice(ctx.modelRegistry, modelChoice);
+        const problems = await validateAgentModelChoice(registry, modelChoice);
         if (problems.length) {
           const text = formatAgentStartFailure(agent.name, modelChoice, problems, modelModeResolution.modeSource);
           return {
@@ -2435,7 +2449,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         notifyActivity("subagent-started");
         let result = await runChild({ cwd: ctx.cwd, agentDir: agentDir(),
           sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR,
-          model: modelChoice.model, thinking: modelChoice.thinking,
+          model: modelChoice.model, thinking: modelChoice.thinking, registry: ctx.modelRegistry,
           agent, prompt,
           spawnId, parentSession: ownerSession, signal,
           onStart: (pid) => {

@@ -2,7 +2,7 @@
  * Only the user answers them, in Pi's window; what they pick is stored by setModelMode. */
 import { WORK_KINDS } from "./agents.ts";
 import {
-  agentsByWork, choosePicksCommand, isVirtual, loadModelModes, offeredModels, pickText, WORK_LABELS,
+  agentsByWork, choosePicksCommand, extensionProblem, loadModelModes, offeredModels, pickText, WORK_LABELS,
   type AgentRef, type ModelModeScope, type ModelPicks,
 } from "./model-modes.ts";
 import { cutToWidth, screenText, visibleWidth } from "./short-text.ts";
@@ -114,11 +114,15 @@ export async function askModelPicks(ctx: any, agents: AgentRef[], scope: ModelMo
   if (ctx.mode !== "tui" || !ctx.hasUI || typeof ctx.ui?.custom !== "function") {
     return `Only you can pick the models: type ${choosePicksCommand(scope)} in Pi's window.\n`;
   }
-  const leftOut: Awaited<ReturnType<typeof offeredModels>> = [];
-  const offered = await offeredModels(ctx.modelRegistry, leftOut);
-  const without = [...new Set(leftOut.map((entry) => screenText(isVirtual(entry) ? `${entry.provider}/${entry.id}` : entry.provider)))].join(", ");
+  const offered: Awaited<ReturnType<typeof offeredModels>> = [];
+  const problems = new Map<string, string | undefined>(); // one look for all models of a login
+  for (const entry of await offeredModels(ctx.modelRegistry)) {
+    const name = entry.raw?.api === "pi-virtual" ? `${entry.provider}/${entry.id}` : entry.provider;
+    if (!problems.has(name)) problems.set(name, await extensionProblem(ctx.modelRegistry, entry));
+    if (!problems.get(name)) offered.push(entry);
+  }
   const notes = [...(byModel ? ["The model asks for multi mode. Only you pick the models."] : []),
-    ...(without ? [`Not listed, because agents start without your other extensions: ${cutToWidth(without, 160, "…")}`] : [])];
+    ...[...problems].flatMap(([name, problem]) => problem ? [`Not listed: ${cutToWidth(screenText(name), 60, "…")}, because ${problem}.`] : [])];
   if (!offered.length) return ["Pi has no model to pick from. Log in with /login first.", ...notes.slice(byModel ? 1 : 0), ""].join("\n");
   const resolution = loadModelModes(ctx.cwd);
   const names = agentsByWork(resolution, agents);

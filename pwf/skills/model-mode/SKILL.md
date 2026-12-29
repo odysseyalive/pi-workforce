@@ -43,6 +43,9 @@ without picks, tell the user to type `/model-mode multi` in Pi's window. To pick
 type `/model-mode multi choose`: Enter keeps a pick, Esc stops and changes nothing. The picks serve
 all projects; `"scope": "project"` switches only this project to the mode.
 
+A login that one of the user's own extensions brings works too; one that a project's extension brings
+does not, and the refusal names the reason. Pass it on, and do not move extensions around for it.
+
 The answer and `status` name each pick with its agents and who bills it. A hired agent does general
 work unless its handbook has the line `work: coding`, `work: design` or `work: general`; add it when
 the user asks (`"$PWF" hire --work design` writes it for a new one). When a picked model is gone, the agent

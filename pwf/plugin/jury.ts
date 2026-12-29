@@ -561,7 +561,7 @@ export async function runJuror(request: {
   try {
     const child = await runChild({
       cwd: request.cwd, agentDir: request.agentDir, sessionDir: request.sessionDir,
-      model: choice.model, thinking: choice.thinking, agent, prompt: request.prompt,
+      model: choice.model, thinking: choice.thinking, registry: request.modelRegistry, agent, prompt: request.prompt,
     });
     const verdict = child.finalText ? parseVerdict(child.finalText) ?? null : null;
     let diagnostic = verdict ? "" : (child.error ?? (child.finalText ? "out-of-contract verdict" : "no verdict"));

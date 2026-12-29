@@ -21,6 +21,8 @@ import { storeModelDecision } from "../pwf/plugin/hook-approval.ts";
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 const PI_STUB = `
 export class CustomEditor { constructor() {} render() { return []; } invalidate() {} }
+export const SettingsManager = { create: () => ({}) };
+export class DefaultPackageManager { async resolve() { return { extensions: globalThis.PWF_TEST_EXTENSIONS ?? [] }; } }
 `;
 // The parts of Pi that the picker is built from, as small as the tests need them.
 const TUI_STUB = `
@@ -2563,22 +2565,59 @@ test("a Pi that the model starts from its shell cannot type the command for the 
   assert.match(await h.modelMode("anthropic"), /Model mode set to anthropic for all projects/, "a program that drives Pi speaks for its user");
 });
 
-test("logins and models that an extension brings are not offered, and a pick of one says why", { concurrency: false }, async (t) => {
-  const { agent, project } = isolated(t);
+/** The user's own extensions, each with the logins it brings, and a Pi that a look can start. */
+function ownExtensions(t: any, root: string, files: Record<string, any>): { looks: () => string[]; path: (name: string) => string } {
+  const path = (name: string) => join(root, `${name}.json`);
+  for (const [name, logins] of Object.entries(files)) writeFileSync(path(name), JSON.stringify(logins));
+  (globalThis as any).PWF_TEST_EXTENSIONS = Object.keys(files).map((name) => ({ path: path(name), enabled: true, metadata: { scope: "user", source: "auto" } }));
+  const log = join(root, "looks");
+  writeFileSync(join(root, "bin", "pi"), `#!${process.execPath}
+const fs = require("node:fs"); const file = process.argv[process.argv.indexOf("-e") + 1];
+fs.appendFileSync(${JSON.stringify(log)}, file + "\\n");
+const logins = fs.readFileSync(file, "utf8"); if (logins !== '"broken"') fs.writeFileSync(process.env.PI_WORKFORCE_LOOK_OUT, logins);
+`, { mode: 0o755 });
+  t.after(() => { delete (globalThis as any).PWF_TEST_EXTENSIONS; });
+  return { path, looks: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] };
+}
+
+test("a login from the user's own extension is offered, any other is named with the reason", { concurrency: false, timeout: 30000 }, async (t) => {
+  const { root, agent, project } = isolated(t);
+  const { broughtLogin } = await import("../pwf/plugin/login-extension.ts");
   const paths = modelModesPaths(project, agent);
-  const registry = multiRegistry([], { acme: [{ id: "coder-1" }], "llama.cpp": [{ id: "local" }] });
+  const added = { acme: [{ id: "coder-1", baseUrl: "http://mine" }], theirs: [{ id: "x" }], "llama.cpp": [{ id: "local" }], twice: [{ id: "t" }], other: [{ id: "o", baseUrl: "http://changed" }] };
+  const registry = multiRegistry([], added);
   registry.getAvailable = ((list) => () => [...list(), { provider: "openai", id: "auto", api: "pi-virtual" }])(registry.getAvailable);
-  registry.getRegisteredProviderConfig = (id: string) => id === "acme" ? { models: [{ id: "coder-1" }] } : id === "openai" ? { baseUrl: "http://proxy" } : undefined;
+  registry.getRegisteredProviderConfig = (id: string) => id in added && id !== "llama.cpp" ? { models: [{}] } : id === "openai" ? { baseUrl: "http://proxy" } : undefined;
   registry.getRegisteredNativeProvider = (id: string) => id === "llama.cpp" ? {} : undefined;
+  const brings = (id: string, change: any = {}) => ({ [id]: { ...broughtLogin(registry, id), ...change } });
+  const own = ownExtensions(t, root, { mine: brings("acme"), one: brings("twice"), two: brings("twice"), old: brings("other", { sum: "else" }), none: {}, bad: "broken" });
+  const shownPath = own.path;
+  // Nobody looks while nobody needs it.
   let h = await openMulti(t, project, [[KEY.esc]], { modelRegistry: registry });
+  await h.modelMode("status");
+  assert.deepEqual(own.looks(), []);
   await h.modelMode("multi");
-  assert.deepEqual(listed(h.user.first[0]).map((row: string) => row.replace("\u2192 ", "")), ["session-model [stub]", "claude-opus-5-6 [anthropic]",
-    "gpt-5.5 [openai]", "gpt-5.5-mini [openai]", "deepseek/deepseek-r1:free [openrouter]"]);
-  assert.match(h.user.first[0], /Not listed, because agents start without your other extensions: acme, llama\.cpp, openai\/auto/);
-  writeChoice(paths.user, { mode: "single", picks: { ...PICKS, coding: { provider: "acme", model: "coder-1" } } });
+  assert.ok(listed(h.user.first[0]).includes("coder-1 [acme]"), h.user.first[0]);
+  assert.doesNotMatch(listed(h.user.first[0]).join("\n"), /theirs|llama|twice|other|auto/);
+  const screen = h.user.first[0].replace(/\n/g, " ");
+  for (const text of ["Not listed: llama.cpp, because Pi's own llama.cpp extension brings it", "Not listed: openai/auto, because an extension passes it on to other models",
+    `Not listed: twice, because two of your extensions bring it, ${shownPath("one")} and ${shownPath("two")}`,
+    `Not listed: other, because your extension ${shownPath("old")} brings another login of this name`,
+    `Not listed: theirs, because your extension ${shownPath("bad")} ended before it said which logins it brings.`]) assert.ok(screen.includes(text), `${text}\n${screen}`);
+  assert.deepEqual(own.looks().sort(), Object.keys({ bad: 0, mine: 0, none: 0, old: 0, one: 0, two: 0 }).map(own.path), "each file once, for all logins and models");
+  // Ten agents cause no more looks, a changed file one.
+  const choice = (provider: string, model: string): any => ({ mode: "multi", agent: "coder", work: "coding", provider, providerModelId: model });
+  assert.deepEqual((await Promise.all(Array.from({ length: 10 }, () => validateAgentModelChoice(registry, choice("acme", "coder-1"))))).flat(), []);
+  assert.equal(own.looks().length, 6);
+  writeFileSync(own.path("bad"), "{}");
+  assert.match((await validateAgentModelChoice(registry, choice("theirs", "x")))[0].message, /is not available: it comes from an extension that is not one of your own, and agents start without those\.$/);
+  assert.equal(own.looks().length, 7);
+  // A saved pick, in the switch and in status.
+  writeChoice(paths.user, { mode: "single", picks: { ...PICKS, coding: { provider: "theirs", model: "x" }, design: { provider: "acme", model: "coder-1" } } });
   h = await openMulti(t, project, [], { modelRegistry: registry });
-  assert.equal(await h.modelMode("multi"), "Your pick for coding, coder-1 through your acme login, is not available: it comes from an extension of yours, " +
-    "and agents start without that. Type /model-mode multi choose to pick another model.\nNothing changed; the mode is still single.");
+  assert.equal(await h.modelMode("multi"), "Your pick for coding, x through your theirs login, is not available: it comes from an extension that is not one of your own, " +
+    "and agents start without those. Type /model-mode multi choose to pick another model.\nNothing changed; the mode is still single.");
+  assert.match(await h.modelMode("anthropic --provider theirs"), /^No agent can use the theirs login: it comes from an extension that is not one of your own/);
 });
 
 test("a handbook that cannot be read is named and stops neither the question nor the switch", { concurrency: false }, async (t) => {

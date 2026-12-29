@@ -15,6 +15,7 @@ import { agentDir, ownPath } from "./config.ts";
 import { modelDecision, storeModelDecision } from "./hook-approval.ts";
 import { notStarted } from "./child-model.ts";
 import { visible } from "./hooks.ts";
+import { extensionLogin } from "./login-extension.ts";
 import { screenText } from "./short-text.ts";
 import { sha256, utcNow } from "./state.ts";
 
@@ -1061,43 +1062,40 @@ export async function validateMappedModels(registry: ModelRegistryLike | undefin
   return { ok: plan.problems.length === 0, problems: plan.problems, models: plan.models };
 }
 
-/** The models that the user's logins offer now, as Pi has them; no network request. Those that an
- * extension brings are put into `leftOut` instead: an agent's own Pi does not have them. */
-export async function offeredModels(registry: ModelRegistryLike | undefined, leftOut: RegistryModelEntry[] = []): Promise<RegistryModelEntry[]> {
+/** The models that the user's logins offer now, as Pi has them; no network request. */
+export async function offeredModels(registry: ModelRegistryLike | undefined): Promise<RegistryModelEntry[]> {
   const list = registry ? await callRegistryList(registry, "getAvailable") : undefined;
-  const entries = (list ?? []).flatMap((value) => normalizeRegistryModel(value) ?? []);
-  leftOut.push(...entries.filter((entry) => isVirtual(entry) || isExtensionLogin(registry, entry.provider)));
-  return entries.filter((entry) => !leftOut.includes(entry));
+  return (list ?? []).flatMap((value) => normalizeRegistryModel(value) ?? []);
 }
 
-/** A model that an extension routes to others (docs/virtual-models.md). */
-export function isVirtual(entry: { raw: any }): boolean {
-  return entry.raw?.api === "pi-virtual";
+/** Why no agent can run on this model of an extension; undefined when one can, or when no extension
+ * brings it. With `look` false only what is known already counts. */
+export async function extensionProblem(registry: ModelRegistryLike | undefined, { provider, raw }: RegistryModelEntry, look = true): Promise<string | undefined> {
+  if (raw?.api === "pi-virtual") return "an extension passes it on to other models, and agents start without that"; // docs/virtual-models.md
+  return (await extensionLogin(registry, provider, look))?.reason;
 }
 
-/** Whether an extension brings this login with its models, as Pi's own llama.cpp does. One that only
- * changes the address of a login Pi has is another thing. */
-function isExtensionLogin(registry: ModelRegistryLike | undefined, provider: string): boolean {
-  if (process.env.PWF_PROVIDER_EXTENSION) return false; // a test's own logins, which children load too
-  return Boolean(registry?.getRegisteredNativeProvider?.(provider) || registry?.getRegisteredProviderConfig?.(provider)?.models?.length);
+/** The logins that agents may run on by these settings, for an agent that starts others. */
+export function loginsOfAgents(resolution: ModelModesResolution): string[] {
+  return resolution.mode === "multi" ? Object.values(resolution.picks ?? {}).map(({ provider }) => provider)
+    : resolution.mode === "anthropic" ? [resolution.provider, "anthropic"] : [];
 }
 
 /** What keeps agents from their picks; `kinds` are the picks to look at. */
 async function pickProblems(registry: ModelRegistryLike | undefined, picks: ModelPicks,
-  kinds: readonly WorkKind[] = WORK_KINDS): Promise<ModelValidationProblem[]> {
-  const leftOut: RegistryModelEntry[] = [];
-  const offered = await offeredModels(registry, leftOut);
+  kinds: readonly WorkKind[] = WORK_KINDS, look = true): Promise<ModelValidationProblem[]> {
+  const offered = await offeredModels(registry);
   const problems: ModelValidationProblem[] = [];
   for (const kind of kinds) {
     const { provider, model } = picks[kind];
-    const isPick = (entry: RegistryModelEntry): boolean => entry.provider === provider && entry.id === model;
-    if (offered.some(isPick)) continue;
-    const added = leftOut.some(isPick);
+    const entry = offered.find((entry) => entry.provider === provider && entry.id === model);
+    const added = await extensionProblem(registry, entry ?? { provider, id: model, raw: undefined }, look);
+    if (entry && !added) continue;
     const login = added || await providerLoggedIn(await createRegistryContext(registry), provider);
     problems.push({
       kind: "pick", provider, model, agents: [],
       message: `Your pick for ${WORK_LABELS[kind].replace(/^./, (first) => first.toLowerCase())}, ${pickText(picks[kind])}, is not available: ` +
-        (added ? "it comes from an extension of yours, and agents start without that." : login ? "the login does not offer this model now." : `there is no ${shown(provider)} login now.`),
+        (added ? `${added}.` : login ? "the login does not offer this model now." : `there is no ${shown(provider)} login now.`),
       ...(login ? {} : { loginMissing: provider }),
     });
   }
@@ -1449,6 +1447,8 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   let registryContext: RegistryContext | undefined;
   const errors: string[] = [];
   if (rewriteRows) {
+    const added = (await extensionLogin(options.registry, targetProvider))?.reason;
+    if (added) errors.push(`No agent can use the ${shown(targetProvider)} login: ${added}.`);
     registryContext = await createRegistryContext(options.registry);
     plan = await buildProviderModelPlan(provisional, targetProvider, registryContext);
     if (plan.problems.length) {
@@ -1577,7 +1577,7 @@ export function updateModelModesOverride(path: string, patch: ModelModesOverride
 /** The picks, who bills them, and what is wrong with them. */
 async function multiStatus(resolution: ModelModesResolution, agents: AgentRef[], registry?: ModelRegistryLike): Promise<string[]> {
   if (!resolution.picks) return [noPicksProblem().message];
-  const problems = await pickProblems(registry, resolution.picks);
+  const problems = await pickProblems(registry, resolution.picks, WORK_KINDS, false);
   return [...pickLines(resolution, agents).map((line) => `- ${line}`), ...pickBilling(resolution),
     ...(problems.length ? [] : [`To pick other models: ${choosePicksCommand(resolution.modeSource)}`]),
     ...problems.map((problem) => pickProblemLine(problem, resolution.modeSource))];

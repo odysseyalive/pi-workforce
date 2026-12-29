@@ -1,8 +1,9 @@
 /** A child runs on exactly the login and model it was started for, or sends nothing.
  *
- * Pi takes --model for a search pattern, and a child starts without the user's other extensions: a
- * login or model that one of them adds is not there, and Pi would take the nearest one that is, on
- * whatever login has it. So the child looks at what Pi found before its first request, and stops.
+ * Pi takes --model for a search pattern, and a child starts without the other extensions of the
+ * session, but for the one that brings its login (login-extension.ts): a login or model that is not
+ * there would be the nearest one that is, on whatever login has it. So the child looks at what Pi
+ * found before its first request, and stops.
  */
 import { writeSync } from "node:fs";
 import { visible } from "./hooks.ts";
@@ -38,12 +39,21 @@ export function childModelRefusal(agent: string, model: string, stderr: string):
   const other = stderr.split("\n").find((line) => line.startsWith(OTHER_MODEL));
   if (!other && !/^Error: Unknown provider "/m.test(stderr)) return undefined;
   const found = other ? JSON.parse(other.slice(OTHER_MODEL.length)) : "";
-  const name = (word: string): string => /^[\w./:@+-]+$/.test(word) ? word : visible(JSON.stringify(word));
-  return `${notStarted(agent)} an agent's own Pi has no ${name(model)}` +
-    (found ? `, and would have used ${name(found)} instead. ` : ". ") +
-    "Agents start without your other extensions, so a login or model that comes from one is not there for them. " +
-    "Choose another model: /model for your session, /model-mode for the agents.";
+  return `${notStarted(agent)} an agent's own Pi has no ${shown(model)}` +
+    (found ? `, and would have used ${shown(found)} instead. ` : ". ") +
+    `Agents start without the other extensions of your session, so what one of them adds is not there for them. ${OTHER_WAYS}`;
 }
+
+/** The same for a login that no agent can have, before anything is started (login-extension.ts). */
+export function childLoginRefusal(agent: string, model: string, reason: string): string {
+  return `${notStarted(agent)} no agent can use the login of ${shown(model)}: ${reason}. ${OTHER_WAYS}`;
+}
+
+function shown(model: string): string {
+  return /^[\w./:@+-]+$/.test(model) ? model : visible(JSON.stringify(model));
+}
+
+const OTHER_WAYS = "Choose another model: /model for your session, /model-mode for the agents.";
 
 /** How the text begins that needs no other way out added to it. */
 export function notStarted(agent: string): string {

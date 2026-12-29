@@ -29,7 +29,7 @@ test("a child goes on with its model and ends with any other", () => {
     assert.equal(other.stdout, "");
     const reason = childModelRefusal("worker", "acme/coder-1", `Warning: something else\n${other.stderr}`)!;
     assert.equal(reason, `Agent worker did not start, and nothing was sent: an agent's own Pi has no acme/coder-1, and would have used ${named} instead. ` +
-      "Agents start without your other extensions, so a login or model that comes from one is not there for them. " +
+      "Agents start without the other extensions of your session, so what one of them adds is not there for them. " +
       "Choose another model: /model for your session, /model-mode for the agents.");
     // "Run /login acme" cannot help here, so it is not added.
     assert.equal(formatAgentRunFailure("worker", { model: "acme/coder-1", provider: "acme" } as any, reason), reason);

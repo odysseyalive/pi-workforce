@@ -201,8 +201,16 @@ model", "use my three models", "which login do my agents use?", "which models do
 - A picked model that is gone (logged out, or no longer offered) stops the switch and the start of
   the agent, never with another model instead: one line names the model, the login and
   `/model-mode multi choose`.
-- The list leaves out logins and models that one of your extensions brings (Pi's own llama.cpp too)
-  and names them: agents start without your other extensions, so they do not have those.
+- A login that one of your own extensions brings works like any other, in every mode: an extension in
+  your agent folder, or a package or path in your own `settings.json`, that is switched on. Agents start without
+  the extensions of your session, and one on such a login gets exactly the extension that brings it.
+  Pi does not say which one that is, so Workforce starts your extensions once more, each on its own
+  and for at most 8 seconds, when the list opens, a pick is saved, or an agent is about to start on
+  such a login, and remembers the answer until a file changes.
+- A login that a project's extension brings does not work for agents, and its extension is never
+  started for this. The list names it with the reason, as it does for a login that two of your
+  extensions bring, one that is not the same in your session as in your extension, Pi's own
+  llama.cpp, and a model that an extension passes on to others.
 - Only you pick. When the model asks for the mode without saved picks, the tool opens the three
   questions for you and they say so; without a window it names the command to type.
 - The model cannot write your picks. A shell command may read your own `model-modes.json`, and is
