@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { agentDir } from "./config.ts";
+import { AGENT_DIR_VARIABLE, agentDir } from "./config.ts";
 import { backgroundGraceMs, backgroundNotifyMs, createBackgroundLogPath, createObservationToken, describeObservedJob, describeProcessJob, detectObservedLeftovers, formatBackgroundNotice, formatRunningScriptNotice, isBackgroundCommand, isLongScriptCommand, parseMarkerTail, registerBackgroundJob, sampleBackgroundState, stripBackgroundSuffix, wrapAutoBackgroundCommand, wrapBackgroundCommand, wrapGraceBackgroundCommand, wrapHeavyBackgroundCommand, wrapHeavyDetachedQueueCommand, wrapHeavyForegroundCommand, wrapObservedCommand } from "./background.ts";
 import { answerWithoutRunning } from "./bash-refusal.ts";
 import { dispatchBlockReason } from "./dispatch.ts";
@@ -983,7 +983,7 @@ function modelModesFile(cwd: string, target: string): string | undefined {
 
 /** Whether a target is the user's own file, for all projects. */
 function isOwnModelModes(cwd: string, target: string): boolean {
-  const known = target.replace(/^\$\{?PI_CODING_AGENT_DIR\}?(?=\/)/, () => agentDir()).replace(/^\$\{?HOME\}?(?=\/)/, "~");
+  const known = target.replace(new RegExp(`^\\$\\{?${AGENT_DIR_VARIABLE}\\}?(?=/)`), () => agentDir()).replace(/^\$\{?HOME\}?(?=\/)/, "~");
   return modelModesFile(cwd, known) === realPath(join(agentDir(), "workforce", MODEL_MODES_FILENAME));
 }
 
