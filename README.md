@@ -2,6 +2,8 @@
 
 *A skill tells an AI what to do. An employee knows what to do, refuses to do anything else, and can prove it did the job.*
 
+> **ALSO AVAILABLE FOR:** [Claude Code](https://github.com/odysseyalive/claude-workforce) and [OpenCode](https://github.com/odysseyalive/opencode-workforce).
+
 You use one AI assistant for everything. It writes the copy, debugs the build, reviews the design. It does all of it, and none of it well enough. You've probably noticed already: you switch models in the middle of a session without thinking about it, because the coder can't write and the writer can't debug.
 
 Pi Workforce turns that instinct into a company. One command installs a team, each with a handbook and a lane to stay in, and you hire the rest as your project needs them. By default every employee runs on the model you already picked in Pi; an opt-in Anthropic mode can give each default agent its own model from one shared map. Nothing closes on a claim alone: not "looks good," evidence has to show up.
