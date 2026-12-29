@@ -569,6 +569,12 @@ def uninstall(project, user=False, dry_run=False):
             path.unlink()
             remove_bytecode(path)
             print("removed %s" % target)
+    # The user's own answers and settings are no payload: they stay for a later install.
+    folder = Path("workforce" if user else ".pi/workforce")
+    yours = [str(folder / name) for name in ("model-modes.json", "accepted-models.json", "approved-hooks.json")
+             if (project / folder / name).is_file()]
+    if yours:
+        print("KEEP your own %s" % ", ".join(yours))
     if dry_run:
         print("dry-run: no files removed")
         return 0

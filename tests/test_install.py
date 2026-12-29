@@ -114,6 +114,17 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaisesRegex(workforce_install.InstallError, "installed.tsv"):
                 workforce_install.parse_ownership(self.project)
 
+    def test_uninstall_names_the_users_own_files_that_stay(self):
+        folder = self.project / ".pi" / "workforce"
+        workforce_install.install(self.project)
+        for name in ("model-modes.json", "accepted-models.json"):
+            (folder / name).write_text("{}")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            workforce_install.uninstall(self.project)
+        self.assertIn("KEEP your own .pi/workforce/model-modes.json, .pi/workforce/accepted-models.json\n", output.getvalue())
+        self.assertTrue((folder / "accepted-models.json").is_file())
+
     def test_unchanged_uninstall_removes_ownership(self):
         workforce_install.install(self.project)
         self.assertEqual(workforce_install.uninstall(self.project), 0)
