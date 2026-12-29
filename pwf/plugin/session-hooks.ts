@@ -6,7 +6,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { askAboutList, hooksToApprove, reportListState, runEventHooks, showHidden, type ClaudeHooksOptions, type InterpretedHookOutput } from "./hooks.ts";
 import { storeHookDecision } from "./hook-approval.ts";
-import { askModelChoice } from "./model-consent.ts";
+import { askModelChoice, askOwnSettings } from "./model-consent.ts";
 import { reportNotice } from "./report.ts";
 
 /** Claude Code ends the turn when stop hooks have continued it this often without a tool call. */
@@ -90,9 +90,10 @@ export function registerClaudeSessionHooks(pi: ExtensionAPI, options: ClaudeHook
     try { storeHookDecision(open.project, open.sha256, answer === SKIP_HOOKS ? "no" : "yes", open.guards); }
     catch (error) { warn(ctx, `Your answer about the hooks could not be stored: ${error instanceof Error ? error.message : error}`); }
   };
-  /** Both questions of a project, one after the other: Pi shows one at a time. */
+  /** The questions, one after the other: Pi shows one at a time. */
   const askUser = async (ctx: any): Promise<void> => {
     await askApproval(ctx).catch(() => undefined);
+    await askOwnSettings(ctx).catch(() => undefined);
     await askModelChoice(ctx, asked).catch(() => undefined);
   };
   let unseen: string[] = [];

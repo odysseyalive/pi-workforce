@@ -16,7 +16,7 @@ import { jurorGitSettings } from "./guards.ts";
 import { heavyQueuedSessions, SCRIPT_DESCRIPTION_GUIDANCE } from "./heavy.ts";
 import { childLoginRefusal, childModelArgs, childModelEnv, childModelRefusal, loginAndId } from "./child-model.ts";
 import { extensionLogin, loginHints, registryWithLogin } from "./login-extension.ts";
-import { reportIgnoredChoice } from "./model-consent.ts";
+import { askOwnSettings, reportIgnoredChoice } from "./model-consent.ts";
 import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, loginsOfAgents, resolveAgentModelChoice, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice, type ModelMode, type ModelModeSource, type ResolvedModelChoice } from "./model-modes.ts";
 import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, resumeSpawn, spawnHasWaitingRow, startSpawn } from "./issues.ts";
 import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
@@ -2287,6 +2287,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       const sessionThinking = String(ctx.thinkingLevel ?? "off");
       let modelModeResolution: ReturnType<typeof loadModelModes>;
       try {
+        await askOwnSettings(ctx);
         modelModeResolution = loadModelModes({ cwd: ctx.cwd, agentDir: agentDir() });
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);

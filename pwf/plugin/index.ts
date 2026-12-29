@@ -17,7 +17,7 @@ import { agentSpawnIdFor, asksLine, countAsks, isUserHeld, itemDone, opensIssue,
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
 import { AGENT_DIR_VARIABLE, agentDir, ownProgram, ownPrompt } from "./config.ts";
-import { confirmModelChoice } from "./model-consent.ts";
+import { askOwnSettings, confirmModelChoice } from "./model-consent.ts";
 import { askModelPicks } from "./model-picker.ts";
 import { brokenHandbookLines, loadModelModes, modelModesPaths, renderModelModeStatus, scopedModeCommand, setModelMode, type ModelConsentQuestion, type ModelMode, type ModelModeScope, type ModelPicks } from "./model-modes.ts";
 import { delegationReminder, file_change, inChildSession, isCountedTool, isSubagentTool, INLINE_REASON, REMINDER_EVERY, workItemIdentity, type WorkItemGuardState } from "./dispatch-guard.ts";
@@ -112,9 +112,6 @@ interface AgentOverlayController {
   listAgents: () => any[];
 }
 
-/** The process id of the outermost Pi with Workforce, for every program that it starts. */
-const OUTER_PID = "PI_WORKFORCE_OUTER_PID";
-
 export default function workforce(pi: ExtensionAPI): void {
   startOneCopy(pi, start);
 }
@@ -123,7 +120,6 @@ function start(pi: ExtensionAPI): void {
   process.env.PWF_WORKFORCE_EXTENSION = fileURLToPath(import.meta.url);
   // A shell line of a skill uses the variable as it is; a ~ in it would be a folder of the project there.
   if (process.env[AGENT_DIR_VARIABLE]) process.env[AGENT_DIR_VARIABLE] = agentDir();
-  process.env[OUTER_PID] ??= String(process.pid);
   registerTuiLineRenderers(pi);
   let activityChanged: ((ctx: ExtensionContext, session: string, reason?: string) => void) | undefined;
   const reportActivityChange = (ctx: any, session: string, reason?: string) => {
@@ -3081,10 +3077,11 @@ function start(pi: ExtensionAPI): void {
       return { ok: true, kind: "info", text: [text, ...brokenHandbookLines(ctx.cwd, broken)].join("\n"), details: { status: "ok", action } };
     }
     const scope: ModelModeScope = rawScope === "project" || rawScope === "--project" ? "project" : "all";
-    // Only a window has a user at it. Into the other modes any shell command of the model can type
-    // too: a Pi that it starts has the process id of this one.
-    const typed = !byModel && (ctx.mode === "tui" || scope === "all" && process.env[OUTER_PID] === String(process.pid));
+    // Only a window has a user at it: into the other modes any shell command of the model can type too.
+    const typed = !byModel && ctx.mode === "tui";
     const confirm = typed ? undefined : (question: ModelConsentQuestion) => confirmModelChoice(ctx, question);
+    // A command builds on what the user agreed to, so what waits for their answer comes first.
+    if (["anthropic", "multi", "provider"].includes(action)) await askOwnSettings(ctx, true);
     if (action === "provider") {
       if (!rawProvider) {
         return {

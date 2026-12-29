@@ -13,7 +13,7 @@ import {
   BILLING_LINE, formatAgentRunFailure, formatAgentStartFailure,
   loadModelModes, modelModesPaths, renderModelModeStatus, resolveAgentModelChoice,
   resolveAgentModelChoiceWithRegistry, setModelMode,
-  updateModelModesOverride, validateAgentModelChoice, validateMappedModels,
+  validateAgentModelChoice, validateMappedModels,
 } from "../pwf/plugin/model-modes.ts";
 import { registerGuards } from "../pwf/plugin/guards.ts";
 import { storeModelDecision } from "../pwf/plugin/hook-approval.ts";
@@ -68,7 +68,7 @@ function restoreEnv(name: string, value: string | undefined): void {
 
 function isolated(t: any) {
   const keys = new Set<string>(["HOME", "PI_CODING_AGENT_DIR", "PATH", "WORKFORCE_SUBAGENTS_DIR",
-    "PWF_AGENT_MODELS_FILE", "PWF_TEST_ARGV", "PWF_TEST_STARTS", "PWF_TEST_RELEASE", "PI_WORKFORCE_OUTER_PID"]);
+    "PWF_AGENT_MODELS_FILE", "PWF_TEST_ARGV", "PWF_TEST_STARTS", "PWF_TEST_RELEASE"]);
   for (const key of Object.keys(process.env)) {
     if (key.startsWith("PI_WORKFORCE_") || key.startsWith("PWF_")) keys.add(key);
   }
@@ -309,7 +309,7 @@ test("every map row reaches the child --model and --thinking; print/no-UI follow
   const argvFile = join(root, "argv.jsonl");
   process.env.PWF_TEST_ARGV = argvFile;
   const paths = modelModesPaths(project, agent);
-  writeFileSync(paths.user, JSON.stringify({ mode: "anthropic" }, null, 2) + "\n");
+  writeChoice(paths.user, { mode: "anthropic" });
   createIssue(project, "rows", "Row proof");
   const host = await createSubagentHost(project, "rows", { hasUI: false, registry: makeRegistry() });
   const index = new Map(EXPECTED_ROWS.map(([name]) => [name, EXPECTED_ROWS.findIndex(([n]) => n === name)]));
@@ -340,7 +340,7 @@ test("override order is default < user < project and provider radius resolves ma
   const paths = modelModesPaths(project, agent);
   mkdirSync(join(agent, "workforce"), { recursive: true });
   mkdirSync(join(project, ".pi", "workforce"), { recursive: true });
-  writeFileSync(paths.user, JSON.stringify({
+  writeChoice(paths.user, {
     mode: "anthropic",
     provider: "radius",
     agents: {
@@ -348,7 +348,7 @@ test("override order is default < user < project and provider radius resolves ma
       worker: { model: "claude-opus-5-6" },
       custom: { model: "claude-sonnet-5-6", thinking: "high" },
     },
-  }, null, 2) + "\n");
+  });
   writeFileSync(paths.project, JSON.stringify({
     provider: "anthropic",
     agents: { coder: { model: "claude-sonnet-5-6" } },
@@ -365,7 +365,7 @@ test("override order is default < user < project and provider radius resolves ma
   assert.equal(resolution.agents.advisor.model, "claude-fable-5-2");
 
   // Project mode wins over the user mode, and radius is a working provider override.
-  writeFileSync(paths.user, JSON.stringify({ mode: "single", agents: { worker: { thinking: "low" } } }, null, 2) + "\n");
+  writeChoice(paths.user, { mode: "single", agents: { worker: { thinking: "low" } } });
   writeFileSync(paths.project, JSON.stringify({
     mode: "anthropic", provider: "radius",
     agents: { advisor: { model: "claude-opus-5-6", thinking: "high" } },
@@ -677,7 +677,7 @@ test("switching while a background agent runs leaves it on its model, and resume
   process.env.PWF_TEST_STARTS = startsFile;
   process.env.PWF_TEST_RELEASE = release;
   const paths = modelModesPaths(project, agent);
-  writeFileSync(paths.user, JSON.stringify({ mode: "anthropic" }, null, 2) + "\n");
+  writeChoice(paths.user, { mode: "anthropic" });
   createIssue(project, "resume-session", "Run and resume");
   const host = await createSubagentHost(project, "resume-session", { registry: makeRegistry() });
 
@@ -727,7 +727,7 @@ test("background async run failures name the effective single-mode command scope
   const paths = modelModesPaths(project, agent);
 
   // All-projects (user) choice: the failure text names --all, not --project.
-  writeFileSync(paths.user, JSON.stringify({ mode: "anthropic" }, null, 2) + "\n");
+  writeChoice(paths.user, { mode: "anthropic" });
   createIssue(project, "bg-fail-all", "Background failure all");
   const allHost = await createSubagentHost(project, "bg-fail-all", { registry: makeRegistry() });
   const allStarted = await allHost.tools.get("subagent").execute("call-bg-fail-all",
@@ -769,7 +769,7 @@ test("agent start failure names the model and gives the two ways out without spa
   const argvFile = join(root, "argv.jsonl");
   process.env.PWF_TEST_ARGV = argvFile;
   const paths = modelModesPaths(project, agent);
-  writeFileSync(paths.user, JSON.stringify({ mode: "anthropic" }, null, 2) + "\n");
+  writeChoice(paths.user, { mode: "anthropic" });
   createIssue(project, "fail-session", "Start failure");
   const host = await createSubagentHost(project, "fail-session", {
     hasUI: false, registry: makeRegistry({ configured: false }),
@@ -821,7 +821,7 @@ test("nested and juror starts use the same model map", { concurrency: false, tim
   const argvFile = join(root, "argv.jsonl");
   process.env.PWF_TEST_ARGV = argvFile;
   const paths = modelModesPaths(project, agent);
-  writeFileSync(paths.user, JSON.stringify({ mode: "anthropic" }, null, 2) + "\n");
+  writeChoice(paths.user, { mode: "anthropic" });
 
   process.env.PI_WORKFORCE_DEPTH = "1";
   process.env.PI_WORKFORCE_CHILD = "lead";
@@ -935,9 +935,6 @@ test("/model-mode command switches without a model turn, defaults to all project
   await command.handler("status", ctx);
   assert.match(notifications.at(-1), /^Choice: this project/m);
   assert.equal(sent.length, 0, "no command path starts a model turn");
-  assert.equal(updateModelModesOverride(modelModesPaths(project, agent).user, {
-    agents: { "project-agent": { model: "claude-opus-5-6", thinking: "high" } },
-  }).agents["project-agent"].model, "claude-opus-5-6");
 });
 
 
@@ -1211,9 +1208,9 @@ test("model-missing refusals name the agent, model, and row file and only sugges
 
   writeFileSync(paths.project, JSON.stringify({ mode: "single", provider: "radius" }, null, 2) + "\n");
   mkdirSync(join(agent, "workforce"), { recursive: true });
-  writeFileSync(paths.user, JSON.stringify({
+  writeChoice(paths.user, {
     agents: { advisor: { model: "claude-fable-8-8", thinking: "high" } },
-  }, null, 2) + "\n");
+  });
   const userRefused = await setModelMode({
     cwd: project, agentDir: agent, mode: "anthropic", provider: "radius", scope: "project",
     sessionModel: "stub/session-model", registry: noFable,
@@ -1224,7 +1221,7 @@ test("model-missing refusals name the agent, model, and row file and only sugges
   assert.ok(userRefused.message.includes(paths.user), "names the user override file");
   assert.doesNotMatch(userRefused.message, /\/login/);
 
-  writeFileSync(paths.user, JSON.stringify({}, null, 2) + "\n");
+  writeChoice(paths.user, {});
   const anthLoggedOut = makeRegistry({
     models: {
       anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
@@ -1523,9 +1520,9 @@ test("subagent and juror runtime use the registry-aware resolver so radius fallb
   const argvFile = join(root, "argv.jsonl");
   process.env.PWF_TEST_ARGV = argvFile;
   const paths = modelModesPaths(project, agent);
-  writeFileSync(paths.user, JSON.stringify({
+  writeChoice(paths.user, {
     mode: "anthropic", provider: "radius",
-  }, null, 2) + "\n");
+  });
   const registry = makeRegistry({
     models: {
       anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
@@ -1772,9 +1769,11 @@ function makeRegistryModels(): Record<string, string[]> {
   return { anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"], radius: ["claude-opus-5-6", "claude-sonnet-5-6"] };
 }
 
+/** Settings that the user agreed to, as after a command in the window: their own file has a record beside it. */
 function writeChoice(path: string, value: any): void {
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, JSON.stringify(value));
+  if (!/[/\\]\.pi[/\\]workforce[/\\]/.test(path)) writeFileSync(join(path, "..", "accepted-models.json"), JSON.stringify(value));
 }
 
 /** The whole plugin in a session, with a user who answers every question with `answer`. */
@@ -2553,16 +2552,26 @@ test("the tool asks the user before it changes the models for all projects", { c
   assert.deepEqual(h.questions, []);
 });
 
-test("a Pi that the model starts from its shell cannot type the command for the user", { concurrency: false }, async (t) => {
+test("a command typed outside a window turns on no other models, whoever types it", { concurrency: false }, async (t) => {
   const { agent, project } = isolated(t);
   const paths = modelModesPaths(project, agent);
-  const h = await toolSession(t, project, "Use these models", { mode: "rpc" });
-  assert.equal(process.env.PI_WORKFORCE_OUTER_PID, String(process.pid), "every program that this Pi starts can see it");
-  process.env.PI_WORKFORCE_OUTER_PID = "1";
-  assert.match(await h.modelMode("anthropic"), /^Only the user can switch/);
-  assert.equal(existsSync(paths.user), false);
-  process.env.PI_WORKFORCE_OUTER_PID = String(process.pid);
-  assert.match(await h.modelMode("anthropic"), /Model mode set to anthropic for all projects/, "a program that drives Pi speaks for its user");
+  for (const over of [{ hasUI: false, mode: "print" }, { hasUI: false, mode: "json" }, { mode: "rpc" }]) {
+    writeChoice(paths.user, { picks: PICKS });
+    const h = await openSession(t, project, "Use these models", { modelRegistry: multiRegistry([], { paid: [{ id: "claude-opus-5-6" }, { id: "claude-sonnet-5-6" }, { id: "claude-fable-5-2" }] }), ...over });
+    const said: string[] = [];
+    const write = process.stderr.write;
+    process.stderr.write = ((text: string) => { said.push(text); return true; }) as any;
+    try {
+      for (const words of ["multi", "anthropic --provider paid", "provider paid"]) {
+        await h.modelMode(words);
+        assert.match(h.notices.at(-1) ?? said.at(-1)!, /^Only the user can switch the agents of all projects to other models, and has not: they can type \/model-mode .* --all in Pi's window\./);
+        assert.deepEqual(readFile(paths.user), { picks: PICKS });
+      }
+      writeChoice(paths.user, { mode: "multi", picks: PICKS });
+      await h.modelMode("single");
+      assert.equal(readFile(paths.user).mode, "single");
+    } finally { process.stderr.write = write; }
+  }
 });
 
 /** The user's own extensions, each with the logins it brings, and a Pi that a look can start. */
@@ -2726,7 +2735,9 @@ test("agents with the names of JavaScript's own properties are agents like any o
       assert.deepEqual([choice.model, choice.thinking], [mode === "multi" ? "openai/gpt-5.5" : "stub/session-model", "low"], `${mode} ${name}`);
     }
   }
-  writeFileSync(paths.user, '{"mode":"anthropic","agents":{"__proto__":{"model":"claude-opus-5-6","thinking":"max"}}}');
+  for (const name of ["model-modes.json", "accepted-models.json"]) {
+    writeFileSync(join(agent, "workforce", name), '{"mode":"anthropic","agents":{"__proto__":{"model":"claude-opus-5-6","thinking":"max"}}}');
+  }
   const own = resolveAgentModelChoice(loadModelModes({ cwd: project, agentDir: agent }), "__proto__", "stub/session-model", "low");
   assert.deepEqual([own.model, own.thinking], ["anthropic/claude-opus-5-6", "max"]);
 });
@@ -2746,8 +2757,22 @@ test("the model changes the login and the rows of the user's own file only with 
   const { agent, project } = isolated(t);
   const paths = modelModesPaths(project, agent);
   const before = { mode: "anthropic", agents: { worker: { model: "costly-2" } } };
-  const write = (h: any, value: any, path = paths.user) => h.emit("tool_call", { toolName: "write", toolCallId: "w", input: { path, content: typeof value === "string" ? value : JSON.stringify(value) } });
-  const edit = (h: any, edits: any[], more: any = {}) => h.emit("tool_call", { toolName: "edit", toolCallId: "e", input: { path: paths.user, edits, ...more } });
+  // Each call begins with `from`, and what is not refused is written, as Pi does.
+  let from: any = before;
+  const start = () => { if (from) writeChoice(paths.user, from); };
+  const write = async (h: any, value: any, path = paths.user) => {
+    start();
+    const content = typeof value === "string" ? value : JSON.stringify(value);
+    const refused = await h.emit("tool_call", { toolName: "write", toolCallId: "w", input: { path, content } });
+    if (!refused) writeFileSync(path === "link.json" ? paths.user : path, content);
+    return refused;
+  };
+  const edit = async (h: any, edits: any[], more: any = {}) => {
+    start();
+    const refused = await h.emit("tool_call", { toolName: "edit", toolCallId: "e", input: { path: paths.user, edits, ...more } });
+    if (!refused) writeFileSync(paths.user, [...edits, ...(more.oldText ? [more] : [])].reduce((text, { oldText, newText }) => text.replace(oldText, () => newText), readFileSync(paths.user, "utf8")));
+    return refused;
+  };
   writeChoice(paths.user, before);
   let h = await toolSession(t, project, "Use these models");
   assert.equal(await write(h, { ...before, provider: "paid", agents: { worker: { model: "costly-1", thinking: "max" }, coder: { thinking: "low" } } }), undefined, "the user agreed");
@@ -2756,6 +2781,8 @@ test("the model changes the login and the rows of the user's own file only with 
     "  worker: costly-2, thinking medium -> costly-1, thinking max\n" +
     "  coder: claude-opus-5-6, thinking high -> claude-opus-5-6, thinking low\n" +
     "Billed by paid.\nUse these models in all projects?");
+  assert.equal(loadModelModes({ cwd: project, agentDir: agent }).waiting, undefined, "the yes was for this text");
+  assert.equal(workerModel(project, agent), "paid/costly-1");
   assert.equal(await edit(h, [{ oldText: "costly-2", newText: "costly-1" }]), undefined);
   assert.match(h.questions[1].title, /This changes:\n  worker: costly-2, thinking medium -> costly-1, thinking medium\nBilling: with a Claude/);
   // Nothing of the login or the rows changes: nothing to ask. A name cannot pass for a line of ours.
@@ -2793,19 +2820,21 @@ test("the model changes the login and the rows of the user's own file only with 
   assert.match(h.questions[1].title, /anthropic -> paid/, "a single edit in the old form is looked at too");
   // Under another name or not there yet; and the mode that is on is named.
   symlinkSync(paths.user, join(project, "link.json"));
-  writeChoice(paths.user, { mode: "single" });
+  from = { mode: "single" };
   await write(h, { mode: "single", provider: "paid" }, "link.json");
-  assert.match(h.questions[2].title, /all projects\. Anthropic mode is off now; in it this changes:\n/);
+  assert.match(h.questions[2].title, /all projects\. This changes:\n  the login for anthropic mode: anthropic -> paid\nBilled by paid\.\n/);
+  from = undefined;
   writeFileSync(paths.user, "{ not json");
   assert.match((await write(h, { provider: "paid" })).reason, /is not valid JSON: .* Nothing changed\.$/);
-  rmSync(paths.user);
+  for (const name of ["model-modes.json", "accepted-models.json"]) rmSync(join(agent, "workforce", name));
   await write(h, { agents: { worker: { model: "costly-1" } } });
   assert.match(h.questions[3].title, /\n  worker: claude-sonnet-5-6, thinking medium -> costly-1, thinking medium\n/);
-  writeChoice(paths.user, { mode: "multi", picks: PICKS });
+  from = { mode: "multi", picks: PICKS };
   await write(h, { mode: "multi", picks: PICKS, agents: { coder: { thinking: "low" } } });
-  assert.match(h.questions[4].title, /all projects\. Multi mode is on, in which only the thinking levels of these rows count\. This changes:\n/);
+  assert.match(h.questions[4].title, /all projects\. This changes:\n  coder: claude-opus-5-6, thinking high -> claude-opus-5-6, thinking low\n/);
   // The project's own file stays open: its choices wait for the user's yes anyway.
   const asked = h.questions.length;
+  mkdirSync(join(paths.project, ".."), { recursive: true });
   assert.equal(await write(h, { agents: { worker: { model: "costly-1" } } }, paths.project), undefined);
   assert.equal(h.questions.length, asked);
 });

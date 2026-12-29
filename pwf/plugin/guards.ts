@@ -11,7 +11,7 @@ import { approvalWriteReason } from "./hook-approval.ts";
 import { followLinks, globMatcher, toolTargetPath } from "./deny-rules.ts";
 import { inPlaceEditTargets, nodeWriteTargets, pythonWriteTargets, realPath } from "./dispatch-guard.ts";
 import { findHookProject } from "./hooks.ts";
-import { settingsEditReason } from "./model-consent.ts";
+import { askOwnSettings, settingsEditReason } from "./model-consent.ts";
 import { findReaches, gitCleanReaches } from "./removal-check.ts";
 import { nestedShellCode, shellCommands } from "./shell-words.ts";
 import { findRunningScriptCommand } from "./activity.ts";
@@ -1106,7 +1106,7 @@ async function ownModelModesReason(ctx: any, { path, before, after }: { path: st
   if (after === undefined) {
     return `the new text of ${path} cannot be told from this call; give the edit tool each old text exactly as it is there, once`;
   }
-  return modelModeChangeReason(before, after) ?? await settingsEditReason(ctx, path, before, after);
+  return modelModeChangeReason(before, after) ?? await settingsEditReason(ctx, path, after);
 }
 
 function collectModelModeBashWrites(command: string, depth: number, initialCwd: string,
@@ -1588,7 +1588,12 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
     const dispatchReason = dispatchBlockReason(ctx.cwd, event.toolName, event.input,
       Number(process.env.PI_WORKFORCE_DEPTH ?? "0"), process.env.PI_WORKFORCE_CHILD);
     if (dispatchReason) return { block: true, reason: `P03_DISPATCH_GUARD: ${dispatchReason}` };
-    const ownModes = ownModelModesWrite(ctx.cwd, event.toolName, event.input);
+    let ownModes = ownModelModesWrite(ctx.cwd, event.toolName, event.input);
+    if (ownModes) {
+      // An answer to what waits there can change the file, so the edit is looked at after it.
+      await askOwnSettings(ctx, true).catch(() => undefined);
+      ownModes = ownModelModesWrite(ctx.cwd, event.toolName, event.input);
+    }
     const modelModeEditReason = ownModes ? await ownModelModesReason(ctx, ownModes)
       : modelModeToolWriteReason(ctx.cwd, event.toolName, event.input);
     if (modelModeEditReason) return { block: true, reason: `P03_GUARD_MODEL_MODE: ${modelModeEditReason}` };

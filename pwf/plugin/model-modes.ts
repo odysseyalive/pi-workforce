@@ -10,6 +10,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
+import { acceptedSettings, changeSettings, type WaitingSettings } from "./accepted-models.ts";
 import { WORK_KINDS, type AgentDefinition, type BrokenHandbook, type WorkKind } from "./agents.ts";
 import { agentDir, ownPath } from "./config.ts";
 import { modelDecision, storeModelDecision } from "./hook-approval.ts";
@@ -86,6 +87,9 @@ export interface ModelModesResolution {
   /** The project's choices that are not in effect, because the user has not agreed to them, or
    * because it says multi mode and the user has no picks (`unpicked`: nothing to agree to yet). */
   ignored?: { sha256: string; refused: boolean; unpicked?: boolean; wanted: ModelModesResolution };
+  /** The user's own file says something else than they agreed to (accepted-models.ts), so it is not
+   * used. `matters`: agents would start on something else by it. */
+  waiting?: WaitingSettings & { matters: boolean };
 }
 
 export interface ResolvedModelChoice {
@@ -211,7 +215,7 @@ function parseBase(value: unknown, path: string): AgentModelBase {
   return { version, defaultMode, provider, defaultAgent, agents, work };
 }
 
-function parseOverrideObject(value: unknown, path: string): ModelModesOverride {
+export function parseOverrideObject(value: unknown, path: string): ModelModesOverride {
   if (!isRecord(value)) throw new Error(`model modes override ${path}: expected a JSON object`);
   const out: ModelModesOverride = {};
   if (value.version !== undefined) {
@@ -244,7 +248,7 @@ function readJson(path: string, label: string): unknown {
   }
 }
 
-function readOverrideRaw(path: string): { raw: Record<string, any>; override: ModelModesOverride } {
+export function readOverrideRaw(path: string): { raw: Record<string, any>; override: ModelModesOverride } {
   if (!existsSync(path)) return { raw: {}, override: {} };
   const raw = readJson(path, "model modes override");
   const override = parseOverrideObject(raw, path);
@@ -255,7 +259,7 @@ function readOverride(path: string): ModelModesOverride {
   return readOverrideRaw(path).override;
 }
 
-function writeOverrideRaw(path: string, value: Record<string, any>): void {
+export function writeOverrideRaw(path: string, value: Record<string, any>): void {
   try {
     if (lstatSync(path).isSymbolicLink()) throw new Error(`refusing symlink override file: ${path}`);
   } catch (error: any) {
@@ -331,10 +335,12 @@ function buildResolution(cwd: string, agentRoot: string, env: NodeJS.ProcessEnv,
   userOverride?: ModelModesOverride, projectOverride?: ModelModesOverride): ModelModesResolution {
   const paths = modelModesPaths(cwd, agentRoot);
   const { base, dataPath } = loadBase(env);
-  const user = userOverride ?? readOverride(paths.user);
+  const { user, waiting } = userOverride ? { user: userOverride } : acceptedSettings(agentRoot, base);
   const project = projectOverride ?? readOverride(paths.project);
-  return agreedResolution(cwd, agentRoot, assembleResolution(base, user, project, paths, dataPath),
-    assembleResolution(base, user, {}, paths, dataPath));
+  const own = assembleResolution(base, user, {}, paths, dataPath);
+  const resolution = agreedResolution(cwd, agentRoot, assembleResolution(base, user, project, paths, dataPath), own);
+  return waiting ? { ...resolution, waiting: { ...waiting,
+    matters: changedAgents(assembleResolution(base, waiting.asked, {}, paths, dataPath), own).length > 0 } } : resolution;
 }
 
 /** `wanted` with the project's choices when they count, else `own`, the user's settings alone. */
@@ -366,6 +372,15 @@ function changedAgents(a: ModelModesResolution, b: ModelModesResolution): string
     return `${choice.model} ${choice.thinking}`;
   };
   return [...new Set([...Object.keys(a.agents), ...Object.keys(b.agents), "*"])].filter((name) => start(a, name) !== start(b, name));
+}
+
+/** The one line for the user's own settings that wait for their yes. */
+export function waitingLine({ waiting, userOverride }: ModelModesResolution): string | undefined {
+  if (!waiting?.matters) return undefined;
+  const now = userOverride.mode ?? "single";
+  return `Your settings for the agents' models ${waiting.first ? "wait for your first yes" : "were changed, and the change waits for your yes"}. ` +
+    `Until then your agents run ${now === "single" ? "on your session's model" : `in ${now} mode, as you agreed to before`}. ` +
+    "Pi asks you in its window: at the start, before an agent starts, and at /model-mode.";
 }
 
 /** The one line for a project whose choices are not in effect, or not all of them. */
@@ -1290,34 +1305,47 @@ export interface ModelConsentQuestion {
   wanted: ModelModesResolution;
   own: ModelModesResolution;
   loginOnly?: boolean;
-  /** An edit of the user's own file: its login and rows that change, before and after. */
-  edit?: string[];
+  /** Other settings of the user: each value that changes, before and after. */
+  changes?: string[];
+  stays?: string[];
 }
 
-/** The question for an edit of the user's own settings file, or undefined when neither the login nor
- * a row changes. Throws when the old or the new text is no settings file. */
-export function settingsEdit(cwd: string, path: string, before: string | undefined, after: string): ModelConsentQuestion | undefined {
-  const parse = (text: string | undefined): ModelModesOverride => {
-    let value: unknown = {};
-    try { if (text !== undefined) value = JSON.parse(text); }
-    catch (error) { throw new Error(`model modes override ${path} is not valid JSON: ${error instanceof Error ? error.message : error}`); }
-    return parseOverrideObject(value, path);
-  };
-  const [old, next] = [parse(before), parse(after)];
-  const rows = [...new Set([...Object.keys(next.agents ?? {}), ...Object.keys(old.agents ?? {})])]
-    .filter((name) => !deepEqualJson(old.agents?.[name], next.agents?.[name]));
-  if (old.provider === next.provider && !rows.length) return undefined;
+/** The question for other settings of the user than those they agreed to: each value before and after.
+ * With `agents` the picks of multi mode name the agents that run on them. */
+export function settingsQuestion(cwd: string, before: ModelModesOverride, after: ModelModesOverride, agents?: AgentRef[]): ModelConsentQuestion {
   const { base, dataPath } = loadBase(process.env);
-  const [own, wanted] = [old, next].map((user) => assembleResolution(base, user, {}, modelModesPaths(cwd), dataPath));
+  const [own, wanted] = [before, after].map((user) => assembleResolution(base, user, {}, modelModesPaths(cwd), dataPath));
   const row = ({ agents, defaultAgent }: ModelModesResolution, name: string): string => {
     const { model, thinking } = agents[name] ?? defaultAgent;
     return `${model === SESSION_CHOICE ? "your session's model" : shown(model)}, ` +
       (thinking === SESSION_CHOICE ? "your session's thinking level" : `thinking ${thinking}`);
   };
-  return { scope: "all", own, wanted, edit: [
-    ...(old.provider === next.provider ? [] : [`the login for anthropic mode: ${shown(own.provider)} -> ${shown(wanted.provider)}`]),
-    ...rows.map((name) => `${shown(name, /^[\w.-]+$/)}: ${row(own, name)} -> ${row(wanted, name)}`),
-  ] };
+  const pick = ({ picks }: ModelModesResolution, kind: WorkKind): string => picks ? pickText(picks[kind]) : "no pick";
+  const names = agents && wanted.mode === "multi" ? agentsByWork(wanted, agents) : undefined;
+  const values: Array<[string, (resolution: ModelModesResolution) => string]> = [
+    ["the mode", ({ mode }) => mode],
+    ["the login for anthropic mode", ({ provider }) => shown(provider)],
+    ...WORK_KINDS.map((kind): [string, (resolution: ModelModesResolution) => string] => [`${WORK_LABELS[kind]}, for ${names ? names[kind].join(", ") : "multi mode"}`, (resolution) => pick(resolution, kind)]),
+    ...[...new Set([...Object.keys(after.agents ?? {}), ...Object.keys(before.agents ?? {})])]
+      .map((name): [string, (resolution: ModelModesResolution) => string] => [shown(name, /^[\w.-]+$/), (resolution) => row(resolution, name)]),
+  ];
+  return { scope: "all", own, wanted, changes: values.filter(([, value]) => value(own) !== value(wanted))
+    .map(([name, value]) => `${name}: ${value(own)} -> ${value(wanted)}`),
+    // A pick that stays belongs into the list as well when the mode turns it on.
+    ...(names ? { stays: WORK_KINDS.filter((kind) => pick(own, kind) === pick(wanted, kind)).map((kind) => `${WORK_LABELS[kind]}, for ${names[kind].join(", ")}: ${pick(wanted, kind)}`) } : {}) };
+}
+
+/** Settings from the text of a file; throws when it is none. */
+export function settingsFromText(path: string, text: string): ModelModesOverride {
+  let value: unknown;
+  try { value = JSON.parse(text); }
+  catch (error) { throw new Error(`model modes override ${path} is not valid JSON: ${error instanceof Error ? error.message : error}`); }
+  return parseOverrideObject(value, path);
+}
+
+/** What the shipped map says, for the values that count when the user's file says nothing. */
+export function modelMapBase(): AgentModelBase {
+  return loadBase(process.env).base;
 }
 
 export interface SetModelModeResult {
@@ -1398,7 +1426,9 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   };
   const userRead = read(paths.user);
   const projectRead = read(paths.project);
-  const user = options.picks ? { ...userRead.override, picks: options.picks } : userRead.override;
+  // What the user's file says without their yes is no ground for anything here.
+  const own = acceptedSettings(agentRoot, base).user;
+  const user = options.picks ? { ...own, picks: options.picks } : own;
   const confirm = options.picks ? undefined : options.confirm;
   const targetPath = scope === "project" ? paths.project : paths.user;
   const raw = scope === "project" ? projectRead.raw : userRead.raw;
@@ -1408,7 +1438,7 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
     try { requestedProvider = parseProvider(options.provider, "provider"); }
     catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      const current = buildResolution(cwd, agentRoot, env, userRead.override, projectRead.override);
+      const current = buildResolution(cwd, agentRoot, env, own, projectRead.override);
       return {
         ok: false, changed: false, mode: requestedMode ?? current.mode, scope, path: targetPath,
         effectiveMode: current.mode, effectiveModeSource: current.modeSource,
@@ -1418,7 +1448,7 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
     }
   }
   if (requestedMode === undefined && requestedProvider === undefined) {
-    const current = buildResolution(cwd, agentRoot, env, userRead.override, projectRead.override);
+    const current = buildResolution(cwd, agentRoot, env, own, projectRead.override);
     const reason = "nothing to change: choose single, anthropic, multi, or a provider";
     return {
       ok: false, changed: false, mode: current.mode, scope, path: targetPath,
@@ -1427,12 +1457,12 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
       errors: [reason], message: `${reason}\nNothing changed; the mode is still ${current.mode}.`,
     };
   }
-  const prospectiveRaw: Record<string, any> = { ...raw };
+  const prospectiveRaw: Record<string, any> = scope === "project" ? { ...raw } : { ...own };
   if (requestedMode !== undefined) prospectiveRaw.mode = requestedMode;
   if (requestedProvider !== undefined) prospectiveRaw.provider = requestedProvider;
   if (options.picks && scope === "all") prospectiveRaw.picks = options.picks;
   const prospectiveOverride = parseOverrideObject(prospectiveRaw, targetPath);
-  const provisionalUser = scope === "all" ? prospectiveOverride : userRead.override;
+  const provisionalUser = scope === "all" ? prospectiveOverride : own;
   // The user's own file never takes over a provider of a project they have not agreed to.
   // A yes to one model or to multi mode is none to the provider and the rows that lie in the same file.
   const agreedBefore = !["single", "multi"].includes(projectRead.override.mode ?? "")
@@ -1465,7 +1495,7 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   const nextOverride = parseOverrideObject(prospectiveRaw, targetPath);
   const next = scope === "project" ? buildResolution(cwd, agentRoot, env, user, nextOverride) : undefined;
   const question = next?.ignored ? { scope, wanted: next.ignored.wanted, own: next }
-    : scope === "all" && requestedMode !== "single" ? changeForAll(base, userRead.override, nextOverride, paths, dataPath, requestedMode === undefined) : undefined;
+    : scope === "all" && requestedMode !== "single" ? changeForAll(base, own, nextOverride, paths, dataPath, requestedMode === undefined) : undefined;
   if (!errors.length && question && confirm && !await confirm(question)) {
     const command = requestedProvider !== undefined ? scopedProviderCommand(requestedProvider, scope, requestedMode)
       : scopedModeCommand(requestedMode!, scope);
@@ -1473,7 +1503,7 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
       `and has not: they can type ${command} in Pi's window.`);
   }
   if (errors.length) {
-    const current = buildResolution(cwd, agentRoot, env, userRead.override, projectRead.override);
+    const current = buildResolution(cwd, agentRoot, env, own, projectRead.override);
     return {
       ok: false, changed: false, mode: requestedMode ?? current.mode, scope, path: targetPath,
       effectiveMode: current.mode, effectiveModeSource: current.modeSource,
@@ -1481,11 +1511,14 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
       errors, message: `${errors.join("\n")}\nNothing changed; the mode is still ${current.mode}.`,
     };
   }
-  const changed = !existsSync(targetPath) || !deepEqualJson(raw, prospectiveRaw);
-  if (options.picks && scope === "project") updateModelModesOverride(paths.user, { picks: options.picks });
-  if (changed) {
-    writeOverrideRaw(targetPath, prospectiveRaw);
-  }
+  const change: ModelModesOverride = {
+    ...(scope === "all" && requestedMode !== undefined ? { mode: requestedMode } : {}),
+    ...(scope === "all" && rewriteRows ? { provider: targetProvider } : {}),
+    ...(options.picks ? { picks: options.picks } : {}),
+  };
+  const changed = !existsSync(targetPath) || !deepEqualJson(raw, scope === "project" ? prospectiveRaw : { ...raw, ...change });
+  if (Object.keys(change).length) changeSettings(agentRoot, change);
+  if (scope === "project" && changed) writeOverrideRaw(targetPath, prospectiveRaw);
   if (next && (next.ignored || !confirm)) storeModelDecision(cwd, projectChoiceKey(nextOverride), "yes", agentRoot);
   const final = buildResolution(cwd, agentRoot, env);
   const effectiveScope: "project" | "all" = final.modeSource === "project" ? "project" : "all";
@@ -1535,14 +1568,13 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
     }
     lines.push(...formatFallbackLines(plan));
   }
-  const projectLine = projectChoiceLine(final);
-  if (projectLine) lines.push(projectLine);
+  lines.push(...[waitingLine(final), projectChoiceLine(final)].flatMap((line) => line ?? []));
   if (next && !confirm && !agreedBefore && nextOverride.agents && !["single", "multi"].includes(nextOverride.mode ?? "")) {
     // The user's yes covers rows the project already had: name them, also when single mode uses none yet.
-    const own = assembleResolution(base, userRead.override, {}, paths, dataPath);
-    const wanted = assembleResolution(base, userRead.override, { ...nextOverride, mode: "anthropic" }, paths, dataPath);
+    const before = assembleResolution(base, own, {}, paths, dataPath);
+    const wanted = assembleResolution(base, own, { ...nextOverride, mode: "anthropic" }, paths, dataPath);
     lines.push("In anthropic mode the agents of this project start on:",
-      ...(await describeProjectChoice(wanted, own, options.sessionModel ?? "", options.registry)).lines.map((line) => `- ${line}`));
+      ...(await describeProjectChoice(wanted, before, options.sessionModel ?? "", options.registry)).lines.map((line) => `- ${line}`));
   }
   const billingLines = final.mode === "anthropic"
     ? billingLinesForProviders(plan?.providersInUse ?? [final.provider])
@@ -1556,22 +1588,6 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
     effectiveMode: final.mode, effectiveModeSource: final.modeSource, effectiveScope,
     errors: [], ...(billingLine ? { billingLine } : {}), message,
   };
-}
-
-export function updateModelModesOverride(path: string, patch: ModelModesOverride): ModelModesOverride {
-  const existing = readOverrideRaw(path);
-  const mergedRaw: Record<string, any> = { ...existing.raw };
-  if (patch.version !== undefined) mergedRaw.version = patch.version;
-  if (patch.mode !== undefined) mergedRaw.mode = patch.mode;
-  if (patch.provider !== undefined) mergedRaw.provider = patch.provider;
-  if (patch.agents !== undefined) {
-    const current = isRecord(existing.raw.agents) ? existing.raw.agents : {};
-    mergedRaw.agents = { ...current, ...patch.agents };
-  }
-  if (patch.picks !== undefined) mergedRaw.picks = patch.picks;
-  const parsed = parseOverrideObject(mergedRaw, path);
-  writeOverrideRaw(path, mergedRaw);
-  return parsed;
 }
 
 /** The picks, who bills them, and what is wrong with them. */
@@ -1623,8 +1639,7 @@ export async function renderModelModeStatus(options: {
   if (!multi && resolution.picks) {
     lines.push(`Saved for multi mode: ${WORK_KINDS.map((kind) => `${kind} ${pickText(resolution.picks![kind])}`).join("; ")}`);
   }
-  const projectLine = projectChoiceLine(resolution);
-  if (projectLine) lines.push(projectLine);
+  lines.push(...[waitingLine(resolution), projectChoiceLine(resolution)].flatMap((line) => line ?? []));
   if (resolution.ignored && !resolution.ignored.unpicked) {
     const project = await describeProjectChoice(resolution.ignored.wanted, resolution, options.sessionModel, options.registry, agents);
     lines.push("The project would use:", ...[...project.lines, ...project.billing].map((line) => `- ${line}`));
