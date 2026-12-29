@@ -32,7 +32,7 @@ With both installs and a trusted project, the plugin of the user install is acti
 
 ## `./install --project DIR --uninstall`
 
-Remove unchanged owned payload files. Modified or unsafe files remain and keep their ownership rows. Missing files are reported and forgotten.
+Remove unchanged owned payload files. Modified or unsafe files remain and keep their ownership rows. Missing files are reported and forgotten. Your own settings and answers (`model-modes.json`, `accepted-models.json`, `approved-hooks.json`) stay, and one line names those that are there.
 
 ## `"$PWF" verify --project DIR`
 
@@ -207,7 +207,9 @@ model", "use my three models", "which login do my agents use?", "which models do
   the extensions of your session, and one on such a login gets exactly the extension that brings it.
   Pi does not say which one that is, so Workforce starts your extensions once more, each on its own
   and for at most 8 seconds, when the list opens, a pick is saved, or an agent is about to start on
-  such a login, and remembers the answer until a file changes.
+  such a login, and remembers the answer. Such a look runs everything that the extension does at its
+  start. Workforce looks again when the extension's entry file, its `package.json` or Pi's settings
+  change; it does not notice a change in other files that the extension loads.
 - A login that a project's extension brings does not work for agents, and its extension is never
   started for this. The list names it with the reason, as it does for a login that two of your
   extensions bring, one that is not the same in your session as in your extension, Pi's own
@@ -218,18 +220,25 @@ model", "use my three models", "which login do my agents use?", "which models do
   settings file is changed any other way, Pi asks you about it first. The values you agreed to are kept
   in `<agent-dir>/workforce/accepted-models.json`. While `model-modes.json` says something else, agents
   and jurors run on what you agreed to, in every kind of session, and one line says so. The question
-  shows each value before and after, the agents, and who bills. It comes at the start of a session in a
-  window, before an agent starts, and at `/model-mode anthropic`, `multi` and `provider`, once per
-  session for the same change. `Use these models` counts from then on. `Not now` puts back what you
-  agreed to and keeps the other text as `model-modes.json.not-used`. Esc is no answer.
+  shows each value that changes, before and after, what stays, and who bills. It comes once per session
+  for the same change, at the start in a window or before an agent starts. `/model-mode anthropic`,
+  `multi` and `provider` ask it again each time and change nothing until you answer; `single` works at
+  once. `Use these models` counts from then on. `Not now` puts back what you agreed to and keeps the
+  other text as `model-modes.json.not-used`, then `.not-used-2` and so on. Esc is no answer. A change
+  that has no effect in the mode that is on stands in `/model-mode status`. One of more than about 300
+  lines is not asked about and not used, and the line says so.
 - Without a window nobody is asked, and the file stays as it is. Going to `single` needs no yes: a file
   that says `single`, or is gone, counts at once. When the record is missing or cannot be read, you have
-  agreed to nothing yet: after an update from 1.3 with `anthropic` on, Pi asks you once in the first window,
-  and until then your agents run on your session's model.
-- Pi does not contain the shell: a program that deliberately rewrites Pi's own records, or calls a model
-  itself, is outside this. As a hint, plain shell writes to your `model-modes.json` are refused, and so
+  agreed to nothing yet: after an update from 1.3 with `anthropic` on, for all projects or for one that you
+  agreed to, Pi asks you once in the first window, and until then your agents run on your session's model.
+- Limits: Pi does not contain the shell. A program that rewrites Pi's own records or Workforce's own
+  files, that operates a Pi window, or that calls a model itself, is outside this. So is a yes that such a
+  program writes into `approved-hooks.json`. Two variables are for tests: `PWF_AGENT_MODELS_FILE`
+  replaces the shipped map, and `PWF_PROVIDER_EXTENSION` gives every agent one more extension. Set
+  neither in the environment that you start Pi from. As a hint, plain shell writes to your `model-modes.json` are refused, and so
   are changes of `mode` or `picks` by the model's edit and write tools. When those tools change `provider`
   or `agents` rows, Pi asks you in the window first.
+  Such a yes counts when the file is written; until then a second change of it is refused with the reason.
 - Provider model ids differ: anthropic and radius use `claude-opus-5-6`, openrouter uses
   `anthropic/claude-opus-5.6`. Each non-session map row resolves per provider from Pi's model
   registry list by model family and version (never `:batch` or `*-latest` aliases, preferring
@@ -253,7 +262,8 @@ model", "use my three models", "which login do my agents use?", "which models do
 - When the model calls `model_mode` to turn on `anthropic` or `multi` or to change the provider for
   all projects, Pi asks you in the window first, with the models, the logins and the billing, as it
   does for scope `project`. Without a window the tool changes nothing and names the command to type.
-  A command that you type in the window is your yes. Outside a window, in print, JSON and RPC modes,
+  A command that you type in the window is your yes. One on the command line that starts Pi is not, so
+  Pi asks as it does for the model. Outside a window, in print, JSON and RPC modes,
   `/model-mode` turns on neither `anthropic` nor `multi` and changes no provider, whoever types it;
   `single` and `status` work everywhere and ask nothing.
 - An agent runs on exactly its login and model, in every mode, or it sends nothing and one line says
@@ -262,7 +272,8 @@ model", "use my three models", "which login do my agents use?", "which models do
   only when you agreed to exactly these on this computer. Anything else, such as the text of a
   handbook, is not part of them, and choices that leave your agents as your own settings have them
   ask nothing. `/model-mode ... --project` typed in Pi's window is your yes, also to the rows the file
-  already has; it names them. Otherwise Pi asks before the first prompt: it lists each agent with
+  already has; it names them, and a typed `anthropic --project` takes the login that the file names.
+  Otherwise Pi asks before the first prompt: it lists each agent with
   its model, the login that pays and the billing line, and offers `Not now` and
   `Use these models`. Both answers are kept, by project path and a hash of the choices, in
   `<agent-dir>/workforce/approved-hooks.json`; changed choices ask again, and Esc is no answer.
@@ -295,7 +306,8 @@ model", "use my three models", "which login do my agents use?", "which models do
 - To set the main session's default provider and model (not the agents' mode), use `/model`,
   choose the model, and press `Ctrl+S` to save it for new sessions; `model-mode` never changes
   the main session's selection.
-- Running agents and resumed finished agents keep the model/thinking they started with.
+- Running agents and resumed finished agents keep the model/thinking they started with. An agent that
+  still waits for a slot starts on what is in force when it gets one.
   Agent view titles name the model in `anthropic` and `multi` mode. If login is gone or a model is refused
   when an agent starts, that agent fails naming the model with two ways out: `/login <provider>`
   or `/model-mode single --project` when the project choice holds, otherwise

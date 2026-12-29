@@ -57,8 +57,9 @@ A switch to `anthropic` or `multi` and another provider need the user's yes: the
 Pi's window. After a no or without a window nothing changes; then tell the user the command from
 the answer, and do not ask again or type it for them. `single` and `status` ask nothing.
 A change of the all-projects file that the user has not agreed to is not used: agents stay on what they
-agreed to before, one line says so, and Pi asks the user in its window. Pass that on; do not write the
-file another way, and leave `accepted-models.json` beside it alone.
+agreed to before, one line says so, and Pi asks the user in its window. Until they answer, only
+`single` changes anything. Pass that on; do not write the file another way, and leave
+`accepted-models.json` beside it alone.
 
 `scope` is optional and defaults to `all` for a switch. A project choice wins over the
 all-projects choice, once the user agreed to it: with scope `project` the tool asks them in the
@@ -86,7 +87,7 @@ so: direct `mode` edits are refused and pointed back to the `model_mode` tool, w
 required login and model checks. When the user explicitly asks to change an override provider
 or agent row, use the provider request above or edit only `provider` or `agents` with the edit tool and
 leave `mode` unchanged. In the all-projects file Pi then asks the user in the window; after a no the
-file stays as it is, so do not try another way.
+file stays as it is, so do not try another way. Send one such edit at a time.
 
 The shared Anthropic map is `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/data/agent-models.json`. Do not put model or thinking fields in agent handbooks;
 those remain refused.
