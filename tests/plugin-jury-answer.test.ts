@@ -1,6 +1,7 @@
-// The jury judges the reply that answered an ask, once. Later replies on the same answered
-// issue (agent result turns, follow-up chatter, side-question turns) must not re-seat a
-// jury against the old ask for not restating its answer. New/unanswered asks still seat.
+// The jury judges the reply that answered an ask once, and after a "no" the corrected one. Later
+// replies on the same answered issue (agent result turns, follow-up chatter, side-question
+// turns) must not re-seat a jury against the old ask for not restating its answer.
+// New/unanswered asks still seat.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -32,7 +33,9 @@ function isolated(t: any) {
       saved.set(key, process.env[key]);
     }
   }
-  for (const key of ["HOME", "PI_CODING_AGENT_DIR", "PATH"]) saved.set(key, process.env[key]);
+  for (const key of ["HOME", "PI_CODING_AGENT_DIR", "PATH", "PWF_TEST_VERDICT", "WORKFORCE_HEAVY_DIR"]) {
+    saved.set(key, process.env[key]);
+  }
   for (const key of Object.keys(process.env)) {
     if (key.startsWith("PI_WORKFORCE_") || key === "PWF_WORKFORCE_EXTENSION") delete process.env[key];
   }
@@ -47,6 +50,7 @@ function isolated(t: any) {
   process.env.PI_CODING_AGENT_DIR = agent;
   process.env.WORKFORCE_SUBAGENTS_DIR = subagents;
   process.env.WORKFORCE_BG_DIR = bg;
+  process.env.WORKFORCE_HEAVY_DIR = bg;
   process.env.PI_WORKFORCE_GATE = "off";
   process.env.PI_WORKFORCE_BG = "off";
   const thresholds = join(root, "thresholds.json");
@@ -80,8 +84,10 @@ function installFakePi(root: string): void {
     "const emit = (value) => process.stdout.write(JSON.stringify(value) + '\\n');",
     "const prompt = mode === 'json' ? (args[args.length - 1] || '') : '';",
     "if (process.env.PWF_TEST_STARTS) fs.appendFileSync(process.env.PWF_TEST_STARTS, JSON.stringify({ mode, prompt }) + '\\n');",
+    "const ok = process.env.PWF_TEST_VERDICT || 'yes';",
+    "const text = ok === 'none' ? 'prose without a verdict' : 'ok: ' + ok + '\\nreason: this is what the record shows';",
     "emit({ type: 'session', id: 'child-juror' });",
-    "emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ok: yes\\nreason: supported by the record' }] } });",
+    "emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }] } });",
     "emit({ type: 'agent_settled', aborted: false });",
   ].join("\n") + "\n", { mode: 0o755 });
   process.env.PATH = bin + ":" + (process.env.PATH || "");
@@ -91,12 +97,13 @@ async function createHost(project: string, session: string) {
   const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
   const tools = new Map<string, any>();
   const messages: any[] = [];
+  const notes: string[] = [];
   const ctx: any = {
     cwd: project, hasUI: true, mode: "rpc",
     model: { provider: "stub", id: "stub" }, thinkingLevel: "off",
     sessionManager: { getSessionId: () => session },
     ui: {
-      notify() {},
+      notify(message: string) { notes.push(message); },
       setWidget() {}, setStatus() {},
       select: async () => undefined, input: async () => undefined,
     },
@@ -116,7 +123,7 @@ async function createHost(project: string, session: string) {
   const { default: workforce } = await import("../pwf/plugin/index.ts");
   workforce(pi);
   return {
-    ctx, tools, messages, handlers,
+    ctx, tools, messages, notes, handlers,
     async emit(name: string, event: any) {
       let result: any;
       for (const handler of handlers.get(name) ?? []) {
@@ -268,9 +275,9 @@ test("a side-question reply turn judges the side ask, not the earlier issue, and
 
 const QUESTION = "Why was the retry limit chosen?";
 
-/** A host whose juror writes down what it is asked. */
+/** A host whose juror writes down what it is asked, and says what `verdict` says. */
 async function judged(t: any, session: string) {
-  const { root, agent, project } = isolated(t);
+  const { root, agent, project, bg } = isolated(t);
   installAgent(agent, "juror");
   installFakePi(root);
   const starts = join(root, "starts.jsonl");
@@ -279,7 +286,16 @@ async function judged(t: any, session: string) {
   t.after(() => host.shutdown());
   return { project, host, session,
     say: (text: string, source = "interactive") => host.emit("input", { source, text }),
-    stop: (text: string) => host.emit("turn_end", turnEnd(text)),
+    verdict: (ok: "yes" | "no" | "none") => { process.env.PWF_TEST_VERDICT = ok; },
+    /** A script of this session runs, or has ended. */
+    busy: (active: boolean) => writeFileSync(join(bg, "state.json"), JSON.stringify({ version: 1,
+      active: active ? [{ id: "h-1", pid: process.pid, session, state: "active" }] : [], queue: [], notices: [] })),
+    /** The end of a turn; true when a juror's "no" sends it back. */
+    stop: async (text: string): Promise<boolean> => {
+      const event = turnEnd(text);
+      const result = await host.emit("turn_end", event);
+      return Boolean(result?.continue) && customEntries(result, event).some((entry) => entry.customType === "workforce-jury-no");
+    },
     mark: (item: string, status: string) => host.tools.get("workforce_done").execute("mark", { item, status },
       undefined, undefined, host.ctx),
     about: (words: string) => jurorCalls(starts).filter((call) => call.prompt.includes(words)).length,
@@ -345,4 +361,126 @@ test("a question that the session writes rows for is judged as work", { concurre
   await run.mark(QUESTION, "done");
   await run.stop("The log names the reason.");
   assert.equal(run.jurors(), 4);
+});
+
+const CAP = /^Workforce jury i\d: cap 3 reached; ask remains open\.$/;
+
+test("after a no the corrected reply to a question is judged again, and a passed one is not", { concurrency: false }, async (t) => {
+  for (const beside of [false, true]) {
+    const run = await judged(t, "ses-question-corrected-" + beside);
+    const id = beside ? "i2" : "i1";
+    if (beside) {
+      await run.say("Implement the first job of the plan.");
+      writeRows(run.project, run.session, "i1", ["Main row one"]);
+    }
+    await run.say(QUESTION);
+    run.verdict("no");
+    assert.equal(await run.stop("The gateway drops slow calls."), true);
+    run.verdict("yes");
+    await run.mark(QUESTION, "answered");
+    assert.equal(await run.stop("The log names the gateway limit."), false);
+    assert.equal(run.about(QUESTION), 2, "the corrected reply gets its juror");
+    assert.equal(run.about("The log names the gateway limit."), 1);
+    assert.equal(run.jurors(), 2, "and only the question is judged");
+    assert.equal(loadIssue(run.project, run.session, id).answerReply, "The log names the gateway limit.");
+    await run.stop("Noted.");
+    await run.stop("The log names the gateway limit.");
+    assert.equal(run.about(QUESTION), 2, "it passed: nothing judges it again");
+    assert.equal(run.host.notes.some((note) => CAP.test(note)), false);
+  }
+});
+
+test("three times no ends the check of a question with a notice", { concurrency: false }, async (t) => {
+  for (const marked of [false, true]) {
+    const run = await judged(t, "ses-question-cap-" + marked);
+    await run.say(QUESTION);
+    run.verdict("no");
+    assert.equal(await run.stop("The gateway drops slow calls."), true);
+    if (marked) await run.mark(QUESTION, "answered");
+    assert.equal(await run.stop("The proxy drops slow calls."), true);
+    assert.equal(run.host.notes.some((note) => CAP.test(note)), false);
+    assert.equal(await run.stop("The server drops slow calls."), false);
+    assert.equal(run.jurors(), 3);
+    assert.equal(run.host.notes.filter((note) => CAP.test(note)).length, 1);
+    assert.equal(run.host.notes.some((note) => /notice cleared/.test(note)), false, "the notice stays");
+    await run.stop("Noted.");
+    assert.equal(run.jurors(), 3);
+    assert.equal(run.host.notes.filter((note) => CAP.test(note)).length, 1);
+  }
+});
+
+test("a no brings no juror to a reply that is not the corrected one", { concurrency: false }, async (t) => {
+  // The user's next message ends the check of the refused reply.
+  const next = await judged(t, "ses-question-next");
+  await next.say(QUESTION);
+  next.verdict("no");
+  assert.equal(await next.stop("The gateway drops slow calls."), true);
+  next.verdict("yes");
+  await next.say("Thanks, that is all.");
+  await next.stop("Good.");
+  assert.equal(next.about(QUESTION), 1);
+
+  // The same when that message comes while the juror reads.
+  const during = await judged(t, "ses-question-during");
+  await during.say(QUESTION);
+  during.verdict("no");
+  const end = during.stop("The gateway drops slow calls.");
+  while (!during.jurors()) await new Promise((resolve) => setTimeout(resolve, 1));
+  await during.say("Thanks, that is all.");
+  await end;
+  await during.stop("Good.");
+  assert.equal(during.about(QUESTION), 1);
+
+  // A stopped correction, and a juror that gives no verdict.
+  const stopped = await judged(t, "ses-question-stopped");
+  await stopped.say(QUESTION);
+  stopped.verdict("no");
+  await stopped.stop("The gateway drops slow calls.");
+  await stopped.stop("");
+  await stopped.stop("Noted.");
+  assert.equal(stopped.jurors(), 1);
+
+  const silent = await judged(t, "ses-question-silent");
+  await silent.say(QUESTION);
+  silent.verdict("no");
+  await silent.stop("The gateway drops slow calls.");
+  silent.verdict("none");
+  assert.equal(await silent.stop("The log names the gateway limit."), false);
+  const asked = silent.jurors();
+  assert.ok(asked > 1);
+  await silent.stop("Noted.");
+  assert.equal(silent.jurors(), asked);
+});
+
+test("the corrected reply is judged when it comes, also while or after something runs", { concurrency: false }, async (t) => {
+  // A reply that only says what runs is not the corrected one.
+  const waits = await judged(t, "ses-question-waits");
+  await waits.say(QUESTION);
+  waits.verdict("no");
+  await waits.stop("The gateway drops slow calls.");
+  waits.verdict("yes");
+  waits.busy(true);
+  await waits.stop("I am waiting for the coder.");
+  assert.equal(waits.jurors(), 1);
+  waits.busy(false);
+  await waits.stop("The log names the gateway limit.");
+  assert.equal(waits.jurors(), 2);
+  await waits.stop("Noted.");
+  assert.equal(waits.jurors(), 2);
+
+  // A check that was held until the script ended says no.
+  const held = await judged(t, "ses-question-held");
+  await held.say("Implement the first job of the plan.");
+  writeRows(held.project, held.session, "i1", ["Main row one"]);
+  await held.say(QUESTION);
+  held.busy(true);
+  await held.stop("The gateway drops slow calls.");
+  assert.equal(held.jurors(), 0);
+  held.busy(false);
+  held.verdict("no");
+  assert.equal(await held.stop("Noted."), true);
+  assert.equal(await held.stop("The proxy drops slow calls."), true);
+  assert.equal(await held.stop("The server drops slow calls."), false);
+  assert.equal(held.about(QUESTION), 3);
+  assert.equal(held.host.notes.filter((note) => CAP.test(note)).length, 1);
 });

@@ -215,6 +215,8 @@ function start(pi: ExtensionAPI): void {
   const sideIssues = new Map<string, Set<string>>();
   // The questions since the user's last message: their unsplit row does not make a turn continue.
   const turnQuestions = new Map<string, Set<string>>();
+  // The question whose reply a juror refused, until the corrected reply or a new message comes.
+  const refusedQuestions = new Map<string, string>();
   const checklistSynced = new Set<string>();
   const loops = new Map<string, LoopState>();
   const waitingMarked = new Map<string, Set<string>>();
@@ -404,6 +406,7 @@ function start(pi: ExtensionAPI): void {
     }
     channels.set(session, emptyChannels());
     evidence.set(session, []);
+    refusedQuestions.delete(session);
     turnStarts.delete(session);
     try {
       const leaf = ctx.sessionManager.getLeafId?.();
@@ -1241,6 +1244,12 @@ function start(pi: ExtensionAPI): void {
       return false;
     }
   }
+  /** The next reply is the corrected one, unless a newer message came while the juror read. */
+  function questionRefused(session: string, issueId: string): void {
+    if (!turnQuestions.get(session)?.has(issueId)) return;
+    refusedQuestions.set(session, issueId);
+    juryRowKeys.set(session, issueId);
+  }
   async function drainPendingEntries(ctx: ExtensionContext, session: string, mode: "turn" | "idle"):
     Promise<{ continue: boolean; entries: any[] }> {
     if (ownSessionBusy(ctx, session)) return { continue: false, entries: [] };
@@ -1309,9 +1318,9 @@ function start(pi: ExtensionAPI): void {
               outEntries.push({ type: "custom_message", customType: "workforce-jury-no",
                 content, display: false });
               continuation = true;
-            } else {
-              sendJuryWake(ctx, content);
             }
+            const goesOn = mode === "turn" || sendJuryWake(ctx, content);
+            if (goesOn && !snapshot.rowKey && repliedQuestion(issue)) questionRefused(session, snapshot.issueId);
           } else {
             const message = `Workforce jury ${snapshot.issueId}: cap 3 reached; ask remains open.`;
             setJuryCapNotice(ctx, session, snapshot.issueId, message, snapshot.rowAsk);
@@ -2038,6 +2047,12 @@ function start(pi: ExtensionAPI): void {
       let answeredSide = false;
       let lastSideId: string | undefined;
       const answeredSideIds: string[] = [];
+      const correctedId = refusedQuestions.get(session);
+      if (correctedId) {
+        // This is the corrected reply: it is taken and judged as the first one was.
+        refusedQuestions.delete(session);
+        sideIssues.set(session, new Set([correctedId, ...(sideIssues.get(session) ?? [])]));
+      }
       const pendingSide = sideIssues.get(session);
       if (pendingSide && pendingSide.size) {
         for (const sideId of [...pendingSide]) {
@@ -2205,7 +2220,9 @@ function start(pi: ExtensionAPI): void {
           }
           return true;
         })();
+        const isQuestion = !rowOptions.rowAsk && targetId === lastSideId;
         if (rowStillOpen && ownSessionBusy(ctx, session) && replyOnlyReportsRunning(reply)) {
+          if (isQuestion && targetId === correctedId) refusedQuestions.set(session, targetId);
           return { continue: false, entries: event.entries };
         }
         try {
@@ -2362,6 +2379,7 @@ function start(pi: ExtensionAPI): void {
           if (shouldContinue(outcome.record)) {
             juryRounds.set(session, rounds + 1);
             if (rounds + 1 < 3) {
+              if (isQuestion) questionRefused(session, targetId);
               refreshWorkforceUi(ctx, session, issueId);
               return {
                 continue: true,
@@ -2369,8 +2387,8 @@ function start(pi: ExtensionAPI): void {
                   content: "Stop hook reported a problem:\n" + continuationReason(outcome.verdict, missingChannels, unused, seenCounts), display: false }],
               };
             }
-            if (rowOptions.releasedIn) {
-              // The row is done, so nothing would ask again: say it at the third "no" itself.
+            if (rowOptions.releasedIn || isQuestion) {
+              // Nothing would ask again for a done row or a question: say it at the third "no" itself.
               setJuryCapNotice(ctx, session, targetId,
                 `Workforce jury ${targetId}: cap 3 reached; ask remains open.`, rowOptions.rowAsk);
               juryNotices.get(session)!.keep = true;
@@ -3365,6 +3383,7 @@ function start(pi: ExtensionAPI): void {
     asksRepairs.delete(session);
     sideIssues.delete(session);
     turnQuestions.delete(session);
+    refusedQuestions.delete(session);
     toolCounts.delete(session);
     channels.delete(session);
     loops.delete(session);

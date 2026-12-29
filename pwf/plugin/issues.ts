@@ -1134,7 +1134,8 @@ export function resolveCurrentWork(cwd: string, sessionId: string, preferredId?:
   return undefined;
 }
 
-/** Keep the first reply to a question with its request, which stays open until the session marks it.
+/** Keep the reply to a question, the first or a corrected one, with its request, which stays open
+ * until the session marks it.
  * `replied`: that turn is over, also when it ended without a reply. */
 export function recordQuestionReply(cwd: string, sessionId: string, issueId: string, reply = ""): void {
   const question = withStateLock(cwd, () => {
