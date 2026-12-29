@@ -385,7 +385,7 @@ def run(argv):
                 print("  %s  %s" % (row["status"], row["ask"]))
             if many:
                 print("handoff: %s: replaces names rows with different words, so those rows were "
-                      "left open; close each one its entry covers"
+                      "left open; they stay with the session that wrote them"
                       % ", ".join(i["id"] for i in many))
     except (IOError, OSError, ValueError) as exc:
         sys.stderr.write("pwf handoff: %s\n" % exc)

@@ -269,7 +269,7 @@ class Handoff(unittest.TestCase):
         code, out, _ = self.load()
         self.assertEqual(0, code)
         self.assertIn("7 row(s) added", out)
-        self.assertIn("left open", out)
+        self.assertIn("left open; they stay with the session that wrote them", out)
         self.assertEqual(["open"], [r["status"] for r in self.get(self.asks)["carried"]])
 
         data = self.get(self.asks)
