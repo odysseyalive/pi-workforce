@@ -8,6 +8,7 @@ Python 3.6 floor: no f-strings, no capture_output=, no text=.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -244,6 +245,43 @@ class Handoff(unittest.TestCase):
         os.remove(os.path.join(self.folder, "items.json"))
         self.assertEqual(3, self.load()[0])
         self.assertEqual(4, self.load("--tracked-ok")[0])
+
+    def skill(self, project, mark, *put):
+        """Run the one block of the handoff skill that holds `mark`."""
+        with open(os.path.join(ROOT, "pwf", "skills", "handoff", "SKILL.md"), encoding="utf-8") as handle:
+            block, = [b for b in re.findall(r"(?ms)^ *```bash\n(.*?)^ *```", handle.read()) if mark in b]
+        for old, new in put:
+            self.assertIn(old, block)
+            block = block.replace(old, new)
+        agent = os.path.join(self.tmp, "agent")
+        if not os.path.isdir(agent):
+            os.makedirs(os.path.join(agent, "workforce", "bin"))
+            os.symlink(os.path.join(ROOT, "bin", "pwf"), os.path.join(agent, "workforce", "bin", "pwf"))
+        env = dict(os.environ, PI_CODING_AGENT_DIR=agent, PI_WORKFORCE_PROJECT_DIR=project,
+                   PI_WORKFORCE_SESSION_ID="now")
+        proc = subprocess.Popen(["bash", "-c", block], env=env, cwd=self.tmp, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, universal_newlines=True)
+        return proc.communicate()[0]
+
+    def test_the_skill_folds_and_picks_up_only_what_is_from_here(self):
+        project = os.path.join(self.tmp, "p")
+        jobs = os.path.join(project, ".pi", "workforce", "jobs")
+        for name in ("handoff-0", "handoff-1", "handoff-2", "notes 3"):
+            os.makedirs(os.path.join(jobs, name))
+            with open(os.path.join(jobs, name, "JOB.md"), "w") as handle:
+                handle.write("goal: goal of %s\nsession: old\nhandoff: open\n" % name)
+        subprocess.check_call(["git", "init", "-q", project])
+        subprocess.check_call(["git", "-C", project, "add", os.path.join(jobs, "handoff-2")])
+        out = self.skill(project, "a link: leave it", ("<the folder from step 2>", os.path.join(jobs, "handoff-0")))
+        self.assertIn("goal of handoff-1", out)
+        self.assertIn("held: session old", out)
+        for theirs in ("goal of handoff-2", "goal of notes"):
+            self.assertNotIn(theirs, out)
+        self.assertEqual(2, out.count("not from here: leave it"), out)
+        for name, said in (("handoff-1", "handoff-1 was written here\n"),
+                           ("handoff-2", "handoff-2 came with the project, or git cannot rule that out\n"),
+                           ("notes 3", "stop: not a plain folder name\n"), ("", "stop: not a plain folder name\n")):
+            self.assertEqual(said, self.skill(project, "<the handoff folder name>", ("<the handoff folder name>", name)))
 
     def test_an_older_git_starts_no_program_either(self):
         table = origin_cases.build(tempfile.mkdtemp(dir=self.tmp))
