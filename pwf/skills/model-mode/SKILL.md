@@ -56,6 +56,9 @@ does not start: pass on the line that names the model, the login and the command
 A switch to `anthropic` or `multi` and another provider need the user's yes: the tool asks them in
 Pi's window. After a no or without a window nothing changes; then tell the user the command from
 the answer, and do not ask again or type it for them. `single` and `status` ask nothing.
+A change of the all-projects file that the user has not agreed to is not used: agents stay on what they
+agreed to before, one line says so, and Pi asks the user in its window. Pass that on; do not write the
+file another way, and leave `accepted-models.json` beside it alone.
 
 `scope` is optional and defaults to `all` for a switch. A project choice wins over the
 all-projects choice, once the user agreed to it: with scope `project` the tool asks them in the

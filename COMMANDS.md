@@ -213,13 +213,22 @@ model", "use my three models", "which login do my agents use?", "which models do
   llama.cpp, and a model that an extension passes on to others.
 - Only you pick. When the model asks for the mode without saved picks, the tool opens the three
   questions for you and they say so; without a window it names the command to type.
-- The model cannot write your picks. A shell command may read your own `model-modes.json`, and is
-  refused when it would write, move or delete it, whether or not the file is there. The edit and write
-  tools are refused when `mode` or `picks` would change, also in a new file. When `provider` or
-  `agents` rows would change, Pi asks you in the window, with each login and row before and after and
-  who bills; without your yes, or without a window, nothing changes and the model is told so. This is a filter on the text of a command, like the one for
-  `approved-hooks.json`: it does not see what a script that is there already does, or what an archive
-  holds that is unpacked over the agent folder.
+- **Your agents use other models or another login only after you said yes in Pi's window.** If your
+  settings file is changed any other way, Pi asks you about it first. The values you agreed to are kept
+  in `<agent-dir>/workforce/accepted-models.json`. While `model-modes.json` says something else, agents
+  and jurors run on what you agreed to, in every kind of session, and one line says so. The question
+  shows each value before and after, the agents, and who bills. It comes at the start of a session in a
+  window, before an agent starts, and at `/model-mode anthropic`, `multi` and `provider`, once per
+  session for the same change. `Use these models` counts from then on. `Not now` puts back what you
+  agreed to and keeps the other text as `model-modes.json.not-used`. Esc is no answer.
+- Without a window nobody is asked, and the file stays as it is. Going to `single` needs no yes: a file
+  that says `single`, or is gone, counts at once. When the record is missing or cannot be read, you have
+  agreed to nothing yet: after an update from 1.3 with `anthropic` on, Pi asks you once in the first window,
+  and until then your agents run on your session's model.
+- Pi does not contain the shell: a program that deliberately rewrites Pi's own records, or calls a model
+  itself, is outside this. As a hint, plain shell writes to your `model-modes.json` are refused, and so
+  are changes of `mode` or `picks` by the model's edit and write tools. When those tools change `provider`
+  or `agents` rows, Pi asks you in the window first.
 - Provider model ids differ: anthropic and radius use `claude-opus-5-6`, openrouter uses
   `anthropic/claude-opus-5.6`. Each non-session map row resolves per provider from Pi's model
   registry list by model family and version (never `:batch` or `*-latest` aliases, preferring
@@ -243,8 +252,9 @@ model", "use my three models", "which login do my agents use?", "which models do
 - When the model calls `model_mode` to turn on `anthropic` or `multi` or to change the provider for
   all projects, Pi asks you in the window first, with the models, the logins and the billing, as it
   does for scope `project`. Without a window the tool changes nothing and names the command to type.
-  The same goes for a Pi that the model starts from its shell. `single` and `status` ask nothing,
-  and neither does a command that you type.
+  A command that you type in the window is your yes. Outside a window, in print, JSON and RPC modes,
+  `/model-mode` turns on neither `anthropic` nor `multi` and changes no provider, whoever types it;
+  `single` and `status` work everywhere and ask nothing.
 - An agent runs on exactly its login and model, in every mode, or it sends nothing and one line says
   why. Its own Pi compares what it found with what was chosen before the first request.
 - The choices in a project's file (mode, provider, and each agent's model and thinking) are used
