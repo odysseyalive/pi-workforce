@@ -72,9 +72,8 @@ that it has not been started and continues. It does not, for example, when:
 - the plugin has already offered the choice to stop or go on, at the continuation cap.
 
 A message that still has no row is named once at the start of the next turn. It is named once more at
-the end of a later turn, when the rows of that turn are finished or it only answered a question; a day
-later that can be a turn of another session in the project. This second time costs an extra reply, a
-mark in time saves it. A message that another session sent is named only the second time.
+the end of a later turn, when the rows of that turn are finished or it only answered a question. This second time
+costs an extra reply, a mark in time saves it. A message that another session sent is named only the second time.
 
 ## Adding a block of work
 

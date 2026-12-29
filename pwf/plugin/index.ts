@@ -2477,7 +2477,7 @@ function start(pi: ExtensionAPI): void {
       const running = liveSnapshots.length;
       const liveSpawnIds = new Set(liveSnapshots.map((agent) => agent.spawnId));
       const loopRows = () => queueForSession(ctx.cwd, session, issueId, { liveSpawnIds }).rows.filter((row) =>
-        row.session || row.item.fallback !== true || !turnQuestions.get(session)?.has(row.issue));
+        row.item.fallback !== true || !turnQuestions.get(session)?.has(row.issue));
       // After the reply to a question the loop goes on with the earlier rows.
       const wrote = () => repliedQuestion(issue) || (issue.items ?? []).some((item: any) =>
         item && !item.channel && item.fallback !== true);
