@@ -1,10 +1,10 @@
 /** Read-only nested juror with source seating contract and three-round cap. */
 import { join } from "node:path";
-import { fullAskFor, normalizeEarlierReplies, type IssueRecord } from "./issues.ts";
+import { EARLIER_REPLY_LIMIT, fullAskFor, normalizeEarlierReplies, type IssueRecord } from "./issues.ts";
 import { discoverAgents } from "./agents.ts";
 import { reportDegrade } from "./report.ts";
 import { appendOwnedJsonl, paths, safeId, utcNow, withStateLock } from "./state.ts";
-import { runChild } from "./subagent.ts";
+import { runChild, startError } from "./subagent.ts";
 import { reportIgnoredChoice } from "./model-consent.ts";
 import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice } from "./model-modes.ts";
 import { normalizeVerdictCategory, parseVerdict, type Verdict } from "./verdict.ts";
@@ -67,6 +67,8 @@ export const EVIDENCE_INPUT_LIMIT = 2000;
 export const EVIDENCE_OLD_INPUT_LIMIT = 160;
 export const EVIDENCE_NEWEST_CALLS = 40;
 export const PROMPT_LIMIT = 60000;
+/** The prompt is one argument of the child, alone in it. Linux allows 131072 bytes there, with the final NUL. */
+export const PROMPT_BYTES = 131000;
 /** The whole section about earlier turns. The jury is paid per token, so it gets no more, and only
  * what the current turn leaves of PROMPT_LIMIT; the note that they are missing always fits. */
 export const RECORD_LIMIT = 12000;
@@ -74,10 +76,38 @@ export const RECORD_LIMIT = 12000;
 const RECORD_NEWEST_CAPS = [900, 600, 400, 240, 120];
 const RECORD_OLDER_CAPS = [200, 120, 70];
 
+const bytesOf = (text: string) => Buffer.byteLength(text, "utf8");
+/** The first or the last characters of a text; a surrogate pair at the cut is left out whole. */
+function headOf(text: string, count: number): string {
+  return text.slice(0, count > 0 && /^[\ud800-\udbff][\udc00-\udfff]/.test(text.slice(count - 1, count + 1)) ? count - 1 : count);
+}
+function tailOf(text: string, count: number): string {
+  const at = text.length - count;
+  return text.slice(at > 0 && /^[\ud800-\udbff][\udc00-\udfff]/.test(text.slice(at - 1, at + 1)) ? at + 1 : at);
+}
+/** The end of a cut text stands on a line of its own: a heading that begins there loses its first character. */
+function tailLine(text: string, count: number): string {
+  return count > 0 ? tailOf(text, count).replace(/^\s(?=\s*## )|^#(?=# )/, "|") : "";
+}
+/** Without control characters except newline and tab. What ends a line becomes a newline, the others a space. */
+function plain(text: string): string {
+  return text.replace(/\r\n?|[\v\f\x85]/g, "\n").replace(/[\x00-\x08\x0e-\x1f\x7f-\x9f]/g, " ");
+}
+/** Text from outside as the prompt may hold it: no line of it reads as a heading of the prompt. */
+function quoted(text: string): string {
+  return plain(text).replace(/(^|[\n\u2028\u2029])(?=[^\S\n\u2028\u2029]*## )/g, "$1> ");
+}
+function quotedAll(value: any): any {
+  if (typeof value === "string") return quoted(value);
+  if (Array.isArray(value)) return value.map(quotedAll);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, quotedAll(item)]));
+}
+
 function clip(text: string, limit: number): string {
   const value = String(text || "");
   if (value.length <= limit) return value;
-  return value.slice(0, limit) + " ... (truncated, " + value.length + " chars)";
+  return headOf(value, limit) + " ... (truncated, " + value.length + " chars)";
 }
 function jsonish(value: any): string {
   if (value === undefined || value === null) return "";
@@ -107,11 +137,11 @@ function cleanShownInput(value: any): any {
 function clipEvidenceInput(text: string, limit: number): string {
   if (text.length <= limit) return text;
   const marker = "\n... (input cut: " + text.length + " chars total) ...\n";
-  if (limit <= marker.length + 2) return text.slice(0, Math.max(0, limit));
+  if (limit <= marker.length + 2) return headOf(text, Math.max(0, limit));
   const keep = limit - marker.length;
   const head = Math.ceil(keep / 2);
   const tail = keep - head;
-  return text.slice(0, head) + marker + (tail > 0 ? text.slice(text.length - tail) : "");
+  return headOf(text, head) + marker + tailLine(text, tail);
 }
 
 const SHORT_OUTPUT_CUT = "... (output cut; cut does not mean not done) ...";
@@ -125,12 +155,12 @@ function cutEvidenceOutput(text: string, limit: number): string {
     if (limit <= 0) return "";
     if (limit <= SHORT_OUTPUT_CUT.length) return SHORT_OUTPUT_CUT.slice(0, limit);
     const keep = Math.max(0, limit - SHORT_OUTPUT_CUT.length);
-    return text.slice(0, keep) + SHORT_OUTPUT_CUT;
+    return headOf(text, keep) + SHORT_OUTPUT_CUT;
   }
   const keep = limit - marker.length;
   const head = Math.ceil(keep / 2);
   const tail = keep - head;
-  return text.slice(0, head) + marker + (tail > 0 ? text.slice(text.length - tail) : "");
+  return headOf(text, head) + marker + tailLine(text, tail);
 }
 
 function isFailedStatus(status: string): boolean {
@@ -138,9 +168,9 @@ function isFailedStatus(status: string): boolean {
 }
 
 function oneLine(text: string, limit: number): string {
-  const value = String(text || "").replace(/\s+/g, " ").trim();
+  const value = plain(String(text || "")).replace(/\s+/g, " ").trim();
   if (value.length <= limit) return value;
-  return value.slice(0, Math.max(0, limit - 3)) + "...";
+  return headOf(value, Math.max(0, limit - 3)) + "...";
 }
 
 function summarisedLabel(cleanInput: any, sources: any[]): string {
@@ -212,6 +242,9 @@ export interface SessionRecord {
   file?: string;
   /** False when calls of this turn may be missing from its evidence, as after a restart. */
   turnKnown?: boolean;
+  /** The session holds, or may hold, turns that are not on this branch: left through /tree, or in the
+   * session that this one was forked from. */
+  elsewhere?: boolean;
   error?: string;
 }
 
@@ -228,14 +261,24 @@ export function recordEnd(branch: any[], start?: string | null): { end: string |
   return { end: null, known: false };
 }
 
+/** See SessionRecord.elsewhere; asked when the reply is there, so later turns of a held check do not count. */
+export function turnsElsewhere(manager: any): boolean {
+  try {
+    if (manager.getHeader()?.parentSession) return true;
+    const branch = new Set(manager.getBranch().map((entry: any) => entry.id));
+    return manager.getEntries().some((entry: any) =>
+      ["message", "custom_message", "branch_summary"].includes(entry?.type) && !branch.has(entry.id));
+  } catch { return true; }
+}
+
 interface RecordItem { head: string; text: string }
 
 function recordTurns(entries: any[]): RecordItem[][] {
   const turns: RecordItem[][] = [];
   const add = (entry: any, kind: string, value: any) => {
-    const text = jsonish(cleanShownInput(value)).replace(/\s+/g, " ").trim();
+    const text = plain(jsonish(value)).replace(/\s+/g, " ").trim();
     if (!turns.length) turns.push([]);
-    turns[turns.length - 1].push({ head: `${String(entry.id).replace(/\s+/g, "")} ${kind}`, text: text || "(none)" });
+    turns[turns.length - 1].push({ head: `${String(entry.id).replace(/\s+/g, "")} ${plain(kind).replace(/\s+/g, " ")}`, text: text || "(none)" });
   };
   const textOf = (content: any): string => typeof content === "string" ? content
     : (Array.isArray(content) ? content : []).map((part: any) =>
@@ -244,7 +287,7 @@ function recordTurns(entries: any[]): RecordItem[][] {
     if (entry?.type === "custom_message") {
       const type = String(entry.customType ?? "");
       if (entry.display === false && type.startsWith("workforce-") && !EVIDENCE_MESSAGES.has(type)) continue;
-      add(entry, `RESULT (${type.replace(/\s+/g, " ")})`, textOf(entry.content));
+      add(entry, `RESULT (${type})`, textOf(entry.content));
       continue;
     }
     if (entry?.type !== "message") continue;
@@ -257,7 +300,7 @@ function recordTurns(entries: any[]): RecordItem[][] {
         if (part?.type === "text" && String(part.text ?? "").trim()) add(entry, "SAID", part.text);
         if (part?.type === "toolCall") {
           const args = part.arguments;
-          add(entry, `CALL ${String(part.name ?? "tool").replace(/\s+/g, " ")}`, typeof args?.command === "string" ? args.command : args);
+          add(entry, `CALL ${part.name ?? "tool"}`, typeof args?.command === "string" ? args.command : args);
         }
       }
     } else if (message.role === "toolResult") {
@@ -273,8 +316,7 @@ function recordTurns(entries: any[]): RecordItem[][] {
 function recordLine(item: RecordItem, cap: number): string {
   if (item.text.length <= cap) return `${item.head} ${item.text}`;
   const head = Math.ceil(cap * 0.6);
-  return `${item.head} ${item.text.slice(0, head)} [cut, ${item.text.length} chars] ` +
-    item.text.slice(item.text.length - (cap - head));
+  return `${item.head} ${headOf(item.text, head)} [cut, ${item.text.length} chars] ` + tailOf(item.text, cap - head);
 }
 
 /** The command that prints one item of the record; the juror's guard lets it through. */
@@ -292,7 +334,7 @@ export function recordSearchCommand(file: string, word: string): string {
 export function recordSection(record: SessionRecord | undefined, turnComplete: boolean, room: number): string {
   if (!record) return "";
   const turns = recordTurns(record.entries).map((items, index) => ({ number: index + 1, items }));
-  if (!turns.length && !record.error) return "";
+  if (!turns.length && !record.error && !record.elsewhere) return "";
   const limit = Math.min(RECORD_LIMIT, room);
   const complete = turnComplete && record.turnKnown !== false ? "yes" : "no";
   const top = (whole: boolean) => "\n\n## record of earlier turns\n" +
@@ -317,7 +359,7 @@ export function recordSection(record: SessionRecord | undefined, turnComplete: b
     search,
   ].join("\n") + "\n";
   const space = limit - top(false).length - rules.length - 60; // 60: the line about what was left out
-  if (record.error || space < 200) return bare;
+  if (record.error || !turns.length || space < 200) return bare;
 
   const newestFirst = turns.reverse();
   const title = (number: number) => `-- turn ${number} --`;
@@ -349,23 +391,24 @@ export function recordSection(record: SessionRecord | undefined, turnComplete: b
   }
   if (left) lines.push(`(${left} older items left out)`);
   const removed = record.entries.some((entry) => entry?.type === "compaction" || entry?.type === "branch_summary");
-  return top(!left && !removed && (!cut || Boolean(record.file))) + rules + lines.join("\n");
+  return top(!left && !removed && !record.elsewhere && (!cut || Boolean(record.file))) + rules + lines.join("\n");
 }
 
-/** `reserve`: what the evidence leaves free for the note about earlier turns. */
-export function composePrompt(input: any, reserve = 0): string {
-  const source = input || {};
+function sensesOf(source: any): string[] {
+  return Array.isArray(source.docket?.senses) ? source.docket.senses : (Array.isArray(source.ask?.senses) ? source.ask.senses : []);
+}
+
+/** Everything before the evidence. `share` is the part of its limit that each text may take. */
+function promptHead(source: any, share: number): string {
   const ask = source.ask || {};
   const docket = source.docket || {};
   const carried = carriedMetaOf(docket.carried ?? ask.carried ?? source.carried);
   const prompt = typeof ask.prompt === "string" ? ask.prompt : "";
   const kinds = (ask.kinds || []).map((hit: any) => (typeof hit === "string" ? hit : hit && hit.kind)).filter(Boolean);
   const reply = typeof source.reply === "string" ? source.reply : "";
-  const earlierReplies = normalizeEarlierReplies(
-    source.earlierReplies !== undefined ? source.earlierReplies : source.issue?.earlierReplies);
-  const evidence: EvidenceRow[] = Array.isArray(source.evidence) ? source.evidence : [];
-  const senseList: string[] = Array.isArray(docket.senses) ? docket.senses
-    : (Array.isArray(ask.senses) ? ask.senses : []);
+  const earlierReplies = normalizeEarlierReplies(source.earlierReplies)
+    .map((text) => clip(text, EARLIER_REPLY_LIMIT * share).replace(/[\ud800-\udbff]$/, ""));
+  const senseList = sensesOf(source);
   const asks: any[] = Array.isArray(docket.asks) ? docket.asks : (Array.isArray(ask.asks) ? ask.asks : []);
   const missing: string[] = Array.isArray(source.missing) ? source.missing : [];
   const beforeEvidence = [
@@ -379,7 +422,7 @@ export function composePrompt(input: any, reserve = 0): string {
     "contradicting-claim (the evidence shows the claim is false), or other.",
     "",
     "## ask",
-    prompt ? clip(prompt, ASK_LIMIT) : "(the ask was not recorded)",
+    prompt ? clip(prompt, ASK_LIMIT * share) : "(the ask was not recorded)",
     "kinds: " + (kinds.length ? kinds.join(", ") : "none"),
     missing.length
       ? "unopened channels: " + missing.join(", ") + " (the turn ran nothing that opens " +
@@ -387,7 +430,7 @@ export function composePrompt(input: any, reserve = 0): string {
       : "unopened channels: none",
     "",
     "## reply",
-    reply ? clip(reply, REPLY_LIMIT) : "(no assistant text in this turn)",
+    reply ? clip(reply, REPLY_LIMIT * share) : "(no assistant text in this turn)",
     "",
     ...(earlierReplies.length ? [
       "## already told the user",
@@ -405,7 +448,7 @@ export function composePrompt(input: any, reserve = 0): string {
   }
   if (asks.length) {
     beforeEvidence.push("asks:");
-    for (const item of asks) beforeEvidence.push("- " + clip(jsonish(item), 500));
+    for (const item of asks) beforeEvidence.push("- " + clip(jsonish(item), 500 * share));
   }
   if (carried) {
     beforeEvidence.push("carried work (seat-only, never gates):");
@@ -415,16 +458,19 @@ export function composePrompt(input: any, reserve = 0): string {
       if (!id && !issue.prompt) continue;
       const who = issue.peer ? " from " + String(issue.peer) : "";
       const title = issue.title ? " — " + String(issue.title) : "";
-      const prompt = issue.prompt ? ": " + clip(String(issue.prompt), 400) : "";
+      const prompt = issue.prompt ? ": " + clip(String(issue.prompt), 400 * share) : "";
       beforeEvidence.push("- " + (id || "issue") + who + title + prompt);
       for (const row of Array.isArray(issue.rows) ? issue.rows : []) {
         const text = row && (row.ask || row.row || row.short);
-        if (text) beforeEvidence.push("  - row: " + clip(String(text), 300));
+        if (text) beforeEvidence.push("  - row: " + clip(String(text), 300 * share));
       }
     }
   }
-  const prefix = beforeEvidence.join("\n") + "\n\n## evidence\n";
-  const evidenceBudget = Math.max(0, Math.min(EVIDENCE_LIMIT, PROMPT_LIMIT - prefix.length - reserve));
+  return beforeEvidence.join("\n") + "\n\n## evidence\n";
+}
+
+/** The calls of the turn in about `evidenceBudget` characters; more when there are too many of them. */
+function layOutEvidence(evidence: EvidenceRow[], senseList: string[], evidenceBudget: number): { body: string; complete: boolean } {
   let body: string;
   let complete = true;
   if (!evidence.length) {
@@ -433,10 +479,10 @@ export function composePrompt(input: any, reserve = 0): string {
     const needed = new Set(senseList);
     const newestStart = Math.max(0, evidence.length - EVIDENCE_NEWEST_CALLS);
     const prepared = evidence.map((entry, index) => {
-      const name = String(entry.name || "tool");
-      const status = String(entry.status || "unknown");
+      const name = quoted(String(entry.name || "tool"));
+      const status = quoted(String(entry.status || "unknown"));
       const cleanInput = cleanShownInput(entry.input);
-      const inputText = jsonish(cleanInput) || "(none)";
+      const inputText = quoted(jsonish(cleanInput)) || "(none)";
       let sources: any[] = [];
       try { sources = toolSources(name, cleanInput); } catch { sources = []; }
       const matchesSense = sources.some((source) => source.sense && needed.has(String(source.sense)));
@@ -447,7 +493,7 @@ export function composePrompt(input: any, reserve = 0): string {
       const highDetail = newest || matchesSense;
       const plainRead = !failed && !isWeb && !matchesSense && sources.length > 0 &&
         sources.every((source) => source.source === "read" || source.source === "search");
-      const output = jsonish(entry.output);
+      const output = quoted(jsonish(entry.output));
       return {
         index, name, status, cleanInput, inputText, sources, matchesSense, isWeb, failed,
         newest, highDetail, plainRead, output,
@@ -600,18 +646,74 @@ export function composePrompt(input: any, reserve = 0): string {
     });
     body = [...state.noteLines, ...state.summaryLines, ...entryLines].join("\n");
   }
-  const room = PROMPT_LIMIT - prefix.length - body.length;
-  let record: string;
-  try { record = recordSection(source.record, complete, room); }
-  catch (error) {
+  return { body, complete };
+}
+
+interface Room { chars: number; bytes: number }
+const roomAfter = (text: string): Room => ({ chars: PROMPT_LIMIT - text.length, bytes: PROMPT_BYTES - bytesOf(text) });
+const fitsIn = (text: string, room: Room) => text.length <= room.chars && bytesOf(text) <= room.bytes;
+
+/** The last way to fit: the middle of a text is left out. */
+function cutToRoom(text: string, room: Room): string {
+  let shown = text;
+  for (let limit = Math.max(0, room.chars); !fitsIn(shown, room) && limit > 0; limit = Math.floor(limit * 0.95)) {
+    shown = cutEvidenceOutput(text, limit);
+  }
+  return shown;
+}
+
+function fitEvidence(evidence: EvidenceRow[], senseList: string[], room: Room): { body: string; complete: boolean; fits: boolean } {
+  let budget = Math.max(0, Math.min(EVIDENCE_LIMIT, room.chars));
+  let laid = layOutEvidence(evidence, senseList, budget);
+  // Bytes can be up to three times the characters, so the budget comes down in a few steps.
+  for (let step = 0; step < 8 && budget > 0 && !fitsIn(laid.body, room); step += 1) {
+    budget = Math.floor(budget * 0.97 * Math.max(0, Math.min(1, room.chars / laid.body.length, room.bytes / bytesOf(laid.body))));
+    laid = layOutEvidence(evidence, senseList, budget);
+  }
+  if (fitsIn(laid.body, room)) return { ...laid, fits: true };
+  return { body: cutToRoom(laid.body, room), complete: false, fits: false };
+}
+
+/** The prompt of the juror, within PROMPT_LIMIT and PROMPT_BYTES. */
+export function composePrompt(input: any): string {
+  const raw = input || {};
+  const source = quotedAll({ ask: raw.ask, docket: raw.docket, carried: raw.carried, reply: raw.reply, missing: raw.missing,
+    earlierReplies: raw.earlierReplies !== undefined ? raw.earlierReplies : raw.issue?.earlierReplies });
+  const evidence: EvidenceRow[] = Array.isArray(raw.evidence) ? raw.evidence : [];
+  let current = "";
+  let record = "";
+  // Only when not even the note about earlier turns fits is the prompt laid out again, with that much less.
+  for (let note = ""; ; note = record) {
+    let laid = { body: "", complete: true, fits: false };
+    // The ask, the reply and the docket become shorter only when they leave too little room.
+    for (const share of [1, 0.5, 0.25, 0.1, 0.05]) {
+      const head = promptHead(source, share);
+      const room = roomAfter(head + note);
+      laid = fitEvidence(evidence, sensesOf(source), room);
+      current = head + laid.body;
+      if (laid.fits || (room.chars >= 10000 && room.bytes >= 30000)) break;
+    }
+    const room = roomAfter(current);
+    record = fitRecord(raw.record, laid.complete, room);
+    if (note || !record || fitsIn(record, room)) break;
+  }
+  // Thousands of docket rows: their middle goes, never the note at the end.
+  return cutToRoom(current, roomAfter(record)) + record;
+}
+
+function fitRecord(source: SessionRecord | undefined, complete: boolean, room: Room): string {
+  try {
+    let limit = Math.min(RECORD_LIMIT, room.chars);
+    let record = recordSection(source, complete, limit);
+    while (bytesOf(record) > room.bytes && limit > 0) record = recordSection(source, complete, limit = Math.floor(limit * 0.8) - 1);
+    return record;
+  } catch (error) {
     // Never the reason for no verdict: the juror reads that the earlier turns are missing.
     reportDegrade({ where: "jury_record", error });
-    record = recordSection({ ...source.record, entries: [], error: String(error) }, complete, room);
+    return recordSection({ ...source, entries: [], error: String(error) }, complete, room.chars);
   }
-  // Only when not even the note fits is the evidence laid out again, with that much less.
-  if (record && record.length > room && !reserve) return composePrompt(input, record.length);
-  return prefix + body + record;
 }
+
 export function shouldContinue(verdict: any): boolean {
   if (!verdict) return false;
   if (verdict.status !== undefined) {
@@ -749,7 +851,7 @@ export async function runJuror(request: {
       status: child.status,
     };
   } catch (error) {
-    return { verdict: null, diagnostic: error instanceof Error ? error.message : String(error), exit: null, status: "failed" };
+    return { verdict: null, diagnostic: startError(error), exit: null, status: "failed" };
   }
 }
 

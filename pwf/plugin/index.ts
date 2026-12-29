@@ -31,7 +31,7 @@ import { registerClaudeSessionHooks, registerClaudeStopHooks } from "./session-h
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
 import { handoffToLoad, onCommandLine, registerHandoffModel } from "./handoff-model.ts";
 import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile, finishedReleasedRows, noteHeldTurn, settleReleased } from "./issues.ts";
-import { continuationReason, INCIDENT_QUESTIONS, incidentJurors, isJudged, judgeAndRecord, recordEnd, shouldContinue, verdictRecord, type EvidenceRow, type SessionRecord } from "./jury.ts";
+import { continuationReason, INCIDENT_QUESTIONS, incidentJurors, isJudged, judgeAndRecord, recordEnd, shouldContinue, turnsElsewhere, verdictRecord, type EvidenceRow, type SessionRecord } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
 import { startOneCopy } from "./one-copy.ts";
@@ -1167,9 +1167,11 @@ function start(pi: ExtensionAPI): void {
     return record;
   }
   /** Where the record of a reply that is judged now ends. A held check keeps only this. */
-  function recordMark(ctx: ExtensionContext, session: string): { end: string | null; known: boolean; error?: string } | undefined {
+  function recordMark(ctx: ExtensionContext, session: string): { end: string | null; known: boolean; elsewhere?: boolean; error?: string } | undefined {
     if (typeof ctx.sessionManager?.getBranch !== "function") return undefined;
-    try { return recordEnd(ctx.sessionManager.getBranch(), turnStarts.get(session)); }
+    try {
+      return { ...recordEnd(ctx.sessionManager.getBranch(), turnStarts.get(session)), elsewhere: turnsElsewhere(ctx.sessionManager) };
+    }
     catch (error) {
       degrade(ctx, "jury_record", error);
       return { end: null, known: turnStarts.has(session), error: error instanceof Error ? error.message : String(error) };
@@ -1179,13 +1181,13 @@ function start(pi: ExtensionAPI): void {
   function recordUpTo(ctx: ExtensionContext, mark: ReturnType<typeof recordMark>): SessionRecord | undefined {
     if (!mark) return undefined;
     if (mark.error) return { entries: [], turnKnown: mark.known, error: mark.error };
-    if (mark.end === null) return undefined;
+    if (mark.end === null && !mark.elsewhere) return undefined;
     try {
-      const branch = ctx.sessionManager.getBranch(mark.end);
+      const branch = mark.end === null ? [] : ctx.sessionManager.getBranch(mark.end);
       const last = branch.findIndex((entry) => entry.id === mark.end);
-      if (last < 0) throw new Error(`session entry ${mark.end} not found`);
+      if (last < 0 && mark.end !== null) throw new Error(`session entry ${mark.end} not found`);
       const file = ctx.sessionManager.getSessionFile();
-      return { entries: branch.slice(0, last + 1), turnKnown: mark.known, ...(file && existsSync(file) ? { file } : {}) };
+      return { entries: branch.slice(0, last + 1), turnKnown: mark.known, elsewhere: mark.elsewhere, ...(file && existsSync(file) ? { file } : {}) };
     } catch (error) {
       degrade(ctx, "jury_record", error);
       return { entries: [], turnKnown: mark.known, error: error instanceof Error ? error.message : String(error) };

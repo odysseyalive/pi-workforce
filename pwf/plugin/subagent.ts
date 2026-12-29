@@ -1168,6 +1168,11 @@ function writeAll(fd: number, bytes: Buffer): void {
   }
 }
 
+/** Why a child did not start, without the argument itself: node quotes it after "Received". */
+export function startError(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).replace(/\s*Received [\s\S]*$/, "");
+}
+
 export async function runChild(request: ChildRequest): Promise<ChildResult> {
   const spawnId = request.spawnId ?? `wf-${Date.now()}-${randomBytes(4).toString("hex")}`;
   const childSessionId = spawnId;
@@ -1270,8 +1275,11 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
   try {
     stdoutFd = openSync(tempStdout, "wx", 0o600);
     const outcome = await new Promise<{ code: number | null; signal: string | null; error?: string }>((resolveOutcome) => {
-      const child = spawn("pi", invocation(args).args, { cwd: request.cwd, env, shell: false,
-        stdio: [mode === "rpc" ? "pipe" : "ignore", "pipe", "pipe"] });
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn("pi", invocation(args).args, { cwd: request.cwd, env, shell: false,
+          stdio: [mode === "rpc" ? "pipe" : "ignore", "pipe", "pipe"] });
+      } catch (error) { throw new Error(startError(error)); }
       if (typeof child.pid === "number" && request.onStart) {
         try { request.onStart(child.pid); } catch { /* progress reporting is advisory */ }
       }

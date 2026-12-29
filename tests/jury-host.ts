@@ -57,10 +57,11 @@ export function isolated(t: any) {
 }
 
 /** Entries as Pi writes them, one JSON line each when there is a file. */
-export function fakeSession(session: string, file?: string) {
+export function fakeSession(session: string, file?: string, parentSession?: string) {
   const entries: any[] = [];
   let leaf: string | null = null;
-  if (file) writeFileSync(file, JSON.stringify({ type: "session", version: 3, id: session, cwd: "/project" }) + "\n");
+  const header = { type: "session", version: 3, id: session, cwd: "/project", ...(parentSession ? { parentSession } : {}) };
+  if (file) writeFileSync(file, JSON.stringify(header) + "\n");
   const add = (type: string, fields: any): string => {
     const entry = { type, id: (0xa0000000 + entries.length).toString(16), parentId: leaf,
       timestamp: "2026-01-01T00:00:00.000Z", ...fields };
@@ -73,6 +74,8 @@ export function fakeSession(session: string, file?: string) {
   let calls = 0;
   return {
     entries, add,
+    /** What /tree does without a summary: the next entry follows this one. */
+    tree: (id: string | null) => { leaf = id; },
     user: (text: string) => say({ role: "user", content: text }),
     said: (text: string) => say({ role: "assistant", content: [{ type: "text", text }] }),
     run: (command: string, output: string, isError = false) => {
@@ -84,6 +87,8 @@ export function fakeSession(session: string, file?: string) {
       getSessionId: () => session,
       getSessionFile: () => file,
       getLeafId: () => leaf,
+      getEntries: () => entries.slice(),
+      getHeader: () => header,
       getBranch: (from?: string) => {
         const path: any[] = [];
         for (let id = from ?? leaf; id;) {
