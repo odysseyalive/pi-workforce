@@ -456,6 +456,13 @@ test("plugin counts hearing once for a sync researcher result and once on backgr
   });
   await waitFor(() => bgHost.messages.some((entry) => entry.message?.customType === "workforce-subagent-result"),
     8000, "plugin background researcher result");
+  // A refused call started nobody, so it is no second hearing.
+  const refusedArgs = { agent: "researcher", resume: "wf-0-none", prompt: "go on", description: "Research again" };
+  const refused = await bgHost.tools.get("subagent").execute("call-plugin-refused", refusedArgs,
+    undefined, undefined, bgHost.ctx);
+  assert.equal(refused.details.status, "refused");
+  await bgHost.emit("tool_execution_end", { toolCallId: "call-plugin-refused", toolName: "subagent",
+    isError: false, result: refused, args: refusedArgs });
   await bgHost.emit("turn_end", {
     message: { role: "assistant", content: [{ type: "text", text: "Researched." }] },
     entries: [], toolResults: [],

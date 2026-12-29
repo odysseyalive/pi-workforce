@@ -291,7 +291,7 @@ export function withRetainedAgentSnapshots(
 }
 
 function entryPrefix(entry: any): string {
-  if (entry.kind === "user") return "user> ";
+  if (entry.kind === "user") return entry.from === "main" ? "main> " : "user> ";
   if (entry.kind === "assistant") return "assistant> ";
   if (entry.kind === "tool-result") return "result> ";
   if (entry.kind === "status") return "· ";

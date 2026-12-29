@@ -619,6 +619,8 @@ export interface AgentTranscriptEntry {
   timestamp?: number;
   source?: "client" | "event";
   confirmed?: boolean;
+  /** Set on a message with which the main session continued the agent; the user's have none. */
+  from?: "main";
 }
 
 export interface AgentTranscript {
@@ -773,6 +775,7 @@ export function appendUserMessageToTranscript(
   text: string,
   limits: TranscriptLimits = DEFAULT_TRANSCRIPT_LIMITS,
   source: "client" | "event" = "client",
+  from?: "main",
 ): boolean {
   if (!transcript) return false;
   const value = String(text ?? "").trim();
@@ -783,6 +786,7 @@ export function appendUserMessageToTranscript(
   transcript.entries.push({
     id, kind: "user", text: clipTranscriptEntry(value, maxEntryChars),
     timestamp: Date.now(), source, ...(source === "client" ? { confirmed: false } : {}),
+    ...(from ? { from } : {}),
   });
   trimTranscript(transcript, limits);
   return true;
@@ -1548,15 +1552,22 @@ interface BackgroundAgentMeta {
   parentSession: string;
   baseStepCap: number;
   stepsFile?: string;
+  /** Only what the user typed. The main session's own messages are counted, never listed here. */
   userMessages: string[];
   deliveredUserMessages: number;
+  mainMessages: number;
   transcript: AgentTranscript;
+}
+
+/** Every message, of the user and of the main session, brought one more allowance of steps. */
+function messageCount(meta: BackgroundAgentMeta): number {
+  return meta.userMessages.length + meta.mainMessages;
 }
 
 interface BackgroundAgentEntry extends BackgroundAgentMeta {
   controller: AbortController;
   prompt: string;
-  /** Missing when the user writes to a finished agent: it goes on with the model it had. */
+  /** Missing when a finished agent is continued: it goes on with the model it had. */
   session?: SessionModel;
   state: "queued" | "running";
   pid?: number;
@@ -1567,7 +1578,7 @@ interface BackgroundAgentEntry extends BackgroundAgentMeta {
   promise: Promise<void>;
   control?: ChildRunControl;
   pendingSteers: string[];
-  resumed?: boolean;
+  resumedBy?: "user" | "main";
 }
 
 interface RetainedFinishedAgent {
@@ -1701,11 +1712,28 @@ export function renderSubagentResult(result: any, options: any = {}, theme?: any
   return plainComponent(lines);
 }
 
+function backgroundStarted(agent: string, spawnId: string, verb: "started" | "continued", limit: number) {
+  return {
+    content: [{ type: "text" as const, text: `Subagent ${agent} ${verb} in background as ${spawnId} ` +
+      `(status: running; it may wait for a slot first). ${BACKGROUND_AGENT_GUIDANCE} ` +
+      `Use /subagent-stop ${spawnId} to stop it.` }],
+    details: { status: "running", spawnId, id: spawnId, agent, background: true,
+      limit, guidance: BACKGROUND_AGENT_GUIDANCE },
+  };
+}
+
+/** An ordinary answer: nothing failed, and no agent was started. */
+function subagentRefusal(agent: string, text: string) {
+  return { content: [{ type: "text" as const, text }], details: { status: "refused", agent } };
+}
+
 export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOptions = {}): SubagentRuntime {
   const slots = new SlotPool(subagentLimit());
   const nestedSlots = new SlotPool(nestedSubagentLimit());
   const backgroundAgents = new Map<string, BackgroundAgentEntry>();
   const retainedAgents = new Map<string, RetainedFinishedAgent>();
+  /** Agents that the user stopped or took off the list, with the session they belonged to. */
+  const stoppedAgents = new Map<string, string>();
   const syncAgents = new Map<string, SyncAgentEntry>();
   const transcripts = new Map<string, AgentTranscript>();
   const transcriptRetainMax = 64;
@@ -1892,7 +1920,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       reportDegrade({ ctx, cwd: entry.cwd, session: entry.ownerSession, where: "subagent_result",
         message: `Workforce subagent result delivery failed for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}` });
     };
-    const triggerTurn = !stopped && (!entry.resumed || waitingRow);
+    const triggerTurn = !stopped && (entry.resumedBy !== "user" || waitingRow);
     try {
       const pending = sendMessage.call(pi, {
         customType: SUBAGENT_RESULT_CUSTOM_TYPE,
@@ -1961,7 +1989,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     appendUserMessageToTranscript(entry.transcript, message);
     if (entry.stepsFile) {
       try {
-        writeStepCapFile(entry.stepsFile, entry.baseStepCap, entry.userMessages.length);
+        writeStepCapFile(entry.stepsFile, entry.baseStepCap, messageCount(entry));
       } catch (error) {
         reportDegrade({ ctx, cwd: entry.cwd, session: entry.ownerSession, where: "step_cap",
           message: `Workforce step cap extension degraded for ${entry.spawnId}: ${error instanceof Error ? error.message : String(error)}` });
@@ -2001,7 +2029,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
             Object.assign(entry.transcript, choice.mode === "single" ? { model: undefined, modelMode: undefined } : { model: choice.model, modelMode: choice.mode });
             if (refusal) throw new Error(refusal);
           }
-          const stepCap = extendedStepCap(entry.baseStepCap, entry.userMessages.length);
+          const stepCap = extendedStepCap(entry.baseStepCap, messageCount(entry));
           result = await runChild({
             cwd: entry.cwd, agentDir: entry.agentDir, sessionDir: entry.sessionDir,
             model: entry.model, login: entry.login, thinking: entry.thinking, registry, agent: entry.agentDef,
@@ -2052,7 +2080,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       entry.control = undefined;
       finalizeAgentTranscript(entry.transcript, result);
       let waitingRow = false;
-      if (entry.resumed) {
+      if (entry.resumedBy === "user") {
         try {
           waitingRow = spawnHasWaitingRow(entry.cwd, entry.ownerSession, entry.issueId, entry.spawnId);
         } catch (error) {
@@ -2093,7 +2121,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
             startedAt: entry.startedAt, parentSession: entry.parentSession,
             baseStepCap: entry.baseStepCap, stepsFile: entry.stepsFile,
             userMessages: [...entry.userMessages],
-            deliveredUserMessages: entry.deliveredUserMessages,
+            deliveredUserMessages: entry.deliveredUserMessages, mainMessages: entry.mainMessages,
             transcript: entry.transcript,
           },
           finishedAt: Date.now(),
@@ -2132,7 +2160,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
             active.transcript.entries.pop();
           }
           if (active.stepsFile) {
-            try { writeStepCapFile(active.stepsFile, active.baseStepCap, previousCount); }
+            try { writeStepCapFile(active.stepsFile, active.baseStepCap, messageCount(active)); }
             catch { /* best effort rollback */ }
           }
           notifyAgents(ctx, active.ownerSession, "message");
@@ -2147,18 +2175,26 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     const retained = retainedAgents.get(id);
     if (!retained) return { ok: false, error: `no agent with id ${id}` };
     if (session && retained.meta.ownerSession !== session) return { ok: false, error: "agent belongs to another session" };
-    retainedAgents.delete(id);
+    return resumeAgent(ctx, retained, message, "user");
+  };
+
+  /** A finished agent goes on in its own child session, with one more allowance of steps. */
+  const resumeAgent = (ctx: any, retained: RetainedFinishedAgent, message: string,
+    from: "user" | "main"): AgentMessageResult => {
     const meta = retained.meta;
-    const userMessages = [...meta.userMessages, message];
+    const id = meta.spawnId;
+    retainedAgents.delete(id);
+    const userMessages = from === "user" ? [...meta.userMessages, message] : [...meta.userMessages];
+    const mainMessages = meta.mainMessages + (from === "main" ? 1 : 0);
     meta.transcript.complete = false;
     meta.transcript.endedAt = undefined;
     delete meta.transcript.status;
     delete meta.transcript.error;
     meta.transcript.streamingAssistantId = undefined;
-    appendUserMessageToTranscript(meta.transcript, message);
+    appendUserMessageToTranscript(meta.transcript, message, undefined, undefined, from === "main" ? from : undefined);
     if (meta.stepsFile) {
       try {
-        writeStepCapFile(meta.stepsFile, meta.baseStepCap, userMessages.length);
+        writeStepCapFile(meta.stepsFile, meta.baseStepCap, userMessages.length + mainMessages);
       } catch (error) {
         reportDegrade({ ctx, cwd: meta.cwd, session: meta.ownerSession, where: "step_cap",
           message: `Workforce step cap extension degraded for ${id}: ${error instanceof Error ? error.message : String(error)}` });
@@ -2173,10 +2209,11 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       ...meta,
       ...(modelModeSource ? { modelModeSource } : {}),
       userMessages,
+      mainMessages,
       controller,
       prompt: message,
       state: "queued",
-      resumed: true,
+      resumedBy: from,
       tokenState: { completed: meta.transcript.tokens ?? 0, current: 0 },
       pendingSteers: [],
       finished: false,
@@ -2199,8 +2236,23 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     return { ok: true, mode: "resume" };
   };
 
+  /** Why the main session cannot continue this agent, or the agent to continue. */
+  const resumable = (id: string, role: string, session: string): RetainedFinishedAgent | string => {
+    const retained = retainedAgents.get(id);
+    const running = backgroundAgents.get(id) ?? syncAgents.get(id);
+    const owner = retained?.meta.ownerSession ?? running?.ownerSession ?? stoppedAgents.get(id);
+    if (role === "juror" || retained?.meta.agent === "juror") return "A juror is not continued; each one judges once.";
+    if (owner && owner !== session) return `Agent ${id} belongs to another session and cannot be continued from this one.`;
+    if (stoppedAgents.has(id)) return `The user stopped agent ${id}, so it is not continued.`;
+    if (running) return `Agent ${id} is still running; its result arrives by itself.`;
+    if (!retained) return `No finished agent ${id} is kept any more; start a new agent with what is left.`;
+    const was = retained.meta.agent;
+    return was === role ? retained : `Agent ${id} is a ${was}, not a ${role}; name ${was} to continue it.`;
+  };
+
   const stopBackgroundEntry = async (entry: BackgroundAgentEntry, ctx: any): Promise<void> => {
     entry.stopReason = "user";
+    stoppedAgents.set(entry.spawnId, entry.ownerSession);
     try { entry.controller.abort(); } catch { /* abort is best effort */ }
     await Promise.race([
       entry.promise.catch(() => undefined),
@@ -2229,6 +2281,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     if (retained) {
       if (session && retained.meta.ownerSession !== session) return false;
       retainedAgents.delete(id);
+      stoppedAgents.set(id, retained.meta.ownerSession);
       cleanupStepCapFile(retained.meta.stepsFile);
       notifyAgents(ctx, retained.meta.ownerSession, "stop");
       return true;
@@ -2243,6 +2296,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     for (const [id, retained] of [...retainedAgents]) {
       if (session && retained.meta.ownerSession !== session) continue;
       retainedAgents.delete(id);
+      stoppedAgents.set(id, retained.meta.ownerSession);
       cleanupStepCapFile(retained.meta.stepsFile);
       stopped.push(id);
       notifyAgents(ctx, retained.meta.ownerSession, "stop");
@@ -2295,6 +2349,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       const retainedSessions = new Set([...retainedAgents.values()].map((retained) => retained.meta.ownerSession));
       for (const retained of retainedAgents.values()) cleanupStepCapFile(retained.meta.stepsFile);
       retainedAgents.clear();
+      stoppedAgents.clear();
       const sessions = new Set([...entries.map((entry) => entry.ownerSession), ...retainedSessions]);
       try {
         const current = ctx?.sessionManager?.getSessionId?.();
@@ -2315,6 +2370,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       agent: Type.String(), prompt: Type.String(),
       description: Type.String({ description: DESCRIPTION_GUIDANCE }),
       canary: Type.Optional(Type.Boolean()),
+      resume: Type.Optional(Type.String({ description: "Id of a finished agent to continue with its context kept" })),
     }),
     renderCall(args, theme, context) {
       return renderSubagentCall(args, theme, context);
@@ -2334,6 +2390,19 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           details: { status: "UNAVAILABLE", available: agents.map((candidate) => candidate.name) }, isError: true };
       }
       const session = ctx.sessionManager.getSessionId();
+      const ownerSession = loadLatestWork(ctx.cwd, session) ? session : (process.env.PI_WORKFORCE_PARENT ?? session);
+      const resumeId = String(params.resume ?? "").trim();
+      if (resumeId) {
+        const message = stripIssueOrderLine(params.prompt).trim();
+        const found = resumable(resumeId, agent.name, ownerSession);
+        const refusal = typeof found === "string" ? found
+          : message ? "" : `The prompt is empty; write the next action for agent ${resumeId}.`;
+        if (typeof found === "string" || refusal) return subagentRefusal(agent.name, refusal);
+        const resumed = resumeAgent(ctx, found, message, "main");
+        if (!resumed.ok) return { content: [{ type: "text", text: `SUBAGENT_FAILED: ${resumed.error}` }],
+          details: { status: "failed", agent: agent.name, error: resumed.error }, isError: true };
+        return backgroundStarted(agent.name, resumeId, "continued", slots.limit);
+      }
       const sessionModel = `${ctx.model.provider}/${ctx.model.id}`;
       const sessionThinking = String(ctx.thinkingLevel ?? "off");
       const inherited: SessionModel = { model: sessionModel, login: ctx.model.provider, thinking: sessionThinking };
@@ -2357,7 +2426,6 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       const notifyActivity = (reason: string) => {
         try { options.onActivityChange?.(ctx, session, reason); } catch { /* UI refresh is advisory */ }
       };
-      const ownerSession = loadLatestWork(ctx.cwd, session) ? session : (process.env.PI_WORKFORCE_PARENT ?? session);
       const work = loadLatestWork(ctx.cwd, ownerSession);
       if (!work) return { content: [{ type: "text", text: "SUBAGENT_UNAVAILABLE: no parent issue" }], details: {}, isError: true };
       const sessionIssues = loadOneSessionLedger(ctx.cwd, ownerSession)?.issues ?? [];
@@ -2431,7 +2499,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           modelMapped: !modelChoice.usesSessionModel, session: inherited,
           ownerSession, issueId: heldIssueId, heldItems: [...heldItems],
           task, description, startedAt, parentSession: ownerSession,
-          baseStepCap, stepsFile, userMessages: [], deliveredUserMessages: 0, transcript,
+          baseStepCap, stepsFile, userMessages: [], deliveredUserMessages: 0, mainMessages: 0, transcript,
           prompt, state: "queued",
           tokenState: createTokenUsageState(),
           pendingSteers: [],
@@ -2451,13 +2519,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         notifyActivity("subagent-started");
         notifyAgents(ctx, ownerSession, "queued");
         launchBackgroundRun(ctx, entry);
-        return {
-          content: [{ type: "text", text: `Subagent ${agent.name} started in background as ${spawnId} ` +
-            `(status: running; it may wait for a slot first). ${BACKGROUND_AGENT_GUIDANCE} ` +
-            `Use /subagent-stop ${spawnId} to stop it.` }],
-          details: { status: "running", spawnId, id: spawnId, agent: agent.name, background: true,
-            limit, guidance: BACKGROUND_AGENT_GUIDANCE },
-        };
+        return backgroundStarted(agent.name, spawnId, "started", limit);
       }
 
       let release: (() => void | Promise<void>) | undefined;

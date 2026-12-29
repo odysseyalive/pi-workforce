@@ -1881,9 +1881,10 @@ function start(pi: ExtensionAPI): void {
       toolCounts.set(session, (toolCounts.get(session) ?? 0) + 1);
       const args = toolArgs.get(event.toolCallId) ?? (event as any).args ?? (event as any).input ?? {};
       toolArgs.delete(event.toolCallId);
-      const runningBackgroundAgent = isSubagentTool(event.toolName) &&
-        toolResultStatus((event as any).result) === "running";
-      const toolChannels = runningBackgroundAgent ? [] : channelsForTool(event.toolName, args);
+      // A call that only started an agent, or was refused, is no evidence yet.
+      const noAgentResult = isSubagentTool(event.toolName) &&
+        ["running", "refused"].includes(toolResultStatus((event as any).result) ?? "");
+      const toolChannels = noAgentResult ? [] : channelsForTool(event.toolName, args);
       const counts = recordChannels(channels.get(session) ?? emptyChannels(), toolChannels, event.isError);
       channels.set(session, counts);
       if (isWriteTool(event.toolName) && !event.isError) changedTree.set(session, true);

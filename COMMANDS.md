@@ -160,6 +160,13 @@ main, to go back.`; ordinary text starting with a path such as `/home/...` is se
 User messages typed in an agent view are labeled to main as the user's own words and instructions,
 built only from messages recorded in the view and kept separate from agent output. A follow-up
 result adds context to main without starting a turn unless main has a row waiting on that agent.
+
+The main session can continue a finished agent too: the `subagent` tool takes `resume` with the id
+of an agent that is still listed. It is the same resume as above (same session, one more allowance
+of steps, model and login as at its start), and the result starts a turn like that of a new agent.
+Such a message is shown as `main>` in the agent's view and never counts as the user's words. The
+call is refused, without an error, for an agent that is unknown or no longer kept, still running,
+stopped by the user, of another session or of another role than `agent` names, and for a juror.
 While an agent view is open, a main question/select/confirm/input/editor dialog is announced in
 the overlay title line (custom extension dialogs are not intercepted).
 
