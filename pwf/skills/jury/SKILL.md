@@ -5,4 +5,4 @@ description: Explain and inspect read-only juror verdicts. Use when closure evid
 
 # Jury
 
-Jurors are read-only children without tools. They receive the ask, reply, and tool record and return `ok`, `reason`, and `notes`. Verdicts are recorded under `.pi/workforce/jury/`. A `no` is capped at three rounds and keeps asks open until evidence is accepted.
+Jurors are read-only children: they read files and run read-only shell commands, and change nothing. They receive the ask, the reply, the tool record of the turn, and a short record of the earlier turns of the session, and return `ok`, `reason`, and `notes`. Verdicts are recorded under `.pi/workforce/jury/`. A `no` is capped at three rounds and keeps asks open until evidence is accepted.

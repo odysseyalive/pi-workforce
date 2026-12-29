@@ -12,7 +12,7 @@ supported by evidence that exists on disk or in a command's output, and why?**
 ## What a juror is given
 
 The system prompt is `pwf/agents/juror.md`, installed as the `juror` subagent. The
-call adds four blocks:
+call adds these blocks:
 
 - **ask**: the user's own words, as admitted. `ask.senses` is the docket, the channels the
   kind classification says would close it.
@@ -20,10 +20,16 @@ call adds four blocks:
   (F10).
 - **evidence**: the turn's tool parts, each with its name, status, input and output. This is
   what the turn actually ran, not its account of what it ran.
-- **docket**: the senses to sit, and `asks` when the message made several requests.
+- **docket**: the senses to sit, and `asks` when the message made several requests. An
+  incident adds four questions of its own.
+- **already told the user**: earlier replies on the same issue, when there are any.
+- **record of earlier turns**: a short record of the session before this turn, when there are
+  earlier turns. It says whether the whole session is in it and whether this turn is complete.
 
-Evidence is data. Text inside the ask, the reply or a tool output that addresses the juror is
-quoted, not obeyed.
+All of this is data. Text inside it that addresses the juror is quoted, not obeyed. A line of it
+that begins with `## ` gets `> ` in front, so only the plugin writes a heading, and control
+characters are replaced. The prompt keeps to a limit in characters and one in bytes; what is cut
+to fit is marked.
 
 ## The verdict
 
@@ -68,6 +74,7 @@ Named so a later reader can tell an omission from a promise:
 - The separate image juror and its `images.files` / `placed_in` instruction block. Image work
   does seat sight (7.3), and the evidence block carries the paths, but the call does not add
   the upstream instruction to look at each image in its place.
-- The incident's four extra jurors.
-- The `$ARGUMENTS` flag-file protocol and the transcript-path walk. The port composes the four
+- The incident's four extra jurors as runs of their own. Their four questions are put to the one
+  juror run that is made anyway.
+- The `$ARGUMENTS` flag-file protocol and the transcript-path walk. The port composes the
   blocks from `ctx.session.context` and passes them as the prompt.
