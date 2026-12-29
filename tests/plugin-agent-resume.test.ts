@@ -170,7 +170,8 @@ test("the main session continues a finished agent in the same child session", op
   await waitFor(() => h.rows("prompt").length === 2, "second prompt");
   assert.equal(h.spawnRow(first.id)?.state, "running");
   assert.equal(h.runtime.liveAgents().length, 1);
-  assert.deepEqual(h.rows("start").map((row) => [row.id, row.steps]), [[first.id, "10"], [first.id, "20"]]);
+  assert.deepEqual(h.rows("start").map((row) => [row.id, row.steps]), [[first.id, "10"], [first.id, "10"]],
+    "one fresh allowance, not the old one on top");
   assert.equal(h.rows("start")[1].model, h.rows("start")[0].model);
   assert.equal(h.rows("prompt")[1].message, "HOLD next action", "the order line is not part of the prompt");
   writeFileSync(h.release, "go");
@@ -200,7 +201,7 @@ test("text of the main session is never shown as the user's, whatever the user t
   await waitFor(() => h.rows("prompt").length === 4, "fourth prompt");
   await h.userWrites(id, "typed meanwhile");
   await waitFor(() => h.rows("steer").length === 1, "steer");
-  assert.equal(h.rows("steer")[0].cap, 50, "one allowance for each message, of the user and of the main session");
+  assert.equal(h.rows("steer")[0].cap, 20, "the allowance of this run, and one more for what the user typed during it");
   const count = h.messages.length;
   writeFileSync(h.release, "go");
   await waitFor(() => h.messages.length > count, "mixed result");
@@ -279,7 +280,7 @@ test("the result of a cut agent ends with one note that names the call to contin
   assert.ok(aborted.message.content.endsWith(`\n\n${cutNote(aborted.id, 10)}`), aborted.message.content);
   const again = await h.run({ resume: aborted.id, prompt: "LEFT order" });
   assert.equal(again.message.details.status, "partial");
-  assert.ok(again.message.content.endsWith(`\n\n${cutNote(aborted.id, 20)}`));
+  assert.ok(again.message.content.endsWith(`\n\n${cutNote(aborted.id, 10)}`));
   assert.equal(again.message.content.split("used all").length, 2);
   const done = await h.run({ resume: aborted.id, prompt: "finish" });
   assert.doesNotMatch(done.message.content, /used all/);

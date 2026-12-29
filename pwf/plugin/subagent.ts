@@ -1577,12 +1577,15 @@ interface BackgroundAgentMeta {
   userMessages: string[];
   deliveredUserMessages: number;
   mainMessages: number;
+  /** Messages up to the last time the main session continued the agent: that run counts its steps from 0
+   * and gets one allowance, whatever came before. */
+  earlierMessages: number;
   transcript: AgentTranscript;
 }
 
-/** Every message, of the user and of the main session, brought one more allowance of steps. */
+/** The messages that bring this run one more allowance of steps each. */
 function messageCount(meta: BackgroundAgentMeta): number {
-  return meta.userMessages.length + meta.mainMessages;
+  return meta.userMessages.length + meta.mainMessages - meta.earlierMessages;
 }
 
 interface BackgroundAgentEntry extends BackgroundAgentMeta {
@@ -2148,6 +2151,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
             baseStepCap: entry.baseStepCap, stepsFile: entry.stepsFile,
             userMessages: [...entry.userMessages],
             deliveredUserMessages: entry.deliveredUserMessages, mainMessages: entry.mainMessages,
+            earlierMessages: entry.earlierMessages,
             transcript: entry.transcript,
           },
           finishedAt: Date.now(),
@@ -2205,7 +2209,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     return resumeAgent(ctx, retained, message, "user");
   };
 
-  /** A finished agent goes on in its own child session, with one more allowance of steps. */
+  /** A finished agent goes on in its own child session, with a fresh allowance of steps. */
   const resumeAgent = (ctx: any, retained: RetainedFinishedAgent, message: string,
     from: "user" | "main"): AgentMessageResult => {
     const meta = retained.meta;
@@ -2213,6 +2217,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     retainedAgents.delete(id);
     const userMessages = from === "user" ? [...meta.userMessages, message] : [...meta.userMessages];
     const mainMessages = meta.mainMessages + (from === "main" ? 1 : 0);
+    const earlierMessages = from === "main" ? userMessages.length + mainMessages : meta.earlierMessages;
     meta.transcript.complete = false;
     meta.transcript.endedAt = undefined;
     delete meta.transcript.status;
@@ -2221,7 +2226,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     appendUserMessageToTranscript(meta.transcript, message, undefined, undefined, from === "main" ? from : undefined);
     if (meta.stepsFile) {
       try {
-        writeStepCapFile(meta.stepsFile, meta.baseStepCap, userMessages.length + mainMessages);
+        writeStepCapFile(meta.stepsFile, meta.baseStepCap, userMessages.length + mainMessages - earlierMessages);
       } catch (error) {
         reportDegrade({ ctx, cwd: meta.cwd, session: meta.ownerSession, where: "step_cap",
           message: `Workforce step cap extension degraded for ${id}: ${error instanceof Error ? error.message : String(error)}` });
@@ -2237,6 +2242,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       ...(modelModeSource ? { modelModeSource } : {}),
       userMessages,
       mainMessages,
+      earlierMessages,
       controller,
       prompt: message,
       state: "queued",
@@ -2534,7 +2540,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           modelMapped: !modelChoice.usesSessionModel, session: inherited,
           ownerSession, issueId: heldIssueId, heldItems: [...heldItems],
           task, description, startedAt, parentSession: ownerSession,
-          baseStepCap, stepsFile, userMessages: [], deliveredUserMessages: 0, mainMessages: 0, transcript,
+          baseStepCap, stepsFile, userMessages: [], deliveredUserMessages: 0, mainMessages: 0, earlierMessages: 0, transcript,
           prompt, state: "queued",
           tokenState: createTokenUsageState(),
           pendingSteers: [],
