@@ -86,7 +86,7 @@ echo '{"type":"agent_settled"}'
   t.after(() => {
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 }); // an agent can still be on its way out
   });
   return p;
 }
@@ -281,8 +281,7 @@ test("a yes to a project counts only for the login that its agents were shown wi
       assert.deepEqual(agents(await startAll(p, await open(t, p, "print"))), Array(3).fill("stub/session-model"), label);
       const h = await open(t, p, "tui", () => "Use these models");
       assert.equal(h.questions.length, 1, label);
-      assert.ok(h.questions[0].startsWith(from131 ? "You agreed to this project's models before, but Workforce did not keep for which login. Your agents would start on:\n"
-        : "You agreed to this project's models with your work login. By your settings now your agents would start on:\n"), h.questions[0]);
+      assert.ok(h.questions[0].startsWith("You agreed to this project's models before, but Workforce has no full record of it. Your agents would start on:\n"), h.questions[0]);
       assert.deepEqual(agents(await startAll(p, h)), work.map((model) => model.replace("work", "anthropic")), label);
       assert.deepEqual((await open(t, p, "tui")).questions, [], "once");
     }
@@ -298,6 +297,7 @@ test("a yes to a project counts only for the login that its agents were shown wi
   await h.prompt();
   await h.prompt();
   assert.equal(h.questions.length, 1);
+  assert.ok(h.questions[0].startsWith("You agreed to this project's models with your work login. By your settings now your agents would start on:\n"), h.questions[0]);
   assert.deepEqual(agents(await startAll(p, h)), work.map((model) => model.replace("work", "evil")));
   // `pwf convert` writes the same file: the logins stay in it.
   execFileSync("python3", ["-c", "import sys; sys.path.insert(0, sys.argv[1]); import hook_approvals\nwith hook_approvals._changing() as tables: tables['guards']['/x'] = {'date': 'x'}",

@@ -61,7 +61,7 @@ export async function askModelChoice(ctx: any, asked: Set<string>): Promise<void
   asked.add(questionId(open));
   const yes = await answerFor(ctx, { scope: "project", wanted: open.wanted, own: resolution }, open.earlier?.length
     ? `You agreed to this project's models with your ${open.earlier.map((login) => visible(login)).join(" and ")} login. By your settings now your agents would start on:`
-    : open.earlier ? "You agreed to this project's models before, but Workforce did not keep for which login. Your agents would start on:"
+    : open.earlier ? "You agreed to this project's models before, but Workforce has no full record of it. Your agents would start on:"
     : open.wanted.mode === "multi"
     ? "This project uses multi mode: your agents would run on the models that you picked for it yourself:"
     : "This project chooses other models for your agents than your own settings do:");

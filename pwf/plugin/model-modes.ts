@@ -10,7 +10,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
-import { acceptedSettings, changeSettings, readRecord, type WaitingSettings } from "./accepted-models.ts";
+import { acceptedSettings, acceptSettings, changeSettings, readRecord, type WaitingSettings } from "./accepted-models.ts";
 import { WORK_KINDS, type AgentDefinition, type BrokenHandbook, type WorkKind } from "./agents.ts";
 import { agentDir, ownPath } from "./config.ts";
 import { modelDecision, storeModelDecision } from "./hook-approval.ts";
@@ -88,7 +88,7 @@ export interface ModelModesResolution {
    * because it says multi mode and the user has no picks (`unpicked`: nothing to agree to yet). */
   ignored?: { sha256: string; refused: boolean; unpicked?: boolean; wanted: ModelModesResolution;
     /** The user agreed to these choices, but for these logins and not for the ones of `wanted`. Empty:
-     * the answer is from 1.3.1, which did not keep them. */
+     * the answer is from 1.3.1, which did not keep them, or the record of their own settings is gone. */
     earlier?: string[] };
   /** The user's own file says something else than they agreed to (accepted-models.ts), so it is not
    * used. `wanted`: what a yes to it would turn on here, `matters`: agents would start on something
@@ -368,17 +368,21 @@ function agentLogins({ mode, provider, picks }: ModelModesResolution): string[] 
 }
 
 /** The user's answer to the choices of the project in `wanted`. The login can come from their own
- * settings, so a yes counts only for the logins that the question showed. */
+ * settings, so a yes counts only for the logins that the question showed; and so can rows, so it counts
+ * only while there is a record of those settings. */
 function projectAnswer(cwd: string, agentRoot: string, wanted: ModelModesResolution): { counts: boolean; refused: boolean; earlier?: string[] } {
   const answer = modelDecision(cwd, projectChoiceKey(wanted.projectOverride), agentRoot);
   const agreed = answer?.decision === "yes";
-  const counts = agreed && agentLogins(wanted).every((login) => answer.logins?.includes(login));
-  return { counts, refused: answer?.decision === "no", ...(agreed && !counts ? { earlier: answer.logins ?? [] } : {}) };
+  const recorded = agreed && readRecord(agentRoot).found;
+  const counts = recorded && agentLogins(wanted).every((login) => answer.logins?.includes(login));
+  return { counts, refused: answer?.decision === "no", ...(agreed && !counts ? { earlier: recorded && answer.logins || [] } : {}) };
 }
 
 /** Keep the user's answer to the choices of the project, with the logins that they were shown; in
- * single mode with the one that anthropic mode would use. */
+ * single mode with the one that anthropic mode would use. A yes needs a record beside it, and when the
+ * user's own settings are empty nothing else writes one. */
 export function storeProjectAnswer(cwd: string, agentRoot: string, wanted: ModelModesResolution, yes: boolean): void {
+  if (yes && !readRecord(agentRoot).found) acceptSettings(agentRoot, modelMapBase(), {});
   storeModelDecision(cwd, projectChoiceKey(wanted.projectOverride), yes ? "yes" : "no",
     agentLogins({ ...wanted, mode: wanted.mode === "multi" ? "multi" : "anthropic" }), agentRoot);
 }
@@ -462,7 +466,7 @@ function ignoredChoiceLine({ refused, unpicked, wanted, earlier }: NonNullable<M
   }
   const why = (them: string): string => refused ? "you said not now" : !earlier ? `you have not agreed to ${them}`
     : earlier.length ? `you agreed to ${them} for your ${earlier.map((login) => shown(login)).join(" and ")} login, and it would be another one now`
-      : `Workforce does not know for which login you agreed to ${them}`;
+      : `Workforce has no full record of your yes to ${them}`;
   if (wanted.mode === "multi") {
     return `This project uses multi mode for your agents. It is not used, because ${why("it")}: ` +
       "your agents run as your own settings say. To agree, type /model-mode multi --project in Pi's window.";

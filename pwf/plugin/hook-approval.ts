@@ -84,6 +84,13 @@ export function storeModelDecision(cwd: string, sha256: string, decision: HookDe
   change((file) => { file.models[projectKey(cwd)] = { sha256, decision, logins, date: utcNow() }; }, root);
 }
 
+/** The record of the user's own settings was gone, and there is a new one: their yes to a project was
+ * given beside the old one, so each project asks once more. */
+export function forgetModelLogins(root?: string): void {
+  if (!Object.values(load(root).models).some((entry) => entry?.logins)) return;
+  change((file) => { for (const entry of Object.values(file.models)) delete entry?.logins; }, root);
+}
+
 /** Store the user's answer. A yes also records what guards the project has from now on, a no
  * gives them up. */
 export function storeHookDecision(cwd: string, sha256: string, decision: HookDecision, guards?: GuardRecord): void {

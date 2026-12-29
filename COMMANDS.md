@@ -279,8 +279,11 @@ model", "use my three models", "which login do my agents use?", "which models do
   its model, the login that pays and the billing line, and offers `Not now` and
   `Use these models`. Both answers are kept, by project path and a hash of the choices, in
   `<agent-dir>/workforce/approved-hooks.json`; changed choices ask again, and Esc is no answer.
-  Your yes also holds only for the login that the question showed: when the project's agents would now
-  start on another one, or the answer is from 1.3.1, which did not keep the login, Pi asks you once more.
+  Your yes also holds only for the login that the question showed: when you or your settings now choose
+  another one, when the record of your own settings was gone, or when the answer is from 1.3.1, which did not
+  keep the login, Pi asks you once more. One exception: when the login no longer has an agent's model and
+  your `anthropic` login has it, that agent uses the `anthropic` login without a question, as in every
+  `anthropic` mode. `/model-mode status` names it.
   After a conversion with `--accept-model-rows`, or an edit of the file, one such question is normal.
 - Without your yes the project's choices are ignored and the agents run as your own settings say.
   Print, JSON and RPC modes and agents cannot ask. One line in the session says so and names the

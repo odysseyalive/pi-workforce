@@ -10,6 +10,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { forgetModelLogins } from "./hook-approval.ts";
 import {
   modelModesPaths, parseOverrideObject, readOverrideRaw, writeOverrideRaw, type AgentModelBase, type ModelModesOverride,
 } from "./model-modes.ts";
@@ -38,6 +39,7 @@ export function readRecord(agentRoot: string): { values: ModelModesOverride; fou
 }
 
 function writeRecord(agentRoot: string, { mode, provider, agents, picks }: ModelModesOverride): void {
+  if (!readRecord(agentRoot).found) forgetModelLogins(agentRoot);
   atomicWriteJson(join(dirname(settingsPath(agentRoot)), RECORD), { version: 1, date: utcNow(), mode, provider, agents, picks });
 }
 
