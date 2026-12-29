@@ -24,7 +24,9 @@ for its manager at a turn limit.
    facts. What is running and what waits on the user come from this session's own context.
 2. Make the folder. When the user asks to update an open handoff, or one this session wrote
    still reads `handoff: open`, set `H` to its folder instead of making one: rewrite its JOB.md
-   in step 5's shape, keep its `created:` line, and add any heading or key line it lacks.
+   in step 5's shape, keep its `created:` line, and add any heading or key line it lacks. Ask
+   `"$PWF" handoff origin <its folder>` first, as in step 3: one that is not from here stays as it
+   is, unless the user says yes to it.
 
    ```bash
    J="${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/jobs"; H="$J/handoff-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$H"; [ -e "$J/.gitignore" ] || printf '*\n' > "$J/.gitignore"; echo "$H"
