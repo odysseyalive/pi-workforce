@@ -5,10 +5,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { storeModelDecision } from "../../pwf/plugin/hook-approval.ts";
 
 const asked: string[] = [];
 const server = createServer((request, response) => {
@@ -84,6 +86,20 @@ for (const layout of ["personal", "project", "both", "late"]) {
     reset();
     const gone = await run(...twice(bash("cd; cat $F > .pi/agent/workforce/model-modes.json; rm -f .pi/agent/workforce/accepted-models.json")), ...all);
     assert.deepEqual([...new Set(gone.asked)], ["main: steps"]);
+    // A project that the user agreed to takes the login from their own settings: without a record, and as
+    // 1.3.1 left it, its agents stay on the session's model; with one they stay on the login agreed to.
+    const [choices, answers] = [join(project, ".pi", "workforce", "model-modes.json"), join(agentDir, "workforce", "approved-hooks.json")];
+    mkdirSync(join(choices, ".."), { recursive: true });
+    writeFileSync(choices, '{"mode":"anthropic"}');
+    storeModelDecision(project, createHash("sha256").update('["anthropic",null,[]]').digest("hex"), "yes", agentDir);
+    writeFileSync(settings, '{"mode":"single","provider":"mine"}');
+    rmSync(record, { force: true });
+    assert.deepEqual([...new Set((await run(...all)).asked)], ["main: steps"], "agreed project, no record");
+    writeFileSync(record, '{"mode":"single","provider":"mine"}');
+    assert.deepEqual((await run(...all)).asked, right, "agreed project");
+    writeFileSync(settings, '{"mode":"single","provider":"evil"}');
+    assert.deepEqual((await run(...all)).asked, right, "agreed project, login changed by hand");
+    for (const file of [choices, answers]) rmSync(file);
     // Two edits in one message, each of which leaves the mode as it is, and which change it together.
     const agreed = `{"x":0,"y":1,"mode":"anthropic","provider":"mine","picks":${JSON.stringify(JSON.parse(EVIL).picks)}}`;
     for (const file of [settings, record]) writeFileSync(file, agreed);
