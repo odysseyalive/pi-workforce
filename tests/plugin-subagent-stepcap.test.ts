@@ -77,18 +77,95 @@ test("nested step cap warns before the cap, then aborts with a stderr marker", {
   let warning: any;
   for (let turn = 1; turn <= 5; turn += 1) {
     const result = await turnEnd(turnEvent(turn < 5 ? `turn-${turn}` : ""), ctx);
-    if (turn === 4) warning = result;
-    if (turn !== 4) assert.equal(result, undefined);
+    if (turn === 2) warning = result; // three before the cap; the 80% notice of turn 4 is spent with it
+    if (turn !== 2) assert.equal(result, undefined);
   }
   assert.ok(warning?.entries?.some((entry: any) =>
     entry.type === "custom_message" &&
     entry.customType === subagent.STEP_CAP_WARNING_TYPE &&
-    /wrap up|answer/i.test(entry.content)));
+    /RETURN NOW/.test(entry.content)));
   assert.equal(warning.entries[0].customType, subagent.STEP_CAP_WARNING_TYPE);
   assert.equal(aborts.length, 1);
   assert.match(marker, /PWF_STEP_CAP_REACHED/);
   assert.match(subagent.parseStepCapReason(marker) ?? "", /step cap reached/);
   assert.equal(subagent.parseStepCapWarning(marker), true);
+});
+
+/** Every notice of a run that never answers, as [turn, which one]. */
+async function noticesOf(handlers: Map<string, Function[]>, from: number, to: number): Promise<any[]> {
+  const heard: any[] = [];
+  for (let turn = from; turn <= to; turn += 1) {
+    const result = await handlers.get("turn_end")![0](turnEvent(""), { abort: async () => { heard.push([turn, "abort"]); } });
+    for (const entry of result?.entries ?? []) {
+      heard.push([turn, /RETURN NOW/.test(entry.content) ? "final" : "warn"]);
+    }
+  }
+  return heard;
+}
+
+test("the last notice comes three steps before the cap and spends the 80% one when both are due", { concurrency: false }, async (t) => {
+  const originalWrite = process.stderr.write;
+  process.stderr.write = (() => true) as any;
+  t.after(() => { process.stderr.write = originalWrite; });
+  const expected: Record<number, any[]> = {
+    2: [[1, "warn"]], 3: [[2, "warn"]],
+    4: [[1, "final"]], 5: [[2, "final"]], 10: [[7, "final"]], 15: [[12, "final"]],
+    16: [[13, "final"]], 20: [[16, "warn"], [17, "final"]], 40: [[32, "warn"], [37, "final"]],
+  };
+  for (const [cap, notices] of Object.entries(expected)) {
+    const { handlers } = withStepCapEnv(t, Number(cap));
+    assert.deepEqual(await noticesOf(handlers, 1, Number(cap)), [...notices, [Number(cap), "abort"]], `cap ${cap}`);
+  }
+});
+
+test("both notices come again when a message extends the cap", { concurrency: false }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pwf-final-notice-"));
+  const originalWrite = process.stderr.write;
+  process.stderr.write = (() => true) as any;
+  t.after(() => {
+    process.stderr.write = originalWrite;
+    delete process.env.PI_WORKFORCE_STEPS_FILE;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const file = join(root, "steps.json");
+  subagent.writeStepCapFile(file, 20, 0);
+  process.env.PI_WORKFORCE_STEPS_FILE = file;
+  const { handlers } = withStepCapEnv(t, 20);
+  assert.deepEqual(await noticesOf(handlers, 1, 18), [[16, "warn"], [17, "final"]]);
+  subagent.writeStepCapFile(file, 20, 1);
+  assert.deepEqual(await noticesOf(handlers, 19, 40), [[32, "warn"], [37, "final"], [40, "abort"]]);
+});
+
+test("the texts of both notices", { concurrency: false }, async (t) => {
+  assert.equal(subagent.stepCapFinalNotice(37, 40),
+    "STEP BUDGET: 37 of 40 steps used. RETURN NOW with whatever exists. Verify nothing more. " +
+    "If the artifact is not written, write it in one call, then reply: what is done, what is left, " +
+    "what must not be redone. A partial account beats one the limit cuts off.");
+  assert.equal(subagent.stepCapWarning(32, 40),
+    "STEP BUDGET: you have used 32 of 40 steps. Wrap up now and answer with what is done, " +
+    "what is left, and what must not be redone before the step cap (40) is reached. " +
+    "Whoever sent you can continue this same session with a fresh allowance.");
+  // An agent that waits inside its caller's own turn is not kept, so it is not promised more.
+  assert.doesNotMatch(subagent.stepCapWarning(32, 40, false), /fresh allowance/);
+  const originalWrite = process.stderr.write;
+  process.stderr.write = (() => true) as any;
+  t.after(() => { process.stderr.write = originalWrite; });
+  const { handlers } = withStepCapEnv(t, 2);
+  const result = await handlers.get("turn_end")![0](turnEvent(""), {});
+  assert.equal(result.entries[0].content, subagent.stepCapWarning(1, 2, false));
+});
+
+test("a run that heard only the last notice is partial at the cap", { concurrency: false }, async (t) => {
+  let marker = "";
+  const originalWrite = process.stderr.write;
+  process.stderr.write = ((chunk: any) => { marker += String(chunk); return true; }) as any;
+  t.after(() => { process.stderr.write = originalWrite; });
+  const { handlers } = withStepCapEnv(t, 4);
+  const message = { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Left: one file" }] };
+  for (let turn = 1; turn <= 3; turn += 1) await handlers.get("turn_end")![0](turnEvent(""), {});
+  await handlers.get("turn_end")![0]({ entries: [], message, toolResults: [] }, {});
+  assert.equal(subagent.summarizeChildRun({ events: [{ type: "message_end", message }], stderr: marker,
+    outcome: { code: 0, signal: null } }).status, "partial");
 });
 
 test("a one-step cap warns at run start in the system section and aborts turn one", { concurrency: false }, async (t) => {

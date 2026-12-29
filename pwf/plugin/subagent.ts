@@ -166,9 +166,23 @@ export function assistantMessageText(message: any): string {
     .map((part: any) => part.text).join("\n");
 }
 
-export function stepCapWarning(used: number, cap: number): string {
+/** `kept`: false for an agent that is gone once it has answered, so nobody can continue it. */
+export function stepCapWarning(used: number, cap: number, kept = true): string {
   return `STEP BUDGET: you have used ${used} of ${cap} steps. Wrap up now and answer with what is done, ` +
-    `what is left, and what must not be redone before the step cap (${cap}) is reached.`;
+    `what is left, and what must not be redone before the step cap (${cap}) is reached.` +
+    (kept ? " Whoever sent you can continue this same session with a fresh allowance." : "");
+}
+
+/** The last notice, ported from OpenCode Workforce (`turn-budget.js`, FINAL_TEXT). */
+export function stepCapFinalNotice(used: number, cap: number): string {
+  return `STEP BUDGET: ${used} of ${cap} steps used. RETURN NOW with whatever exists. Verify nothing more. ` +
+    "If the artifact is not written, write it in one call, then reply: what is done, what is left, " +
+    "what must not be redone. A partial account beats one the limit cuts off.";
+}
+
+/** Three steps before the cap: room to write and to answer. A cap of 3 or less has no such step. */
+export function stepCapFinalTurn(cap: number): number {
+  return cap > 3 ? cap - 3 : 0;
 }
 
 export function stepCapWarningTurn(cap: number): number {
@@ -1398,6 +1412,7 @@ export function registerNestedStepCap(pi: ExtensionAPI): NestedStepCapState | un
   };
   let turns = 0;
   let warnedCap = 0;
+  let finalCap = 0;
   let startedWarningCap = 0;
   const initialWarningTurn = stepCapWarningTurn(currentCap());
   if (initialWarningTurn === 0) {
@@ -1405,7 +1420,7 @@ export function registerNestedStepCap(pi: ExtensionAPI): NestedStepCapState | un
       const cap = currentCap();
       if (stepCapWarningTurn(cap) !== 0 || startedWarningCap === cap) return;
       startedWarningCap = cap;
-      const warning = stepCapWarning(0, cap);
+      const warning = stepCapWarning(0, cap, Boolean(stepsFile));
       const line = `${STEP_CAP_WARNING_MARKER}: wrap-up warning sent at run start (cap ${cap})`;
       reportDegrade({ ctx, where: "step_cap", message: line, stderrLine: line });
       const sections = event?.systemPromptOptions?.sections;
@@ -1428,15 +1443,19 @@ export function registerNestedStepCap(pi: ExtensionAPI): NestedStepCapState | un
       return;
     }
     const warningTurn = stepCapWarningTurn(cap);
-    if (warningTurn > 0 && turns >= warningTurn && warnedCap !== cap) {
+    const finalTurn = stepCapFinalTurn(cap);
+    const final = finalTurn > 0 && turns >= finalTurn && finalCap !== cap;
+    if (final || (warningTurn > 0 && turns >= warningTurn && warnedCap !== cap)) {
+      // Both due at once: the last notice speaks and spends the other one.
+      if (final) finalCap = cap;
       warnedCap = cap;
-      const line = `${STEP_CAP_WARNING_MARKER}: wrap-up warning sent at turn ${turns} (cap ${cap})`;
+      const line = `${STEP_CAP_WARNING_MARKER}: ${final ? "return-now notice" : "wrap-up warning"} sent at turn ${turns} (cap ${cap})`;
       reportDegrade({ ctx, where: "step_cap", message: line, stderrLine: line });
       return {
         entries: [...(event?.entries ?? []), {
           type: "custom_message",
           customType: STEP_CAP_WARNING_TYPE,
-          content: stepCapWarning(turns, cap),
+          content: final ? stepCapFinalNotice(turns, cap) : stepCapWarning(turns, cap, Boolean(stepsFile)),
           display: false,
         }],
       };

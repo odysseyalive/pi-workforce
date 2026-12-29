@@ -146,6 +146,11 @@ returns to main's editor. Main's editor transcript and drafts, and each agent's 
 switching and closing. The below-editor list stays mounted under the overlay so Pi regular mode
 does not clear terminal scrollback.
 
+Step caps: an agent whose handbook has `steps: N` is told once at 80% of N to wrap up, and once
+three steps before the cap to return now with what it has. When both are due at the same step (a cap
+of 4 to 19) only the last one is sent. A cap of 3 or less has the first notice only. A message that
+extends the cap starts both again.
+
 Talking to agents: a message to a running agent is steered (`steer`) and extends its step cap; a
 message to a finished agent resumes the same session, taking a slot again. Finished agents stay
 listed for five minutes by default (`PI_WORKFORCE_FINISHED_TTL_MS` overrides) and while their

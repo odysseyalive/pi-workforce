@@ -236,7 +236,7 @@ test("step cap helper and child steps file extend the cap and warning turn", { c
     const result = await turnEnd(toolTurn(), ctx);
     if (result?.entries?.some((entry: any) => entry.customType === subagent.STEP_CAP_WARNING_TYPE)) warningTurn = turn;
   }
-  assert.equal(warningTurn, 4, "cap 5 warns at turn 4");
+  assert.equal(warningTurn, 2, "cap 5 sends the last notice at turn 2");
   assert.equal(aborts, 0);
 
   subagent.writeStepCapFile(file, 5, 1); // one user message extends cap to 10
@@ -246,7 +246,7 @@ test("step cap helper and child steps file extend the cap and warning turn", { c
     if (result?.entries?.some((entry: any) => entry.customType === subagent.STEP_CAP_WARNING_TYPE)) extendedWarning = turn;
     assert.equal(aborts, 0, `extended cap does not abort at turn ${turn}`);
   }
-  assert.equal(extendedWarning, 8, "extended cap 10 warns at 80% (turn 8)");
+  assert.equal(extendedWarning, 7, "extended cap 10 sends the last notice at turn 7");
   await turnEnd(toolTurn(), ctx);
   assert.equal(aborts, 1, "extended cap aborts at turn 10");
   assert.match(marker, /PWF_STEP_CAP_REACHED/);
