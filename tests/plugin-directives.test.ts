@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { immutableBlocks } from "../pwf/plugin/directives.ts";
 import { registerGuards } from "../pwf/plugin/guards.ts";
 
 const OPEN = "<!-- origin: user | immutable: true -->";
@@ -18,7 +19,7 @@ function host(t: any) {
   const previous = new Map(VARIABLES.map((name) => [name, process.env[name]]));
   const root = mkdtempSync(join(tmpdir(), "pwf-directives-test-"));
   for (const name of VARIABLES) delete process.env[name];
-  process.env.HOME = join(root, "home");
+  process.env.HOME = join(root, "person");
   process.env.PI_CODING_AGENT_DIR = join(root, "agent");
   t.after(() => {
     for (const [name, value] of previous) {
@@ -58,7 +59,7 @@ test("a change inside the block is refused, and the refusal names the block", { 
   assert.match(reason, /notes\.md/);
   assert.match(reason, /lines 3-6/);
   assert.match(reason, /"This paragraph belongs to the user\."/);
-  assert.match(reason, /Do not retry this edit\. Edit around the block, or state in one line why the block itself must change and let the user make that edit\.$/);
+  assert.match(reason, /Do not retry this edit; edit around the block\. Only the user changes it, by hand in the file: not from the shell either, even when the user asked for the change\. If it must change, tell the user in one line what and why\.$/);
   await refused(DOC, "edit", { oldText: "second protected", newText: "second changed" });
   const long = DOC.replace("This paragraph", "word ".repeat(80));
   assert.ok((await refused(long, "edit", edit("second protected", "x"))).length < 500);
@@ -129,13 +130,48 @@ test("a CRLF file and one with a byte order mark: outside is free, inside is not
   }
 });
 
+test("blanks after a marker leave the block protected", { concurrency: false }, async (t) => {
+  const { refused } = host(t);
+  for (const [open, close] of [[OPEN + " ", CLOSE], [OPEN, CLOSE + "  "], [OPEN + "\t", CLOSE + " \t"]]) {
+    const before = DOC.replace(OPEN, open).replace(CLOSE, close);
+    await refused(before, "edit", edit("second protected", "x"));
+    await refused(before, "write", { content: "" });
+  }
+  assert.deepEqual(immutableBlocks([OPEN + " text", "a", CLOSE].join("\n")), []);
+  assert.deepEqual(immutableBlocks([OPEN, "a", CLOSE + " text"].join("\n")), []);
+});
+
+test("a byte order mark in the new text of an edit does not take a marker away", { concurrency: false }, async (t) => {
+  const { refused, allowed } = host(t);
+  await refused(DOC, "edit", edit(OPEN, "\uFEFF" + OPEN));
+  await refused(DOC, "edit", edit(CLOSE, "\uFEFF" + CLOSE));
+  await refused(DOC, "edit", { edits: [...edit("Free", "Other").edits, ...edit(OPEN, "\uFEFF" + OPEN).edits] });
+  await allowed(DOC, "edit", edit("Free", "\uFEFFFree"));
+  await allowed(BLOCK, "write", { content: "\uFEFF" + BLOCK });
+});
+
+test("a hostile line of 512 KB is read in well under a second", { concurrency: false }, () => {
+  const fill = (text: string) => text.repeat(Math.ceil(512 * 1024 / text.length));
+  const head = "<!-- origin: user | ";
+  const lines = [head + fill("immutable: true "), head + fill("immutable: true ") + "-->", head + fill("immutable:"),
+    head + fill("immutable: true --"), head + "immutable:" + fill(" "), "<!--" + fill(" "), "<!-- /origin" + fill(" "),
+    OPEN + fill(" ") + "x", CLOSE + fill(" \t") + "x", fill("<!--"), fill(">"), fill(" ")];
+  for (const line of lines) {
+    const start = performance.now();
+    immutableBlocks([line, line, CLOSE].join("\n"));
+    immutableBlocks([OPEN, line, CLOSE].join("\n"));
+    const took = performance.now() - start;
+    assert.ok(took < 500, `${line.slice(0, 40)}: ${took.toFixed(0)} ms`);
+  }
+});
+
 test("the file is found the way Pi finds it", { concurrency: false }, async (t) => {
   const { root, project, call } = host(t);
   const inside = edit("second protected", "x");
-  writeFileSync(join(root, "home", "own.md"), DOC);
+  writeFileSync(join(root, "person", "own.md"), DOC);
   writeFileSync(join(project, "@at.md"), DOC);
-  symlinkSync(join(root, "home", "own.md"), join(project, "link.md"));
-  for (const path of ["~/own.md", join(root, "home", "own.md"), "../home/own.md", "link.md", "@at.md"]) {
+  symlinkSync(join(root, "person", "own.md"), join(project, "link.md"));
+  for (const path of ["~/own.md", join(root, "person", "own.md"), "../person/own.md", "link.md", "@at.md"]) {
     assert.match((await call("edit", { path, ...inside }))?.reason ?? "", /^P03_GUARD_IMMUTABLE_BLOCK: /, path);
   }
 });

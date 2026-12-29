@@ -9,7 +9,7 @@ import { dispatchBlockReason } from "./dispatch.ts";
 import { approvalBashReason } from "./approval-guard.ts";
 import { approvalWriteReason } from "./hook-approval.ts";
 import { followLinks, globMatcher, toolTargetPath } from "./deny-rules.ts";
-import { immutableBlockReason, plainText } from "./directives.ts";
+import { immutableBlockReason, plainLineEnds, plainText } from "./directives.ts";
 import { inPlaceEditTargets, nodeWriteTargets, pythonWriteTargets, realPath } from "./dispatch-guard.ts";
 import { findHookProject } from "./hooks.ts";
 import { askOwnSettings, settingsEditDone, settingsEditOpen, settingsEditReason } from "./model-consent.ts";
@@ -1117,7 +1117,8 @@ function immutableWriteReason(cwd: string, toolName: string, input: any): string
   const text = target ? regularFileText(toolTargetPath(cwd, target)) : undefined;
   if (text === undefined) return undefined;
   const before = plainText(text);
-  const plain = (value: unknown) => typeof value === "string" ? plainText(value) : value;
+  // Pi writes a byte order mark in a new text into the file, where it can take a marker away.
+  const plain = (value: unknown) => typeof value === "string" ? plainLineEnds(value) : value;
   const after = toolName === "write" ? plainText(String(input.content ?? ""))
     : editedText(before, callEdits(input).map((edit) => ({ oldText: plain(edit?.oldText), newText: plain(edit?.newText) })));
   return immutableBlockReason(target, before, after);

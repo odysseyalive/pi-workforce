@@ -512,17 +512,21 @@ Reports manifest file count, agent/skill validation, measured/documented platfor
 ## Blocks you marked immutable
 
 ```markdown
-<!-- origin: user | immutable: true -->
-Your own words.
-<!-- /origin -->
+  <!-- origin: user | immutable: true -->
+  Your own words.
+  <!-- /origin -->
 ```
 
-Pi's `write` and `edit` tools refuse to change or delete such a block, markers included, and to put two
-of them in another order; in the session, in its agents and from codemode. The refusal names the block and its lines.
-Everything around the block stays free, and so are new blocks. Both markers start at the first column;
-an indented marker is an example, and a block without its end marker protects nothing. In a file with
-such a block, `edit` is also refused when an old text is not there exactly once. To change the block,
-edit the file yourself.
+In your file both markers start at the first column; an indented marker, as here, is an example and
+protects nothing. Neither does a block without its end marker.
+
+Pi's `write` and `edit` tools refuse to change the text of such a block, to delete it or its markers, and
+to put two of them in another order; in the session, in its agents and from codemode. The refusal names
+the block and its lines. The text around the block stays free. In a file with such a block, `edit` is
+also refused when an old text is not there exactly once. To change the block, edit the file yourself.
+
+Write the start marker as shown, `origin` before `immutable`. Blocks do not nest: the first end marker
+ends the block. A block may be moved as a whole to another place in the file.
 
 Known limit: shell commands (`sed -i`, `>`, a script) are not checked and can still change the block.
 
