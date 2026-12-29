@@ -8,7 +8,7 @@
  * Going to one model needs no yes: a file that says single counts at once, and the record follows.
  * A record that is missing or damaged means "one model, nothing else", so deleting it gains nothing.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   modelModesPaths, parseOverrideObject, readOverrideRaw, writeOverrideRaw, type AgentModelBase, type ModelModesOverride,
@@ -29,10 +29,11 @@ export interface WaitingSettings {
 const settingsPath = (agentRoot: string): string => modelModesPaths(".", agentRoot).user;
 
 /** Never throws: what cannot be read was not agreed to. */
-function readRecord(agentRoot: string): { values: ModelModesOverride; found: boolean } {
+export function readRecord(agentRoot: string): { values: ModelModesOverride; found: boolean } {
   try {
     const path = join(dirname(settingsPath(agentRoot)), RECORD);
-    return { values: parseOverrideObject(readJsonFile(path), path), found: true };
+    const { mode, provider, agents, picks } = parseOverrideObject(readJsonFile(path), path);
+    return { values: { ...(mode && { mode }), ...(provider && { provider }), ...(agents && { agents }), ...(picks && { picks }) }, found: true };
   } catch { return { values: {}, found: false }; }
 }
 
@@ -40,10 +41,13 @@ function writeRecord(agentRoot: string, { mode, provider, agents, picks }: Model
   atomicWriteJson(join(dirname(settingsPath(agentRoot)), RECORD), { version: 1, date: utcNow(), mode, provider, agents, picks });
 }
 
-/** The settings by their values: no formatting, no order, and a default is the same as nothing. */
-function keyOf({ mode, provider, agents, picks }: ModelModesOverride, base: AgentModelBase): string {
-  const rows = Object.entries(agents ?? {}).filter(([, row]) => row.model || row.thinking).sort(([a], [b]) => a < b ? -1 : 1)
-    .map(([name, row]) => [name, row.model ?? null, row.thinking ?? null]);
+/** The settings by their values: no formatting, no order, and what the shipped map says anyway is the
+ * same as nothing. */
+export function settingsKey({ mode, provider, agents, picks }: ModelModesOverride, base: AgentModelBase): string {
+  const rows = Object.entries(agents ?? {}).map(([name, row]) => {
+    const shipped = base.agents[name] ?? base.defaultAgent;
+    return [name, row.model ?? shipped.model, row.thinking ?? shipped.thinking, `${shipped.model} ${shipped.thinking}`];
+  }).filter(([, model, thinking, shipped]) => `${model} ${thinking}` !== shipped).sort(([a], [b]) => a < b ? -1 : 1);
   const { coding, design, general } = picks ?? {};
   return sha256(JSON.stringify([mode ?? base.defaultMode, provider ?? base.provider, rows,
     [coding, design, general].map((pick) => pick ? [pick.provider, pick.model] : null)]));
@@ -54,14 +58,14 @@ function withSettingsLock<T>(agentRoot: string, operation: () => T): T {
 }
 
 /** The user's settings that count, and the ones that wait for their yes. Throws when the file cannot be read. */
-export function acceptedSettings(agentRoot: string, base: AgentModelBase): { user: ModelModesOverride; waiting?: WaitingSettings } {
+export function acceptedSettings(agentRoot: string, base: AgentModelBase): { user: ModelModesOverride; waiting?: WaitingSettings; found: boolean } {
   const compare = (): { asked: ModelModesOverride; record: ReturnType<typeof readRecord>; same: boolean } => {
     const asked = readOverrideRaw(settingsPath(agentRoot)).override;
     const record = readRecord(agentRoot);
-    return { asked, record, same: keyOf(asked, base) === keyOf(record.values, base) };
+    return { asked, record, same: settingsKey(asked, base) === settingsKey(record.values, base) };
   };
   let now = compare();
-  if (now.same) return { user: now.asked };
+  if (now.same) return { user: now.asked, found: now.record.found };
   const isSingle = ({ mode }: ModelModesOverride): boolean => (mode ?? base.defaultMode) === "single";
   const follow = (): boolean => isSingle(now.asked) && !isSingle(now.record.values);
   try {
@@ -74,9 +78,10 @@ export function acceptedSettings(agentRoot: string, base: AgentModelBase): { use
       }
     });
   } catch { /* the record cannot be written now; what it says still counts, but for the mode below */ }
-  if (now.same) return { user: now.asked };
+  if (now.same) return { user: now.asked, found: now.record.found };
   const { asked, record: { values, found } } = now;
-  return { user: isSingle(asked) ? { ...values, mode: "single" } : values, waiting: { asked, key: keyOf(asked, base), first: !found } };
+  return { user: isSingle(asked) ? { ...values, mode: "single" } : values, found,
+    waiting: { asked, key: settingsKey(asked, base), first: !found } };
 }
 
 /** The user agreed to a change: the settings file and the record get it in one step. What else the
@@ -84,37 +89,47 @@ export function acceptedSettings(agentRoot: string, base: AgentModelBase): { use
 export function changeSettings(agentRoot: string, change: ModelModesOverride): void {
   withSettingsLock(agentRoot, () => {
     // The record comes first: a reader in between then sees nothing that was not agreed to.
-    const { values } = readRecord(agentRoot);
-    writeRecord(agentRoot, { ...values, ...change });
+    const { values, found } = readRecord(agentRoot);
+    // Without a record everything runs in single mode, and what the file says still waits as a whole.
+    const onlySingle = change.mode === "single" && Object.keys(change).length === 1;
+    if (found || !onlySingle) writeRecord(agentRoot, { ...values, ...change });
     try { writeOverrideRaw(settingsPath(agentRoot), { ...readOverrideRaw(settingsPath(agentRoot)).raw, ...change }); }
     catch (error) {
-      writeRecord(agentRoot, values);
+      if (found || !onlySingle) writeRecord(agentRoot, values);
       throw error;
     }
   });
 }
 
-/** The user agreed to these settings as a whole. With `key` only while the file still says that. */
-export function acceptSettings(agentRoot: string, base: AgentModelBase, values: ModelModesOverride, key?: string): boolean {
+/** The user agreed to these settings as a whole: they count while the file says the same. */
+export function acceptSettings(agentRoot: string, base: AgentModelBase, values: ModelModesOverride): boolean {
   return withSettingsLock(agentRoot, () => {
-    if (key && keyOf(readOverrideRaw(settingsPath(agentRoot)).override, base) !== key) return false;
+    if (settingsKey(readOverrideRaw(settingsPath(agentRoot)).override, base) !== settingsKey(values, base)) return false;
     writeRecord(agentRoot, values);
     return true;
   });
 }
 
+/** The user agreed to a project's choices, which count only beside a record (agreedResolution). When
+ * their own settings are empty nothing else would write one; settings that wait stay waiting. */
+export function ensureRecord(agentRoot: string, base: AgentModelBase): void {
+  if (!readRecord(agentRoot).found) acceptSettings(agentRoot, base, {});
+}
+
 /** The user said not now: the file gets back what they agreed to, and its text is kept beside it.
- * Undefined when the file says something else by now. */
-export function refuseSettings(agentRoot: string, base: AgentModelBase, key: string): string | undefined {
+ * Another window can have been faster: "agreed" when these settings count by now, and "changed" when
+ * the file says something else. */
+export function refuseSettings(agentRoot: string, base: AgentModelBase, key: string): { kept: string } | "agreed" | "changed" {
   return withSettingsLock(agentRoot, () => {
     const path = settingsPath(agentRoot);
     const { raw, override } = readOverrideRaw(path);
-    if (keyOf(override, base) !== key) return undefined;
-    const kept = `${path}.not-used`;
+    if (settingsKey(override, base) !== key) return "changed";
+    if (settingsKey(readRecord(agentRoot).values, base) === key) return "agreed";
+    let kept = `${path}.not-used`;
+    for (let count = 2; existsSync(kept); count++) kept = `${path}.not-used-${count}`;
     atomicWriteText(kept, readFileSync(path, "utf8"));
     const { mode: _mode, provider: _provider, agents: _agents, picks: _picks, ...rest } = raw;
-    const { version: _version, ...values } = readRecord(agentRoot).values;
-    writeOverrideRaw(path, { ...rest, ...values });
-    return kept;
+    writeOverrideRaw(path, { ...rest, ...readRecord(agentRoot).values });
+    return { kept };
   });
 }

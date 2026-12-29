@@ -11,7 +11,7 @@ import { approvalWriteReason } from "./hook-approval.ts";
 import { followLinks, globMatcher, toolTargetPath } from "./deny-rules.ts";
 import { inPlaceEditTargets, nodeWriteTargets, pythonWriteTargets, realPath } from "./dispatch-guard.ts";
 import { findHookProject } from "./hooks.ts";
-import { askOwnSettings, settingsEditReason } from "./model-consent.ts";
+import { askOwnSettings, settingsEditDone, settingsEditOpen, settingsEditReason } from "./model-consent.ts";
 import { findReaches, gitCleanReaches } from "./removal-check.ts";
 import { nestedShellCode, shellCommands } from "./shell-words.ts";
 import { findRunningScriptCommand } from "./activity.ts";
@@ -1113,11 +1113,11 @@ function editedText(text: string, edits: any[]): string | undefined {
 
 /** Why a write or edit of the user's own file may not go on. Its login and rows decide who bills
  * for every project, so the user is asked; the mode and the picks are not for the model at all. */
-async function ownModelModesReason(ctx: any, { path, before, after }: { path: string; before?: string; after?: string }): Promise<string | undefined> {
+async function ownModelModesReason(ctx: any, { path, before, after }: { path: string; before?: string; after?: string }, call: string): Promise<string | undefined> {
   if (after === undefined) {
     return `the new text of ${path} cannot be told from this call; give the edit tool each old text exactly as it is there, once`;
   }
-  return modelModeChangeReason(before, after) ?? await settingsEditReason(ctx, path, after);
+  return modelModeChangeReason(before, after) ?? await settingsEditReason(ctx, path, after, call);
 }
 
 function collectModelModeBashWrites(command: string, depth: number, initialCwd: string,
@@ -1604,10 +1604,10 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
     let ownModes = ownModelModesWrite(ctx.cwd, event.toolName, event.input);
     if (ownModes) {
       // An answer to what waits there can change the file, so the edit is looked at after it.
-      await askOwnSettings(ctx, true).catch(() => undefined);
+      if (!settingsEditOpen(ctx)) await askOwnSettings(ctx, "answer").catch(() => undefined);
       ownModes = ownModelModesWrite(ctx.cwd, event.toolName, event.input);
     }
-    const modelModeEditReason = ownModes ? await ownModelModesReason(ctx, ownModes)
+    const modelModeEditReason = ownModes ? await ownModelModesReason(ctx, ownModes, String(event.toolCallId ?? ""))
       : modelModeToolWriteReason(ctx.cwd, event.toolName, event.input);
     if (modelModeEditReason) return { block: true, reason: `P03_GUARD_MODEL_MODE: ${modelModeEditReason}` };
     const session = ctx?.sessionManager?.getSessionId?.();
@@ -1825,8 +1825,11 @@ export function registerGuards(pi: ExtensionAPI, options: GuardOptions = {}): vo
     }
   });
 
+  pi.on("turn_end", (_event, ctx) => settingsEditDone(ctx)); // a refused call has no result of its own
+
   pi.on("tool_result", async (event, ctx) => {
     bindReportContext(ctx);
+    settingsEditDone(ctx, String(event.toolCallId ?? ""));
     const originalContent = Array.isArray(event.content) ? event.content : [];
     const additions: any[] = [];
     const toolName = String(event.toolName ?? "").toLowerCase();

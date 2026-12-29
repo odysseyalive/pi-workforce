@@ -19,7 +19,7 @@ import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts"
 import { AGENT_DIR_VARIABLE, agentDir, ownProgram, ownPrompt } from "./config.ts";
 import { askOwnSettings, confirmModelChoice } from "./model-consent.ts";
 import { askModelPicks } from "./model-picker.ts";
-import { brokenHandbookLines, loadModelModes, modelModesPaths, renderModelModeStatus, scopedModeCommand, setModelMode, type ModelConsentQuestion, type ModelMode, type ModelModeScope, type ModelPicks } from "./model-modes.ts";
+import { brokenHandbookLines, loadModelModes, modelModesPaths, questionFirst, renderModelModeStatus, scopedModeCommand, setModelMode, type ModelConsentQuestion, type ModelMode, type ModelModeScope, type ModelPicks } from "./model-modes.ts";
 import { delegationReminder, file_change, inChildSession, isCountedTool, isSubagentTool, INLINE_REASON, REMINDER_EVERY, workItemIdentity, type WorkItemGuardState } from "./dispatch-guard.ts";
 import { blockerScope, blockingSenses, claimWidenFire, correctionText, decide as decideGate, evaluateGate, persistGate, planCheck, reasonFor, widenFireKey } from "./gate.ts";
 import { listInstruments, unusedInstruments, usedSources } from "./instruments.ts";
@@ -29,7 +29,7 @@ import { registerGuards } from "./guards.ts";
 import { registerClaudeHooks } from "./hooks.ts";
 import { registerClaudeSessionHooks, registerClaudeStopHooks } from "./session-hooks.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
-import { handoffToLoad, registerHandoffModel } from "./handoff-model.ts";
+import { handoffToLoad, onCommandLine, registerHandoffModel } from "./handoff-model.ts";
 import { absorbAllSessionChecklists, absorbSessionChecklist, answerSideIssue, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, queueForSession, recordAnswerReply, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile, finishedReleasedRows, noteHeldTurn, settleReleased } from "./issues.ts";
 import { continuationReason, isJudged, judgeAndRecord, shouldContinue, verdictRecord, type EvidenceRow } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
@@ -3056,7 +3056,7 @@ function start(pi: ExtensionAPI): void {
     'model_mode { action: "status"|"single"|"anthropic"|"multi"|"provider", provider?: "<name>", scope?: "all"|"project" }';
 
   async function executeModelMode(actionInput: unknown, scopeInput: unknown,
-    providerInput: unknown, ctx: ExtensionContext, byModel: boolean, choose = false): Promise<ModelModeOutcome> {
+    providerInput: unknown, ctx: ExtensionContext, byModel: boolean, choose = false, atStart = false): Promise<ModelModeOutcome> {
     const action = String(actionInput ?? "status").trim().toLowerCase() || "status";
     const rawScope = scopeInput === undefined || scopeInput === null ? "" : String(scopeInput).trim().toLowerCase();
     const rawProvider = providerInput === undefined || providerInput === null ? "" : String(providerInput).trim();
@@ -3077,11 +3077,17 @@ function start(pi: ExtensionAPI): void {
       return { ok: true, kind: "info", text: [text, ...brokenHandbookLines(ctx.cwd, broken)].join("\n"), details: { status: "ok", action } };
     }
     const scope: ModelModeScope = rawScope === "project" || rawScope === "--project" ? "project" : "all";
-    // Only a window has a user at it: into the other modes any shell command of the model can type too.
-    const typed = !byModel && ctx.mode === "tui";
-    const confirm = typed ? undefined : (question: ModelConsentQuestion) => confirmModelChoice(ctx, question);
+    // Only a window has a user at it: into the other modes, and onto the command line that starts one
+    // (`atStart`), any shell command of the model can write too.
+    const typed = !byModel && !atStart && ctx.mode === "tui";
+    const confirm = typed ? undefined : (question: ModelConsentQuestion) =>
+      confirmModelChoice(ctx, question, atStart ? "The command that started Pi" : "The model");
     // A command builds on what the user agreed to, so what waits for their answer comes first.
-    if (["anthropic", "multi", "provider"].includes(action)) await askOwnSettings(ctx, true);
+    if (["anthropic", "multi", "provider"].includes(action)) {
+      await askOwnSettings(ctx, typed ? "typed" : "answer");
+      const first = questionFirst(ctx.cwd, loadModelModes(ctx.cwd));
+      if (first) return { ok: false, kind: "warning", text: first, details: { status: "error", action } };
+    }
     if (action === "provider") {
       if (!rawProvider) {
         return {
@@ -3236,7 +3242,7 @@ function start(pi: ExtensionAPI): void {
           notify(ctx, `--provider is only for anthropic or provider mode. ${MODEL_MODE_USAGE}`, "warning");
           return;
         }
-        const outcome = await executeModelMode(first, scope, provider, ctx, false, choose);
+        const outcome = await executeModelMode(first, scope, provider, ctx, false, choose, onCommandLine(`/model-mode ${args}`));
         notify(ctx, outcome.text, outcome.kind);
       } catch (error) {
         const reason = screenText(error instanceof Error ? error.message : error);
