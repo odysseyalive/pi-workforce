@@ -380,7 +380,7 @@ test("a row that the user holds while the agent it waits on is continued stays h
   await h.ended();
   absorbSessionChecklist(h.project, SESSION, h.issue);
   assert.deepEqual(h.shown(), HELD, "the result of the agent is no go");
-  releaseUserHeld(h.project, SESSION, "go", true);
+  releaseUserHeld(h.project, SESSION, "go", { word: true });
   assert.deepEqual(h.shown(), WORKABLE);
 });
 

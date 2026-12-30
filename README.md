@@ -162,7 +162,7 @@ The work list is what you asked for and what isn't finished yet. You don't fill 
 | --- | --- |
 | `open` | Still to do |
 | `waiting` | An agent is working on it, or Pi waits for your answer |
-| `held` | You told Pi to wait with it. Say go, and it starts |
+| `held` | You told Pi to wait with it. Type `go`, and it starts. If Pi had just asked you something else, it says the work is still held, and a second `go` starts it |
 | `blocked` | It needs something from you or from outside |
 | `decision` | It's a question only you can answer |
 

@@ -31,7 +31,7 @@ import { registerClaudeHooks } from "./hooks.ts";
 import { registerClaudeSessionHooks, registerClaudeStopHooks } from "./session-hooks.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
 import { cameWithRepository, handoffToLoad, onCommandLine, registerHandoffModel } from "./handoff-model.ts";
-import { absorbAllSessionChecklists, absorbSessionChecklist, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, openWrittenRow, queueForSession, recordAnswerReply, recordQuestionReply, repliedQuestion, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile, finishedReleasedRows, holdUnasked, noteHoldAsked, settleReleased, type TypedText } from "./issues.ts";
+import { absorbAllSessionChecklists, absorbSessionChecklist, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, openWrittenRow, queueForSession, recordAnswerReply, recordQuestionReply, repliedQuestion, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile, finishedReleasedRows, holdUnasked, noteHoldAsked, settleReleased, type Go, type TypedText } from "./issues.ts";
 import { continuationReason, INCIDENT_QUESTIONS, incidentJurors, isJudged, judgeAndRecord, recordEnd, shouldContinue, turnsElsewhere, verdictRecord, type EvidenceRow, type SessionRecord } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
@@ -44,7 +44,7 @@ import { registerChildStuckCheck } from "./child-stuck.ts";
 import { appendOwnedJsonl, linkedFolder, paths, readBytesNoFollow, readJsonFile, recordsLink, safeId, sha256, tellLinkedFolder, withStateLock, writeOwnedJson } from "./state.ts";
 import { causeAskBlocker, claimTrips, evidenceHearing, failedAttempt, failedWebSearch, gateTrips, hasLimitText, hasWebSearchTool, loadThresholds, seat, sampleRate } from "./seating.ts";
 import { declaredHold, unfinished } from "./stop.ts";
-import { initialLoopState, isHandoff, lastTurn, listNews, shouldContinue as shouldContinueQueue, type LastTurn, type LoopState } from "./worklist-continue.ts";
+import { initialLoopState, isHandoff, lastTurn, listNews, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
 import { HEAD, WAITING, fileRows, heldByAgent, rowKey, signature, workable } from "./queue.ts";
 import { agentSayShowIds } from "./peer.ts";
 import { modelRowName, normalizeAgentDescription, renderCommand, renderSystemSection, renderVisibleList, renderWidget, shortAgentDescription, shortRowText } from "./worklist.ts";
@@ -443,8 +443,10 @@ function start(pi: ExtensionAPI): void {
   /** What the user typed himself for the turn that runs now; without it the session cannot free a held
    * row. `queued`: how Pi delivers a message that he typed during a turn. */
   const typedNow = new Map<string, { texts: TypedText[]; queued?: string }>();
-  /** Held rows that the user's last go left alone. */
-  const stillHeld = new Map<string, string[]>();
+  /** Held rows that the user's last go left alone, until the model is told. `word`: it was the word "go". */
+  const stillHeld = new Map<string, { rows: string[]; word: boolean }>();
+  /** What the reply that streams now has said so far: the session's branch does not hold it yet. */
+  const streaming = new Map<string, any>();
   const turnOrigins = new Map<string, { kind: string; source?: string; text?: string; bareContinue?: boolean }>();
   const gateDisabled = process.env.PI_WORKFORCE_GATE === "off" || process.env.OWF_GATE === "off";
   const juryDisabled = process.env.PI_WORKFORCE_JURY === "off" || process.env.OWF_JURY === "off";
@@ -738,7 +740,7 @@ function start(pi: ExtensionAPI): void {
     if (!link) return false;
     tellLinkedFolder(ctx.cwd, link);
     for (const map of [currentIssue, currentItemHints, issueInputText, loops, sideIssues, turnQuestions, refusedQuestions,
-      asksRepairs, waitingMarked, closedThisTurn, unjudgedRows, typedNow, stillHeld]) map.delete(session);
+      asksRepairs, waitingMarked, closedThisTurn, unjudgedRows, typedNow, stillHeld, streaming]) map.delete(session);
     for (const entry of pendingSessionEntries(session)) pendingJury.delete(entry.key);
     skipGateTurn.delete(session);
     if (juryNotices.delete(session)) setJudgeStatus(ctx, undefined);
@@ -1623,22 +1625,33 @@ function start(pi: ExtensionAPI): void {
     loops.set(session, loop);
   }
 
-  const BARE_CONTINUE = /^\s*(?:(?:ok|okay|yes|yeah|sure|right|alright)[,\s]+)*(?:please\s+)?(?:(?<go>go(?:\s+(?:on|ahead|for\s+it))?|start)|continue|resume|carry\s+on|keep\s+going|proceed|next)(?:[\s,.:;!-]+(?:please|now|then|with\s+(?:it|that|the\s+rest|the\s+list))?)*[\s.!?]*$/i;
+  const BARE_CONTINUE = /^\s*(?:(?:ok|okay|yes|yeah|sure|right|alright)[,\s]+)*(?:please\s+)?(?:(?<go>go(?:\s+(?:on|ahead|for\s+it))?|start)|continue|resume|carry\s+on|keep\s+going|proceed|next)(?:[\s,.:;!-]+(?:please|now|then|with\s+(?:it|that|the\s+rest|the\s+list))?)*[\s.,;:!?\u2026]*$/i;
+  const GO_WORD = /^\s*(?:ok(?:ay)?[\s,]+)?go[\s.,;:!\u2026]*$/i;
   const isGo = (text: string): boolean => Boolean(BARE_CONTINUE.exec(text)?.groups?.go) && !text.includes("?");
   const typedByUser = (text: string): boolean => opensIssue(text) &&
     !PEER_NOTE_INPUT.test(text) && !/^\s*\[agent-msg\s/i.test(text);
 
-  /** The turn that a go follows. After a go that left the held rows alone he was told that "go" frees them,
-   * so that word alone does, whatever the reply asked besides. */
-  function turnBeforeGo(ctx: ExtensionContext, text: string): LastTurn | undefined {
-    if (typeof ctx.sessionManager?.getBranch !== "function") return undefined;
-    try {
-      const last = lastTurn(ctx.sessionManager.getBranch(), typedByUser);
-      return last.left === "asked" && isGo(last.typed) && /^\s*go[\s.!]*$/i.test(text) ? { typed: last.typed } : last;
-    } catch (error) {
-      degrade(ctx, "last_turn", error);
-      return undefined;
+  /** His go, and the turn that it follows. */
+  function goOf(ctx: ExtensionContext, session: string, text: string, queued: boolean): Go {
+    const go: Go = { word: GO_WORD.test(text), queued };
+    if (typeof ctx.sessionManager?.getBranch === "function") {
+      try {
+        go.last = lastTurn(ctx.sessionManager.getBranch(), typedByUser, queued ? assistantText(streaming.get(session)) : undefined);
+      } catch (error) { degrade(ctx, "last_turn", error); }
     }
+    // A go that he took back out of Pi's queue was none.
+    const untold = ctx.hasPendingMessages?.() === false ? undefined : stillHeld.get(session);
+    // He has said "go" already, or the reply to a longer go told him that this word is needed.
+    go.again = go.word && (untold ? untold.word : Boolean(go.last) && (GO_WORD.test(go.last!.typed) ||
+      !queued && go.last!.left !== "cut" && isGo(go.last!.typed)));
+    return go;
+  }
+
+  function stillHeldLine(session: string): string {
+    const rows = stillHeld.get(session)?.rows;
+    stillHeld.delete(session);
+    return rows ? "The user's go answers your last question or goes on with the work before it. Say in one line of your reply that this is " +
+      "still held and that \"go\" frees it: " + rows.join("; ") : "";
   }
 
   const receiveInput = async (event: any, ctx: ExtensionContext, whole = String(event.text || "")): Promise<{ action: "continue" }> => {
@@ -1673,13 +1686,12 @@ function start(pi: ExtensionAPI): void {
           { text, at: new Date().toISOString() }] });
       } else if (!queued) typedNow.delete(session);
       const bareContinue = userTyped && BARE_CONTINUE.exec(text);
-      const go = userTyped && isGo(text);
+      const go = userTyped && isGo(text) ? goOf(ctx, session, text, Boolean(queued)) : undefined;
       const released = userTyped ? releaseUserHeld(ctx.cwd, session, text, go,
-        resolveCurrentWork(ctx.cwd, session, currentIssue.get(session))?.issue.id,
-        // A go typed while the turn runs answers no reply.
-        go && !queued ? turnBeforeGo(ctx, text) : undefined) : undefined;
+        resolveCurrentWork(ctx.cwd, session, currentIssue.get(session))?.issue.id) : undefined;
       if (released?.freed) absorbAllSessionChecklists(ctx.cwd, session);
-      if (released?.kept.length) stillHeld.set(session, released.kept);
+      if (released?.kept.length) stillHeld.set(session, { rows: released.kept, word: go!.word });
+      else if (go || !queued) stillHeld.delete(session);
       // A bare "go on" after a hold is the user freeing the held rows, not a new ask.
       const goesOn = Boolean(released?.issue && (bareContinue || released.ordered));
       const previousWork = resolveCurrentWork(ctx.cwd, session, goesOn ? released!.issue : currentIssue.get(session));
@@ -1779,12 +1791,11 @@ function start(pi: ExtensionAPI): void {
       if (!view && !off) return;
       if (view) {
         currentIssue.set(session, view.issue.id);
+        const stillHeldNow = stillHeldLine(session);
         _event.systemPromptOptions.sections["workforce"] = renderSystemSection(view)
           + "\nUse the question tool when human input is required; a question stops the work-list loop."
           + "\n" + checklistPrompt(ctx.cwd, session, view.issue.id)
-          + (stillHeld.has(session) ? "\nThe user's go answers your last question or goes on with the work before it. Say in one line of your reply that this is " +
-            "still held and that \"go\" frees it: " + stillHeld.get(session)!.join("; ") : "");
-        stillHeld.delete(session);
+          + (stillHeldNow && `\n${stillHeldNow}`);
         _event.systemPromptOptions.sections["workforce-work-list"] =
           "Show this work list as the first text of your reply, before any next tool call: print\n" +
           "every line below exactly as shown, including the and N more items line, and add no others:\n" +
@@ -2064,6 +2075,24 @@ function start(pi: ExtensionAPI): void {
     syncActivityTimer(session);
   });
 
+  pi.on("message_update", (event: any, ctx) => { streaming.set(sessionId(ctx), event.message); });
+
+  const isLastStep = (event: any): boolean =>
+    !event.toolResults?.length || ["aborted", "error"].includes(event.outcome);
+  /** True when Pi hands the model a message that he typed during the turn after this step of it. */
+  const delivers = (event: any, queued: string): boolean => queued === "steer" || isLastStep(event);
+
+  // No before_agent_start runs for a message that he typed during a turn.
+  pi.on("turn_end", (event, ctx) => {
+    const session = sessionId(ctx);
+    streaming.delete(session);
+    const queued = typedNow.get(session)?.queued;
+    // Pi gives him back what he had queued when he stops the turn.
+    if (!queued || !delivers(event, queued) || (event as any).outcome === "aborted" || ctx.hasPendingMessages?.() === false) return;
+    const content = stillHeldLine(session);
+    if (content) return { entries: [...(event.entries ?? []), { type: "custom_message", customType: "workforce-still-held", content, display: false }] };
+  });
+
   pi.on("turn_end", async (event, ctx) => {
     const session = sessionId(ctx);
     // No records, no gate, jury or loop: the turn ends as it would without Workforce.
@@ -2073,9 +2102,9 @@ function start(pi: ExtensionAPI): void {
     }
     let issueId = currentIssue.get(session);
     const reply = assistantText(event.message);
-    const lastStep = !(event as any).toolResults?.length || ["aborted", "error"].includes((event as any).outcome);
+    const lastStep = isLastStep(event);
     const typed = typedNow.get(session);
-    if (typed?.queued && (lastStep || typed.queued === "steer")) delete typed.queued;
+    if (typed?.queued && delivers(event, typed.queued)) delete typed.queued;
     else if (lastStep) typedNow.delete(session);
     let replyHistoryTargets: Array<{ issueId: string; reply: string }> = [];
     const incomingEntries = Array.isArray(event.entries) ? event.entries.slice() : [];
