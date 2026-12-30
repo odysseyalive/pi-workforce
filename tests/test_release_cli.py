@@ -702,8 +702,14 @@ class WrapFailures(WrapCase):
         self.assertIn("is not on the release commit", self.publish(ok=False))
         self.assert_nothing_online("v1.0.1")
         old = self.sh("git rev-parse v1.0.1")
-        self.sh("git tag v1.0.1-old HEAD")
+        self.sh("git config tag.gpgSign true")
+        command = re.search("Give it another name with: (git .*)", self.look(ok=False)).group(1)
+        # Typed when another tag has that name by now: it is kept.
+        self.sh("git update-ref refs/tags/v1.0.1-old HEAD")
+        self.sh(command, self.top, ok=False)
+        self.assertEqual((self.sh("git rev-parse HEAD"), old), (self.sh("git rev-parse v1.0.1-old"), self.sh("git rev-parse v1.0.1")))
         self.sh(re.search("Give it another name with: (git .*)", self.look(ok=False)).group(1), self.top)
+        self.sh("git config --unset tag.gpgSign")
         self.assertEqual("v1.0.1-old\nv1.0.1-old-old", self.sh("git tag"))
         self.assertEqual(old, self.sh("git rev-parse v1.0.1-old-old"))
         self.publish()
@@ -1251,6 +1257,25 @@ class WrapGivesNoCommandThatLosesWork(WrapCase):
         self.assertEqual("Now: 1.0.0\n\na\n\nb\n\nc\na paragraph", self.sh("cat README.md"))
         self.assertEqual("1.0.0", self.sh("cat VERSION"))
         self.assertIn("- a paragraph\n", self.step("--bump patch && "))
+
+    def test_a_file_that_the_release_commit_took_out_of_git_is_not_overwritten(self):
+        self.commit("the settings", "conf/local.txt", "of the project\n")
+        self.write(lines="README.md:1")
+        self.sh("echo 'my own' > conf/local.txt && git rm -q --cached conf/local.txt && echo conf > .gitignore && "
+                "git add .gitignore && git commit -q --amend --no-edit")
+        # As the last commit, it goes back without that file.
+        commit = self.sh("git rev-parse HEAD")
+        self.sh(self.back(self.look()), self.repository)
+        self.assertEqual(("my own", "1.0.0"), (self.sh("cat conf/local.txt"), self.sh("cat VERSION")))
+        self.sh("git reset -q --soft %s && git reset -q && git checkout -q -- VERSION changes README.md" % commit)
+        self.commit("on top", "top.txt")
+        out = self.look()
+        self.assertNotIn(" revert ", out)
+        self.assertIn("first move %s away" % os.path.join(self.root, "conf", "local.txt"), out)
+        self.sh("mv conf/local.txt ../mine.txt")
+        self.sh(self.back(self.look()), self.repository)
+        self.assertEqual(("of the project", "my own", "1.0.0"), (
+            self.sh("cat conf/local.txt"), self.sh("cat ../mine.txt"), self.sh("cat VERSION")))
 
     def test_what_was_amended_into_a_file_of_the_release_stays(self):
         self.hook(os.path.join(self.root, ".git"), "pre-commit", "echo gen > generated.txt; git add generated.txt")

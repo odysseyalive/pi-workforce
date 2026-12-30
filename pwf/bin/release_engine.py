@@ -280,6 +280,16 @@ class Project(object):
             names = [os.path.relpath(os.path.join(self.own, name), self.root) for name in found.split("\0") if name]
             if self.git("diff-index", "--cached", "--name-only", "HEAD") != "":
                 unsaved = ["what is staged"]
+            # It writes back what the commit took out, also over a file that is ignored by now. A name that is
+            # no UTF-8 cannot be looked up here.
+            gone = self.git("diff-tree", "-r", "-z", "--name-only", "--diff-filter=D", parents[0], commit) or ""
+            there = [name for name in gone.split("\0") if name and ("\ufffd" in name or os.path.lexists(
+                os.path.join(self.own, name))) and not self.git("ls-files", "--", os.path.relpath(
+                    os.path.join(self.own, name), self.root))]
+            if there:
+                return ("To take the commit back, first move %s away: the commit took it out of git, and the way back "
+                        "would write over it. Then run /wrap again: it gives the command."
+                        % ", ".join(plain(os.path.join(self.own, name)) for name in there))
             command = self.at("revert", "--no-edit", commit)
             rest = "what else was in it goes too, and git keeps it in %s; at a conflict, git revert --abort goes back" \
                 % commit[:7]
@@ -317,7 +327,9 @@ class Project(object):
         old = self.tag + "-old"
         while self.git("rev-parse", "-q", "--verify", "refs/tags/" + old) is not None:
             old += "-old"
-        return "Give it another name with: %s && %s" % (self.at("tag", old, self.tag), self.at("tag", "-d", self.tag))
+        # Not git tag: with tag.gpgSign it wants a message. The empty word: only when there is no such tag yet.
+        return "Give it another name with: %s && %s" % (
+            self.at("update-ref", "refs/tags/" + old, "refs/tags/" + self.tag, ""), self.at("tag", "-d", self.tag))
 
     def follows(self):
         """Where a push goes, without asking there: self.branch, self.target, self.remote, self.address, and
