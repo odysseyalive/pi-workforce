@@ -11,13 +11,12 @@ Before flagging anything as dead, read the skill's `references/guards.md`. Befor
 fix, read `references/cross-file-detection.md`. Findings carry HIGH / MEDIUM / LOW, and only
 HIGH-confidence guard-cleared dead code is eligible for an automatic fix.
 
-The review stamp is written through the bundled helper:
+When the review ends, list the review gates that the project wires:
 
 ```bash
-WF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin"
-"$WF/wf-code-eval" --active on
-"$WF/wf-code-eval" --active off
+WF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin"; [ -x "$WF/wf-code-eval" ] || WF="${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/bin"
+"$WF/wf-code-eval"
 ```
 
-A project with no commit gate wired has nothing to stamp; the commands exit 0 and the review is
-still complete. Never stamp a review that left an outstanding HIGH finding.
+Pi Workforce sets no mark for them. When there is one, tell the user that the review does not open it:
+that happens where the gate runs (Claude Code), or by the gate's own command, which the user runs.

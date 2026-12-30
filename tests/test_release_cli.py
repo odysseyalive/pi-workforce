@@ -503,6 +503,18 @@ class WrapStops(WrapCase):
         self.sh("git remote set-url home ../gone/origin.git")
         self.assert_stop("home does not answer")
 
+    def test_a_git_that_does_not_answer_is_neither_0_nor_clean(self):
+        for question, stop in (("log", "git cannot list the commits"), ("log -1", "which commit set the version")):
+            self.put("../stubs/git", "#!/bin/sh\ncase \"$*\" in *' %s '*) echo gone >&2; exit 128;; esac\nexec '%s' \"$@\"\n"
+                     % (question, shutil.which("git")))
+            self.sh("chmod +x ../stubs/git")
+            self.assert_stop(stop, ": gone")
+        self.put("../stubs/git", self.sh("sed \"s/' log -1 '/' log '*|*' status '/\" ../stubs/git") + "\n")
+        out = self.look(ok=False) + self.step("--bump patch && ", ok=False)
+        self.assertIn("unpushed not known, in full", out)
+        for line in ("commits", "tree   "):
+            self.assertIn(line + "  not known: git gave no answer", out)
+
     def test_no_branch_and_no_repository(self):
         self.sh("git checkout -q --detach")
         self.assert_stop("no branch is checked out")

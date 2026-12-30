@@ -852,14 +852,17 @@ class Census:
             first, why = self._interpreter_operand(os.path.basename(first), tokens[1:])
             if first is None:
                 return None, why
+            if "/" not in first and os.path.isfile(os.path.join(self.root, first)):
+                first = "./" + first     # an interpreter looks here before it looks on PATH
 
         if "/" not in first:
             # resolved via PATH; not ours to judge
             return None, "`%s` is a bare name resolved on PATH" % first
 
         path = first
-        for var in ("${OPENCODE_PROJECT_DIR}", "$OPENCODE_PROJECT_DIR",
-                    "${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"):
+        for var in ("${PI_WORKFORCE_PROJECT_DIR:-$PWD}", "${PI_WORKFORCE_PROJECT_DIR}",
+                    "$PI_WORKFORCE_PROJECT_DIR", "${OPENCODE_PROJECT_DIR}", "$OPENCODE_PROJECT_DIR",
+                    "${CLAUDE_PROJECT_DIR:-$PWD}", "${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"):
             path = path.replace(var, self.root)
         path = os.path.expandvars(os.path.expanduser(path))
         if "$" in path:

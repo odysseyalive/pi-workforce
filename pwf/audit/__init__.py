@@ -86,9 +86,37 @@ def git_root(folder):
     return at
 
 
+def project_folder():
+    """The project of a command that got no --root: the one that the plugin names, else the nearest
+    folder with a .pi from here up to the top of the repository, else this folder."""
+    named = os.environ.get("PI_WORKFORCE_PROJECT_DIR")
+    if named:
+        return named
+    here = at = os.path.realpath(os.getcwd())
+    top = git_root(here) or here
+    while not os.path.isdir(os.path.join(at, ".pi")):
+        if at == top:
+            return here
+        at = os.path.dirname(at)
+    return at
+
+
+# Git with at most a gigabyte of memory: a setting or a file in .git can be a link to a device that never
+# ends, and git reads it whole. The limit counts what a program writes to (`-d`), not what it reserves or
+# maps: git-lfs and node reserve far more, and git maps a big pack. Where the system does not hold to it,
+# as on macOS, git runs without a limit.
+GIT = ["/bin/sh", "-c", 'ulimit -d 1048576 2>/dev/null; exec git "$@"', "git"] if os.name == "posix" else ["git"]
+
+
 def git_at(root):
-    """(start of a git command line, environment) to ask the repository at `root`, and no other."""
-    env = dict(os.environ, GIT_CEILING_DIRECTORIES=os.path.dirname(root))
+    """(start of a git command line, environment) to ask the repository at `root`, and no other.
+    A .git that came with the project can name programs: a file monitor, hooks, a signature check, the
+    fetch of a missing object. None of them starts, and git writes nothing on its own. No switch stops a
+    content filter: a `status` or a `diff` of the working tree starts one that the .git names."""
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=os.path.dirname(root), GIT_OPTIONAL_LOCKS="0",
+               # A git too old for the first is allowed no protocol to fetch by.
+               GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
         env.pop(name, None)
-    return ["git", "-C", root, "-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit"], env
+    return GIT + ["-C", root, "-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit",
+            "-c", "core.hooksPath=" + os.devnull, "-c", "log.showSignature=false"], env

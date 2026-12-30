@@ -13,9 +13,8 @@ Load the `shared-artifact` skill first. Its house style, template, publish steps
 every version. This playbook is the loop around them.
 
 The page names its playbook: version 1 carries `<meta name="wf-playbook" content="build-as-you-go">`
-after its `<title>`. On every publish of a page carrying it, `wf-artifact-style` tells the session
-to load this skill, so a session that picks the page up later follows the same process whatever
-the user calls the work.
+after its `<title>`. No hook reads it here: a session that picks up a page carrying it loads this
+skill by itself, and so follows the same process whatever the user calls the work.
 
 ## Before the first version
 

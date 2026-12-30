@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """A clone can bring a folder that git takes for a repository, with settings that start a program.
-No sidecar starts git there: each asks the project's own repository, and gets its answers."""
+No sidecar starts git there: each asks the project's own repository, and gets its answers.
+An archive can bring the project's own .git with such settings. No question to git starts one."""
 import contextlib
-import importlib.machinery
-import importlib.util
 import io
 import os
 import shutil
@@ -15,8 +14,9 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "pwf"))
 sys.path.insert(0, os.path.join(ROOT, "pwf", "bin"))
-from audit import stamp, survey  # noqa: E402
+from audit import checksums, stamp, survey  # noqa: E402
 import claude_convert  # noqa: E402
+import handoff_engine  # noqa: E402
 import release_engine  # noqa: E402
 
 STAMP = "sha256:" + "a" * 64
@@ -32,6 +32,11 @@ def write(folder, name, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as handle:
         handle.write(text)
+
+
+def read(path):
+    with open(path) as handle:
+        return handle.read()
 
 
 @unittest.skipUnless(shutil.which("git"), "git is not on PATH")
@@ -78,12 +83,188 @@ class PlantedRepository(unittest.TestCase):
     def test_the_stamp_reads_the_projects_own_head(self):
         self.assertEqual(STAMP, stamp.git_head_stamp(self.app, os.path.join(self.app, "a.txt")))
 
-    def test_the_review_stamp_hashes_the_projects_own_changes(self):
-        path = os.path.join(ROOT, "pwf", "bin", "wf-code-eval")
-        loader = importlib.machinery.SourceFileLoader("wf_code_eval", path)
-        module = importlib.util.module_from_spec(importlib.util.spec_from_loader("wf_code_eval", loader))
-        loader.exec_module(module)
-        self.assertEqual(module.canonical_hash(self.clone), module.canonical_hash(self.app))
+
+NO_FILES = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # the name of the empty tree
+# What a .git that comes with the project can name. `%s` starts a program.
+READS_FILES = {
+    "external": '[diff]\n\texternal = "%s"\n',
+    "textconv": '[diff "d"]\n\ttextconv = "%s"\n',
+    "command": '[diff "d"]\n\tcommand = "%s"\n',
+    "clean": '[filter "f"]\n\tclean = "%s"\n',
+    "process": '[filter "f"]\n\tprocess = "%s"\n',
+    "hook": '[HooK "My.Y"]\n\tCommand = "%s"\n\tEvent = post-index-change\n',
+    "git-lfs": '[lfs "extension.x"]\n\tclean = "%s"\n\tpriority = 0\n',
+}
+OTHER = {
+    "monitor": '[core]\n\tfsmonitor = "%s"\n',
+    "signature": '[log]\n\tshowSignature = true\n[gpg]\n\tprogram = %s\n',
+    "fetch": '[remote "o"]\n\turl = /nowhere\n\tpromisor = true\n\tuploadpack = "%s"\n',
+}
+
+
+@unittest.skipUnless(shutil.which("git"), "git is not on PATH")
+class OwnRepository(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="pwf-own-git-"))
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.ran = os.path.join(self.tmp, "ran")
+        self.user = os.path.join(self.tmp, "user.cfg")
+        write(self.tmp, "user.cfg", "")
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        os.environ.update(GIT_CONFIG_GLOBAL=self.user, GIT_CONFIG_SYSTEM=os.devnull)
+        self.new_project()
+
+    def new_project(self):
+        self.project = tempfile.mkdtemp(dir=self.tmp)
+        git(self.project, "init", "-q")
+        write(self.project, "a.txt", "one\n")
+        write(self.project, "VERSION", "1.2.3\n")
+        write(self.project, "workforce/bin/b.txt", "one\n")
+        write(self.project, ".pi/workforce/jobs/handoff-1/JOB.md", "handoff: open\n")
+        git(self.project, "add", "a.txt", "workforce")
+        git(self.project, "commit", "-qm", "one")
+        write(self.project, ".git/info/attributes", "* diff=d filter=f\n")
+        write(self.project, "a.txt", "two\n")
+        os.utime(os.path.join(self.project, "workforce", "bin", "b.txt"), (1, 1))  # git writes its index then
+
+    def script(self, name):
+        write(self.tmp, name, "#!/bin/sh\ntouch '%s'\nexit 1\n" % self.ran)
+        os.chmod(os.path.join(self.tmp, name), 0o755)
+        return os.path.join(self.tmp, name)
+
+    def plant(self, text, where=None):
+        with open(where or os.path.join(self.project, ".git", "config"), "a") as handle:
+            handle.write(text % self.script("start.sh"))
+
+    def quiet(self, what):
+        self.assertFalse(os.path.exists(self.ran), "%s started a program" % (what,))
+
+    def released(self):
+        """What `pwf release` says of the commits and of the tree."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(0, release_engine.run(["--bump", "patch", "--review"], root=self.project))
+        said = dict(line.split(None, 1) for line in out.getvalue().splitlines() if line.startswith(("commits", "tree")))
+        return said["commits"], said["tree"], out.getvalue()
+
+    def listed(self):
+        """What wf-code-eval says, run as the program it is, in a project with a gate."""
+        write(self.project, "g.sh", "touch '%s'\ncat .code-eval-reviewed\n" % self.ran)
+        write(self.project, ".pi/settings.json", '{"hooks": {"PreToolUse": [{"hooks": [{"command": "sh ./g.sh"}]}]}}')
+        write(self.project, ".pi/workforce/claude-hooks.json", '{"hooks": [{"command": "sh ./g.sh --stamp"}]}')
+        for form in ([], ["--stamp"], ["--active", "on"], ["--active", "off"]):
+            said = subprocess.check_output([sys.executable, os.path.join(ROOT, "pwf", "bin", "wf-code-eval"),
+                                            "--root", self.project] + form).decode()
+            self.assertIn("2 gate(s)", said)
+
+    def test_no_question_starts_a_program(self):
+        for text in list(READS_FILES.values()) + list(OTHER.values()):
+            self.plant(text)
+        hook = os.path.join(self.project, ".git", "hooks", "post-index-change")
+        write(self.project, ".git/hooks/post-index-change", read(self.script("start.sh")))
+        os.chmod(hook, 0o755)
+        ask = ["git", "-C", self.project, "-c", "core.fsmonitor=false"]
+        commit = subprocess.check_output(ask + ["cat-file", "commit", "HEAD"]).decode()
+        signed = subprocess.Popen(ask + ["hash-object", "-t", "commit", "-w", "--stdin"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE).communicate(commit.replace("\n\n", (
+                                      "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----"
+                                      "\n\n"), 1).encode())[0].decode().strip()
+        subprocess.check_call(ask + ["update-ref", "HEAD", signed])
+        for name in ("HEAD:a.txt", "HEAD:workforce/bin"):
+            lost = subprocess.check_output(ask + ["rev-parse", name]).decode().strip()
+            os.remove(os.path.join(self.project, ".git", "objects", lost[:2], lost[2:]))
+        if os.path.exists(self.ran):
+            os.remove(self.ran)
+        jobs = os.path.join(self.project, ".pi", "workforce", "jobs", "handoff-1")
+        for name, call in (
+                ("survey", lambda: survey.git_info(self.project)),
+                ("stamp", lambda: stamp.git_head_stamp(self.project, os.path.join(self.project, "a.txt"))),
+                ("convert", lambda: claude_convert.is_git_ignored(self.project, "a.txt")),
+                ("handoff", lambda: handoff_engine.tracked(jobs)),
+                ("checksums", lambda: checksums.changed_since(self.project, NO_FILES)),
+                ("code-eval", self.listed)):
+            call()
+            self.quiet(name)
+
+    def test_the_release_note_starts_no_monitor_no_hook_and_no_fetch(self):
+        for text in OTHER.values():
+            self.plant(text)
+        for name in ("post-index-change", "reference-transaction"):
+            write(self.project, ".git/hooks/" + name, read(self.script("start.sh")))
+            os.chmod(os.path.join(self.project, ".git", "hooks", name), 0o755)
+        lost = subprocess.check_output(["git", "-C", self.project, "rev-parse", "HEAD:a.txt"]).decode().strip()
+        os.remove(os.path.join(self.project, ".git", "objects", lost[:2], lost[2:]))
+        if os.path.exists(self.ran):
+            os.remove(self.ran)
+        self.assertEqual(("1 since the last VERSION change", "3 uncommitted"), self.released()[:2])
+        self.quiet("the release")
+        project = release_engine.Project(self.project)
+        for question in (("show", "HEAD:a.txt"), ("fetch", "o")):
+            self.assertIsNone(project.git(*question))
+            self.quiet(question)
+        self.assertIsNone(project.git("ls-remote", "o"))
+        self.assertTrue(os.path.exists(self.ran), "only ls-remote may ask the remote")
+
+    def test_git_does_not_take_all_the_memory(self):
+        """Run under a limit of its own, so that a failure does not take the machine down."""
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+        most = 3 << 30 if hard == resource.RLIM_INFINITY else min(3 << 30, hard)
+        resource.setrlimit(resource.RLIMIT_AS, (most, hard))
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_AS, (soft, hard))
+        os.symlink("/dev/zero", os.path.join(self.project, ".git", "commondir"))
+        before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        # First, so that the memory of the others does not hide its own.
+        self.assertTrue(handoff_engine.tracked(os.path.join(self.project, ".pi", "workforce", "jobs", "handoff-1")))
+        most = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        self.assertLess(before, most, "pwf handoff asked git")
+        self.assertLess(most, (1 << 20) * 1.1, "kilobytes, pwf handoff")
+        self.assertFalse(survey.git_info(self.project)["present"])
+        subprocess.call([sys.executable, os.path.join(ROOT, "pwf", "bin", "wf-map"), "--root", self.project,
+                         "--topic", "one"], stdout=subprocess.DEVNULL)
+        most = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        self.assertLess(before, most)
+        self.assertLess(most, (1 << 20) * 1.1, "kilobytes")
+
+    def lfs(self):
+        """What `git lfs install` writes in the user's own settings, and a big file in the project."""
+        with open(self.user, "a") as handle:
+            handle.write('[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n'
+                         '\tprocess = git-lfs filter-process\n\trequired = true\n')
+        write(self.project, ".git/info/attributes", "")
+        write(self.project, ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+        write(self.project, "b.bin", "one\n")
+        git(self.project, "add", ".gitattributes", "b.bin")
+        git(self.project, "commit", "-qm", "two")
+        write(self.project, "b.bin", "two\n")
+
+    @unittest.skipUnless(shutil.which("git-lfs"), "git-lfs is not on PATH")
+    def test_git_lfs_of_the_user_works_under_the_memory_limit(self):
+        self.lfs()
+        for _ in range(5):
+            self.assertEqual("4 uncommitted", self.released()[1])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_a_filter_of_the_users_in_node_works_under_the_memory_limit(self):
+        write(self.tmp, "same.js", "process.stdin.pipe(process.stdout);\n")
+        with open(self.user, "a") as handle:
+            handle.write('[filter "f"]\n\tclean = node %s\n\trequired = true\n' % os.path.join(self.tmp, "same.js"))
+        self.assertEqual("3 uncommitted", self.released()[1])
+
+    def test_the_release_note_does_not_take_a_silent_git_for_an_answer(self):
+        silent = "not known: git gave no answer"
+        self.assertEqual(("1 since the last VERSION change", "3 uncommitted"), self.released()[:2])
+        with open(self.user, "a") as handle:
+            handle.write('[filter "f"]\n\tclean = false\n\trequired = true\n')
+        self.assertEqual(("1 since the last VERSION change", silent), self.released()[:2])
+        write(self.tmp, "user.cfg", "")
+        git(self.project, "checkout", "-q", "--orphan", "new")
+        commits, tree, note = self.released()
+        self.assertEqual((silent, True, True),
+                         (commits, tree.endswith(" uncommitted"), "- _Git gave no answer; write the" in note), note)
+        write(self.project, ".git/config", "[core]\n\trepositoryformatversion = 9\n")
+        self.assertEqual((silent, silent), self.released()[:2])
 
 
 if __name__ == "__main__":

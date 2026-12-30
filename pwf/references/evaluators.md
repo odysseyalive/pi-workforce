@@ -499,14 +499,13 @@ text-eval files were listed `retire` while three handbooks, two skills and six a
 modified copy of a SHIPPED file is not protected: its readers are repointed at the resolver by audit
 Step 5d item 2c.
 
-**A code-eval commit gate is stamped by the shipped evaluator.** A project that wired claude-enforcer's
-code-eval enforcement has a commit gate that blocks until `.claude/.code-eval-reviewed` matches the
-tree, and the only writer of that file was the project copy's SKILL.md. The shipped code-evaluator
-stamps it through `wf-code-eval --stamp`, delegating to the gate's own `--stamp` when the gate has one.
-`--migrate` lists every gate it finds and **refuses the `code` retirement as an ORPHANED GATE** when a
-removed file writes `.code-eval-reviewed` and no shipped stamper is reachable. The gate hooks stay the
-project's: workforce has no opt-in hook tier, so shipping them would wire a hard commit block into
-every project (DEF-Q-14).
+**No review here opens a code-eval commit gate.** A project that wired claude-enforcer's code-eval
+enforcement has a commit gate that blocks until `.claude/.code-eval-reviewed` matches the tree, and the
+only writer of that file was the project copy's SKILL.md. Pi Workforce sets no such mark:
+`wf-code-eval` lists the gates and writes nothing. A gate is opened where it runs (Claude Code), or by
+its own command, which the user runs. So before a project's copy is retired, tell the user which gates
+it wires and that nothing here writes their mark. The gate hooks stay the project's: workforce has no
+opt-in hook tier, so shipping them would wire a hard commit block into every project (DEF-Q-14).
 **Duplicated registrations are their own finding**: a web project carried `chain-image-eval.sh` twice
 on `PostToolUse` before this step existed, which is the double activation the migration exists to end
 rather than to create.

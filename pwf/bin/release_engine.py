@@ -99,6 +99,11 @@ class Project(object):
         if self.own is None:
             return None
         command, env = git_at(self.own)
+        if args[0] == "ls-remote":
+            # The one question for the remote. All others go without a way to it, as `git_at` has it.
+            env.pop("GIT_ALLOW_PROTOCOL")
+            if "GIT_ALLOW_PROTOCOL" in os.environ:
+                env["GIT_ALLOW_PROTOCOL"] = os.environ["GIT_ALLOW_PROTOCOL"]
         inside = ["-C", os.path.relpath(self.root, self.own)]
         code, out, self.error = ask(command + inside + list(args), self.root, env)
         return out if code == 0 else None
@@ -259,7 +264,10 @@ class Project(object):
     def last(self, version):
         """The release commit of the version, and what is missing of it online."""
         self.unfinished, self.release, self.untested = None, {}, False
-        self.commit, _, subject = (self.git("log", "-1", "--format=%H%x00%s", "--", "VERSION") or "").strip().partition("\0")
+        found = self.git("log", "-1", "--format=%H%x00%s", "--", "VERSION")
+        if found is None:
+            self.stops.append("git cannot say which commit set the version: %s" % plain(self.error))
+        self.commit, _, subject = (found or "").strip().partition("\0")
         self.subject = plain(subject)
         self.tag = next((v + version for v in ("v", "") if "refs/tags/" + v + version in self.online), self.v + version)
         there = self.online.get("refs/tags/" + self.tag)
@@ -316,9 +324,12 @@ class Project(object):
         return known.strip() if known else None
 
     def commits(self, span):
-        """The commits of the span, each with its files."""
-        for entry in (self.git("log", "-c", "--name-only", "--format=%x00%h %s", span) or "").split("\0")[1:]:
-            yield [plain(line) for line in entry.splitlines() if line.strip()]
+        """The commits of the span, each with its files, or None with the reason in `stops`."""
+        found = self.git("log", "-c", "--name-only", "--format=%x00%h %s", span)
+        if found is None:
+            self.stops.append("git cannot list the commits %s: %s" % (span, plain(self.error)))
+            return None
+        return [[plain(line) for line in entry.splitlines() if line.strip()] for entry in found.split("\0")[1:]]
 
 
 def bumped(version, bump):
@@ -355,7 +366,7 @@ def state(root):
             " %d later commit%s here." % (rest, " stays" if rest == 1 else "s stay") if rest else ""))
     if project.untested:
         there = project.online.get("refs/heads/" + project.target)
-        others = list(project.commits(project.seen + ".." + there)) if project.seen and there else []
+        others = (project.commits(project.seen + ".." + there) if project.seen and there else None) or []
         print("UNTESTED    the suites did not run on what would go online.%s" % (
             " Commits of others in it:" if others else ""))
         listed(others)
@@ -388,10 +399,10 @@ def report(project, version):
         print("says %s  in %d more lines: git grep -nF %s" % (version, len(rows) - 40, version))
     base, head = project.base, project.head[:12]
     span = "%s..%s" % (base[:12] if re.match("[0-9a-f]{40}", base) else base, head) if base else head
-    commits = list(project.commits(span))
+    commits = project.commits(span)
     print("head     %s" % head)
-    print("unpushed %d, in full: git log -p %s" % (len(commits), span))
-    listed(commits)
+    print("unpushed %s, in full: git log -p %s" % ("not known" if commits is None else len(commits), span))
+    listed(commits or [])
 
 
 def says(project, version):
@@ -557,8 +568,9 @@ def run(argv, root=None):
     project = Project(root)
     # From the top of the repository: the folder itself can hold files that make it look like one.
     git = Project(project.own or root).git
-    base = (git("log", "-1", "--format=%H", "--", project.path("VERSION")) or "").strip()
-    subjects = git("log", "--format=%s", base + "..HEAD" if base else "HEAD")
+    base = git("log", "-1", "--format=%H", "--", project.path("VERSION"))
+    since = [base.strip() + "..HEAD"] if base else []
+    subjects = None if base is None else git("log", "--format=%s", *since)
     commits = [line.strip() for line in (subjects or "").splitlines() if line.strip()]
     commits = [line for line in commits if not line.startswith("release ")]
     status = git("status", "--porcelain")
@@ -571,8 +583,9 @@ def run(argv, root=None):
             for subject in commits:
                 lines.append("- " + subject.replace("\u2014", "-").replace("\u2013", "-"))
         else:
-            lines.append("- _No commit subjects between the last version and this one; "
-                         "write the change list by hand._")
+            lines.append("- _%s; write the change list by hand._" % (
+                "Git gave no answer" if subjects is None else
+                "No commit subjects between the last version and this one"))
         lines += ["", "## What it cost", "",
                   "_State any added model call, wait, or stored file. Not derivable from "
                   "commit subjects._", "", "## What was measured", "",
@@ -597,9 +610,9 @@ def run(argv, root=None):
             return 2
     print("release  %s -> %s%s" % (current, version,
                                    " (review, nothing written)" if dry else ""))
-    print("commits  %d since the last VERSION change" % len(commits))
-    print("tree     %s" % ("not known: git gave no answer" if status is None else
-                           "clean" if not dirty else "%d uncommitted" % dirty))
+    silent = "not known: git gave no answer"
+    print("commits  %s" % (silent if subjects is None else "%d since the last VERSION change" % len(commits)))
+    print("tree     %s" % (silent if status is None else "%d uncommitted" % dirty if dirty else "clean"))
     for subject in commits[:12]:
         print("  - %s" % subject[:100])
     if dry:

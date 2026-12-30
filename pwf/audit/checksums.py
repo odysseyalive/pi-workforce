@@ -32,7 +32,7 @@ import re
 import subprocess
 import sys
 
-from audit import pwf_command as pwf_cmd
+from audit import git_at, pwf_command as pwf_cmd
 
 PROVENANCE = os.path.join("owf", "provenance.md")
 DEFAULT_UPSTREAM = os.path.expanduser("~/lab/claude-workforce")
@@ -104,10 +104,11 @@ def dispositions(text):
 
 def changed_since(upstream, commit):
     """(paths added or changed between `commit` and HEAD, None), or (None, why not)."""
+    git, env = git_at(upstream)
     try:
         proc = subprocess.Popen(
-            ["git", "-C", upstream, "diff", "--name-only", "--no-renames", "--diff-filter=d",
-             commit, "HEAD", "--"] + list(WATCHED),
+            git + ["diff", "--name-only", "--no-renames", "--diff-filter=d",
+                   commit, "HEAD", "--"] + list(WATCHED), env=env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
         out, err = proc.communicate()
     except OSError as exc:

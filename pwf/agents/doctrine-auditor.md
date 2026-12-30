@@ -43,10 +43,10 @@ confidence is not evidence.
 1. **Classify each normative claim** (see `plan/opencode-workforce.md` § Hard invariants for the
    class the author uses): **structural**, **procedural**, or **advisory**. Advisory claims are
    complete as written; move on.
-2. **Structural: locate the assertion.** In this repository that means a test under `tests/`, a
-   check in `bin/owf verify`, a check in `tools/audit_surfaces.py`, or a probe under
-   `tests/probes/`. Name the edit that would break the rule, then confirm some assertion fails on
-   that edit. **Presence of a related word is not an assertion.**
+2. **Structural: locate the assertion.** That is a test, a check that the project's own verify
+   command runs, or a probe. In Pi Workforce's own repository: `tests/`, `tools/audit_rules.py`,
+   `pwf verify` and `tests/probes/`. Name the edit that would break the rule, then confirm some
+   assertion fails on that edit. **Presence of a related word is not an assertion.**
 3. **Procedural: locate the printed line.** Find the report row that carries the claim's count. A
    claim that fires during a run and prints nothing cannot be distinguished from one that never
    fired.

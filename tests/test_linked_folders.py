@@ -8,8 +8,6 @@ Python 3.6 floor: no f-strings, no capture_output=, no text=.
 
 import contextlib
 import hashlib
-import importlib.machinery
-import importlib.util
 import io
 import json
 import os
@@ -465,35 +463,6 @@ class Release(Case):
         os.unlink(note)
         self.ok("release", "1.1.0", "--root", self.project)
         self.assertTrue(os.path.isfile(note))
-
-
-class CodeEval(Case):
-    def test_the_marks_of_a_review(self):
-        loader = importlib.machinery.SourceFileLoader("wf_code_eval", os.path.join(ROOT, "pwf", "bin", "wf-code-eval"))
-        program = importlib.util.module_from_spec(importlib.util.spec_from_loader("wf_code_eval", loader))
-        loader.exec_module(program)
-        program.canonical_hash = lambda root: "0" * 64
-        gate = [{"present": True, "self_stamps": False, "script": "gate"}]
-        steps = {"on": lambda: program.active(self.project, "on"), "off": lambda: program.active(self.project, "off"),
-                 "stamp": lambda: program.stamp(self.project, gate)}
-
-        def run(name):
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-                return steps[name](), out.getvalue()
-        self.put(".pi/" + program.ACTIVE, "")
-        self.put(".pi/" + program.DEBT[0], "")
-        for name in sorted(steps):
-            for inside in (False, True):
-                with self.subTest(step=name, inside=inside), self.linked(".pi", inside) as link:
-                    code, said = run(name)
-                    self.assertEqual(1, code)
-                    self.assertIn(link + " is a link", said)
-        with self.linked(".pi/" + program.ACTIVE):
-            self.assertEqual(1, run("on")[0])
-        for name in ("on", "stamp", "off"):
-            self.assertEqual(0, run(name)[0], name)
-        self.assertEqual([program.MARKER], os.listdir(os.path.join(self.project, ".pi")))
 
 
 if __name__ == "__main__":

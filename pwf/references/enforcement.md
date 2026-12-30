@@ -244,8 +244,9 @@ What covers the ground instead:
 |---|---|
 | name and persona collisions | Phase A lint (blocking, at authoring time) and `verify` |
 | immutable-block drift | `verify`'s integrity check, and the FLAG-NEVER-TOUCH rule in `amend` |
-| registry / marker census on a host | **`wf-census`**, shipped and invoked by `audit` Step 1b |
-| handbook and data-skill conformance on a host | **`wf-conform`**, shipped and invoked by `verify` |
+| registry / marker census on a host | **`pwf census`** (`wf-census` in the source; not shipped under that name) |
+| handbook and data-skill conformance on a host | **`pwf conform`** (`wf-conform` in the source; not shipped under that name) |
+| a review before a commit | none: `wf-code-eval` lists the review gates that a project wires, and sets no mark for them |
 | repo-level conformance (maintainers only) | `bin/script-conformance`, `bin/conformance` and `bin/idempotence` in the source distribution (`bin/check` until its retirement on 2026-10-14) — **not shipped**, and no shipped file may send a host to them |
 
 **What the shipped hook recovers** is edit-time detection between audits: drift in an immutable block

@@ -42,7 +42,8 @@ Then do the steps in order, and stop at any step that reports a problem.
    "$PWF" release --review --bump patch && "$PWF" release --state
    ```
 
-   With 0 commits since the last `VERSION` change there is nothing to release: say so and stop. A
+   With 0 commits since the last `VERSION` change there is nothing to release: say so and stop.
+   `not known` means that git gave no answer: say so and stop, it is neither 0 nor clean. A
    `STOP` line stops here too; `UNFINISHED` has had its question. `unpushed` lists every commit
    that goes online, also those of earlier sessions: read them with the command on that line. A
    possible secret in one of them stops the wrap, also when a later commit removed it.

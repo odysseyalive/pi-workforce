@@ -85,6 +85,11 @@ import re
 import subprocess
 import sys
 
+_pkg = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _pkg not in sys.path:
+    sys.path.insert(0, _pkg)
+from audit import GIT as LIMITED_GIT  # noqa: E402
+
 CAP = 4 * 1024 * 1024          # bytes read per file; see § WHAT IT REFUSES TO DO
 TOPIC_FILES = 12               # files reported per topic query
 TOPIC_LINES = 3                # example lines per file
@@ -99,7 +104,7 @@ WALK_BUDGET = 20000            # files the no-git fallback reads before it says 
 # line, where no in-repo config can win. `GIT_OPTIONAL_LOCKS=0` keeps a read-only query
 # from writing to the index, and `GIT_TERMINAL_PROMPT=0` keeps it from ever asking for a
 # credential. Same class the commitments hook is fixing (O7).
-GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+GIT = LIMITED_GIT + ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
 
 
 def git_env():

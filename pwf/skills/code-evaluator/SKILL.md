@@ -16,7 +16,7 @@ safety model — grep proposes candidates, the compiler and the test suite decid
 |---|---|
 | `Invoke` | /code-eval [review\|sweep] |
 | `Returns` | Findings on dead code, duplication, complexity hotspots, reinvented helpers, and leftover scaffolding, each with a confidence tier. Only HIGH-confidence guard-cleared dead code is auto-fix eligible. |
-| `Fails` | `wf-code-eval --stamp` exits 1 when the reviewed state could not be recorded; the review is then not finished. No other step declares an exit code. |
+| `Fails` | `wf-code-eval` exits 1 when a file with hooks could not be read, and names it; 2 on a wrong argument. Neither says anything about the review. |
 
 ## Commands
 
@@ -43,47 +43,26 @@ It is not a user command — it advises before code is written.
 5. **Apply fixes one atomic change at a time through the safety cycle:** baseline
    → remove → build → full tests → revert on any failure. Report mode is the
    default; deletion requires an explicit `--execute`.
-6. **Enforcement coordination** runs on every `review`, as the section below states.
+6. **Review gates** are listed at the end of every `review`, as the section below states.
 7. **Agent fan-out.** The `deadcode-gardener` agent (L2) evaluates in a clean
    context; a full `sweep` fans out one agent per top-level directory and
    aggregates.
 
-## Enforcement coordination
+## Review gates
 
-A project may wire a code-eval **commit gate**: a hook that blocks `git commit` and `git push`
-while the working tree differs from the hash in `.pi/.code-eval-reviewed`. The gate hooks
-belong to the project. **This skill writes the stamp they read**, through the shipped
-`wf-code-eval`, so the gate keeps working after a project's own copy of this skill is retired.
-In a project with no gate wired, every command below does nothing and exits 0.
+A project may wire a **review gate**: a hook that blocks `git commit` and `git push` until a mark
+says that the present state was reviewed. The gate belongs to the project. Pi Workforce ships none
+and sets no mark for one, so a review here does not open it. List the gates when the review ends:
 
 ```bash
-WF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin"
-"$WF/wf-code-eval" --active on     # at the START of every review
-"$WF/wf-code-eval" --active off    # at the END, pass or fail
-"$WF/wf-code-eval" --stamp         # only after a review that left no outstanding HIGH finding
+WF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin"; [ -x "$WF/wf-code-eval" ] || WF="${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/bin"
+"$WF/wf-code-eval"
 ```
 
-1. **Loop guard.** Run `--active on` before the first read and `--active off` when the review
-   ends, whatever its outcome. While it is set the gate hooks skip, so this skill's own fixes do
-   not re-trigger them.
-2. **Stamp on a clean pass, and only then.** A review with any outstanding HIGH-tier finding does
-   not stamp. The stamp is the review's receipt; a stamp without a clean review is a forged one.
-   When the gate script carries its own `--stamp`, `wf-code-eval` asks the gate to stamp itself,
-   so the gate's own exclusions decide the hash.
-3. **Before-write direction.** If a before-write gate blocks, consult the `code-design-advisor`,
-   then run this and retry. A clean stamp clears it.
-
-   ```bash
-   if [ -L .pi ] || [ -L .pi/.code-eval-advised ]; then echo "stop: .pi or .pi/.code-eval-advised is a link; nothing written"; else
-     touch .pi/.code-eval-advised
-   fi
-   ```
-
-   After a `stop:` line save nothing under `.pi`, do not retry, and tell the user which folder is a
-   link.
-
-`"$WF/wf-code-eval"` with no flag lists the gates this project wires, and exits 1 if a
-registered gate's script is missing.
+It reads the hooks in Pi's settings files and those that `pwf convert` carried from Claude. It
+starts nothing and writes nothing. When it lists a gate, tell the user that the review is done and
+that the gate stays closed: it is opened where it runs (Claude Code), or by the gate's own command,
+which the user runs. Do not run that command and do not write the mark or its flags yourself.
 
 ## Grounding
 

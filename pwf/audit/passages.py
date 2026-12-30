@@ -95,6 +95,7 @@ import sys
 
 from audit import ledger as ledger_module
 from audit import survey as survey_module
+from audit import project_folder
 
 _SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATES_REL = "references/handbook.md"
@@ -730,7 +731,7 @@ def resolve_authority(path):
 
 
 def select_targets(root, agent, stamp=None, staged=None):
-    """([(name, path, kind)], [missing]) for the handbook named, or every one. With a
+    """([(name, path, kind)], [missing]) for the handbooks named, or every one. With a
     stamp layer this is the source's call; without one the kind is `registered` unless
     the name is listed in `staged`."""
     if stamp is not None:
@@ -739,11 +740,13 @@ def select_targets(root, agent, stamp=None, staged=None):
     directory = os.path.join(root, AGENTS_REL)
     out, unresolved = [], []
     if agent:
-        path = os.path.join(directory, agent + ".md")
-        if os.path.isfile(path):
-            out.append((agent, path, "staged" if agent in staged else "registered"))
-        else:
-            unresolved.append(agent)
+        # `--agent` can be given more than once, so it is a list. A name is no path.
+        for name in [agent] if isinstance(agent, str) else agent:
+            path = os.path.join(directory, name + ".md")
+            if os.path.basename(name) == name and os.path.isfile(path):
+                out.append((name, path, "staged" if name in staged else "registered"))
+            else:
+                unresolved.append(name)
         return out, unresolved
     try:
         names = sorted(name[:-3] for name in os.listdir(directory)
@@ -773,15 +776,6 @@ def record(root, args, cur=None, hist=_UNSET, stamp=None, authority=None,
         sys.stderr.write("pwf passages: no handbook for %s\n"
                          % (", ".join(unresolved) or "(no --agent)"))
         return 2
-    if getattr(args, "execute", False):
-        paths = [path for _name, path, _kind in targets]
-        for name, _path, kind in targets if stamp is not None else []:
-            paths += stamp.staged_paths(root, name) if kind == "registered" else []
-        try:
-            ledger_module.refuse_write(root, *paths)
-        except OSError as exc:
-            sys.stderr.write("pwf passages: %s\n" % exc)
-            return 1
     if authority is None and getattr(args, "authority", None):
         if stamp is not None:
             authority = stamp.resolve_authority(root, args.authority)
@@ -799,6 +793,16 @@ def record(root, args, cur=None, hist=_UNSET, stamp=None, authority=None,
         gate = (verdicts, outputs, run, open_edges)
     failed = 0
     for name, path, kind in targets:
+        copies = stamp.staged_paths(root, name) if kind == "registered" and stamp is not None else []
+        why = "it is a link" if os.path.islink(path) else None if os.access(path, os.W_OK) else "it is read-only"
+        try:
+            ledger_module.refuse_write(root, path, *copies)
+        except OSError as exc:
+            why = exc.strerror
+        if why:
+            failed += 1
+            print("  ! %s  nothing recorded: %s" % (name, why))
+            continue
         body = _read(path)
         if body is None or record_span(body) is None:
             failed += 1
@@ -930,8 +934,7 @@ def record(root, args, cur=None, hist=_UNSET, stamp=None, authority=None,
             continue
         ledger_module.atomic_write(root, path, updated.encode("utf-8"))
         also = ""
-        for staged_path in (stamp.staged_paths(root, name)
-                            if kind == "registered" and stamp is not None else []):
+        for staged_path in copies:
             if _read(staged_path) == body:
                 ledger_module.atomic_write(root, staged_path, updated.encode("utf-8"))
                 also = " (staged %s too)" % stamp._rel(root, staged_path)
@@ -961,7 +964,7 @@ USAGE = """pwf passages - which template passages each handbook holds, by ID and
 def run(argv):
     parser = argparse.ArgumentParser(prog="pwf passages",
                                      description="Template passages each handbook holds.")
-    parser.add_argument("--root", default=os.getcwd())
+    parser.add_argument("--root", default=project_folder())
     parser.add_argument("--agent", action="append")
     parser.add_argument("--show", metavar="ID")
     parser.add_argument("--record", action="store_true")
@@ -984,7 +987,11 @@ def run(argv):
             sys.stderr.write("pwf passages: --all and --passage are two answers to one "
                              "question; give one\n")
             return 2
-        return record(root, args, cur=cur, hist=hist, staged=args.staged)
+        try:
+            return record(root, args, cur=cur, hist=hist, staged=args.staged)
+        except OSError as exc:
+            sys.stderr.write("pwf passages: %s\n" % exc)
+            return 1
     return report(root, cur=cur, hist=hist)
 
 

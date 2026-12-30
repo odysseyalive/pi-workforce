@@ -183,13 +183,13 @@ class Changes(unittest.TestCase):
     """The other blocks that write, move or delete. Each finds all it needs in place, so without the
     look at the folders it would change what the link leads to."""
 
-    FILES = {"pwf/skills/timezone/SKILL.md": 2, "pwf/skills/code-evaluator/SKILL.md": 1,
-             "pwf/skills/working-files/SKILL.md": 2, "pwf/skills/handoff/SKILL.md": 2}
+    FILES = {"pwf/skills/timezone/SKILL.md": 2, "pwf/skills/working-files/SKILL.md": 2,
+             "pwf/skills/handoff/SKILL.md": 2}
     WORDS = (("<job-id>", "old"), ("<folder>", "old"), ("<the folder from step 2>", '"$J/new"'),
              ("<a name the listing printed after ==>", "old"), ("<what changed>, <where>", "done, here"),
              ("<each path inside the folder the work needs, single-quoted: a file, a directory, or . for all of it>",
               "'part/kept.txt'"))
-    KEEP = {".pi/.code-eval-advised": "", ".pi/workforce/timezone": "Europe/Berlin\n",
+    KEEP = {".pi/workforce/timezone": "Europe/Berlin\n",
             ".pi/workforce/outcomes.md": "# Job outcomes\n", ".pi/workforce/jobs/old/JOB.md": "goal: x\n",
             ".pi/workforce/jobs/old/part/kept.txt": "kept\n", ".pi/workforce/jobs/new/JOB.md": "goal: y\n"}
 
@@ -256,16 +256,13 @@ class Changes(unittest.TestCase):
             def check(tmp):
                 if level == LEVELS[2] and "jobs" not in self.block:
                     return
-                if level != LEVELS[0] and "code-eval" in self.block:
-                    return
                 link, target = os.path.join(self.project, level), os.path.join(self.outside, "moved")
                 os.rename(link, target)
                 os.symlink(target, link)
                 before = self.state(tmp)
                 out = self.run_block(tmp)
                 self.assertEqual(before, self.state(tmp), level + ": " + out)
-                if "code-eval" not in self.block:
-                    self.assertIn("stop: %s is a link; " % link, out)
+                self.assertIn("stop: %s is a link; " % link, out)
                 self.assertRegex(out, r"\Astop: .* is a link; nothing (?:written|moved|deleted)\nshell still open\n\Z")
             self.each(check)
 
@@ -331,7 +328,7 @@ class Changes(unittest.TestCase):
 
     def test_a_linked_file_or_a_link_in_the_handoff_stops_them(self):
         links = {"timezone": ".pi/workforce/timezone", "outcomes.md": ".pi/workforce/outcomes.md",
-                 "code-eval": ".pi/.code-eval-advised", "mv -n": ".pi/workforce/jobs/new/from-old"}
+                 "mv -n": ".pi/workforce/jobs/new/from-old"}
 
         def check(tmp):
             name = next((rel for word, rel in links.items() if word in self.block), None)
