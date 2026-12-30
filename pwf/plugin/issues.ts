@@ -7,7 +7,7 @@ import { ASKS_RULES, CARRY_ASK, absorbCarried, absorbFile, agentSpawnIdFor, askC
 import { asksPathFor, earlierRowStates, knownRows, readLastGood, reconstructAskFile, rememberRows, rowState, saveLastGood, writeAsksFile } from "./asks-recovery.ts";
 import { fileRows, queueRows, carriedRow } from "./queue.ts";
 import { SHORT_ROW_MAX, requestShortText, shortRowText } from "./short-text.ts";
-import type { LastTurn } from "./worklist-continue.ts";
+import { QUESTION, type LastTurn } from "./worklist-continue.ts";
 import { peerFrom, peerShownWords, peerWords, shownPeerBody, type PeerInfo } from "./peer.ts";
 import {
   assertOwnedWritable,
@@ -63,6 +63,8 @@ export interface IssueRecord extends IssueSummary {
   holdAsked?: boolean;
   /** When the user gave the go for this message; words from before it hold nothing any more. */
   goAt?: string;
+  /** The held rows that his last go left alone and the model was told of, by their text. */
+  goLeft?: string[];
   closed_at?: string | null;
   repeats?: number;
   injected?: boolean;
@@ -1452,28 +1454,10 @@ function ordersRow(text: string, item: any): boolean {
   const quote = plainWords(item.quote);
   if (!said || said.length > 2 * CARRY_ASK || /\?\s*$/.test(text) || (quote && said.includes(quote))) return false;
   const order = said.replace(/^(?:(?:ok|okay|yes|please|now|go ahead|go on|go) )+/, "").replace(/(?: (?:now|please))+$/, "");
-  return [item.ask, item.short, plainWords(item.ask).replace(quote, "")]
-    .some((form) => [said, order].includes(plainWords(form)));
-}
-
-const stems = (text: unknown): string[] =>
-  plainWords(text).split(" ").map((word) => word.replace(/(?:ing|ion|ed|es|s|e)$/, "")).filter(Boolean);
-/** The words of a reply that only says that work waits. No list of questions is ever complete; a word that
- * is missing in this one costs the user one more go and starts nothing. */
-const HOLD_WORDS = new Set(stems("a ahead all alone am and anything are as at been before begin both but done don for free from give go got " +
-  "has have held hold i in is it just keep leave let ll look m mark me my no not nothing now of on once only or park pause please put re " +
-  "row s say so start stay still sure t tell that the them then there they this those till to touch understood until untouched " +
-  "ve wait was we when whenever will with won word work write you your"));
-/** Words that ask. Only the word "go" itself can be the answer to them. */
-const ASK_WORDS = new Set(stems("be can could do if know may ready shall should want would"));
-/** True when a text speaks of nothing but these rows and their wait. `word`: he answered it with the word
- * "go". `alone`: the text is one sentence of a reply, so it must name the work or the hold itself. */
-function onlyOfHeld(text: string, rows: any[], word: boolean, alone = false): boolean {
-  const known = (stem: string) => HOLD_WORDS.has(stem) || ASK_WORDS.has(stem);
-  const own = new Set(rows.flatMap((row) => stems([row.ask, row.short, row.quote].join(" "))).filter((stem) => !known(stem)));
-  const said = stems(text);
-  return (word || !/[?\uff1f]/.test(text)) && said.every((stem) => HOLD_WORDS.has(stem) || own.has(stem) || word && ASK_WORDS.has(stem)) &&
-    (!alone || said.some((stem) => own.has(stem) || ["held", "fre"].includes(stem)));
+  const whole = plainWords(item.ask);
+  // Only words in front of the work can go: "do not push" is what is left of "do not push until I say go".
+  return [whole, quote && whole.startsWith(quote) ? whole.slice(quote.length).trim() : whole]
+    .some((form) => [said, order].includes(form));
 }
 
 /** True for a message of the user that has open rows and that the session was not yet asked about:
@@ -1497,10 +1481,6 @@ export function noteHoldAsked(cwd: string, sessionId: string, issueId: string): 
 export interface Go {
   /** It is the word "go" itself, not a longer form such as "yes, go ahead". */
   word: boolean;
-  /** His go before this one left the held rows alone, and he hears or heard that "go" frees them. */
-  again?: boolean;
-  /** Typed while a turn runs. */
-  queued?: boolean;
   /** The turn it follows; missing when the session cannot be read. */
   last?: LastTurn;
 }
@@ -1512,52 +1492,71 @@ export interface Release {
   issue?: string;
   /** The message was an order for exactly one held row. */
   ordered: boolean;
-  /** Held rows that a go left alone, because it can be about something else. */
-  kept: string[];
+  /** His go, or an order typed during a turn, left held rows alone. */
+  left: boolean;
 }
+
+const ownRows = (issue: any): any[] => (issue.items ?? []).filter((item: any) => item && !item.channel);
+
+/** The held rows that a go has left alone, by name, now that the model is told. The next go frees exactly
+ * these; until he types again the session cannot open them. */
+export function leaveHeld(cwd: string, sessionId: string): string[] {
+  return withStateLock(cwd, () => loadSessionIssues(cwd, sessionId).filter((issue) => issue.state === "open").flatMap((issue) => {
+    const held = ownRows(issue).filter(isHeld);
+    if (!held.length) return [];
+    issue.goLeft = held.map((item) => askCut(item.ask));
+    writeOwnedJson(cwd, join(paths(cwd).issues, `${safeId(sessionId)}.${safeId(issue.id)}.json`), issue, "pwf/plugin/issues.ts:leaveHeld");
+    return held.map((item) => shortRowText(item.short, item.ask));
+  }));
+}
+
+/** True when the turn before asked him something, invited a go, or was cut off, so that "go" can be about
+ * that. Right after a message that asked for nothing but the wait, a sentence without a question mark that
+ * names the wait or the held work speaks of the hold. */
+function askedElse(last: LastTurn, issues: any[]): boolean {
+  const rows = ownRows(issues.find((issue) => plainWords(issueAskFull(issue)) === plainWords(last.typed)) ?? {});
+  const onlyHeld = rows.some(isHeld) && rows.every((item) => isHeld(item) || ["superseded", "dropped"].includes(statusWord(item)));
+  const names = new Set(rows.flatMap((item) => plainWords(item.ask).replace(plainWords(item.quote), "").split(" "))
+    .filter((word) => word.length > 3).concat("held", "hold", "holding", "wait", "waiting", "until"));
+  return last.cut || last.asks.some((sentence) => !onlyHeld || QUESTION.test(sentence) ||
+    !plainWords(sentence).split(" ").some((word) => names.has(word)));
+}
+
 /** The user has typed `text`. It frees every row of this session that waits for his answer. A held row
- * waits for a message that orders exactly its work, or for his go:
- * - The word "go" frees every held row. When it can be about something else (an open question on the
- *   list, a turn that asked him something or was cut off) the first one leaves them, the next frees them.
- *   The rows of the message that he typed just before go at once when the reply speaks of nothing else.
- * - A longer form is often an answer, and no list of phrases knows every question. It frees only the rows
- *   of the message that he typed just before, when that asked for nothing but the wait and the reply
- *   says nothing else and asks nothing; never while a turn runs.
- * A go that frees no held row goes on with the request `current` when that has no status yet: the turn
- * was aborted, or he typed the go before it ended. The request counts as freed by the same rule, because
- * it can be a hold that the model has not marked.
+ * waits for a message that orders exactly its work, or for the word "go". A go that can be about something
+ * else (an open question on the list, a turn that asked him something or was cut off) leaves it held, and
+ * the next one frees it (`goLeft`). A longer go is often the answer to a question and frees no held row.
+ * Nor does anything typed while a turn runs (`queued`): he can still take it back.
+ * A go that frees no held row goes on with the request `current` when that has no status yet. The request
+ * counts as freed by the same rule, because it can be a hold that the model has not marked.
  * A freed row gets its mark in the same write as its status, so a release that fails halfway
  * leaves no open row without one. */
-export function releaseUserHeld(cwd: string, sessionId: string, text = "", go?: Go, current?: string): Release {
+export function releaseUserHeld(cwd: string, sessionId: string, text = "", go?: Go, current?: string, queued = false): Release {
   return withStateLock(cwd, () => {
     const session = safeId(sessionId);
     const p = paths(cwd);
     const issues = loadSessionIssues(cwd, session);
-    const out: Release = { freed: 0, ordered: false, kept: [] };
+    const out: Release = { freed: 0, ordered: false, left: false };
     let index: IssueIndex | undefined;
     const now = utcNow();
-    const ownRows = (issue: any): any[] => (issue.items ?? []).filter((item: any) => item && !item.channel);
-    const openRows = issues.filter((issue) => issue.state === "open").flatMap(ownRows);
-    const held = openRows.filter(isHeld);
-    const starts = Boolean(go) && !openRows.some((item) => isUserHeld(item) && !isHeld(item));
-    const last = go?.last;
-    const freesAll = Boolean(go?.again || starts && go!.word && !last?.left &&
-      !last?.invites.some((sentence) => !onlyOfHeld(sentence, held, true, true)));
-    // The request that he typed just before, when the reply to it speaks of nothing but the wait.
-    const newest = issues.filter((issue) => issue.typed).at(-1);
-    const before = starts && last && newest && (go!.word || !go!.queued) &&
-      plainWords(issueAskFull(newest)) === plainWords(last.typed) && onlyOfHeld(last.said, ownRows(newest), go!.word) ? newest : undefined;
-    const onlyHeld = before && ownRows(before).every((item) => isHeld(item) || ["superseded", "dropped"].includes(statusWord(item)));
-    const stays = freesAll ? [] : held.filter((item) => !(onlyHeld && ownRows(before).includes(item)));
-    // A copy in a checklist can hold a longer row cut.
-    const asks = (rows: any[]) => new Set(rows.map((item) => askCut(item.ask)));
-    const [goes, keptAsks] = [asks(held.filter((item) => !stays.includes(item))), asks(stays)];
-    const goFrees = (item: any): boolean => freesAll || goes.has(askCut(item.ask)) && !keptAsks.has(askCut(item.ask));
+    const open = issues.filter((issue) => issue.state === "open");
+    const waiting = open.flatMap(ownRows).filter(isUserHeld);
+    const held = waiting.filter(isHeld);
+    const starts = Boolean(go) && held.length === waiting.length;
+    const word = Boolean(go?.word) && !queued;
+    const clear = word && starts && !(go!.last && askedElse(go!.last, open));
+    // By text: a copy in a checklist can hold a longer row cut.
+    const named = new Set(word ? open.flatMap((issue) => issue.goLeft ?? []) : []);
+    const goFrees = (item: any): boolean => clear || named.has(askCut(item.ask));
     const freesHeld = held.some(goFrees);
-    if (go) out.kept = stays.map((item) => shortRowText(item.short, item.ask));
-    const frees = (item: any): boolean => isUserHeld(item) && (!isHeld(item) || goFrees(item) || ordersRow(text, item));
+    out.ordered = held.some((item) => ordersRow(text, item));
+    out.left = held.some((item) => !goFrees(item)) && (Boolean(go) || queued && out.ordered);
+    const frees = (item: any): boolean => isUserHeld(item) && (!isHeld(item) || goFrees(item) || !queued && ordersRow(text, item));
+    // A go that leaves rows held is no request of its own, unless something else is unfinished that it can be for.
+    const unfinished = (issue: any) => !repliedQuestion(issue) && ownRows(issue).some((item) =>
+      !itemDone(item) && !isHeld(item) && !["blocked", "decision", "standing"].includes(statusWord(item)));
+    const alone = out.left && (queued || !open.some(unfinished)) ? open.find((issue) => ownRows(issue).some(isHeld)) : undefined;
     const release = (item: any) => {
-      if (isHeld(item) && !goFrees(item)) out.ordered = true;
       item.status = "open";
       if (/^user$/i.test(String(item.waitingOn ?? "").trim())) delete item.waitingOn;
       delete item.quote;
@@ -1584,29 +1583,31 @@ export function releaseUserHeld(cwd: string, sessionId: string, text = "", go?: 
         }
       }
       const rows = closed ? [] : ownRows(issue);
-      const goHere = freesAll || issue === before;
       const unsettled = starts && !freesHeld && issue.id === current && issue.typed && !closed && !issue.spawns?.length &&
         !repliedQuestion(issue);
       const whole = unsettled ? openFallbackRows(issue).filter((item) => !isHeld(item)) : [];
       if (unsettled && (whole.length || holdUnasked(issue))) out.issue = issue.id;
-      const started = Boolean(unsettled && goHere && holdUnasked(issue));
-      const freed = rows.filter((item) => goHere && whole.includes(item) || frees(item));
+      const started = Boolean(unsettled && clear && holdUnasked(issue));
+      const freed = rows.filter((item) => clear && whole.includes(item) || frees(item));
       if (freed.length) {
         freed.forEach(release);
-        for (const item of rows) if (itemDone(item)) item.freed ??= "checked";
         out.freed += freed.length;
       }
+      // What was done before asks for nothing in the turn of this go.
+      if (freed.length || issue === alone) for (const item of rows) if (itemDone(item)) item.freed ??= "checked";
       if (freed.length || started) {
         out.issue = issue.id;
         issue.holdAsked = true;
-        if (goHere) issue.goAt = now;
+        if (clear || rows.some((item) => named.has(askCut(item.ask)))) issue.goAt = now;
       }
-      if (!asksChanged && !freed.length && !started) continue;
+      const unmark = Boolean(issue.goLeft || issue === alone) && !(go && queued);
+      if (unmark) delete issue.goLeft;
+      if (!asksChanged && !freed.length && !started && !unmark) continue;
       if (asksChanged && asksData) {
         // The model may have written the file last: what it wrote is in asksData.
         writeAsksFile(cwd, asksPath, asksData, "pwf/plugin/issues.ts:releaseUserHeld");
       }
-      if (freed.length || started) {
+      if (freed.length || started || unmark) {
         issue.updatedAt = now;
         const issuePath = join(p.issues, `${session}.${safeId(issue.id)}.json`);
         assertOwnedWritable(cwd, issuePath);
@@ -1627,6 +1628,7 @@ export function releaseUserHeld(cwd: string, sessionId: string, text = "", go?: 
       assertOwnedWritable(cwd, p.index);
       writeOwnedJson(cwd, p.index, index, "pwf/plugin/issues.ts:releaseUserHeld");
     }
+    if (alone) out.issue ??= alone.id;
     return out;
   });
 }
@@ -2221,7 +2223,7 @@ export function markAskRow(cwd: string, sessionId: string, issueId: string,
       row.quote = isHeld(record) ? record!.quote : askCut(input.quote);
     } else {
       if (isHeld(record) && !itemDone({ ask: itemText, status })) {
-        if (!input.typed) {
+        if (!input.typed || owner!.goLeft?.includes(askCut(record!.ask))) {
           throw new Error(`the user told you to wait with this ("${record!.quote}"), and only his own go frees it`);
         }
         row.freed = utcNow();

@@ -65,25 +65,27 @@ rows in place, and absorbs changes made with the `workforce_done` tool.
 
 ## A held row
 
-Only the user's own go frees it. What he types decides:
+Only the user's own word frees it:
 
-- **`go`**, in any case and with any ending punctuation, also `ok go`, frees every held row. When it can be meant
-  for something else, the first one leaves them held and the next one frees them. That is so when a question of
-  yours is open on the list, when a reply of the turn before asked him something or invited a go for other work,
-  and when that turn was cut off, by him or by an error. The first one counts at once for a row of the message he
-  typed just before, when that message asked for nothing but the wait and your reply speaks of nothing else.
-- **A longer go** ("yes, go ahead", "go on", "start now") is often the answer to a question, and no program knows
-  every question. It frees a row only right after the message that put it on hold, when that message asked for
-  nothing else and your reply says nothing but that the work waits. Everywhere else it leaves every row held.
-- **An order that is exactly the work of a row** ("go, delete the old branch") frees that row.
-- **Typed while a turn runs**, a longer go never frees. `go` does, unless that turn's replies have already asked something.
+- **`go`** and nothing else frees every held row: in any case, with ending punctuation, as `ok go`, in quotes or
+  backticks, with a list dash or an emoji.
+- **An order that is exactly the work of a row** ("go, delete the old branch") frees that row. Words that
+  repeat the hold ("do not push") free nothing.
+- **A longer go** ("go ahead", "yes, go ahead", "go on", "start") never frees a held row, because it is often the
+  answer to a question.
+- **Nothing that he types while a turn runs** frees one, because he can still take it back.
+
+`go` can be meant for something else: a question of yours is open on the list, the turn before asked him something
+or spoke of a go for other work, or it was cut off, by him or by an error. That go leaves the rows held. The next
+`go` frees the rows that were named to him then, unless he typed anything else in between.
 
 When a go leaves rows held, you are told so with that message. Do what the go was for, and tell him in one line
-that they are still held and that "go" frees them.
+that they are still held and that "go" frees them. In that turn the plugin refuses to open them, and it puts the
+go on the list as a request only when other work is unfinished.
 
 For any other words of assent ("the docs can go out now") set that row to `open` in the same turn; the plugin
-refuses it in every other turn. A question, "thanks", "not yet", "continue", another agent's message, a finished
-agent or a continuation leaves it held.
+refuses it in a turn that he did not start. A question, "thanks", "not yet", "continue", another agent's message,
+a finished agent or a continuation leaves it held.
 
 A held row that is done or that he withdrew is marked as such at any time. A reload keeps a hold, and so
 does a handoff whose entry names the row in `replaces`.

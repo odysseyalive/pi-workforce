@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Live tmux proof for a held row: hold one job, type "go on", work it, one juror. Then: a go that
-answers an offer, also after /reload, that goes on after Esc, or that is typed while a reply asks
-something, leaves the job held.
+"""Live tmux proof for a held row: hold one job, type "go", work it, one juror. Then: a go that
+answers an offer, also after /reload, that goes on after Esc, or that is typed while a turn runs leaves
+the job held, and one that is taken back with Alt+Up counts for nothing.
 
 Python 3.6+ stdlib only. Reuses the isolated LiveTUI session of agent_view_tmux.py
 (own tmux server, temp HOME, agent dir, session dir and install) with gate, loop and
@@ -195,7 +195,7 @@ def check_done(tui, held_issues, held_requests, held_jury):
     problems = []
     issues = tui.issue_files()
     if issues != held_issues:
-        problems.append("\"go on\" must not open a new issue: before %r, after %r" % (held_issues, issues))
+        problems.append("\"go\" must not open a new issue: before %r, after %r" % (held_issues, issues))
     original = [row for row in tui.rows("issues") if row[0] == held_issues[0]]
     if original != [(held_issues[0], ROW, "done")]:
         problems.append("the original row must be done, got %r" % original)
@@ -204,10 +204,10 @@ def check_done(tui, held_issues, held_requests, held_jury):
         left = [row for row in tui.rows(folder) if row[2] != "done"]
         if left:
             problems.append("no row in %s may be left open or held, got %r" % (folder, left))
-    # The held turn's own reply is judged too, before "go on"; the work must add exactly one.
+    # The held turn's own reply is judged too, before "go"; the work must add exactly one.
     seats = [(record.get("status"), record.get("seats")) for record in tui.jury_records()[held_jury:]]
     if seats != [("judged", ["touch"])]:
-        problems.append("\"go on\" must add exactly one juror record, with the seat touch, got %r" % seats)
+        problems.append("\"go\" must add exactly one juror record, with the seat touch, got %r" % seats)
 
     entries = tui.session_entries()
     typed = [index for index, entry in enumerate(entries)
@@ -216,11 +216,11 @@ def check_done(tui, held_issues, held_requests, held_jury):
     stops = [(entry.get("data") or {}).get("widen") for entry in after
              if entry.get("customType") == "workforce-stop"]
     if stops != [STOP_LINE]:
-        problems.append("one Stop line %r expected after \"go on\", got %r" % (STOP_LINE, stops))
+        problems.append("one Stop line %r expected after \"go\", got %r" % (STOP_LINE, stops))
     steps = [record.get("step") for record in tui.main_requests()[held_requests:]]
     # The dispatch guard stops the first change in main once and allows the exact retry.
     if steps not in (["bash", "workforce_done", "text"], ["bash", "bash", "workforce_done", "text"]):
-        problems.append("\"go on\" must be one turn of work, tick and answer with no continuation, got %r" % steps)
+        problems.append("\"go\" must be one turn of work, tick and answer with no continuation, got %r" % steps)
     calc = (tui.project / "calc.py").read_text(encoding="utf-8")
     if calc != CALC + "def sub(a, b):\n    return a - b\n":
         problems.append("the work was not done once in calc.py: %r" % calc)
@@ -233,7 +233,7 @@ def report(tui, problems, step):
 
 
 def scenario_held_row():
-    say("== held row: hold one job, type \"go on\", work it, one juror (gate, loop, jury on) ==")
+    say("== held row: hold one job, type \"go\", work it, one juror (gate, loop, jury on) ==")
     with HeldRowTUI() as tui:
         tui.wait_until(lambda capture: tui.events("session_start") and "scripted-held" in capture,
                        30, "Pi ready for input")
@@ -246,13 +246,13 @@ def scenario_held_row():
         held_jury = len(tui.jury_records())
         say("held: row waiting, calc.py untouched, juror records so far: %d" % held_jury)
 
-        tui.type_message("go on")
-        tui.wait_settled(2, 60, "Pi idle after \"go on\"")
+        tui.type_message("go")
+        tui.wait_settled(2, 60, "Pi idle after \"go\"")
         inputs = [(record.get("inputSource"), record.get("text")) for record in tui.events("input")]
-        if inputs != [("interactive", ROW), ("interactive", "go on")]:
+        if inputs != [("interactive", ROW), ("interactive", "go")]:
             raise AssertionError("Pi must report both typed messages as interactive, got %r" % inputs)
         tui.wait_text(FINAL_REPLY)
-        report(tui, check_done(tui, held_issues, held_requests, held_jury), "after \"go on\"")
+        report(tui, check_done(tui, held_issues, held_requests, held_jury), "after \"go\"")
         tui.wait_text(STOP_LINE, history=True, label="the Stop line on the terminal")
         tui.quit_pi()
         # Nothing may have run between the checks and the exit.
@@ -311,6 +311,21 @@ def scenario_other_go():
             report(tui, ["the model must be told once, with this message, that the job is still held, got %r" % told],
                    "the go typed while a reply runs")
         tui.wait_text("The index is sorted.", history=True)
+
+        # The same, but he takes the go back before the reply ends: nothing is freed and nothing is said.
+        settled = [len(tui.events("agent_settled"))]
+        tui.type_message("Write the glossary for it.")
+        tui.wait_text("The glossary is written.")
+        tui.type_message("go")
+        tui.wait_until(lambda capture: tui.events("queued"), 30, "the go in Pi's queue")
+        still_held("while \"go\" waits in the queue")
+        tui.send_key("M-Up")
+        # The reply ends when Pi's queue is empty again.
+        tui.wait_settled(settled[0] + 1, 60, "Pi idle after the go was taken back")
+        still_held("after \"go\" was taken back with Alt+Up")
+        if tui.main_requests()[-1].get("told") != told[-1]:
+            report(tui, ["a go that he took back brings no line"], "the go taken back")
+        tui.send_key("C-u")
 
         turn("go", FINAL_REPLY)
         rows = [row[2] for row in tui.rows("issues") if row[1] == ROW]
