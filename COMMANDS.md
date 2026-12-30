@@ -197,8 +197,9 @@ which works in UI, RPC, and print sessions and calls the same code for natural-l
 model", "use my three models", "which login do my agents use?", "which models do my agents use?").
 
 - `/model-mode status` (also the no-argument form) starts with `Agents use Anthropic models
-  through your <provider> login`, then shows each agent's model and thinking level, the
-  provider, and whether the choice in effect is for this project or all projects. It lists
+  through your <provider> login`, in `single` mode with `Agents use the session's model (<model>)`, and in
+  `multi` mode with `Agents use the models you picked for their kind of work`, then shows each agent's
+  model and thinking level, the provider, and whether the choice in effect is for this project or all projects. It lists
   other logged-in providers that offer the models and what each lacks (`offers all` or
   `lacks <model>`), names any fallback agent and model, and shows per-provider billing lines in
   `anthropic` mode. In `single` mode it also shows per agent what `anthropic` mode would use.
@@ -207,8 +208,8 @@ model", "use my three models", "which login do my agents use?", "which models do
   the mode and agent rows; the `model_mode` tool uses `action: "provider"` with `provider`, or
   `action: "anthropic"` with optional `provider`. Add `--project` to store this project's
   choice, or `--all` to store all projects. The tool takes the same optional `scope` (`all`
-  default, or `project`). Each successful status or switch first lines read exactly `Agents use
-  Anthropic models through your <provider> login`.
+  default, or `project`). A successful switch starts with the line that the status
+  of the new mode starts with.
 - `/model-mode multi` asks three questions the first time: Coding, Design and web UI, General work.
   Each lists the models of the logins you have in Pi, one row per model and login, with a search
   field; the session's model stands first. Esc on any question stops, and nothing changes. After that
@@ -272,10 +273,9 @@ model", "use my three models", "which login do my agents use?", "which models do
 - Provider model ids differ: anthropic and radius use `claude-opus-5-6`, openrouter uses
   `anthropic/claude-opus-5.6`. Each non-session map row resolves per provider from Pi's model
   registry list by model family and version (never `:batch` or `*-latest` aliases, preferring
-  exact then family/version then the shortest deterministic id); the resolved plain id is stored
-  in the target override's `agents` rows alongside `mode`/`provider`, preserving thinking and
-  custom rows. If the chosen provider lacks a model and the anthropic login is configured and
-  has it, that agent uses the anthropic login for that model and both switch and status name the
+  exact then family/version then the shortest deterministic id); the ids are looked up anew
+  each time. A switch stores only `mode`, `provider` and your `picks`, and leaves the `agents`
+  rows you wrote as they are. If the chosen provider lacks a model and the anthropic login is configured and has it, that agent uses the anthropic login for that model and both switch and status name the
   agent and model. If no provider has it, or the chosen provider itself has no configured
   login, the switch is refused, nothing changes, and the error names the agent and model.
 - Override files are `<agent-dir>/workforce/model-modes.json` (all projects) and
@@ -360,10 +360,10 @@ The classifier reads `pwf/data/task-kinds.json` (7 task kinds, 6 senses includin
 
 Gate, ledger, and jury records live under `.pi/workforce/gate/`, `.pi/workforce/ledger/`, and `.pi/workforce/jury/`. Whenever a session writes a record and there is no `.pi/workforce/.gitignore`, it makes one, so that git leaves out the records and the handoffs in `jobs/`; your agents, skills, settings, and audit files stay visible to git, and files that git already tracks stay tracked. Edit or empty that file to change this; it is written only when it is missing. Git treats ignored records as disposable: `git worktree remove`, and a checkout of a branch that tracks them, delete or replace them without asking, and `git clean -fdx` deletes them, handoffs included. Checklists start empty with a fallback pointer row; the session decomposes asks into rows, earlier open rows are carried into the next message's list, and `[agent-msg]` requests are cleaned, deduplicated, and carried on the same session work list. Plan/work continuation alternates plan and work messages, counts only finished replies (a response that ran tools does not count), offers one continue-or-stop choice at 25 by default and then stops, and stops immediately when the question tool is used. Nothing is written through a linked `.pi`, `.pi/workforce`, or record folder, whether the link leads out of the project or stays in it: the session says so once and goes on without work list and gate. With a link at `.pi` or `.pi/workforce` it keeps no records at all; with one at a single record folder, agent transcripts and the project's settings are still written where their folders are real. The project folder itself may be a link.
 
-To stop tracking records that are committed already, run this in the project folder and commit the result. Your files stay on disk; in another checkout, git deletes its copies when it takes that commit, and the earlier commits still hold them. Leave out `jobs` to keep sharing the handoffs in it:
+To stop tracking records that are committed already, run this in the project folder and commit the result. Your files stay on disk; in another checkout, git deletes its copies when it takes that commit, and refuses the pull while one of them is changed there. The earlier commits still hold them. Leave out `jobs` to keep sharing the handoffs in it; new handoffs stay ignored until you remove `/jobs/` from `.pi/workforce/.gitignore`:
 
 ```bash
-(cd .pi/workforce && git rm -r -q --cached --ignore-unmatch -- asks children gate issues jobs jury ledger owners widen last-good/asks last-good/row-states)
+(cd .pi/workforce && git rm -r -q -f --cached --ignore-unmatch -- asks children gate issues jobs jury ledger owners widen last-good/asks last-good/row-states)
 ```
 
 ## Whose code is in a file

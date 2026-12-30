@@ -66,15 +66,15 @@ all-projects choice, once the user agreed to it: with scope `project` the tool a
 window. Without a window, or after a no, nothing changes; then tell the user to type the
 `/model-mode ... --project` command from the message themselves. Never type it for them. Provider-only (`provider`) changes only the provider login and preserves the
 mode and agent rows; switching `anthropic` may also choose a provider. Status and every successful
-switch start with the exact line `Agents use Anthropic models through your <provider> login`, then
-show the mode, choice, provider detail, and per-agent models and thinking. `status` in `single`
+switch start with one line for the mode, in `anthropic` mode with the exact line
+`Agents use Anthropic models through your <provider> login`, then show the mode, choice, provider detail, and per-agent models and thinking. `status` in `single`
 mode also shows per agent what `anthropic` mode would use. Status also lists the other logged-in
 providers that offer the models and what each lacks (`offers all` or `lacks <model>`).
 
 Provider model ids differ: anthropic and radius use `claude-opus-5-6`, while openrouter uses
 `anthropic/claude-opus-5.6`. Rows are resolved per provider from Pi's own model list by model
-family and version, never choosing `:batch` or a `*-latest` alias, and the resolved plain id is
-stored in the override rows. Switching provider or `anthropic` checks the chosen provider's login
+family and version, never choosing `:batch` or a `*-latest` alias, and looked up
+anew each time: a switch writes no model id. Switching provider or `anthropic` checks the chosen provider's login
 and every mapped model, and writes nothing if any check fails. If the chosen provider lacks a
 model and the `anthropic` login is configured and has it, that agent uses the `anthropic` login
 for that model; both the switch message and status name the agent and the model as a fallback
