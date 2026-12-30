@@ -25,9 +25,8 @@ changes the main session or adds a field here. An optional `multi` mode (`/model
 each agent on one of three models the user picked, for coding, for design and web UI, or for general
 work; a hired agent's handbook may say which with `work: coding`, `work: design` or `work: general`,
 which names a kind of work and never a model. The upstream template's model pool, effort
-ladder, budget questions and lane table stay out of org config for that reason
-(`plan/opencode-workforce.md`, open question 3). Handbooks and this file still name no
-model/thinking/effort field.
+ladder, budget questions and lane table stay out of org config for that reason. Handbooks and this
+file still name no model/thinking/effort field.
 
 ## Tiers
 

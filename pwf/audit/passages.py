@@ -816,8 +816,8 @@ def record(root, args, cur=None, hist=_UNSET, stamp=None, authority=None,
                        "passed: --authority <audit run dir | AMD record>")
             elif authority[0] == "amd":
                 if stamp is None:
-                    why = ("an AMD record is read through wf-stamp, which this port does "
-                           "not carry; pass an audit run directory or the stamp layer")
+                    why = ("Pi Workforce cannot check an AMD record, so only a draft can be "
+                           "recorded: --staged %s" % name)
                 elif not stamp.authority_covers(authority, name):
                     why = "%s does not name %s/%s.md" % (authority[1], AGENTS_REL, name)
                 elif stamp.release_state(stamp.ledger_read(root)[0],
@@ -830,8 +830,8 @@ def record(root, args, cur=None, hist=_UNSET, stamp=None, authority=None,
                     if held:
                         why = "%s: %s" % (held[0], held[1])
                 elif probed is None:
-                    why = ("wf-stamp.audit_gate is not ported; the day this audit's "
-                           "probe passed the handbook must be supplied as `probed`")
+                    why = ("Pi Workforce cannot tell on which day this audit's probe passed "
+                           "the handbook, so only a draft can be recorded: --staged %s" % name)
             if why:
                 failed += 1
                 print("  ~ held %s  %s" % (name, why))
@@ -956,7 +956,7 @@ USAGE = """pwf passages - which template passages each handbook holds, by ID and
                  [--execute]                      write the handbook's `passages:` line
 
 --template PATH  parse another template (default: pwf/references/handbook.md)
---history PATH   read another history JSON (default: changes/passages.json)
+--history PATH   read a history of the passages (JSON); an install brings none
 --staged NAME    treat that handbook as an unregistered draft`
 """
 

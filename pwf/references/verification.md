@@ -1,4 +1,4 @@
-<!-- QUARANTINED HISTORICAL REFERENCE: NOT OPENCODE GUIDANCE.
+<!-- QUARANTINED HISTORICAL REFERENCE: NOT GUIDANCE FOR PI.
      Ported from claude-workforce (sha256 dc47032b1169fe02…), kept for provenance
      only. Claude Code paths and upstream wf-* tools named below were not ported;
      the port's own rule is in pwf/plugin/, pwf/audit/ and pwf/skills/, and that

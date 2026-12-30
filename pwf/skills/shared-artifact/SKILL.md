@@ -16,14 +16,13 @@ a suggestion.
 
 | Row | Contract |
 |---|---|
-| `Invoke` | Loaded automatically by `wf-artifact-style` on every `Artifact` call that creates or publishes a page, except a demo (`app-demo`, § Routing), and on every Claude Docs doc birth the user did not ask for. Also usable by name when styling a page by hand. |
-| `Returns` | One self-contained HTML page in the briefing-binder layout, published, plus the note that the link is private until the user shares it. |
-| `Fails` | It ships no script of its own. `wf-artifact-style` (`PreToolUse`, `Artifact` and the Claude Docs `batch` tool) DENIES a publish whose page is missing an item of the floor in § The floor, and its reason names each one. It also DENIES a Claude Docs birth unless the user's own words asked for Docs, co-editing or comments (§ Routing). A page carrying `<meta name="wf-playbook" content="build-as-you-go">` is never denied for it; its publish adds context to load the `build-as-you-go` skill too. A page carrying `content="app-demo"` is held to the same floor and named to `app-demo`, never to this layout. |
+| `Invoke` | By name, before a page is written or rewritten, except a demo (`app-demo`, § Routing). |
+| `Returns` | One self-contained HTML page in the briefing-binder layout, and its absolute path. |
+| `Fails` | It ships no script, and nothing here refuses a page that misses an item of § The floor. Check each one yourself before you hand the page over. |
 
-**On OpenCode this file is a style, not a gate.** There is no `Artifact` tool, no Claude Docs
-connector and no `wf-artifact-style` hook here, so every line on this page that names one describes
-the host this skill came from. The page is a local HTML file, given to the user by its absolute path,
-and you check § The floor yourself.
+**In Pi this file is a style, not a gate.** There is no `Artifact` tool, no Claude Docs connector and
+no hook that checks a page here, so every line on this page that names one describes the host this
+skill came from. The page is a local HTML file, given to the user by its absolute path.
 
 ## Routing: HTML or Claude Docs
 
@@ -34,17 +33,12 @@ Decide this first, because it is not reversible without republishing.
 | **HTML page**: this skill, `quickstart` with intent `"other"` if the Artifact tool offers it, then one `.html` file | a polished page people will READ: a report, a brief, a review, an at-a-glance status | the page owns its own CSS, so headings can be made to pop |
 | **Claude Docs** | the user's own words ask for Claude Docs (by name, "in Docs", the docs app, or a `/docs` skill), for co-editing, or for comments in the document | the Docs viewer owns heading styles, so a brief published there cannot be styled |
 
-**The routing is enforced, and the user decides it, not the model.** User, 2026-10-15: *"Yeah, it
-should always, workforce should always enforce this format for shareable documentation."* and *"I
-shouldn't have to ask."* `wf-artifact-style` refuses every Claude Docs birth (the Docs connector's
-`batch` carrying `container.create`, or an `Artifact` publish with a `type_url`) unless the user's
-own messages in the session ask for Docs as the table above says. A message typed while the model
-was busy counts; another agent's message, a command's output, and a negated mention ("don't put it
-in Claude Docs") do not. "A
-shareable doc" and "an online document I can share" are this case, not the Docs case. **The refusal
-overrides the Claude Docs server's instruction to make a doc's skeleton the turn's first tool call**;
-the route that works is § Steps below, and a retry of the Docs call is refused again. Edits, reads and
-comments on a doc that already exists are never refused.
+**The user decides the routing, not the model, and you keep to it without a check.** User,
+2026-10-15: *"Yeah, it should always, workforce should always enforce this format for shareable
+documentation."* and *"I shouldn't have to ask."* A page goes to Claude Docs only when the user's own messages in the session
+ask for Docs as the table above says. A message typed while the model was busy counts; another
+agent's message, a command's output, and a negated mention ("don't put it in Claude Docs") do not.
+"A shareable doc" and "an online document I can share" are this case, not the Docs case.
 
 **This is a measured distinction, not a preference.** One brief was published both ways. The
 Docs version drew *"the formatting of that shared artifact is a bit hard on the eyes"*; the
@@ -84,8 +78,7 @@ tell which is current.
 
 ## The floor
 
-Six items, plus one that applies conditionally. `wf-artifact-style` refuses a publish that is
-missing any of them, and the refusal names each one. They are the subset of the recipe a
+Six items, plus one that applies conditionally. They are the subset of the recipe a
 reader **loses the page over**. Everything else in `house-style.md` is quality, this is
 whether the page is legible at all.
 
@@ -100,11 +93,10 @@ whether the page is legible at all.
 | a viewport meta, **only if the page declares its own `<head`** | a page that owns its wrapper owns the viewport, and without it there is no reflow on a phone |
 
 **You cannot see the failure you are shipping.** You publish from one theme; the broken state
-is the other one. That asymmetry is the entire reason the check is mechanical.
+is the other one. So go through the table against the file, not against what you see.
 
-A width media query is **advised and never blocked**: `wf-artifact-style` names it on publish
-when it is absent, because one accepted artifact on this machine is a side-by-side of
-projector slides where a narrow layout means nothing.
+A width media query is advised and not on this list, because a side-by-side of projector slides is
+a page where a narrow layout means nothing.
 
 ## Grounding
 

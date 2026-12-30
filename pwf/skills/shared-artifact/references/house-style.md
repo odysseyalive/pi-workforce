@@ -73,11 +73,10 @@ Three separate things, and each one is load-bearing:
 | an explicit `body` background | the page inherits the host's, so dark ink lands on a dark surface |
 
 **You will not see any of these yourself.** You are publishing from one theme, and the broken
-state is the other one. `wf-artifact-style` refuses a publish that is missing one for exactly
-that reason.
+state is the other one. So look for each of them in the file before you hand it over.
 
 Restating the light tokens in a `:root[data-theme="light"]` rule *after* the dark media block
-reaches the same place as the `:not()` guard, and the hook accepts it. Prefer the guard: it
+reaches the same place as the `:not()` guard, and either will do. Prefer the guard: it
 keeps the light palette stated once.
 
 ## Typography

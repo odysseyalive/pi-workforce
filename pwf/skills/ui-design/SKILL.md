@@ -80,5 +80,5 @@ workflow below is `review`'s and `sweep`'s.
 ## Verification
 
 - Check: `grep -L 'ui-design-ref-version: 2' references/*.md` — expect NO output (every reference file carries the matching drift anchor). `version.md` carries the anchor twice, so a `grep -c` total is not the test; the per-file form is. A change to the catalog bumps every file's anchor together, or a per-file drift check is impossible.
-- Check: this file's own frontmatter `ui_design_ref_version:` equals the integer in `references/version.md`. The skill and its corpus drift apart silently otherwise, and `wf-catalog` reads the corpus while an audit reads the skill.
+- Check: this file's own frontmatter `ui_design_ref_version:` equals the integer in `references/version.md`. The skill and its corpus drift apart silently otherwise: no program here compares them.
 - The catalog grep is the tier-3 self-check any IC producing UI runs; tier-4 dispatched review against the full catalog is this evaluator's own job.

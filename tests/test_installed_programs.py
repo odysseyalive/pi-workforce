@@ -249,12 +249,15 @@ class InstalledPrograms(unittest.TestCase):
                     (["--agent", "plain"], 1, "no readable ORG-RECORD"),
                     (["--agent", "governed"], 1, "only on an authority"),
                     (["--agent", "governed", "--agent", "plain"], 1, "held governed"),
+                    (["--agent", "governed", "--authority", "."], 1, "only a draft can be recorded: --staged governed"),
+                    (["--agent", "governed", "--authority", "outside.md"], 1, "cannot check an AMD record"),
                     (["--agent", "nobody"], 2, "no handbook for nobody"),
                     (["--agent", "../../outside"], 2, "no handbook for ../../outside"),
                     ([], 2, "no --agent"),
                     (draft, 0, "would record governed")):
                 got, said = self.run_it(programs, "pwf", "passages", "--record", *args)
                 self.assertEqual((code, True), (got, words in said), (args, said))
+                self.assertNotRegex(said, r"wf-[a-z]", args)
             self.assertEqual(before, slurp(governed))
             code, said = self.run_it(programs, "pwf", "passages", "--record", "--execute", *draft)
             self.assertEqual((0, True), (code, "<!-- passages: handbook." in slurp(governed)), said)
@@ -286,11 +289,22 @@ class NamedHelpers(unittest.TestCase):
                 found = [one or other for one, other in found]
             elif path.startswith(("pwf/skills/", "pwf/commands/", "pwf/agents/")):
                 found = re.findall(r"(?:\$WF|workforce/bin)/([\w.-]*\w)", text)
+                # `wf-playbook` is a word in a page, no program.
+                found += [name for name in re.findall(r"\bo?wf-[a-z][a-z-]*[a-z]", text) if name != "wf-playbook"]
             else:
                 continue
             named += [(path, name) for name in found]
         self.assertGreater(len(named), 20)
         self.assertEqual([], [row for row in named if row[1] not in shipped])
+
+    def test_no_text_for_the_model_sends_to_a_plan(self):
+        """An install brings no plan/, and OpenCode's plan is in no repository of ours. The records and
+        the references that are marked as history may name one."""
+        for folder in ("agents", "commands", "data", "references", "skills"):
+            for at, _, names in os.walk(os.path.join(ROOT, "pwf", folder)):
+                for name in names:
+                    if name.endswith(".md") and not slurp(os.path.join(at, name)).startswith("<!-- QUARANTINED"):
+                        self.assertNotRegex(slurp(os.path.join(at, name)), r"plan/[\w-]+\.md", name)
 
 
 if __name__ == "__main__":
