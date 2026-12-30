@@ -74,7 +74,9 @@ export function blueprintAskItems(steps: BlueprintStep[], source: string, loaded
   })).filter((item, index) => {
     if (known.has(item.from)) return false;
     const place = askCut(screenText(`${source}#${steps[index].section}:`));
-    const at = older.findIndex((row) => askCut(screenText(row.ask)) === askCut(item.ask) &&
+    const sameStep = (ask: string) => ask === askCut(item.ask) ||
+      ask === askCut((/^\(\d+\) /.exec(ask)?.[0] ?? "") + item.ask);
+    const at = older.findIndex((row) => sameStep(askCut(screenText(row.ask))) &&
       askCut(screenText(row.from)).startsWith(place) && /^\d*$/.test(askCut(screenText(row.from)).slice(place.length)));
     if (at >= 0) older.splice(at, 1);
     return at < 0;

@@ -251,6 +251,22 @@ for (const link of [".pi", ".pi/workforce/children"]) {
   });
 }
 
+test("without a work list an \"Issue:\" line holds no row, refuses no resume and is not talked about", alone, async (t) => {
+  const { project } = isolated(t);
+  linkTo(project, ".pi/workforce/issues", "outside");
+  const h = await host(project);
+  await h.emit("input", { source: "interactive", text: ASK });
+  const order = { ...agentCall, prompt: "Issue: i1 items 7\nTest the pump" };
+  const started = await h.tool("subagent", order);
+  for (let waited = 0; waited < 10_000 && !h.messages.length; waited += 20) await new Promise((done) => setTimeout(done, 20));
+  const again = await h.tool("subagent", { ...order, resume: started.details.spawnId });
+  for (const answer of [started, again]) {
+    assert.equal(answer.details.status, "running", JSON.stringify(answer));
+    assert.doesNotMatch(answer.content[0].text, /issue i1|It (?:holds|keeps)|Issue:/);
+  }
+  await h.emit("session_shutdown", { reason: "quit" });
+});
+
 for (const place of ["outside", "inside"] as const) {
   test(`.pi/workforce/jobs is a link, ${place}: only the handoffs there stay as they are`, alone, async (t) => {
     const { project } = isolated(t);

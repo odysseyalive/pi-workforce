@@ -92,7 +92,7 @@ A handoff without a `model:` line changes nothing. Agents never switch, and `/mo
 
 ## `/blueprint load PATH`
 
-Load the current section's open Markdown checklist rows from a project file, stopping before `HUMAN GATE`. Loading the file again adds only steps that are new. Any other `/blueprint` text goes to the blueprint skill, which writes or revises a plan.
+Load the current section's open Markdown checklist rows from a project file, stopping before `HUMAN GATE`. Loading the file again adds only steps that are new. A step with the same text as another row becomes `(2) Run the tests`. Any other `/blueprint` text goes to the blueprint skill, which writes or revises a plan.
 
 ## `/subagent-stop [spawnId]` inside Pi
 

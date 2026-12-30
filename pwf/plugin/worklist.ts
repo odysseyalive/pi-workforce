@@ -2,6 +2,7 @@
 import type { ActivityCounts } from "./activity.ts";
 import type { AskFile } from "./asks.ts";
 import { openCountFor, type IssueSummary } from "./issues.ts";
+import { numberedName } from "./peer.ts";
 import { HEAD, headLines, type QueueRow } from "./queue.ts";
 import {
   AGENT_DESCRIPTION_MAX,
@@ -148,6 +149,13 @@ function renderModelQueueList(work: WorkView): string {
   return [queueHeader(work), ...(head.length ? head : ["  open  (no rows yet)"])].join("\n");
 }
 
+/** What an "Issue:" line calls the shown rows, for the model only: the user's list stays free of numbers. */
+function rowNumberLines(work: WorkView): string[] {
+  const named = (work.queueRows ?? []).slice(0, HEAD).filter((row) => row.number)
+    .map((row) => numberedName(row.issue, row.number, row));
+  return named.length ? [`Row numbers for "Issue:": ${named.join("; ")}`] : [];
+}
+
 function widgetLines(work: WorkView, width?: number): string[] {
   // Live agents render in the shared below-editor list (agents-ui.ts), not this widget.
   if (Array.isArray(work.queueRows)) {
@@ -188,6 +196,7 @@ export function renderSystemSection(work: WorkView, width?: number): string {
       "To finish a row, give status \"done\" and an optional one-line \"proof\"; the plugin attaches evidence itself; never edit owner or issue files.",
       "Mark a row blocked only when the user or the outside world must settle it; a row waiting on our own running agent stays open or waiting with waitingOn.",
       renderModelQueueList(work),
+      ...rowNumberLines(work),
       ...(activityLine ? [activityLine] : []),
       ...renderAgentLines(work.agents, maxWidth),
     ].join("\n");

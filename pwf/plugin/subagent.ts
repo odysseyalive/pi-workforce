@@ -20,7 +20,7 @@ import { askOwnSettings, reportIgnoredChoice } from "./model-consent.ts";
 import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, loginsOfAgents, resolveAgentModelChoice, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice, type ModelMode, type ModelModeSource, type ResolvedModelChoice } from "./model-modes.ts";
 import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, resumeSpawn, spawnHasWaitingRow, startSpawn } from "./issues.ts";
 import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
-import { ISSUE_ORDER_LINE_RE, orderRows } from "./peer.ts";
+import { heldNote, missingFromOrder, orderLine, orderRows, type OrderLedger } from "./peer.ts";
 import { workable } from "./queue.ts";
 import { bindReportContext, reportDegrade, reportNotice } from "./report.ts";
 import { LinkedFolderError, paths, recordsLink, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
@@ -29,7 +29,7 @@ import { cutToWidth, normalizeAgentDescription, shortAgentDescription, visibleWi
 /** Remove the internal order line once orderRows() has read it; keep surrounding task text. */
 export function stripIssueOrderLine(prompt: string): string {
   const text = String(prompt ?? "");
-  const match = ISSUE_ORDER_LINE_RE.exec(text);
+  const match = orderLine(text);
   if (!match) return text;
   let start = match.index;
   let end = start + match[0].length;
@@ -1753,11 +1753,11 @@ export function renderSubagentResult(result: any, options: any = {}, theme?: any
   return plainComponent(lines);
 }
 
-function backgroundStarted(agent: string, spawnId: string, verb: "started" | "continued", limit: number) {
+function backgroundStarted(agent: string, spawnId: string, verb: "started" | "continued", limit: number, note = "") {
   return {
     content: [{ type: "text" as const, text: `Subagent ${agent} ${verb} in background as ${spawnId} ` +
       `(status: running; it may wait for a slot first). ${BACKGROUND_AGENT_GUIDANCE} ` +
-      `Use /subagent-stop ${spawnId} to stop it.` }],
+      `Use /subagent-stop ${spawnId} to stop it.${note && ` ${note}`}` }],
     details: { status: "running", spawnId, id: spawnId, agent, background: true,
       limit, guidance: BACKGROUND_AGENT_GUIDANCE },
   };
@@ -2239,11 +2239,16 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       .filter((row) => row.issue === issueId)
       .map((row) => row.ask);
 
-  /** The issue and the rows that the order line of a prompt names, or null without such a line. */
-  const namedRows = (cwd: string, session: string, prompt: string): { issue: string; items: string[] } | null => {
+  /** The issues that an order line can name. */
+  const orderLedger = (cwd: string, session: string): OrderLedger => {
     const issues = loadOneSessionLedger(cwd, session)?.issues ?? [];
     const work = loadLatestWork(cwd, session)?.issue;
-    const named = orderRows(prompt, { issues: !work || issues.some((row) => row.id === work.id) ? issues : [...issues, work] });
+    return { issues: !work || issues.some((row) => row.id === work.id) ? issues : [...issues, work] };
+  };
+
+  /** The issue and the rows that the order line of a prompt names, or null without such a line. */
+  const namedRows = (cwd: string, session: string, prompt: string): { issue: string; items: string[] } | null => {
+    const named = orderRows(prompt, orderLedger(cwd, session));
     return named && { issue: named.issue, items: named.items ?? ownOpenRows(cwd, session, named.issue) };
   };
 
@@ -2474,11 +2479,15 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         const refusal = typeof found === "string" ? found
           : message ? "" : `The prompt is empty; write the next action for agent ${resumeId}.`;
         if (typeof found === "string" || refusal) return subagentRefusal(agent.name, refusal);
-        const resumed = resumeAgent(ctx, found, message, "main",
-          unrecorded ? null : namedRows(found.meta.cwd, ownerSession, params.prompt));
+        const missing = unrecorded ? "" : missingFromOrder(params.prompt, orderLedger(found.meta.cwd, ownerSession));
+        if (missing) return subagentRefusal(agent.name, `Agent ${resumeId} was not continued: ${missing}. ` +
+          "It keeps the rows it had. Correct the \"Issue:\" line and call again, or leave that line out to keep those rows.");
+        const named = unrecorded ? null : namedRows(found.meta.cwd, ownerSession, params.prompt);
+        const resumed = resumeAgent(ctx, found, message, "main", named);
         if (!resumed.ok) return { content: [{ type: "text", text: `SUBAGENT_FAILED: ${resumed.error}` }],
           details: { status: "failed", agent: agent.name, error: resumed.error }, isError: true };
-        return backgroundStarted(agent.name, resumeId, "continued", slots.limit);
+        return backgroundStarted(agent.name, resumeId, "continued", slots.limit,
+          unrecorded ? "" : heldNote(params.prompt, orderLedger(found.meta.cwd, ownerSession), named));
       }
       const sessionModel = `${ctx.model.provider}/${ctx.model.id}`;
       const sessionThinking = String(ctx.thinkingLevel ?? "off");
@@ -2530,6 +2539,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           heldItems = ownOpenRows(ctx.cwd, ownerSession, work.issue.id);
         }
       }
+      // Not refused when something is missing: the work of a new agent is useful without its row.
+      const holds = unrecorded ? "" : heldNote(params.prompt, orderLedger(ctx.cwd, ownerSession), { issue: heldIssueId, items: heldItems });
       // Once per cut agent: the order can be other work.
       const held = [...retainedAgents.values()].filter((retained) => retained.cut && !retained.told &&
         retained.meta.agent === agent.name && retained.meta.ownerSession === ownerSession &&
@@ -2595,7 +2606,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         notifyActivity("subagent-started");
         notifyAgents(ctx, ownerSession, "queued");
         launchBackgroundRun(ctx, entry);
-        return backgroundStarted(agent.name, spawnId, "started", limit);
+        return backgroundStarted(agent.name, spawnId, "started", limit, holds);
       }
 
       let release: (() => void | Promise<void>) | undefined;
@@ -2672,7 +2683,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         try { options.onResultDelivered?.(ownerSession, agent.name, result, false); }
         catch { /* result-delivery bookkeeping is advisory */ }
         return {
-          content: [{ type: "text", text: formatSubagentOutput(result) }],
+          content: [{ type: "text", text: formatSubagentOutput(result) + (holds && `\n\n${holds}`) }],
           details: { ...result, limit },
           isError: result.status !== "completed" && result.status !== "partial",
         };

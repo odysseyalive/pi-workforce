@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ASK_STATUSES, clipAskText, type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
 import { classifyPrompt, hitForKind, SENSES, type Sense, type TaskKind } from "./classify.ts";
-import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, foreignCarried, fromAgent, headLine, isUserHeld, itemDone, openFallbackCount, openFallbackRows, parseChecklistText, promptHoldSpec, pruneFile, readFile as readChecklist, reminderLine, statusWord, tagRow, TRACKED, untitledIssues, wantsChecklist, countAsks, holdsWholeMessage, releaseUnchecked, replacesRequest, stampItem } from "./checklist.ts";
+import { ASKS_RULES, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, foreignCarried, fromAgent, headLine, isUserHeld, itemDone, openFallbackCount, openFallbackRows, ownAsk, parseChecklistText, promptHoldSpec, pruneFile, readFile as readChecklist, reminderLine, statusWord, tagRow, TRACKED, untitledIssues, wantsChecklist, countAsks, holdsWholeMessage, releaseUnchecked, replacesRequest, stampItem } from "./checklist.ts";
 import { asksPathFor, earlierRowStates, knownRows, readLastGood, reconstructAskFile, rememberRows, rowState, saveLastGood, writeAsksFile } from "./asks-recovery.ts";
 import { fileRows, queueRows, carriedRow } from "./queue.ts";
 import { SHORT_ROW_MAX, requestShortText, shortRowText } from "./short-text.ts";
@@ -1304,7 +1304,8 @@ export function finishSpawn(cwd: string, sessionId: string, issueId: string, spa
   });
 }
 
-/** Issue rows rebuilt from the asks file: marks stay, and a released row the file lacks stays too. */
+/** Issue rows rebuilt from the asks file: marks stay, and a released row the file lacks stays too. The
+ * order of the record stays as well, because a row's number is its place there. */
 function rowsKeepingRelease(issue: IssueRecord, items: AskItem[]): AskItem[] {
   const rows: AskItem[] = items.map((item) => ({ ...item }));
   for (const old of (issue.items ?? []).filter(releaseUnchecked)) {
@@ -1312,30 +1313,50 @@ function rowsKeepingRelease(issue: IssueRecord, items: AskItem[]): AskItem[] {
     if (row) row.freed = old.freed;
     else rows.unshift(old);
   }
-  return rows;
+  const before = (issue.items ?? []).map(rowName);
+  const places = new Map(rows.map((row) => [row, takeOut(before, row) ?? before.length]));
+  return rows.sort((a, b) => places.get(a)! - places.get(b)!);
 }
 
-/** Append handoff/blueprint rows without duplicating their stable source ids. */
+/** What absorbFile knows a row by, and where that name stands in a list. Each entry counts once. */
+const rowName = (row: AskItem): string => `${row.channel ?? ""}\n${askCut(row.ask)}`;
+function takeOut(names: Array<string | undefined>, row: AskItem): number | undefined {
+  const index = names.indexOf(rowName(row));
+  if (index < 0) return undefined;
+  names[index] = undefined;
+  return index;
+}
+
+/** Append handoff/blueprint rows without duplicating their stable source ids. A step whose text stands in
+ * the issue already gets a text of its own, or the next read of the file would merge the two. */
 export function appendAskItems(cwd: string, sessionId: string, issueId: string, items: AskItem[]): number {
   return withStateLock(cwd, () => {
     const session = safeId(sessionId);
     const id = safeId(issueId);
     const asks = loadAskFile(cwd, session, id);
     const issue = loadIssue(cwd, session, id);
-    const sources = new Set(asks.items.map((item) => item.from).filter(Boolean));
-    const additions = items.filter((item) => !item.from || !sources.has(item.from))
-      .map((item) => tagRow({ ...item }));
+    const present = [...(issue.items ?? []), ...asks.items].filter((item) => item && !item.channel);
+    const sources = new Set(present.map((item) => item.from).filter(Boolean));
+    const forms = wholeMessageAskForms(issue, asks);
+    const key = (ask: string) => askCut(ask).toLowerCase();
+    const texts = new Set(present.map((item) => key(item.ask)));
+    const additions = items.filter((item) => !item.from || !sources.has(item.from)).map((item) => {
+      const ask = ownAsk(item.ask, (text) => texts.has(key(text)) || isWholeMessageAsk(text, forms));
+      texts.add(key(ask));
+      return tagRow({ ...item, ask });
+    });
     if (!additions.length) return 0;
     for (const item of asks.items) if (item && typeof item === "object" && !item.channel) tagRow(item);
     // The file does not hold the request itself before it is split; the record does.
     const request = additions.some((item) => replacesRequest(issue, item)) ? []
       : openFallbackRows(issue, { includeAgents: true }).filter((item) =>
         !asks.items.some((row) => sameAskText(row.ask, item.ask))) as AskItem[];
-    // Finished rows are only in the record: the file was pruned of them.
-    const finished = (issue.items ?? []).filter((item) => itemDone(item) &&
-      !asks.items.some((row) => sameAskText(row.ask, item.ask)));
+    // The file holds the first open rows only; the finished ones and the rest are in the record.
+    const inFile = asks.items.map(rowName);
+    const others = (issue.items ?? []).filter((item) => (itemDone(item) || !item.fallback) &&
+      takeOut(inFile, item) === undefined);
     asks.items.push(...additions);
-    issue.items = rowsKeepingRelease(issue, [...request, ...finished, ...asks.items]);
+    issue.items = rowsKeepingRelease(issue, [...request, ...others, ...asks.items]);
     issue.state = "open";
     clearAnswer(issue);
     issue.updatedAt = utcNow();
@@ -1637,7 +1658,14 @@ export function absorbSessionChecklist(cwd: string, sessionId: string, issueId: 
     if (modelRowsPresent) {
       const keptRaw = raw.items.filter((row: any) => !isWholeRow(row));
       if (keptRaw.length !== raw.items.length) { raw.items = keptRaw; droppedRawWhole = true; }
-      const keptIssue = (issue.items ?? []).filter((row: any) => !isWholeRow(row));
+      // A row with a number is closed instead: the rows after it keep theirs.
+      for (const row of (issue.items ?? []).filter((item: any) => isWholeRow(item) && item.fallback !== true)) {
+        if (itemDone(row) && !releaseUnchecked(row)) continue;
+        if (!itemDone(row)) row.status = "superseded";
+        delete row.freed;
+        droppedIssueWhole = true;
+      }
+      const keptIssue = (issue.items ?? []).filter((row: any) => !isWholeRow(row) || row.fallback !== true);
       if (keptIssue.length !== (issue.items ?? []).length) { issue.items = keptIssue; droppedIssueWhole = true; }
     }
     // Only what the session edited is a mark. Every other row is a copy, maybe an old one: it takes

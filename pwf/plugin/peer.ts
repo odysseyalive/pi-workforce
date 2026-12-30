@@ -1,5 +1,7 @@
 /** Pluggable peer-envelope parsing and display, ported from opencode-workforce asks.js. */
+import { itemDone, numberedRows, openFallbackRows } from "./checklist.ts";
 import { commandInvocations } from "./heavy.ts";
+import { shortRowText } from "./short-text.ts";
 
 export interface PeerEnvelope {
   from: string;
@@ -166,19 +168,115 @@ export interface OrderLedger { issues?: OrderIssue[] }
 export const ISSUE_ORDER_LINE_RE =
   /^Issue:[ \t]*(i[0-9]{1,9})(?:[ \t]+items?[ \t]+([0-9][0-9, \t]*(?:and[ \t]+[0-9]+)?))?[ \t]*[.;]?[ \t]*$/im;
 
+/** A line of nothing but the words and numbers of an order that is not written as one, such as
+ * "Issue: i1 items 1-9" or "Issue i1 (items 2)". It is no order, but the answer names it. */
+const NEAR_ORDER_LINE_RE = new RegExp("^(?=.*\\b(?:i[0-9]+|items?|rows?)\\b)[ \\t*_`-]*Issue[^\\w\\n]+i?[0-9]+" +
+  "(?:[^\\w\\n]+(?:items?|rows?|and|to|all|one|two|three|four|five|[0-9]+))*[^\\w\\n]*$", "gim");
+
+/** The text with the lines of its fenced blocks blanked, every other character at its place. A fence that
+ * is never closed is none, nor is one round the whole text. */
+function outsideFences(text: string): string {
+  const lines = text.split("\n");
+  const out = lines.slice();
+  let from = -1;
+  let fence = "";
+  let blocks = 0;
+  for (const [index, line] of lines.entries()) {
+    const mark = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r$/, ""));
+    if (!mark) continue;
+    if (!fence) {
+      if (mark[1][0] === "`" && mark[2].includes("`")) continue;
+      fence = mark[1];
+      from = index;
+    } else if (mark[1].startsWith(fence) && !mark[2].trim()) {
+      for (let at = from; at <= index; at += 1) out[at] = " ".repeat(lines[at].length);
+      fence = "";
+      blocks += 1;
+    }
+  }
+  return blocks === 1 && !out.some((line) => line.trim()) ? text : out.join("\n");
+}
+
+/** The first order line of a prompt that does not stand in a fenced block. */
+export function orderLine(prompt: string): RegExpExecArray | null {
+  return ISSUE_ORDER_LINE_RE.exec(outsideFences(String(prompt || "")));
+}
+
+const orderNumbers = (line: RegExpExecArray | null): number[] =>
+  [...new Set((line?.[2]?.match(/[0-9]+/g) ?? []).map(Number))];
+
+/** A row as an "Issue:" line calls it, with its name. The name cannot pose as another entry or as a tag. */
+export const numberedName = (issue: string, number: number | undefined, row: any): string =>
+  `${issue}${number ? ` ${number}` : ""} = ` +
+    shortRowText(row.short, row.ask).replace(/;/g, ",").replace(/=/g, ":").replace(/</g, "(");
+
+const listed = (issue: string, rows: Array<{ number: number; row: any }>): string => {
+  const more = rows.length - 5;
+  return rows.slice(0, 5).map(({ number, row }) => numberedName(issue, number, row)).join("; ") +
+    (more > 0 ? `; and ${more} more` : "");
+};
+
+/** What is wrong with the order line of a prompt, in words; "" when it names rows that are open. */
+export function missingFromOrder(prompt: string, ledger: OrderLedger): string {
+  const line = orderLine(prompt);
+  if (!line) return "";
+  const issue = (ledger?.issues ?? []).find((row) => row && row.id === line[1]);
+  if (!issue) return `this session has no issue ${line[1]}`;
+  const rows = numberedRows(issue);
+  const named = orderNumbers(line);
+  const plural = (numbers: number[]) => `row${numbers.length === 1 ? "" : "s"} ${numbers.join(", ")}`;
+  const missing = named.filter((n) => !rows[n - 1]);
+  const closed = named.filter((n) => rows[n - 1] && itemDone(rows[n - 1]));
+  if (!missing.length && !closed.length) return "";
+  const open = rows.map((row, index) => ({ number: index + 1, row })).filter(({ row }) => !itemDone(row));
+  return [missing.length ? `issue ${issue.id} has no ${plural(missing)}` : "",
+    closed.length ? `${plural(closed)} of issue ${issue.id} ${closed.length === 1 ? "is" : "are"} closed` : ""]
+    .filter(Boolean).join(" and ") + " (" + (open.length ? `open: ${listed(issue.id, open)}`
+      : openFallbackRows(issue, { includeAgents: true }).length
+        ? `only its unsplit request is open: "Issue: ${issue.id}" without items names it` : "it has no open rows") + ")";
+}
+
+/** The lines of a prompt that look like orders and do not count, in words. They stop nothing. */
+function idleOrderLines(prompt: string): string[] {
+  const text = outsideFences(String(prompt || ""));
+  const near = [...text.matchAll(NEAR_ORDER_LINE_RE)].find(([line]) => !ISSUE_ORDER_LINE_RE.test(line));
+  const lines = [...text.matchAll(new RegExp(ISSUE_ORDER_LINE_RE, "gim"))];
+  return [
+    ...(near ? [`the line "${near[0].trim().slice(0, 80)}" cannot be read (write it like "Issue: i1 items 2, 3", with every number)`] : []),
+    ...(new Set(lines.map((line) => [line[1], ...orderNumbers(line)].join())).size > 1
+      ? [`only the first of ${lines.length} "Issue:" lines counts`] : []),
+  ];
+}
+
 export function orderRows(prompt: string, ledger: OrderLedger): { issue: string; items: string[] | null } | null {
-  const line = ISSUE_ORDER_LINE_RE.exec(String(prompt || ""));
+  const line = orderLine(prompt);
   if (!line) return null;
   const issue = (ledger?.issues ?? []).find((row) => row && row.id === line[1]);
   if (!issue) return null;
-  const open = (issue.items ?? []).filter((item) => item && !item.fallback && !item["channel"] &&
-    !["done", "complete", "completed", "closed", "fixed", "shipped", "answered", "dropped",
-      "withdrawn", "cancelled", "canceled", "n/a", "not needed", "superseded"]
-      .includes(String(item.status || "").trim().toLowerCase().replace(/\.+$/, "")));
   if (!line[2]) return { issue: issue.id, items: null };
-  const numbered = line[2].match(/[0-9]+/g) ?? [];
-  const items = numbered.map((n) => open[Number(n) - 1])
-    .filter(Boolean)
-    .map((item) => String(item!.ask || "").slice(0, 200));
-  return { issue: issue.id, items };
+  const rows = numberedRows(issue);
+  const items = orderNumbers(line).map((n) => rows[n - 1])
+    .filter((row) => row && !itemDone(row))
+    .map((row) => String(row.ask).slice(0, 200));
+  return { issue: issue.id, items: [...new Set(items)] };
+}
+
+/** For the answer to a call whose order line names row numbers, or is wrong: what is wrong, and the rows that
+ * the agent holds, by name. A number that was counted in another way shows there. `held` is null for a
+ * continued agent whose prompt names no rows. */
+export function heldNote(prompt: string, ledger: OrderLedger, held: { issue: string; items: string[] | null } | null): string {
+  const wrong = [...idleOrderLines(prompt), missingFromOrder(prompt, ledger)].filter(Boolean).join("; ");
+  const named = orderNumbers(orderLine(prompt));
+  if (!wrong && !named.length) return "";
+  const note = wrong && `Note: ${wrong}. `;
+  if (!held) return `${note}It keeps the rows it had.`;
+  const issue = (ledger?.issues ?? []).find((row) => row && row.id === held.issue);
+  const numbers = numberedRows(issue);
+  const rows = (held.items ?? []).map((ask) => {
+    const same = numbers.flatMap((row, index) =>
+      String(row.ask).slice(0, 200) === ask.slice(0, 200) ? [{ number: index + 1, row }] : []);
+    const open = same.filter(({ row }) => !itemDone(row));
+    return open.find(({ number }) => named.includes(number)) ?? open[0] ?? same[0] ?? { number: 0, row: { ask } };
+  });
+  return `${note}It holds ${rows.length ? listed(held.issue, rows) : "no row of the list"}.`;
 }

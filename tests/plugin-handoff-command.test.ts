@@ -329,7 +329,7 @@ test("two equal steps in one section are two rows, and a third one is a third", 
   assert.match(await load("Oil the gate", "Wait", "Oil the gate"), /: 3 row/);
   assert.match(await load("Oil the gate", "Wait", "Oil the gate"), /: 0 row/);
   absorbAllSessionChecklists(project, S);
-  assert.deepEqual(openRows(project, "i1"), ["Oil the gate", "Wait", "Oil the gate"]);
+  assert.deepEqual(openRows(project, "i1"), ["Oil the gate", "Wait", "(2) Oil the gate"]);
   assert.match(await load("x Oil the gate", "Wait", "Oil the gate"), /: 0 row/);
   assert.match(await load("x Oil the gate", "Wait", "Oil the gate", "Oil the gate"), /: 1 row/);
 });
@@ -345,8 +345,8 @@ test("rows that an older version loaded, named by position, do not come back", a
   plan(project, "x A", "B", "Twice", "Twice", long, "Twice", "H");
   await h.blueprint("fence.md");
   assert.equal(h.of("info").at(-1), "Workforce blueprint: 2 row(s) added");
-  assert.deepEqual(everyRow(project).filter((row: string) => /^(A|B|H|Twice):/.test(row)),
-    ["A: done", "B: open", "H: open", "Twice: open", "Twice: open", "Twice: open"]);
+  assert.deepEqual(everyRow(project).filter((row: string) => /^(A|B|H|.*Twice):/.test(row)),
+    ["(2) Twice: open", "(3) Twice: open", "A: done", "B: open", "H: open", "Twice: open"]);
   await h.blueprint("fence.md");
   assert.equal(h.of("info").at(-1), "Workforce blueprint: 0 row(s) added");
 });

@@ -139,6 +139,13 @@ function inheritRowTags(row: any, link: string | undefined, ledger: ChecklistLed
 export function askCut(text: unknown): string {
   return String(text || "").replace(/\s+/g, " ").trim().slice(0, CARRY_ASK).trim();
 }
+/** The rows of an issue are known by their text. A row whose text is taken gets a number in front of it:
+ * "(2) Run the tests". At the end it would be cut off a long text and missing in the short one. */
+export function ownAsk(ask: string, taken: (ask: string) => boolean): string {
+  let own = ask;
+  for (let n = 2; taken(own); n += 1) own = `(${n}) ${ask}`;
+  return own;
+}
 export function statusWord(item: ChecklistRow | null | undefined): string {
   return String(item && typeof item.status === "string" ? item.status : "")
     .trim().toLowerCase().replace(/\.+$/, "");
@@ -316,6 +323,19 @@ export function agentSpawnIdFor(issue: any, item: any, status?: string, liveSpaw
   }
   return undefined;
 }
+/** The agents that run for one of these issues, by their spawn rows. */
+export function runningSpawnIds(issues: any[] | null | undefined): Set<string> {
+  return new Set((Array.isArray(issues) ? issues : []).flatMap((issue: any) => (Array.isArray(issue?.spawns) ? issue.spawns : [])
+    .filter((spawn: any) => spawn?.id && spawn.state === "running").map((spawn: any) => String(spawn.id))));
+}
+/** Whether the records say that the agent a row names is at work. An agent has a spawn row in each issue it
+ * worked for, and the one of this issue says "returned" while the agent is continued for another: a row
+ * that waits on it still waits then. A row that only mentions it does not, nor does a standing one. */
+export function spawnRuns(issue: any, item: any, spawnId: string, running: Set<string>): boolean {
+  const own = (Array.isArray(issue?.spawns) ? issue.spawns : []).find((spawn: any) => spawn && spawn.id === spawnId);
+  if (!own || own.state === "running") return true;
+  return running.has(spawnId) && (["waiting", "blocked"].includes(canonicalStatus(item?.status)) || Boolean(item?.waitingOn));
+}
 function untouchedFallbackRow(row: ChecklistRow | null | undefined): boolean {
   if (!row || row.fallback !== true || row.channel || !row.ask) return false;
   if (itemDone(row) || row.asked || row.tries || row.proof) return false;
@@ -365,6 +385,12 @@ export function replacesRequest(issue: any, row: any): boolean {
   const from = row.from || (issue?.items ?? []).find((item: any) =>
     item?.from && askCut(item.ask) === askCut(row.ask))?.from;
   return !from || onlyPicksUp(issue?.askFull || issue?.ask, String(from));
+}
+/** The rows of an issue that have a number, in its order: row 1 is the first. A row keeps its number when
+ * another one closes. The unsplit request and the rows of a channel have none. */
+export function numberedRows(issue: any): any[] {
+  return (Array.isArray(issue?.items) ? issue.items : []).filter((item: any) =>
+    item && !item.channel && item.fallback !== true && typeof item.ask === "string" && item.ask.trim());
 }
 /** Open fallback rows that still hold an unsplit prompt. A fallback row stays open
  * beside any rows workforce_done added until the asks file is split or the row is settled. */
@@ -528,7 +554,12 @@ export function absorbCarried(ledger: ChecklistLedger, rows: ChecklistRow[] | un
       if (!(itemDone(row) || !itemDone(item))) continue;
       if (newProof) { item.proof = row.proof; delete item.reason; delete item.waitingOn; }
       if (row.waitingOn) item.waitingOn = row.waitingOn;
-      if (item.fallback === true && !itemDone(row)) { delete item.fallback; delete item.asked; }
+      if (item.fallback === true && !itemDone(row)) {
+        delete item.fallback;
+        delete item.asked;
+        // It has a number from now on, the next free one.
+        issue.items = [...issue.items!.filter((other) => other !== item), item];
+      }
       if (row.freed && isUserHeld(item)) item.freed = row.freed;
       item.status = row.status;
       stampItem(issue, item, opts.at);
@@ -557,8 +588,7 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
   const known = new Set((ledger.issues || []).map((row) => row && row.id));
   const fallbacks = new Set((issue.items || []).filter((item) => item.fallback === true)
     .map((item) => item.ask));
-  const runningSpawns: string[] = (ledger.issues || []).flatMap((row: any) => (Array.isArray(row?.spawns) ? row.spawns : [])
-    .filter((spawn: any) => spawn?.id && spawn.state === "running").map((spawn: any) => String(spawn.id)));
+  const runningSpawns = runningSpawnIds(ledger.issues);
   let changed = false;
   let inheritedForIssue: { kinds: string[]; senses: Sense[] } | undefined;
   if (file.title && file.title !== issue.title) {
@@ -579,13 +609,24 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
       if (JSON.stringify([item.kinds, item.senses]) !== before) changed = true;
       const duplicate = byAsk.get(existingKey);
       if (duplicate) {
-        if (releaseUnchecked(item)) duplicate.freed = item.freed;
-        if (itemDone(item) && !itemDone(duplicate)) {
-          duplicate.status = item.status;
-          stampItem(issue, duplicate, opts.at);
-          changed = true;
-        }
         changed = true;
+        // Another step of a plan (an older version loaded it) is work of its own.
+        const step = Boolean(item.from) && item.from !== duplicate.from;
+        if (!step) {
+          if (releaseUnchecked(item)) duplicate.freed = item.freed;
+          if (itemDone(item) && !itemDone(duplicate)) {
+            duplicate.status = item.status;
+            stampItem(issue, duplicate, opts.at);
+          }
+          if (item.fallback === true) continue;
+          item.status = "superseded";
+          delete item.freed;
+        }
+        // Its place stays taken: the rows after it keep their numbers.
+        item.ask = ownAsk(item.ask, (ask) => (issue.items || []).some((other) => askCut(other.ask) === askCut(ask)));
+        stampItem(issue, item, opts.at);
+        all.push(item);
+        byAsk.set(askCut(item.ask), item);
         continue;
       }
       all.push(item);
@@ -606,10 +647,7 @@ export function absorbFile(ledger: ChecklistLedger, issueId: string, file: Check
       // the canonical status "waiting: user" until the next user message releases it.
       const rowUserHeld = isUserHeld(row);
       const derivedSpawn = itemDone(row) || rowUserHeld ? undefined : agentSpawnIdFor(issue, row, row.status, runningSpawns);
-      const spawnRow = derivedSpawn && Array.isArray((issue as any).spawns)
-        ? (issue as any).spawns.find((spawn: any) => spawn && spawn.id === derivedSpawn)
-        : undefined;
-      const spawnLive = !spawnRow || spawnRow.state === "running";
+      const spawnLive = Boolean(derivedSpawn) && spawnRuns(issue, row, derivedSpawn!, runningSpawns);
       let nextStatus = canonicalStatus(row.status);
       let nextWaitingOn: string | undefined = typeof row.waitingOn === "string" && row.waitingOn.trim()
         ? row.waitingOn.trim() : undefined;
@@ -804,8 +842,9 @@ export const ASKS_RULES =
   "(or \"waiting\" with \"waitingOn\": \"user\"); it is skipped until the next message of the user. " +
   "Update statuses and add any ask found along the way with " +
   "workforce_done. A subagent that holds only some rows has a line " +
-  "\"Issue: <issue id> items 2, 3\" of its own in its prompt, counted from 1 in the " +
-  "list as last shown, so only those rows read as its work. " +
+  "\"Issue: <issue id> items 2, 3\" of its own in its prompt, so only those rows read as its " +
+  "work: the numbers after \"Row numbers\" here, or for a row added since, its place among all " +
+  "rows of its issue, finished ones counted. " +
   "Then show that list to the user as the first text of your reply, before any " +
   "other tool call: the file is the list, so print its title and the OPEN items " +
   "with their status, and keep it in view as the rows change. A finished row is " +

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { absorbSessionChecklist, carriedFor, createIssue, loadAskFile, loadIssue, resolvePeerShow } from "../pwf/plugin/issues.ts";
-import { ISSUE_ORDER_LINE_RE, agentSayShowIds, orderRows, peerFrom, peerWords } from "../pwf/plugin/peer.ts";
+import { ISSUE_ORDER_LINE_RE, agentSayShowIds, missingFromOrder, orderRows, peerFrom, peerWords } from "../pwf/plugin/peer.ts";
 import { asksLine, countAsks, sectionCount } from "../pwf/plugin/checklist.ts";
 import { renderVisibleList } from "../pwf/plugin/worklist.ts";
 
@@ -79,22 +79,48 @@ test("earlier open work is carried into the next message list", { concurrency: f
   assert.equal(shown.includes("do first"), false);
 });
 
-test("order rows bind a spawn to named open rows", () => {
+test("order rows bind a spawn to named open rows; a closed one keeps its number", () => {
   const ledger = { issues: [{ id: "i1", items: [
     { ask: "one", status: "done" }, { ask: "two", status: "open" }, { ask: "three", status: "open" },
   ] }] };
-  assert.deepEqual(orderRows("Do it.\nIssue: i1 items 1, 2\nThanks", ledger), { issue: "i1", items: ["two", "three"] });
+  assert.deepEqual(orderRows("Do it.\nIssue: i1 items 2, 3\nThanks", ledger), { issue: "i1", items: ["two", "three"] });
   assert.deepEqual(orderRows("Issue: i1", ledger), { issue: "i1", items: null });
-  assert.deepEqual(orderRows("Do it.\nIssue: i1 items 1.\nThanks", ledger), { issue: "i1", items: ["two"] });
-  assert.deepEqual(orderRows("Issue: i1 items 1;  ", ledger), { issue: "i1", items: ["two"] });
-  assert.deepEqual(orderRows("Issue: i1 items 1, 2.  ", ledger), { issue: "i1", items: ["two", "three"] });
-  assert.deepEqual(orderRows("Issue: i1 item 1.", ledger), { issue: "i1", items: ["two"] });
+  assert.deepEqual(orderRows("Do it.\nIssue: i1 items 2.\nThanks", ledger), { issue: "i1", items: ["two"] });
+  assert.deepEqual(orderRows("Issue: i1 items 2;  ", ledger), { issue: "i1", items: ["two"] });
+  assert.deepEqual(orderRows("Issue: i1 items 2, 3.  ", ledger), { issue: "i1", items: ["two", "three"] });
+  assert.deepEqual(orderRows("Issue: i1 item 2.", ledger), { issue: "i1", items: ["two"] });
+  assert.deepEqual(orderRows("Issue: i1 items 1, 3, 3", ledger), { issue: "i1", items: ["three"] });
   assert.deepEqual(orderRows("Issue: i1.", ledger), { issue: "i1", items: null });
   assert.deepEqual(orderRows("Issue: i1;  ", ledger), { issue: "i1", items: null });
   const match = ISSUE_ORDER_LINE_RE.exec("Issue: i1 items 1, 2.\r\nAfter");
   assert.ok(match);
   assert.equal(match[1], "i1");
   assert.equal(match[2], "1, 2");
+});
+
+test("the rows and the issue of an order line that do not exist or are closed are named, with the rows that are open", () => {
+  const ledger = { issues: [
+    { id: "i1", items: [
+      { ask: "closed", status: "done" }, { ask: "two", status: "open" }, { ask: "message", status: "open", fallback: true },
+      { ask: "debt", status: "open", channel: "tests" }, { ask: "three", status: "waiting" },
+    ] },
+    { id: "i2", items: [{ ask: "only", status: "open" }] },
+    { id: "i3", items: [{ ask: "message", status: "open", fallback: true }] },
+  ] };
+  for (const [prompt, missing] of [
+    ["no line", ""],
+    ["Issue: i1", ""],
+    ["Issue: i1 items 2 and 3", ""],
+    ["Issue: i1 items 02", ""],
+    ["Issue: i1 items 4", "issue i1 has no row 4 (open: i1 2 = two; i1 3 = three)"],
+    ["Issue: i1 items 1, 2", "row 1 of issue i1 is closed (open: i1 2 = two; i1 3 = three)"],
+    ["Issue: i1 items 0, 1, 2, 9, 9", "issue i1 has no rows 0, 9 and row 1 of issue i1 is closed (open: i1 2 = two; i1 3 = three)"],
+    ["Issue: i2 item 2", "issue i2 has no row 2 (open: i2 1 = only)"],
+    ["Issue: i3 items 1", "issue i3 has no row 1 (only its unsplit request is open: \"Issue: i3\" without items names it)"],
+    ["Issue: i9 items 1", "this session has no issue i9"],
+    ["Issue: i9", "this session has no issue i9"],
+  ]) assert.equal(missingFromOrder(prompt, ledger), missing, prompt);
+  assert.equal(missingFromOrder("Issue: i1", {}), "this session has no issue i1");
 });
 
 test("multi-request prompts carry the ASKS count and independent row statuses absorb", { concurrency: false }, (t) => {

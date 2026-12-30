@@ -103,7 +103,7 @@ test("7 and 10: a guard whose answer is cut or that is killed stops the call", a
   const denial = '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"';
   for (const [command, expected] of [
     [`printf '%s' '${denial}'; head -c 1100000 /dev/zero | tr '\\0' x; printf '"}}'`, /more than 1 MiB/],
-    ["kill -9 $$", /was killed/], ["kill -TERM $$", /was killed/], ["sh -c 'kill -SEGV $$'; exit $?", /was killed/],
+    ["kill -9 $$", /was killed/], ["kill -TERM $$", /was killed/], ["exit 139", /was killed/], // 139: how a shell reports a crash
   ] as const) {
     write(project, [hook(command)]);
     const result = await host(project).call("bash", { command: "echo hi" });

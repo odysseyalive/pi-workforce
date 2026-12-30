@@ -21,7 +21,10 @@ registerHooks({
 });
 
 const subagent = await import("../pwf/plugin/subagent.ts");
-const { appendAskItems, createIssue, loadIssue } = await import("../pwf/plugin/issues.ts");
+const { absorbSessionChecklist, appendAskItems, createIssue, loadIssue, markAskRow, queueForSession, updateQueueItem } =
+  await import("../pwf/plugin/issues.ts");
+const { asksPathFor } = await import("../pwf/plugin/asks-recovery.ts");
+const { queueRows, workable } = await import("../pwf/plugin/queue.ts");
 
 const SESSION = "session-main";
 
@@ -163,6 +166,7 @@ const refusedText = (result: any): string => {
 
 test("the main session continues a finished agent in the same child session", options, async (t) => {
   const h = await boot(t);
+  appendAskItems(h.project, SESSION, h.issue, [{ ask: "item one", status: "open" }]);
   const first = await h.run({ prompt: "first order" });
   assert.equal(h.spawnRow(first.id)?.state, "returned");
   const started = await h.call({ resume: first.id, prompt: "HOLD next action\nIssue: i1 items 1" });
@@ -211,6 +215,242 @@ test("a resume holds the rows that its order line names, and keeps its rows with
   assert.deepEqual(await heldDuring("back\nIssue: i1 items 1"), ["running", ["item one"]]);
   assert.equal(loadIssue(h.project, SESSION, h.issue).spawns.length, 1);
   assert.ok(h.rows("prompt").every((row) => !row.message.includes("Issue:")));
+});
+
+test("a resume whose order line names a row or an issue that does not exist is refused, and nothing changes hands", options, async (t) => {
+  const h = await boot(t);
+  appendAskItems(h.project, SESSION, h.issue, ["finished", "item one", "item two"].map((ask) => ({ ask, status: "open" })) as any);
+  markAskRow(h.project, SESSION, h.issue, { item: "finished", status: "dropped" });
+  const { id } = await h.run({ prompt: "order\nIssue: i1 items 2" });
+  assert.deepEqual(h.spawnRow(id)?.items, ["item one"], "a closed row keeps its number");
+  const before = loadIssue(h.project, SESSION, h.issue);
+  const refused = (missing: string) => `Agent ${id} was not continued: ${missing}. It keeps the rows it had. ` +
+    "Correct the \"Issue:\" line and call again, or leave that line out to keep those rows.";
+  const two = "(open: i1 2 = item one; i1 3 = item two)";
+  for (const [line, missing] of [
+    ["i1 items 9", `issue i1 has no row 9 ${two}`],
+    ["i1 items 2 and 9", `issue i1 has no row 9 ${two}`],
+    ["i1 items 1", `row 1 of issue i1 is closed ${two}`],
+    ["i1 items 0", `issue i1 has no row 0 ${two}`],
+    ["i9 items 1", "this session has no issue i9"],
+    ["i9", "this session has no issue i9"],
+  ]) {
+    assert.equal(refusedText(await h.call({ resume: id, prompt: `go on\nIssue: ${line}` })), refused(missing));
+  }
+  assert.deepEqual(loadIssue(h.project, SESSION, h.issue), before);
+  assert.equal(h.runtime.liveAgents().length, 0);
+  assert.equal(h.rows("start").length, 1, "no refused call started a child");
+
+  await h.run({ resume: id, prompt: "without a line" });
+  assert.deepEqual(h.spawnRow(id)?.items, ["item one"], "it still has its row");
+  const { started } = await h.run({ resume: id, prompt: "corrected\nIssue: i1 items 3" });
+  assert.deepEqual(h.spawnRow(id)?.items, ["item two"]);
+  assert.ok(started.content[0].text.endsWith(" It holds i1 3 = item two."), started.content[0].text);
+});
+
+test("a resume runs when a line is no order, and keeps its rows unless another line is one", options, async (t) => {
+  const h = await boot(t);
+  appendAskItems(h.project, SESSION, h.issue, ["item one", "item two"].map((ask) => ({ ask, status: "open" })) as any);
+  const { id } = await h.run({ prompt: "order\nIssue: i1 items 1" });
+  const unread = (line: string) => ` Note: the line "${line}" cannot be read (write it like "Issue: i1 items 2, 3", with every number).`;
+  const second = 'Note: only the first of 2 "Issue:" lines counts. It holds';
+  for (const [prompt, rows, note] of [
+    ["Issue: i1 rows are dropped on load", ["item one"], ""],
+    ["Issue: i1, 2 tests fail there", ["item one"], ""],
+    ["Issue: i1: items go missing", ["item one"], ""],
+    ["Issue: i1 2026-12-29 crash", ["item one"], ""],
+    ["Issue: i1 items 1-9", ["item one"], `${unread("Issue: i1 items 1-9")} It keeps the rows it had.`],
+    ["Issue: i1 (items 2)", ["item one"], `${unread("Issue: i1 (items 2)")} It keeps the rows it had.`],
+    ["Issue: i1 items 2\nThe ticket said:\nIssue: i2", ["item two"], ` ${second} i1 2 = item two.`],
+    ["Issue: i1 items 1\nissue: i1 items 1.", ["item one"], " It holds i1 1 = item one."],
+    ["Issue: i1\nIssue: i1 items 9", ["item one", "item two"], ` ${second} i1 1 = item one; i1 2 = item two.`],
+    ["```\nIssue: i1 items 2\ndo it\n```", ["item two"], " It holds i1 2 = item two."],
+  ] as const) {
+    const { started } = await h.run({ resume: id, prompt: `${prompt.startsWith("`") ? "" : "go on\n"}${prompt}` });
+    assert.equal(started.details.status, "running", prompt);
+    assert.equal(started.content[0].text.split(`/subagent-stop ${id} to stop it.`)[1], note, prompt);
+    assert.deepEqual(h.spawnRow(id)?.items, rows, prompt);
+  }
+});
+
+test("a new agent whose order line names a row or an issue that does not exist starts and is told so", options, async (t) => {
+  const h = await boot(t);
+  appendAskItems(h.project, SESSION, h.issue, ["item one", "item two"].map((ask) => ({ ask, status: "open" })) as any);
+  const two = "(open: i1 1 = item one; i1 2 = item two)";
+  for (const [line, items, missing, holds] of [
+    ["i1 items 1 and 9", ["item one"], `issue i1 has no row 9 ${two}`, "i1 1 = item one"],
+    ["i1 items 9", [], `issue i1 has no row 9 ${two}`, "no row of the list"],
+    ["i9 items 1", ["item one"], "this session has no issue i9", "i1 1 = item one"],
+    ["i1 items #2", ["item one"], 'the line "Issue: i1 items #2" cannot be read (write it like "Issue: i1 items 2, 3", with every number)', "i1 1 = item one"],
+  ] as const) {
+    const { id, started } = await h.run({ prompt: `order\nIssue: ${line}` });
+    assert.ok(started.content[0].text.endsWith(` Note: ${missing}. It holds ${holds}.`), started.content[0].text);
+    assert.deepEqual(h.spawnRow(id)?.items, items);
+  }
+  for (const prompt of ["order", "order\nIssue: i1"]) {
+    assert.doesNotMatch((await h.run({ prompt })).started.content[0].text, /Note:|It holds/);
+  }
+  assert.match((await h.run({ prompt: "order\nIssue: i1 items 1, 2" })).started.content[0].text,
+    /stop it\. It holds i1 1 = item one; i1 2 = item two\.$/);
+  h.setUi(false);
+  const waited = await h.call({ agent: "writer", prompt: "order\nIssue: i1 items 9" });
+  assert.match(waited.content[0].text, /WAITED[^]*\n\nNote: issue i1 has no row 9 .*\. It holds no row of the list\.$/);
+});
+
+/** An agent that has finished work for i1, a second issue to continue it for, and a row of i1 that waits on it. */
+async function waitingOnFinished(t: any) {
+  const h = await boot(t);
+  const open = (...names: string[]): any[] => names.map((ask) => ({ ask, status: "open" }));
+  appendAskItems(h.project, SESSION, h.issue, open("item one", "item two", "waits"));
+  const { id } = await h.run({ prompt: "order\nIssue: i1 items 1" });
+  const other = createIssue(h.project, SESSION, "Other work").issue.id;
+  appendAskItems(h.project, SESSION, other, open("other one"));
+  /** What the list says of the row: its label, and whether the session is given it to work on. */
+  const shown = (ask = "waits", session = SESSION) => {
+    const live = new Set(h.runtime.liveAgents().map((agent) => agent.spawnId));
+    const rows = queueForSession(h.project, session, other, { liveSpawnIds: live }).rows;
+    return [rows.find((row) => row.ask === ask)?.label,
+      workable(rows, { current: other, prompt: "", passed: [], wrote: true }).some((row) => row.ask === ask)];
+  };
+  const recorded = (from = h.issue, session = SESSION): any =>
+    loadIssue(h.project, session, from).items.find((item: any) => item.ask === "waits");
+  const wait = (from = h.issue, session = SESSION) =>
+    markAskRow(h.project, session, from, { item: "waits", status: "waiting", proof: `waits for ${id}` });
+  const resume = async (prompt: string) => {
+    const count = h.rows("prompt").length;
+    const started = await h.call({ resume: id, prompt: `HOLD ${prompt}` });
+    assert.equal(started.details.status, "running", started.content[0].text);
+    await waitFor(() => h.rows("prompt").length > count, "the resumed run");
+  };
+  const ended = async (end: () => unknown = () => writeFileSync(h.release, "go")) => {
+    const count = h.messages.length;
+    await end();
+    await waitFor(() => h.messages.length > count && h.runtime.liveAgents().length === 0, "the end of the run");
+  };
+  return { ...h, id, other, shown, recorded, wait, resume, ended };
+}
+const WAITS = ["waiting", false];
+const WORKABLE = ["open", true];
+
+for (const [how, prompt, stopped, state] of [
+  ["finishes", "there", false, "returned"],
+  ["is cut at its step cap", "CUT there", false, "handoff"],
+  ["is stopped", "there", true, "handoff"],
+] as const) {
+  test(`a row waits on an agent that is continued for another issue until that run ${how}`, options, async (t) => {
+    const h = await waitingOnFinished(t);
+    await h.resume(`${prompt}\nIssue: ${h.other} items 1`);
+    assert.deepEqual([h.spawnRow(h.id)?.state, h.spawnRow(h.id, h.other)?.state], ["returned", "running"]);
+    h.wait();
+    assert.deepEqual([h.recorded().status, h.recorded().waitingOn], ["waiting", h.id], "the record keeps the wait");
+    assert.deepEqual(h.shown(), WAITS);
+    assert.deepEqual(h.shown("item one"), WORKABLE, "the row of the earlier run is free");
+    absorbSessionChecklist(h.project, SESSION, h.issue);
+    assert.deepEqual(h.shown(), WAITS, "and after the list is read again");
+
+    await h.ended(stopped ? () => h.runtime.stopAgent(h.ctx, h.id, SESSION) : undefined);
+    assert.equal(h.spawnRow(h.id, h.other)?.state, state);
+    assert.deepEqual([h.recorded().status, h.recorded().waitingOn], ["open", undefined]);
+    assert.deepEqual(h.shown(), WORKABLE);
+  });
+}
+
+test("a row that waited before the agent is continued for another issue, marked from that issue", options, async (t) => {
+  const h = await waitingOnFinished(t);
+  h.wait(h.other); // a carried row there; it lives in i1
+  assert.equal(h.recorded().status, "waiting");
+  assert.deepEqual(h.shown(), WORKABLE, "nothing runs yet");
+  await h.resume(`there\nIssue: ${h.other} items 1`);
+  assert.deepEqual(h.shown(), WAITS);
+  await h.ended();
+  assert.equal(h.recorded().status, "open");
+  assert.deepEqual(h.shown(), WORKABLE);
+});
+
+test("a wait link in the checklist file counts too, and a row that is only open is not held", options, async (t) => {
+  const h = await waitingOnFinished(t);
+  const path = asksPathFor(h.project, SESSION, h.issue);
+  const file = JSON.parse(readFileSync(path, "utf8"));
+  file.items.find((item: any) => item.ask === "waits").status = "waiting";
+  file.items.find((item: any) => item.ask === "waits").waitingOn = h.id;
+  file.items.find((item: any) => item.ask === "item two").proof = `half of it came from ${h.id}`;
+  await h.resume(`there\nIssue: ${h.other} items 1`);
+  writeFileSync(path, JSON.stringify(file));
+  absorbSessionChecklist(h.project, SESSION, h.issue);
+  assert.deepEqual(h.shown(), WAITS);
+  assert.deepEqual(h.shown("item two"), WORKABLE, "its text names the agent, but it does not wait");
+  await h.ended();
+  assert.deepEqual(h.shown(), WORKABLE);
+});
+
+test("a resume in the same issue that names other rows holds those and the rows that wait on the agent", options, async (t) => {
+  const h = await waitingOnFinished(t);
+  await h.resume("two\nIssue: i1 items 2");
+  h.wait();
+  assert.deepEqual(h.shown(), WAITS);
+  assert.equal(h.shown("item two")[1], false, "the run holds the row it names");
+  assert.deepEqual(h.shown("item one"), WORKABLE, "the row of the earlier run is free");
+  await h.ended();
+  assert.deepEqual(h.shown(), WORKABLE);
+  assert.deepEqual(h.shown("item two"), WORKABLE);
+});
+
+test("a row of another session neither changes nor counts when an agent is continued", options, async (t) => {
+  const h = await waitingOnFinished(t);
+  const foreign = createIssue(h.project, "session-other", "Work elsewhere").issue.id;
+  appendAskItems(h.project, "session-other", foreign, [{ ask: "waits", status: "waiting", waitingOn: h.id }] as any);
+  const before = JSON.stringify(loadIssue(h.project, "session-other", foreign));
+  await h.resume(`there\nIssue: ${h.other} items 1`);
+  assert.deepEqual(h.shown(), WORKABLE, "the row of this session does not wait because another one's does");
+  await h.ended();
+  assert.equal(JSON.stringify(loadIssue(h.project, "session-other", foreign)), before);
+});
+
+test("a standing row stays standing while the agent that its proof names works for another issue", options, async (t) => {
+  const h = await waitingOnFinished(t);
+  for (const status of ["standing", "decision"]) {
+    if (status === "standing") markAskRow(h.project, SESSION, h.issue, { item: "waits", status, proof: `rules by ${h.id}` });
+    else updateQueueItem(h.project, SESSION, { issue: h.issue, ask: "waits" }, (item) => { item.status = status; });
+    rmSync(h.release, { force: true });
+    await h.resume(`there\nIssue: ${h.other} items 1`);
+    assert.deepEqual(h.shown(), [status, false]);
+    await h.ended();
+    assert.deepEqual(h.shown(), [status, false]);
+  }
+});
+
+test("an order line in a fenced block is text: the first one outside it counts", options, async (t) => {
+  const h = await boot(t);
+  appendAskItems(h.project, SESSION, h.issue, ["item one", "item two"].map((ask) => ({ ask, status: "open" })) as any);
+  const { id } = await h.run({ prompt: "order\nIssue: i1 items 1" });
+  const quoted = "The ticket said:\n```\nIssue: i42 items 1\n```\nfix that.";
+  await h.run({ resume: id, prompt: `${quoted}\nIssue: i1 items 2` });
+  assert.deepEqual(h.spawnRow(id)?.items, ["item two"]);
+  assert.equal(h.rows("prompt").at(-1).message, quoted, "the quoted line stays in the text");
+  await h.run({ resume: id, prompt: quoted });
+  assert.deepEqual(h.spawnRow(id)?.items, ["item two"]);
+});
+
+test("an issue that holds only its unsplit request is held by its line without items", options, async (t) => {
+  const h = await boot(t);
+  appendAskItems(h.project, SESSION, h.issue, [{ ask: "item one", status: "open" }] as any);
+  const { id } = await h.run({ prompt: "order\nIssue: i1 items 1" });
+  const other = createIssue(h.project, SESSION, "Unsplit work").issue.id;
+  assert.match(refusedText(await h.call({ resume: id, prompt: `go\nIssue: ${other} items 1` })),
+    /issue i2 has no row 1 \(only its unsplit request is open: "Issue: i2" without items names it\)\./);
+  await h.run({ resume: id, prompt: `go\nIssue: ${other}` });
+  assert.deepEqual(h.spawnRow(id, other)?.items, ["Unsplit work"]);
+});
+
+test("the live agents decide, not a record that a crash left at running", () => {
+  const issues = [{ id: "i1", state: "open", spawns: [{ id: "wf-1-ab", state: "returned" }],
+    items: [{ ask: "Write it", status: "waiting", waitingOn: "wf-1-ab" }] },
+  { id: "i2", state: "open", spawns: [{ id: "wf-1-ab", state: "running" }], items: [] }];
+  const label = (live: string[]) => queueRows({ issues }, { liveSpawnIds: new Set(live) })[0].label;
+  assert.equal(label(["wf-1-ab"]), "waiting");
+  assert.equal(label([]), "open");
+  issues[1].spawns[0].state = "returned";
+  assert.equal(label(["wf-1-ab"]), "open", "its last run is over, the process has not gone yet");
 });
 
 test("text of the main session is never shown as the user's, whatever the user typed before and after", options, async (t) => {

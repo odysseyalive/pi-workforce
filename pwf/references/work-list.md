@@ -48,7 +48,17 @@ rows in place, and absorbs changes made with the `workforce_done` tool.
   keeps its reason in the row so the list shows why it waits. Use `blocked` only when the user
   or the outside world must settle the row. A row waiting on one of our own subagents is not
   blocked: leave it `open` (the running agent holds it) or use status `waiting` with
-  `waitingOn: "<agent spawn id>"`; it becomes workable when that agent's result arrives.
+  `waitingOn: "<agent spawn id>"`; it becomes workable when that agent's result arrives. That
+  holds as well while the agent is continued (`resume`) for another issue: the row waits until that run ends.
+  An agent that holds only some rows has a line `Issue: i1 items 2, 3` in its prompt. A row's number is its
+  place among all rows of its issue, finished ones counted, so it stays when another row closes; the line
+  "Row numbers" in the system prompt gives those of the shown rows, and the list the user reads has none.
+  Only a line that says nothing else is an order. A `resume` whose order names a closed row or a row or an
+  issue that does not exist is refused and changes nothing; a new agent starts all the same, and its start
+  message says what is wrong and which rows it holds. A line that comes near, such as `Issue: i1 items 1-3`,
+  stops nothing and is named in the answer. A line in a fenced block is text, unless the block is the whole
+  prompt. A step loaded from a blueprint whose text is on the list already gets a number in front,
+  `(2) Run the tests`: use that text to tick it.
 
 ## What closes a request
 
