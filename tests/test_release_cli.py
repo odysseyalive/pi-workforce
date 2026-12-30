@@ -772,6 +772,11 @@ class WrapPublishesWhatWasShown(WrapCase):
         self.assertIn("UNTESTED", self.look())
         self.assertIn("the suites did not run on", self.publish(ok=False))
         self.assertEqual(["refs/heads/main"], self.online())
+        self.elsewhere()
+        out = self.look(ok=False)
+        self.assertIn("UNTESTED", out)
+        self.assertEqual(["STOP     main on origin has commits that are missing here"],
+                         re.findall("^STOP [^:]*", out, re.M))
 
     def test_a_git_that_does_not_answer_is_no_yes(self):
         self.write()

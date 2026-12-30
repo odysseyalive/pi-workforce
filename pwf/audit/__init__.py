@@ -2,6 +2,7 @@
 import errno
 import os
 import re
+import stat
 import sys
 from urllib.parse import unquote
 
@@ -104,12 +105,51 @@ def project_folder():
 # Git with at most a gigabyte of memory: a setting or a file in .git can be a link to a device that never
 # ends, and git reads it whole. The limit counts what a program writes to (`-d`), not what it reserves or
 # maps: git-lfs and node reserve far more, and git maps a big pack. Where the system does not hold to it,
-# as on macOS, git runs without a limit.
-GIT = ["/bin/sh", "-c", 'ulimit -d 1048576 2>/dev/null; exec git "$@"', "git"] if os.name == "posix" else ["git"]
+# as on macOS, git runs without a limit. A program that git starts has the same limit, and a node with
+# worker threads needs more than two gigabytes: `ROOMY`, for a command that the user ordered himself.
+LIMITED, ROOMY = 1 << 20, 4 << 20  # in KiB, as `ulimit` counts
 
 
-def git_at(root):
-    """(start of a git command line, environment) to ask the repository at `root`, and no other.
+def limited_git(limit=LIMITED):
+    if os.name != "posix":
+        return ["git"]
+    return ["/bin/sh", "-c", 'ulimit -d %d 2>/dev/null; exec git "$@"' % limit, "git"]
+
+
+GIT = limited_git()
+MAX_REFS = 256 << 20  # bytes, more than two million refs
+
+
+def why_not_ask(root):
+    """What is wrong with the .git at `root`, or None. The limit does not count `packed-refs`, which git maps
+    and reads whole, so its size is looked at first, as `readable` in pwf/plugin/git.ts does. In a worktree
+    or a submodule .git is a file that names the folder; a worktree's folder names the common one."""
+    def named(file, folder, start=b""):
+        with open(os.open(file, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)), "rb") as handle:
+            text = handle.read(1 << 16) if stat.S_ISREG(os.fstat(handle.fileno()).st_mode) else b""
+        if len(text) == 1 << 16 or not text.startswith(start) or not text.rstrip(b"\r\n"):
+            raise ValueError
+        return os.path.realpath(os.path.join(folder, os.fsdecode(text.rstrip(b"\r\n")[len(start):])))
+
+    file = folder = os.path.join(root, ".git")
+    try:
+        if not os.path.isdir(folder):
+            folder = named(file, root, b"gitdir: ")
+        file = os.path.join(folder, "commondir")
+        if os.path.lexists(file):
+            folder = named(file, folder)
+    except (OSError, ValueError):
+        return "%s does not name a folder" % file
+    try:
+        size = os.stat(os.path.join(folder, "packed-refs")).st_size
+    except OSError:
+        return None
+    return "%s/packed-refs is larger than 256 MB" % folder if size > MAX_REFS else None
+
+
+def git_at(root, limit=LIMITED):
+    """(start of a git command line, environment) to ask the repository at `root`, and no other. Where git
+    would take all the memory, the command line is one that fails and says why.
     A .git that came with the project can name programs: a file monitor, hooks, a signature check, the
     fetch of a missing object. None of them starts, and git writes nothing on its own. No switch stops a
     content filter: a `status` or a `diff` of the working tree starts one that the .git names."""
@@ -118,5 +158,9 @@ def git_at(root):
                GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
         env.pop(name, None)
-    return GIT + ["-C", root, "-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit",
+    reason = why_not_ask(root)
+    if reason:
+        return [sys.executable, "-IS", "-c", "import sys; sys.stderr.write(%r); sys.exit(128)" % (
+            "fatal: %s\n" % reason)], env
+    return limited_git(limit) + ["-C", root, "-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit",
             "-c", "core.hooksPath=" + os.devnull, "-c", "log.showSignature=false"], env

@@ -14,7 +14,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "pwf"))
 sys.path.insert(0, os.path.join(ROOT, "pwf", "bin"))
-from audit import checksums, stamp, survey  # noqa: E402
+from audit import checksums, git_at, stamp, survey, why_not_ask  # noqa: E402
 import claude_convert  # noqa: E402
 import handoff_engine  # noqa: E402
 import release_engine  # noqa: E402
@@ -206,26 +206,80 @@ class OwnRepository(unittest.TestCase):
         self.assertIsNone(project.git("ls-remote", "o"))
         self.assertTrue(os.path.exists(self.ran), "only ls-remote may ask the remote")
 
-    def test_git_does_not_take_all_the_memory(self):
-        """Run under a limit of its own, so that a failure does not take the machine down."""
+    def test_ls_remote_starts_no_program_that_an_address_names(self):
+        self.plant('[protocol "ext"]\n\tallow = always\n[remote "o"]\n\turl = "ext::%s"\n')
+        self.assertIsNone(release_engine.Project(self.project).git("ls-remote", "o"))
+        self.quiet("ls-remote")
+
+    def limited(self):
+        """A limit of its own, so that a failure does not take the machine down, and what the largest
+        child has taken so far, in kilobytes."""
         import resource
         soft, hard = resource.getrlimit(resource.RLIMIT_AS)
         most = 3 << 30 if hard == resource.RLIM_INFINITY else min(3 << 30, hard)
         resource.setrlimit(resource.RLIMIT_AS, (most, hard))
         self.addCleanup(resource.setrlimit, resource.RLIMIT_AS, (soft, hard))
+        return lambda: resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+
+    def test_git_does_not_take_all_the_memory(self):
+        most = self.limited()
+        branch = os.path.join(self.project, ".git", read(os.path.join(self.project, ".git", "HEAD")).split()[1])
+        os.remove(branch)
+        os.symlink("/dev/zero", branch)
+        before = most()
+        self.assertEqual(0, survey.git_info(self.project)["commits"])
+        self.assertLess(before, most(), "git read the branch")
+        self.assertLess(most(), (1 << 20) * 1.1, "kilobytes")
         os.symlink("/dev/zero", os.path.join(self.project, ".git", "commondir"))
-        before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-        # First, so that the memory of the others does not hide its own.
-        self.assertTrue(handoff_engine.tracked(os.path.join(self.project, ".pi", "workforce", "jobs", "handoff-1")))
-        most = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-        self.assertLess(before, most, "pwf handoff asked git")
-        self.assertLess(most, (1 << 20) * 1.1, "kilobytes, pwf handoff")
-        self.assertFalse(survey.git_info(self.project)["present"])
         subprocess.call([sys.executable, os.path.join(ROOT, "pwf", "bin", "wf-map"), "--root", self.project,
                          "--topic", "one"], stdout=subprocess.DEVNULL)
-        most = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-        self.assertLess(before, most)
-        self.assertLess(most, (1 << 20) * 1.1, "kilobytes")
+        self.assertLess(most(), (1 << 20) * 1.1, "kilobytes, wf-map")
+
+    def refused(self, reason, project=None):
+        """Nobody asks git at the project, and /wrap says why."""
+        project = project or self.project
+        asked = release_engine.Project(project)
+        self.assertIsNone(asked.git("rev-parse", "HEAD"))
+        self.assertIn(reason, asked.error)
+        self.assertFalse(survey.git_info(project)["present"])
+        os.makedirs(os.path.join(project, ".pi", "workforce", "jobs", "handoff-1"), exist_ok=True)
+        self.assertTrue(handoff_engine.tracked(os.path.join(project, ".pi", "workforce", "jobs", "handoff-1")))
+
+    def test_a_vast_list_of_refs_is_not_read(self):
+        self.limited()
+        tree = os.path.join(self.tmp, "tree")
+        git(self.project, "worktree", "add", "-q", tree)
+        refs = os.path.join(self.project, ".git", "packed-refs")
+        for size, answers in ((256 << 20, True), ((256 << 20) + 1, False), (8 << 30, False)):
+            for root in (self.project, tree):
+                with open(refs, "wb") as handle:
+                    handle.truncate(size)
+                if answers:
+                    self.assertIsNone(why_not_ask(root))
+                else:
+                    self.refused("packed-refs is larger than 256 MB", root)
+        os.remove(refs)
+        for root in (self.project, tree):
+            self.assertRegex(release_engine.Project(root).git("rev-parse", "HEAD"), r"\A[0-9a-f]{40,64}\n\Z")
+
+    def test_a_git_folder_that_cannot_be_found_is_not_asked(self):
+        most = self.limited()
+        before = most()
+        common = os.path.join(self.project, ".git", "commondir")
+        os.symlink("/dev/zero", common)
+        self.refused("commondir does not name a folder")
+        self.assertLess(most(), before + (200 << 10), "kilobytes")
+        os.remove(common)
+        for text in ("", "\n", ".\0/x\n", "x" * (1 << 16)):
+            write(self.project, ".git/commondir", text)
+            self.refused("commondir does not name a folder")
+        os.remove(common)
+        os.mkfifo(common)
+        self.refused("commondir does not name a folder")
+        tree = os.path.join(self.tmp, "tree")
+        os.mkdir(tree)
+        write(tree, ".git", "somewhere\n")
+        self.refused(".git does not name a folder", tree)
 
     def lfs(self):
         """What `git lfs install` writes in the user's own settings, and a big file in the project."""
@@ -251,6 +305,19 @@ class OwnRepository(unittest.TestCase):
         with open(self.user, "a") as handle:
             handle.write('[filter "f"]\n\tclean = node %s\n\trequired = true\n' % os.path.join(self.tmp, "same.js"))
         self.assertEqual("3 uncommitted", self.released()[1])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_a_filter_with_worker_threads_works_in_a_release(self):
+        write(self.tmp, "worker.js", 'new (require("worker_threads").Worker)("1", {eval: true})'
+                                     '.on("exit", () => process.stdin.pipe(process.stdout));\n')
+        with open(self.user, "a") as handle:
+            handle.write('[filter "f"]\n\tclean = node %s\n\trequired = true\n' % os.path.join(self.tmp, "worker.js"))
+        self.assertEqual("3 uncommitted", self.released()[1])
+
+    def test_only_a_release_gives_git_more_room(self):
+        command, env = git_at(self.project)
+        said = subprocess.check_output(command + ["-c", "alias.x=!ulimit -d", "x"], env=env).decode()
+        self.assertEqual("1048576", said.strip())
 
     def test_the_release_note_does_not_take_a_silent_git_for_an_answer(self):
         silent = "not known: git gave no answer"

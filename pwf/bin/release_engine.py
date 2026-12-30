@@ -3,7 +3,7 @@ import os as _os, sys as _sys
 _pkg = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
 if _pkg not in _sys.path:
     _sys.path.insert(0, _pkg)
-from audit import git_at, git_root, ledger, pwf_command as pwf_cmd
+from audit import LIMITED, ROOMY, git_at, git_root, ledger, pwf_command as pwf_cmd
 
 """pwf release - cut a version and write the note from git subjects.
 
@@ -98,12 +98,15 @@ class Project(object):
         """Output, or None when git fails."""
         if self.own is None:
             return None
-        command, env = git_at(self.own)
+        # A `status` starts the user's own content filters, and they need room.
+        command, env = git_at(self.own, ROOMY if args[0] == "status" else LIMITED)
         if args[0] == "ls-remote":
             # The one question for the remote. All others go without a way to it, as `git_at` has it.
             env.pop("GIT_ALLOW_PROTOCOL")
             if "GIT_ALLOW_PROTOCOL" in os.environ:
                 env["GIT_ALLOW_PROTOCOL"] = os.environ["GIT_ALLOW_PROTOCOL"]
+            # An address can be a command, and the project's settings can allow that.
+            command = command + ["-c", "protocol.ext.allow=never"]
         inside = ["-C", os.path.relpath(self.root, self.own)]
         code, out, self.error = ask(command + inside + list(args), self.root, env)
         return out if code == 0 else None
@@ -366,6 +369,8 @@ def state(root):
             " %d later commit%s here." % (rest, " stays" if rest == 1 else "s stay") if rest else ""))
     if project.untested:
         there = project.online.get("refs/heads/" + project.target)
+        # What someone else pushed and is not here yet has its STOP already.
+        there = there and project.git("rev-parse", "-q", "--verify", there + "^{commit}") and there
         others = (project.commits(project.seen + ".." + there) if project.seen and there else None) or []
         print("UNTESTED    the suites did not run on what would go online.%s" % (
             " Commits of others in it:" if others else ""))
