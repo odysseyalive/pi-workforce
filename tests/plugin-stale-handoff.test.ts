@@ -145,6 +145,17 @@ test("a commit that was left or replaced is not in the history, and no log of it
   assert.equal(staleHandoffLine(project), lost("handoff-1", before.slice(0, 12)));
 });
 
+test("a clone that borrows its objects gets no line", { concurrency: false }, (t) => {
+  const { root, project, head } = setup(t);
+  commit(project);
+  for (const [name, line] of [["--no-hardlinks", one("handoff-1", head.slice(0, 12))], ["--shared", ""]]) {
+    const clone = join(root, name);
+    git(root, "clone", "-q", name, project, `./${name}`);
+    job(clone, "handoff-1", head);
+    assert.equal(staleHandoffLine(clone), line, name);
+  }
+});
+
 test("a history that cannot be read is silence", { concurrency: false }, (t) => {
   const { project, head } = setup(t);
   const middle = commit(project);

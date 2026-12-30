@@ -102,6 +102,7 @@ pwf/plugin/checklist.ts	0644
 pwf/plugin/child-model.ts	0644
 pwf/plugin/child-stuck.ts	0644
 pwf/plugin/classify.ts	0644
+pwf/plugin/code-origin.ts	0644
 pwf/plugin/config.ts	0644
 pwf/plugin/deny-rules.ts	0644
 pwf/plugin/directives.ts	0644
@@ -109,6 +110,7 @@ pwf/plugin/dispatch.ts	0644
 pwf/plugin/dispatch-guard.ts	0644
 pwf/plugin/evaluators.ts	0644
 pwf/plugin/gate.ts	0644
+pwf/plugin/git.ts	0644
 pwf/plugin/guards.ts	0644
 pwf/plugin/handoff-model.ts	0644
 pwf/plugin/handoff.ts	0644

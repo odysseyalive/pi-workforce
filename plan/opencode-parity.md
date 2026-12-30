@@ -385,3 +385,7 @@ Left out: the search of the home memory stores and the notice after a memory wri
 that Pi stays out of those stores and that only the small part for Pi's own memory file is built. That
 the notice is left out follows from this choice. Claude Workforce itself reminds the user to carry such
 rules into the project.
+
+## Whose code is in a file: one difference to the source — 2026-12-30
+
+Pi reports only a file with both human and AI lines, the source every file. The two development sessions agreed on this, not the user: it avoids notes that say little, and does not hold up unmarked AI code as the example to follow.

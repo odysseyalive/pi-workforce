@@ -1,0 +1,20 @@
+{
+  "about": "The mark of an AI commit that Workforce for Claude Code, OpenCode and Pi share, in its JavaScript form (flags i and m), and lines that it must and must not match.",
+  "js": "^(?:Co-Authored-By:[ \\t]*Claude\\b(?:[^<\\n\\r\\u2028\\u2029]*<noreply@anthropic\\.com>|(?: Code)?(?: (?:Opus|Sonnet|Haiku|Fable|Instant|[0-9.]+))+(?: \\([^)\\n\\r\\u2028\\u2029]*\\))?(?: <[^>\\n\\r\\u2028\\u2029]*>)?)[ \\t]*$|Claude-Session:[ \\t]*https://claude\\.ai/|(?:[^\\w\\s]{1,4} )?Generated with \\[Claude Code\\](?:\\(|[ \\t]*$))",
+  "match": [
+    "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+    "Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>",
+    "Co-Authored-By: Claude Sonnet 4.5",
+    "Claude-Session: https://claude.ai/code/session_x",
+    "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+    "Generated with [Claude Code](https://claude.ai/code)"
+  ],
+  "no_match": [
+    "Stop adding Co-Authored-By: Claude trailers",
+    "Co-Authored-By: Claude Dupont <claude@example.com>",
+    "Co-Authored-By: Claudette <noreply@anthropic.com>",
+    "Co-Authored-By: Claude <claude@users.noreply.github.com>",
+    "Fix: Generated with [Claude Code] is printed twice",
+    "See Claude-Session: https://claude.ai/ for details"
+  ]
+}

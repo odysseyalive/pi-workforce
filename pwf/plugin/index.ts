@@ -25,6 +25,7 @@ import { blockerScope, blockingSenses, claimWidenFire, correctionText, decide as
 import { listInstruments, unusedInstruments, usedSources } from "./instruments.ts";
 import { registerBashToolOverride } from "./bash-tool.ts";
 import { screenText, splitQuoted } from "./short-text.ts";
+import { registerCodeOrigin } from "./code-origin.ts";
 import { registerGuards } from "./guards.ts";
 import { registerClaudeHooks } from "./hooks.ts";
 import { registerClaudeSessionHooks, registerClaudeStopHooks } from "./session-hooks.ts";
@@ -320,6 +321,7 @@ function start(pi: ExtensionAPI): void {
     getLiveAgentPids: () => subagentRuntime.liveAgentPids(),
     getLiveAgents: () => subagentRuntime.liveAgents(),
   });
+  registerCodeOrigin(pi);
   pi.on("session_start", async (_event, ctx) => {
     await registerBashToolOverride(pi, ctx?.cwd ?? process.cwd());
   });

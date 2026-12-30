@@ -70,7 +70,7 @@ With the path of a handoff: load its rows onto the work list, switch to its mode
 
 Without a path, or with another wish (`/handoff update PATH`), the text goes to the handoff skill: it writes a handoff, or picks up the newest one.
 
-When an open handoff in the list of job folders names another commit than the project's current one in its `head:` line, the main session's prompt says so after that list: which commit it was written at, and that there are newer ones, or that the current commit's history does not hold it. Agents do not get that line. A handoff that came with the project is left out there: the list of job folders marks it as `came with the project or may have`, and it is never named as the newest one to pick up. Only a folder name of letters, digits, `.`, `_` and `-` is listed. `pwf handoff origin <folder>` says the same for one folder: exit 0 written here, 3 came with the project or git cannot rule it out, 2 not a job folder. The line on outdated handoffs is left out when git, a commit of the project or the `head:` line is missing, or when `.pi/workforce/jobs` or the handoff is reached through a symlink.
+When an open handoff in the list of job folders names another commit than the project's current one in its `head:` line, the main session's prompt says so after that list: which commit it was written at, and that there are newer ones, or that the current commit's history does not hold it. Agents do not get that line. A handoff that came with the project is left out there: the list of job folders marks it as `came with the project or may have`, and it is never named as the newest one to pick up. Only a folder name of letters, digits, `.`, `_` and `-` is listed. `pwf handoff origin <folder>` says the same for one folder: exit 0 written here, 3 came with the project or git cannot rule it out, 2 not a job folder. The line on outdated handoffs is left out when git, a commit of the project or the `head:` line is missing, when the repository borrows objects from another one (`git clone --shared` or `--reference`), or when `.pi/workforce/jobs` or the handoff is reached through a symlink.
 
 ### The model of a handoff
 
@@ -365,6 +365,30 @@ To stop tracking records that are committed already, run this in the project fol
 ```bash
 (cd .pi/workforce && git rm -r -q --cached --ignore-unmatch -- asks children gate issues jobs jury ledger owners widen last-good/asks last-good/row-states)
 ```
+
+## Whose code is in a file
+
+After the first successful `edit` or `write` of a file with both human and AI lines, its result says once per session which are which, by the marks in the commit messages, because human code decides how new code in a file is written:
+
+```text
+[workforce] By commit marks in git, this file as it is now: human lines 1-40, 52; AI lines 41-51; other lines are not committed or not marked. Write new code the way the human lines do.
+```
+
+At most five ranges are named for each kind. Agents hear it in their own sessions. A file with lines of one kind only gets no report; blank lines and lone brackets do not count as a kind. Nor does a file that is new, renamed since the last commit, binary, over 5 MiB or 10,000 lines, or outside the project.
+
+An AI commit is one whose message has a line that starts with `Co-Authored-By: Claude` and goes on with a model name or `<noreply@anthropic.com>`, with `Claude-Session: https://claude.ai/`, or with `Generated with [Claude Code]`, or that is a subject alone in the form of Pi's auto-commit example: `[pi] ` and at most 50 characters, or 50 and `...`. A person's `[pi] Add GPIO support` without a text below it looks the same and counts as AI. Of a message over 20,000 characters only the end is looked at.
+
+Unmarked commits before the first AI commit count as human. So AI code that was committed without a mark in that time can be named as the lines to follow. Later unmarked commits count as neither. A project settles those in `.pi/workforce/code-origin.json`:
+
+```json
+{"unmarked_after_ai": "human"}
+```
+
+The other value is `"ai"`. A file that says anything else is ignored, and you are told once. In a shallow clone, what came before the oldest commit is unknown.
+
+Git runs with settings that keep programs named in the project's own `.git` from starting, and has 2 seconds in all. A file for which that is not enough gets no report until Pi starts again; when it is the history that takes too long, no file of that repository does. There is no report either in a repository that borrows objects from another one (`git clone --shared` or `--reference`), or whose `blame.ignoreRevsFile` names more than eight files or one that is missing or not a regular file, nor when the checks before git take over 0.3 seconds. The commits listed in that file are not passed over here. `PI_WORKFORCE_CODE_ORIGIN=off` turns the report off.
+
+Every git that the plugin itself starts, for this report or another check, gets at most 1 GiB of memory; without `/bin/sh`, as on Windows, or where the system does not hold to such a limit, it runs without one.
 
 ## Org/audit commands
 

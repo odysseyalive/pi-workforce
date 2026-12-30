@@ -1,9 +1,9 @@
 /** Says when an open handoff names another commit than HEAD, ported from opencode-workforce stale.js.
  * Whatever cannot be read or asked is silence: this check never holds up a prompt. */
 import { realpathSync } from "node:fs";
-import { askAtRoot, gitAtRoot, gitRoot, keyValue } from "./handoff-model.ts";
+import { askAtRoot, GIT_FAILED, gitAtRoot, gitRoot, readable } from "./git.ts";
+import { keyValue } from "./handoff-model.ts";
 import { jobFolders, jobState, startOfJob } from "./heal.ts";
-import { GIT_FAILED } from "./removal-check.ts";
 
 const NAMED = 5;
 
@@ -36,7 +36,7 @@ export function staleHandoffLine(cwd: string, only?: string[]): string {
     const top = realpathSync(cwd);
     const open = openHandoffs(top).filter((row) => only?.includes(row.name) ?? true);
     const root = open.length ? gitRoot(top) : undefined;
-    if (!root) return "";
+    if (!root || !readable(root)) return "";
     const current = gitAtRoot(root, left(), "rev-parse", "--verify", "HEAD");
     if (!/^[0-9a-f]{40,64}$/.test(current)) return "";
     const known = new Map<string, boolean>();
