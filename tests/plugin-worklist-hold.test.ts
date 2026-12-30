@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOLD_LINE, reminderLine } from "../pwf/plugin/checklist.ts";
 import { absorbSessionChecklist, createIssue, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, queueForSession } from "../pwf/plugin/issues.ts";
-import { missingFromOrder } from "../pwf/plugin/peer.ts";
+import { heldNote, missingFromOrder, orderRows } from "../pwf/plugin/peer.ts";
 import { WAITING, workable } from "../pwf/plugin/queue.ts";
 import { fakeSession } from "./jury-host.ts";
 
@@ -819,10 +819,16 @@ test("a held row keeps its place among the numbers, and is offered to no agent b
   assert.equal(d.status(WORK), "held");
   const ledger = () => ({ issues: loadSessionIssues(d.project, d.session) });
   assert.match(missingFromOrder("Issue: i1 items 9", ledger()), /\(open: i1 1 = Rename the loader; i1 3 = Fix the parser\)$/);
+  const note = (order: string) => heldNote(order, ledger(), orderRows(order, ledger()));
+  const waits = "Waiting for the user, so no agent works on it before his go: i1 2 = Delete the old branch.";
+  assert.equal(note("Issue: i1 items 2, 3"), `It holds i1 2 = Delete the old branch; i1 3 = Fix the parser. ${waits}`);
+  assert.equal(note("Issue: i1"), waits, "the whole request");
+  assert.equal(note("Issue: i1 items 3"), "It holds i1 3 = Fix the parser.");
   await d.done("Rename the loader", "done");
   await d.reply("The loader is renamed.");
   assert.match(await numbers("go"), /i1 2 = Delete the old branch; i1 3 = Fix the parser/);
   assert.equal(missingFromOrder("Issue: i1 items 2, 3", ledger()), "");
+  assert.equal(note("Issue: i1 items 2, 3"), "It holds i1 2 = Delete the old branch; i1 3 = Fix the parser.", "freed");
 });
 
 test("a held message that is split keeps its place, and nothing is demanded for its rows before the go", SERIAL, async (t) => {

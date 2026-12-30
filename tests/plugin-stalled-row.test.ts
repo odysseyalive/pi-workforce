@@ -381,6 +381,32 @@ test("a row that does not move when the cap is reached: the user has the choice,
   }
 });
 
+test("one row did not move and the next is done when the cap is reached: the user has the choice all the same", { concurrency: false, timeout: 20000 }, async (t) => {
+  const { project } = isolated(t);
+  process.env.PI_WORKFORCE_LOOP_CAP = "4"; // the plan and the work order of both rows
+  const session = "ses-capped-moved";
+  try {
+    const host = await createHost(project, session);
+    await host.emit("input", { source: "interactive", text: "Implement calc and add its unittest file." });
+    await writeChecklist(host, project, session, "i1", [{ ask: ROW, status: "open" }, { ask: "Write calc.py", status: "open" }], "c-two");
+    for (const text of ["Plan the unittest.", "Doing the unittest.", "Plan calc.", "Doing calc."]) {
+      const event = turnEnd(text);
+      const result = await host.emit("turn_end", event);
+      assert.deepEqual(customEntries(result, event).map((entry: any) => entry.customType).filter((type: string) => type !== "workforce-work-list"),
+        ["workforce-loop"], text);
+    }
+    await writeChecklist(host, project, session, "i1", [{ ask: ROW, status: "open" }, { ask: "Write calc.py", status: "done" }], "c-done");
+    const event = turnEnd("calc.py is written.");
+    const result = await host.emit("turn_end", event);
+    assert.equal(result?.continue, true);
+    assert.deepEqual(customEntries(result, event).map((entry: any) => entry.customType).filter((type: string) => type !== "workforce-work-list"),
+      ["workforce-cap"]);
+    await host.shutdown();
+  } finally {
+    delete process.env.PI_WORKFORCE_LOOP_CAP;
+  }
+});
+
 test("L1(d) a row that still does not move is handed out and named once, then the loop stops", { concurrency: false, timeout: 20000 }, async (t) => {
   const { root, agent, project } = isolated(t);
   installAgent(agent, "coder");

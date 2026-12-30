@@ -262,21 +262,27 @@ export function orderRows(prompt: string, ledger: OrderLedger): { issue: string;
 }
 
 /** For the answer to a call whose order line names row numbers, or is wrong: what is wrong, and the rows that
- * the agent holds, by name. A number that was counted in another way shows there. `held` is null for a
- * continued agent whose prompt names no rows. */
+ * the agent holds, by name. A number that was counted in another way shows there. A row that waits for the
+ * user is named as such: he told us to hold it. `held` is null for a continued agent whose prompt names no
+ * rows. */
 export function heldNote(prompt: string, ledger: OrderLedger, held: { issue: string; items: string[] | null } | null): string {
   const wrong = [...idleOrderLines(prompt), missingFromOrder(prompt, ledger)].filter(Boolean).join("; ");
-  const named = orderNumbers(orderLine(prompt));
-  if (!wrong && !named.length) return "";
+  const line = orderLine(prompt);
+  const named = orderNumbers(line);
+  const issue = (ledger?.issues ?? []).find((row) => row && row.id === held?.issue);
+  const numbers = numberedRows(issue);
+  const waits = !line || !held ? [] : numbers.map((row, index) => ({ number: index + 1, row })).filter(({ row }) =>
+    isUserHeld(row) && (!held.items || held.items.some((ask) => ask.slice(0, 200) === String(row.ask).slice(0, 200))));
+  if (!wrong && !named.length && !waits.length) return "";
   const note = wrong && `Note: ${wrong}. `;
   if (!held) return `${note}It keeps the rows it had.`;
-  const issue = (ledger?.issues ?? []).find((row) => row && row.id === held.issue);
-  const numbers = numberedRows(issue);
   const rows = (held.items ?? []).map((ask) => {
     const same = numbers.flatMap((row, index) =>
       String(row.ask).slice(0, 200) === ask.slice(0, 200) ? [{ number: index + 1, row }] : []);
     const open = same.filter(({ row }) => !itemDone(row));
     return open.find(({ number }) => named.includes(number)) ?? open[0] ?? same[0] ?? { number: 0, row: { ask } };
   });
-  return `${note}It holds ${rows.length ? listed(held.issue, rows) : "no row of the list"}.`;
+  const holds = named.length || wrong ? `It holds ${rows.length ? listed(held.issue, rows) : "no row of the list"}.` : "";
+  return [note + holds, waits.length ? `Waiting for the user, so no agent works on it before his go: ${listed(held.issue, waits)}.` : ""]
+    .filter(Boolean).join(" ");
 }
