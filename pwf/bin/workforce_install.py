@@ -668,6 +668,9 @@ def command_cli(argv=None):
     if argv and argv[0] == "handoff":
         import handoff_engine
         return handoff_engine.run(argv[1:])
+    if argv and argv[0] == "memory":
+        import memory_engine
+        return memory_engine.run(argv[1:])
     if argv and argv[0] in {"version", "--version", "-v"}:
         print("pwf %s" % ((ROOT / "VERSION").read_text(encoding="utf-8").strip()
                           if (ROOT / "VERSION").exists() else "unknown"))
@@ -709,7 +712,7 @@ def command_cli(argv=None):
         import org_engine
         return org_engine.org_cli(["legacy"] + argv[1:])
     parser = argparse.ArgumentParser(prog="pwf", description="Pi Workforce project utility",
-                                             epilog="commands: version verify install uninstall update doctor release handoff roster org issues ledger flags jury checksums audit conform companion ratchet stamp hire retire lint preflight hooks map personnel checkrun skill-match passages census legacy convert")
+                                             epilog="commands: version verify install uninstall update doctor release handoff memory roster org issues ledger flags jury checksums audit conform companion ratchet stamp hire retire lint preflight hooks map personnel checkrun skill-match passages census legacy convert")
     subparsers = parser.add_subparsers(dest="command")
     for name in ["verify", "install", "uninstall"]:
         sub = subparsers.add_parser(name)

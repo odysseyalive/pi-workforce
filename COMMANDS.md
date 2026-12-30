@@ -389,7 +389,18 @@ PWF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf"
 "$PWF" release --review --bump patch|minor|major
 "$PWF" handoff check|render|origin <folder>
 "$PWF" handoff load <folder> --asks <file> [--tracked-ok]
+"$PWF" memory [--project DIR]
+"$PWF" memory applied <hash> --file AGENTS.md --words "<quoted words>" [--project DIR]
+"$PWF" memory again <hash>... [--project DIR]
 ```
+
+`memory` lists each line of `.pi/workforce/memory.json` with a short hash and `applied` or `not applied`. `applied` records, for one line, the words in the project's rules file that hold the rule, so that it is no longer sent with every request; `again` takes that back. It refuses a hash that is unknown or fits two lines, words that the file does not hold or that are shorter than 10 characters, and every file but the one that Pi loads from the project's folder. That is the first of `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md` and `CLAUDE.MD`; it is only read. A link counts when it leads to another of these files in the same folder (name the link, as Pi does), and is refused otherwise. Line breaks and repeated blanks do not matter when the words are compared.
+
+At the start of each run the plugin looks for the words in the context files that Pi loaded and in the file as it is now, and sends the line when either does not hold them: after an edit, on another branch, or with `--no-context-files`. Pi loads context files when a session starts, so after a new rule in that file the line stops with `/reload` or the next session. The words are compared as text: a rule that was turned into its opposite around them still counts as held.
+
+The record, `.pi/workforce/carried-memory/ledger.json`, holds the sha256 of the line, the date, the file and the words, and git ignores it. A changed line is sent again. A record that is damaged, larger than 1 MB or behind a link is reported, every line is sent, and the command does not write until you have moved it away. A `memory.json` that is damaged or larger than 1 MB is reported and nothing of it is sent.
+
+Exit 1 (`memory.json` or the record is damaged, a link, too large or cannot be written) and exit 2 (wrong arguments, hash, file or words) change nothing. Exit 3 says that the record was written and only the output failed.
 
 `legacy` is dry-run by default and reads only project `.claude/`; `--apply` writes non-conflicting `.pi/` targets and a report. `stamp` refuses differing overwrite without `--force`. `ratchet` refuses recorded count regressions. `hire` never overwrites an existing handbook and rejects model/thinking fields; `--work` says which of your picks the agent uses in multi mode. `release` cuts `VERSION` from commit subjects without rewriting an existing note; `handoff` validates/render/loads versioned `items.json`.
 

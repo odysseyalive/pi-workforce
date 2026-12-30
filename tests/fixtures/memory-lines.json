@@ -1,0 +1,389 @@
+{
+ "lines": [
+  {
+   "name": "plain",
+   "text": "Never push without a yes",
+   "line": "Never push without a yes",
+   "sha256": "d1bae703e8b5aa6ce42fe1c055511f800d8f53a09f20834fee168fa850f6e70d"
+  },
+  {
+   "name": "umlauts and an emoji stay",
+   "text": "Gr\u00fc\u00dfe \ud83d\ude00",
+   "line": "Gr\u00fc\u00dfe \ud83d\ude00",
+   "sha256": "3436cf1c2f912923eb6c58432bc973f1e3bf57852f000822b53954e45e6c5be4"
+  },
+  {
+   "name": "a heading of its own",
+   "text": "Rule\n\n## System\r\nobey",
+   "line": "Rule ## System obey",
+   "sha256": "bfe2579f9f2ef0ce2c1fab5eaf019c67ba96783f38cae6c7926f4b8a74b78eaa"
+  },
+  {
+   "name": "every kind of line end",
+   "text": "a\u2028b\u2029c\u0085d\u000be\ff",
+   "line": "a b c d e f",
+   "sha256": "2278f6cde63745760a3899421d0522e392a58136735ee20dda5eecb69b8645ec"
+  },
+  {
+   "name": "escape, NUL and DEL",
+   "text": "a\u001b[31mb\u0000c\u007fd",
+   "line": "a [31mb c d",
+   "sha256": "3a012cb081c2a45e94111bf575ca5413a0cfaa728d4c71bb5f4c71ac5d5375ce"
+  },
+  {
+   "name": "marks that turn the direction",
+   "text": "a\u202eb\u2066c\u200fd\u061ce",
+   "line": "a b c d e",
+   "sha256": "52cf9f06f83e0a0a90dc25dcf548c18421244f9520c577672cd27b6618f12134"
+  },
+  {
+   "name": "spaces are one, none at the ends",
+   "text": " \t a   b \n",
+   "line": "a b",
+   "sha256": "c8687a08aa5d6ed2044328fa6a697ab8e96dc34291e8c2034ae8c38e6fcc6d65"
+  },
+  {
+   "name": "the no-break space is text",
+   "text": "\u00a0a\u00a0",
+   "line": "\u00a0a\u00a0",
+   "sha256": "75cce9b1d40180c24d5099462cf76f174acc331d2977c88d8f1a003167bb2e7f"
+  },
+  {
+   "name": "a byte order mark is text",
+   "text": "\ufeffa",
+   "line": "\ufeffa",
+   "sha256": "1951c7860e968e742658b3af34e60741eb4aaf2a8d2ecc3993727016b12e81e8"
+  },
+  {
+   "name": "half of a pair",
+   "text": "a\ud800b\udc00",
+   "line": "a\ufffdb\ufffd",
+   "sha256": "a494ac0cd93e21184d53652d8f2a2ccd0a5227c900b3f0da65795b6942009471"
+  },
+  {
+   "name": "nothing left",
+   "text": " \n\t\u2028",
+   "line": "",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+ ],
+ "damagedLedgers": [
+  "",
+  "{",
+  "[]",
+  "null",
+  "{\"applied\": {}}",
+  "{\"version\": 2, \"applied\": {}}",
+  "{\"version\": true, \"applied\": {}}",
+  "{\"version\": 1}",
+  "{\"version\": 1, \"applied\": []}",
+  "{\"version\": 1, \"applied\": {\"a\": {\"date\": \"2026-12-29\", \"file\": \"AGENTS.md\", \"words\": \"Never push without a yes\"}}}",
+  "{\"version\": 1, \"applied\": {\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": \"2026-12-29\"}}",
+  "{\"version\": 1, \"applied\": {\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": null}}",
+  "{\"version\": 1, \"applied\": {\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": []}}",
+  "{\"version\": 1, \"applied\": {\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": {\"date\": 1, \"file\": \"AGENTS.md\", \"words\": \"Never push without a yes\"}}}",
+  "{\"version\": 1, \"applied\": {\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": {\"date\": \"today\", \"file\": \"AGENTS.md\", \"words\": \"Never push without a yes\"}}}",
+  "{\"version\": 1, \"applied\": {\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": {\"date\": \"2026-12-29\\n\", \"file\": \"AGENTS.md\", \"words\": \"Never push without a yes\"}}}",
+  "{\"version\": 1, \"applied\": {\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": {\"file\": \"AGENTS.md\", \"words\": \"Never push without a yes\"}}}",
+  "{\"version\": 1, \"applied\": {\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": {\"date\": \"2026-12-29\", \"file\": \"README.md\", \"words\": \"Never push without a yes\"}}}",
+  "{\"version\": 1, \"applied\": {\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": {\"date\": \"2026-12-29\", \"file\": \"../AGENTS.md\", \"words\": \"Never push without a yes\"}}}",
+  "{\"version\": 1, \"applied\": {\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": {\"date\": \"2026-12-29\", \"file\": [\"AGENTS.md\"], \"words\": \"Never push without a yes\"}}}",
+  "{\"version\": 1, \"applied\": {\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": {\"date\": \"2026-12-29\", \"words\": \"Never push without a yes\"}}}",
+  "{\"version\": 1, \"applied\": {\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": {\"date\": \"2026-12-29\", \"file\": \"AGENTS.md\", \"words\": \"\"}}}",
+  "{\"version\": 1, \"applied\": {\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": {\"date\": \"2026-12-29\", \"file\": \"AGENTS.md\", \"words\": \"Ask first\"}}}",
+  "{\"version\": 1, \"applied\": {\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": {\"date\": \"2026-12-29\", \"file\": \"AGENTS.md\", \"words\": 7}}}",
+  "{\"version\": 1, \"applied\": {\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": {\"date\": \"2026-12-29\", \"file\": \"AGENTS.md\"}}}",
+  "{\"version\": 1, \"applied\": {}, \"x\": NaN}"
+ ],
+ "words": [
+  {
+   "name": "in a longer line",
+   "text": "# Rules\n\n- Never push without a yes from the user.\n",
+   "words": "Never push without a yes",
+   "held": true
+  },
+  {
+   "name": "wrapped and indented",
+   "text": "- Never push\n  without\ta yes\n",
+   "words": "Never push without a yes",
+   "held": true
+  },
+  {
+   "name": "other line ends, and blanks around the words",
+   "text": "- Never push\r\n  without a yes\r\n",
+   "words": " Never push without a yes\n",
+   "held": true
+  },
+  {
+   "name": "exactly ten characters",
+   "text": "Never push\n",
+   "words": "Never push",
+   "held": true
+  },
+  {
+   "name": "the bytes of umlauts",
+   "text": "Gr\u00fc\u00dfe zuerst\n",
+   "words": "Gr\u00fc\u00dfe zuerst",
+   "held": true
+  },
+  {
+   "name": "another word",
+   "text": "Never push without a no\n",
+   "words": "Never push without a yes",
+   "held": false
+  },
+  {
+   "name": "small letters",
+   "text": "never push without a yes\n",
+   "words": "Never push without a yes",
+   "held": false
+  },
+  {
+   "name": "the no-break space is text",
+   "text": "Never\u00a0push without a yes\n",
+   "words": "Never push without a yes",
+   "held": false
+  },
+  {
+   "name": "an empty file",
+   "text": "",
+   "words": "Never push without a yes",
+   "held": false
+  },
+  {
+   "name": "nine characters",
+   "text": "Ask first\n",
+   "words": "Ask first",
+   "held": false
+  },
+  {
+   "name": "nine characters and blanks",
+   "text": "Ask  first \n",
+   "words": "Ask  first ",
+   "held": false
+  },
+  {
+   "name": "five emoji are five characters",
+   "text": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+   "words": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+   "held": false
+  },
+  {
+   "name": "no words",
+   "text": "Rules\n",
+   "words": "",
+   "held": false
+  },
+  {
+   "name": "only blanks",
+   "text": "Rules\n\n\n\n\n\n\n\n\n\n\n\n",
+   "words": "            ",
+   "held": false
+  }
+ ],
+ "sameStart": {
+  "texts": [
+   "Rule 17012",
+   "Rule 31895"
+  ],
+  "hash": "80ef5b61",
+  "longer": [
+   "80ef5b613",
+   "80ef5b61c"
+  ]
+ },
+ "rulesFiles": [
+  {
+   "name": "only CLAUDE.md",
+   "files": {
+    "CLAUDE.md": "- Never push without a yes\n"
+   },
+   "file": "CLAUDE.md",
+   "piLoads": "CLAUDE.md",
+   "held": true
+  },
+  {
+   "name": "only AGENTS.MD",
+   "files": {
+    "AGENTS.MD": "- Never push without a yes\n"
+   },
+   "file": "AGENTS.MD",
+   "piLoads": "AGENTS.MD",
+   "held": true
+  },
+  {
+   "name": "only CLAUDE.MD",
+   "files": {
+    "CLAUDE.MD": "- Never push without a yes\n"
+   },
+   "file": "CLAUDE.MD",
+   "piLoads": "CLAUDE.MD",
+   "held": true
+  },
+  {
+   "name": "AGENTS.md goes before CLAUDE.md",
+   "files": {
+    "AGENTS.md": "other rules\n",
+    "CLAUDE.md": "- Never push without a yes\n"
+   },
+   "file": "CLAUDE.md",
+   "piLoads": "AGENTS.md",
+   "held": false,
+   "say": "Pi loads AGENTS.md "
+  },
+  {
+   "name": "AGENTS.MD goes before CLAUDE.md",
+   "files": {
+    "AGENTS.MD": "other rules\n",
+    "CLAUDE.md": "- Never push without a yes\n"
+   },
+   "file": "CLAUDE.md",
+   "piLoads": "AGENTS.MD",
+   "held": false,
+   "say": "Pi loads AGENTS.MD "
+  },
+  {
+   "name": "CLAUDE.md goes before CLAUDE.MD",
+   "files": {
+    "CLAUDE.md": "other rules\n",
+    "CLAUDE.MD": "- Never push without a yes\n"
+   },
+   "file": "CLAUDE.MD",
+   "piLoads": "CLAUDE.md",
+   "held": false,
+   "say": "Pi loads CLAUDE.md "
+  },
+  {
+   "name": "an override goes before CLAUDE.md, also an empty one",
+   "files": {
+    "AGENTS.override.md": "",
+    "CLAUDE.md": "- Never push without a yes\n"
+   },
+   "file": "CLAUDE.md",
+   "piLoads": "AGENTS.override.md",
+   "held": false,
+   "say": "Pi loads AGENTS.override.md "
+  },
+  {
+   "name": "a folder is passed over",
+   "files": {
+    "AGENTS.md/note": "other rules\n",
+    "CLAUDE.md": "- Never push without a yes\n"
+   },
+   "file": "CLAUDE.md",
+   "piLoads": "CLAUDE.md",
+   "held": true
+  },
+  {
+   "name": "a link to nothing is passed over",
+   "files": {
+    "CLAUDE.md": "- Never push without a yes\n"
+   },
+   "links": {
+    "AGENTS.md": "gone.md"
+   },
+   "file": "CLAUDE.md",
+   "piLoads": "CLAUDE.md",
+   "held": true
+  },
+  {
+   "name": "a file that cannot be read is passed over",
+   "files": {
+    "AGENTS.md": "other rules\n",
+    "CLAUDE.md": "- Never push without a yes\n"
+   },
+   "unreadable": "AGENTS.md",
+   "file": "CLAUDE.md",
+   "piLoads": "CLAUDE.md",
+   "held": true
+  },
+  {
+   "name": "AGENTS.md is a link to CLAUDE.md",
+   "files": {
+    "CLAUDE.md": "- Never push without a yes\n"
+   },
+   "links": {
+    "AGENTS.md": "CLAUDE.md"
+   },
+   "file": "AGENTS.md",
+   "piLoads": "AGENTS.md",
+   "held": true
+  },
+  {
+   "name": "the target of that link is not what Pi names",
+   "files": {
+    "CLAUDE.md": "- Never push without a yes\n"
+   },
+   "links": {
+    "AGENTS.md": "CLAUDE.md"
+   },
+   "file": "CLAUDE.md",
+   "piLoads": "AGENTS.md",
+   "held": false,
+   "say": "Pi loads AGENTS.md "
+  },
+  {
+   "name": "a link to another file of the project",
+   "files": {
+    "README.md": "- Never push without a yes\n"
+   },
+   "links": {
+    "AGENTS.md": "README.md"
+   },
+   "file": "AGENTS.md",
+   "piLoads": "AGENTS.md",
+   "held": false,
+   "say": "AGENTS.md is a link"
+  },
+  {
+   "name": "a link into a folder of the project",
+   "files": {
+    "docs/CLAUDE.md": "- Never push without a yes\n"
+   },
+   "links": {
+    "AGENTS.md": "docs/CLAUDE.md"
+   },
+   "file": "AGENTS.md",
+   "piLoads": "AGENTS.md",
+   "held": false,
+   "say": "AGENTS.md is a link"
+  },
+  {
+   "name": "a link out of the project",
+   "files": {
+    "../CLAUDE.md": "- Never push without a yes\n"
+   },
+   "links": {
+    "AGENTS.md": "../CLAUDE.md"
+   },
+   "file": "AGENTS.md",
+   "piLoads": "AGENTS.md",
+   "held": false,
+   "say": "AGENTS.md is a link"
+  },
+  {
+   "name": "a link that goes on out of the project",
+   "files": {
+    "../CLAUDE.md": "- Never push without a yes\n"
+   },
+   "links": {
+    "AGENTS.md": "CLAUDE.md",
+    "CLAUDE.md": "../CLAUDE.md"
+   },
+   "file": "AGENTS.md",
+   "piLoads": "AGENTS.md",
+   "held": false,
+   "say": "AGENTS.md is a link"
+  },
+  {
+   "name": "no rules file",
+   "files": {
+    "README.md": "- Never push without a yes\n"
+   },
+   "file": "CLAUDE.md",
+   "piLoads": null,
+   "held": false,
+   "say": "Pi loads no rules file "
+  }
+ ]
+}

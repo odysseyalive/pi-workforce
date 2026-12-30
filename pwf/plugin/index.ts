@@ -1755,9 +1755,11 @@ function start(pi: ExtensionAPI): void {
       const jobs = discoverJobs(ctx.cwd, (project, folders) => cameWithRepository(project, folders, 2000));
       const stale = inChildSession() ? "" : staleHandoffLine(ctx.cwd, jobs.rows.filter((row) => !row.came).map((row) => row.name));
       if (jobs.note) _event.systemPromptOptions.sections["workforce-jobs"] = jobs.note + (stale && `\n${stale}`);
-      const memory = readMemory(ctx.cwd);
+      const memory = readMemory(ctx.cwd, promptOptions?.contextFiles);
       if (memory.error) degrade(ctx, "memory", new Error(memory.error));
-      else if (memory.lines.length) {
+      if (memory.entries) degrade(ctx, "memory_entries", new Error(memory.entries));
+      if (memory.ledger) degrade(ctx, "memory_ledger", new Error(memory.ledger));
+      if (memory.lines.length) {
         _event.systemPromptOptions.sections["workforce-memory"] = memory.lines.map((line) => `- ${line}`).join("\n");
       }
     } catch (error) { degrade(ctx, "before_agent_start", error); }

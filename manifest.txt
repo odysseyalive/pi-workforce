@@ -51,6 +51,7 @@ pwf/bin/hook_limits.py	0644
 pwf/bin/host_engine.py	0644
 pwf/bin/claude_convert.py	0644
 pwf/bin/legacy_bridge.py	0644
+pwf/bin/memory_engine.py	0644
 pwf/bin/org_engine.py	0644
 pwf/bin/release_engine.py	0644
 pwf/bin/wf-agents	0755

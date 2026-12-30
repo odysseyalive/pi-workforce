@@ -367,3 +367,21 @@ Ported the queue behaviour from `opencode-workforce` 0.7.0 / the agreed worklist
 
 Verification: 155 Node tests pass (including default queue run), 421 Python tests pass,
 Phase 1a–3 E2E pass, `tools/audit_rules.py` reports 183 manifest files.
+
+## Memory ledger — 2026-12-29
+
+Ported from `owf/plugin/memory.js`: only the ledger, for Pi's own `.pi/workforce/memory.json`. A line
+that the project holds already is not sent any more (`pwf memory`).
+
+Pi differs from the source in what a record is: not the hash alone, but also the file and the words that
+hold the rule there. Only the file that Pi loads from the project's folder counts: the first of
+`AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md` and `CLAUDE.MD`. Measured with Pi
+1.12.0 in RPC mode: `systemPromptOptions.contextFiles` is `[{path, content}]`, empty with
+`--no-context-files`, and stays as it was at the start of the session after an edit, a `git checkout`
+and a new override file. So the plugin looks into the loaded text and into the file, and sends the line
+when either lacks the words.
+
+Left out: the search of the home memory stores and the notice after a memory write. The user chose
+that Pi stays out of those stores and that only the small part for Pi's own memory file is built. That
+the notice is left out follows from this choice. Claude Workforce itself reminds the user to carry such
+rules into the project.

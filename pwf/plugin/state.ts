@@ -137,8 +137,12 @@ export function readBytesNoFollow(path: string): Buffer {
     const size = fstatSync(fd).size;
     const buffer = Buffer.alloc(size);
     let offset = 0;
-    while (offset < size) offset += readSync(fd, buffer, offset, size - offset, offset);
-    return buffer;
+    while (offset < size) {
+      const read = readSync(fd, buffer, offset, size - offset, offset);
+      if (read === 0) break; // the file was cut short meanwhile
+      offset += read;
+    }
+    return buffer.subarray(0, offset);
   } finally {
     closeSync(fd);
   }

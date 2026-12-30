@@ -53,6 +53,22 @@ function spawnNode(script: string, args: string[], t: any) {
   return { child, exited, stderr: () => stderr };
 }
 
+test("a file that is cut short while it is read ends the read at once", (t) => {
+  const file = join(isolated(t), "file");
+  writeFileSync(file, "0123456789");
+  // In a child with a time limit: the read is synchronous, and a loop in it would stop this whole run.
+  const script = `import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const [state, file] = process.argv.slice(1), real = fs.fstatSync;
+    fs.fstatSync = (...args) => { const stat = real(...args); fs.truncateSync(file, 4); return stat; };
+    syncBuiltinESMExports();
+    process.stdout.write((await import(state)).readBytesNoFollow(file));`;
+  const done = spawnSync(process.execPath, ["--input-type=module", "-e", script,
+    new URL("../pwf/plugin/state.ts", import.meta.url).href, file], { encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL" });
+  assert.equal(done.signal, null, "still reading after 20 seconds");
+  assert.deepEqual([done.status, done.stdout], [0, "0123"], done.stderr);
+});
+
 test("the checklist opens empty and the issue keeps a fallback pointer", { concurrency: false }, () => {
   const file = createAskFile("i1", "Preamble\n1. Inspect fixture\n2. Report result");
   assert.deepEqual(file.items, []);

@@ -452,6 +452,7 @@ class InstalledLauncherTests(unittest.TestCase):
                 (("convert", "--project", claude_project, "--undo"), (0,)),
             ],
             "checkrun": [(("checkrun", "--project", self.project), (0, 1))],
+            "memory": [(("memory", "--project", self.project), (0,))],
             "jury": [(("jury", "--project", self.project, "--last"), (0,))],
         }
         for name in sorted(found):
