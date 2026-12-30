@@ -4,7 +4,7 @@
 Written 2026-12-26 after reviewing `~/lab/claude-workforce` (1.122.1) and
 `~/lab/opencode-workforce` (0.6.0).*
 
-**Parity status: reconciled and census-closed 2026-12-27.** The skill/command payload, source classifier/gate/seating/jury runtime, request decomposition, agent/peer work-list rows, and the remaining audit mechanisms are ported and covered by Pi tests (`plan/opencode-parity.md`). The live e2e-proof-mcp browser proof is recorded as `P11.BROWSER`. Earlier 2026-12-27 rows were corrected by that work; this is a port of `opencode-workforce` 0.6.0,
+**Parity status: the census of 2026-12-27 is closed, and one gap is open: a handoff that arrives with a project without git, or whose git has no index file, counts as written here, so nobody is asked.** The source's 0.8.x releases have not been compared. The skill/command payload, source classifier/gate/seating/jury runtime, request decomposition, agent/peer work-list rows, and the remaining audit mechanisms are ported and covered by Pi tests (`plan/opencode-parity.md`). The live e2e-proof-mcp browser proof is recorded as `P11.BROWSER`. Earlier 2026-12-27 rows were corrected by that work; this is a port of `opencode-workforce` 0.6.0,
 including its mechanisms. The phases alone prove a Pi implementation and its own tests, not
 semantic parity. `plan/opencode-parity.md` is the active tracker: its "Current state" says what is open,
 closed and deliberately different.
