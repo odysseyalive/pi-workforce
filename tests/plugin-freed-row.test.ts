@@ -622,7 +622,7 @@ test("a row finished without evidence is still sent back after a message", SLOW,
 test("2: rows split out of a held whole message inherit its check", SLOW, async (t) => {
   // By rewriting the checklist, as the model does.
   const file = await heldSession(t, "freed-split-file", HELD_TWO, []);
-  await file.say("go on");
+  await file.say("go");
   await file.rewrite([{ ask: TOUCH_ROW, status: "open" }, { ask: WHY_ROW, status: "open" }]);
   assert.equal(file.row(TOUCH_ROW).status, "open");
   await file.rewrite([{ ask: TOUCH_ROW, status: "done" }, { ask: WHY_ROW, status: "done" }]);
@@ -632,7 +632,7 @@ test("2: rows split out of a held whole message inherit its check", SLOW, async 
 
   // With workforce_done, one row at a time, and the whole message itself.
   const tool = await heldSession(t, "freed-split-tool", HELD_ONE, []);
-  await tool.say("go on");
+  await tool.say("go");
   await tool.run();
   await tool.mark(TOUCH_ROW, "done");
   const first = await tool.stop();
@@ -740,7 +740,7 @@ test("6: hold words in a message that held nothing release nothing", SLOW, async
   const looked = await heldSession(t, "freed-word-looked", HELD_ONE, []);
   await looked.host.emit("tool_execution_end", { toolCallId: "c-read", toolName: "read", isError: false,
     args: { path: "README.md" }, result: {} });
-  await looked.say("go on");
+  await looked.say("go");
   assert.ok(looked.row(HELD_ONE).freed);
 });
 
@@ -1141,17 +1141,17 @@ const NEEDS: Record<string, { job: string; command: string; kind: string }> = {
 const needLine = (sense: string, opened = true) => `Stop says: WIDEN ${NEEDS[sense].kind} claim · needed ${sense} · ` +
   (opened ? "opened" : "NOT opened: " + sense);
 
-for (const word of ["go", "go on"]) for (const marked of [false, true]) {
-  const by = `"${word}", ${marked ? "marked by the model" : "unmarked"}`;
+for (const marked of [false, true]) {
+  const by = `"go", ${marked ? "marked by the model" : "unmarked"}`;
   const quote = "Hold this until I say go";
-  const label = `need-${word.replace(" ", "-")}-${marked}-`;
+  const label = `need-${marked}-`;
 
   test(`${by}: the line and the docket name what a freed whole message needs`, SLOW, async (t) => {
     for (const [sense, { job, command }] of Object.entries(NEEDS)) for (const done of [true, false]) {
       const held = await heldSession(t, label + "whole-" + sense + done, `Hold this until I say go. ${job}`, [], false);
       if (marked) await held.mark(job, "held", quote);
       await held.finish("Held until you say go.");
-      await held.say(word);
+      await held.say("go");
       await held.run(command);
       if (done) await held.mark(job, "done");
       const stop = await held.stop("The work is finished.");
@@ -1172,7 +1172,7 @@ for (const word of ["go", "go on"]) for (const marked of [false, true]) {
         await held.mark(other.job, "done");
         await held.finish("That part is finished.");
         assert.equal(held.row(job).status, "held");
-        await held.say(word);
+        await held.say("go");
         assert.equal(held.row(job).status, "open");
         return held;
       };
@@ -1207,7 +1207,7 @@ for (const word of ["go", "go on"]) for (const marked of [false, true]) {
       const held = await heldSession(t, label + "other-" + sense, `${other.job}. Hold this until I say go: ${job}`, [], false);
       // The model's file is the last thing written before the user's word.
       await held.rewrite([{ ask: other.job, status: "open" }, { ask: job, status: "held", quote }]);
-      await held.say(word);
+      await held.say("go");
       assert.equal(held.row(job).status, "open", sense);
       await held.run(other.command);
       await held.mark(other.job, "done");

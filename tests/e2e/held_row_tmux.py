@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Live tmux proof for a held row: hold one job, type "go on", work it, one juror. Then: a go that
-answers a question, also after /reload, or that goes on after Esc, leaves the job held.
+answers an offer, also after /reload, that goes on after Esc, or that is typed while a reply asks
+something, leaves the job held.
 
 Python 3.6+ stdlib only. Reuses the isolated LiveTUI session of agent_view_tmux.py
 (own tmux server, temp HOME, agent dir, session dir and install) with gate, loop and
@@ -31,8 +32,8 @@ HELD_REPLY = "Held until you write."
 FINAL_REPLY = "sub works: 5 - 3 gives 2."
 STOP_LINE = "Stop says: WIDEN work claim · needed touch · opened"
 CALC = "def add(a, b):\n    return a + b\n"
-# More main requests than this after "go on" is a loop that does not end by itself.
-RUNAWAY_REQUESTS = 15
+# More main requests than this in one session is a loop that does not end by itself.
+RUNAWAY_REQUESTS = 25
 
 
 def read_jsonl(path):
@@ -260,7 +261,7 @@ def scenario_held_row():
 
 
 def scenario_other_go():
-    say("== held row: a go for a question and one for stopped work leave it held, \"go\" frees it ==")
+    say("== held row: a go for an offer, for stopped work and for a reply that still runs leave it held, \"go\" frees it ==")
     with HeldRowTUI("other") as tui:
         tui.wait_until(lambda capture: tui.events("session_start") and "scripted-held" in capture,
                        30, "Pi ready for input")
@@ -278,12 +279,12 @@ def scenario_other_go():
                 report(tui, ["the job must still be held and not begun, got %r" % rows], step)
 
         turn(ROW, HELD_REPLY)
-        turn("What does add do?", "Want me to add a docstring?")
+        turn("What does add do?", "I can add a docstring if you like.")
         starts = len(tui.events("session_start"))
         tui.type_message("/reload")
         tui.wait_until(lambda capture: len(tui.events("session_start")) > starts, 30, "Pi ready after /reload")
         turn("yes, go ahead", "The docstring is noted.")
-        still_held("after \"yes, go ahead\" to a question in prose, over a reload")
+        still_held("after \"yes, go ahead\" to an offer, over a reload")
 
         settled = [len(tui.events("agent_settled"))]
         tui.type_message("Write the guide for version two.")
@@ -294,12 +295,30 @@ def scenario_other_go():
         turn("go ahead", "The guide is finished.")
         still_held("after \"go ahead\" to stopped work")
 
+        settled = [len(tui.events("agent_settled"))]
+        tui.type_message("Write the index for it.")
+        tui.wait_text("Shall I sort it too?")
+        before = len(tui.main_requests())
+        tui.type_message("Go.")
+        tui.wait_settled(settled[0] + 1, 60, "Pi idle after a go typed while a reply runs")
+        still_held("after \"Go.\" to a reply that still ran")
+        typed = tui.events("input")[-1]
+        if (typed.get("text"), typed.get("queued")) != ("Go.", "steer"):
+            report(tui, ["Pi must have queued the go, got %r" % typed], "the go typed while a reply runs")
+        # The request that answers this go brings the line, once.
+        told = [record.get("told") for record in tui.main_requests()]
+        if told[before] != told[before - 1] + 1 or told[-1] != told[before]:
+            report(tui, ["the model must be told once, with this message, that the job is still held, got %r" % told],
+                   "the go typed while a reply runs")
+        tui.wait_text("The index is sorted.", history=True)
+
         turn("go", FINAL_REPLY)
         rows = [row[2] for row in tui.rows("issues") if row[1] == ROW]
         if rows != ["done"]:
             report(tui, ["\"go\" must free the job, got %r" % rows], "after \"go\"")
+        say("told in the running turn: %r of %d requests" % (told, len(tui.main_requests())))
         tui.quit_pi()
-    say("PASS held row: two goes for something else left it held, \"go\" freed it")
+    say("PASS held row: three goes for something else left it held, \"go\" freed it")
 
 
 def main():
