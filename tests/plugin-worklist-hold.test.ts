@@ -515,8 +515,7 @@ test("only the user's own go frees a held row (M1)", SERIAL, async (t) => {
     }
     assert.equal(d.status(HELD), "held", name);
   }
-  for (const [at, word] of ["go", "Go.", "go!", "go on", "go ahead", "ok go", "yes go ahead", "Yes, go ahead.", "go now", "start",
-    "start now", "please go", "delete the old branch", "go, delete the old branch", "Delete the old branch now."].entries()) {
+  for (const [at, word] of ["go", "Go.", "go!", "GO...", "ok go", "OK, go!", '"go"', "`go`", "\u201cGo\u201d.", "**go**", "go \u{1f44d}", "\u{1f680} go", "- go", "\u2022 go", "delete the old branch", "go, delete the old branch", "Delete the old branch now."].entries()) {
     const d = await heldSession(t, "ses-frees-" + at);
     await d.say(word);
     assert.equal(loadSessionIssues(d.project, d.session).length, 1, `${word} is no request of its own`);
@@ -548,12 +547,16 @@ test("go works after an aborted turn, typed early, and after a tool has run (M5)
     await d.say(HELD);
     if (marked) await d.done(HELD, "held", QUOTE);
     await d.reply("", outcome);
+    // It can be for what was cut off: the hold is named, or asked about when the model has not marked it.
+    assert.equal(TOLD.test(await d.say("go")), marked);
+    assert.equal(loadSessionIssues(d.project, d.session).length, 1);
+    const order = await d.reply("Understood.");
+    if (marked) assert.equal(order, "");
+    else assert.ok(order.startsWith("Your earlier request has no status yet: " + HELD) && order.includes(HOLD_LINE), order);
     await d.say("go");
     assert.equal(loadSessionIssues(d.project, d.session).length, 1);
     assert.equal(d.status(HELD), "open");
-    const order = await d.reply("Understood.");
-    assert.match(order, marked ? /PLAN THIS ASK/ : /The user has freed your earlier request: Hold this[^]*write its items and do it/i);
-    assert.equal(order.includes(HOLD_LINE), false);
+    assert.equal((await d.reply("Understood.")).includes(HOLD_LINE), false);
   }
   // Also when Pi was started again in between.
   const before = await drive(t, "ses-restart");
@@ -561,19 +564,21 @@ test("go works after an aborted turn, typed early, and after a tool has run (M5)
   const after = await drive(t, "ses-restart", before.project, before.kept);
   await after.say("go");
   assert.equal(loadSessionIssues(after.project, after.session).length, 1);
-  assert.match(await after.reply("Understood."), /The user has freed your earlier request/);
+  assert.ok((await after.reply("Understood.")).includes(HOLD_LINE));
+  // Typed before the model has marked anything: the mark counts, and the go is answered with it.
   const early = await drive(t, "ses-early");
   await early.say(HELD);
   await early.input("go", "interactive", "steer");
-  assert.match(await early.done(HELD, "held", QUOTE), /after his last go/, "the go is later than the words that hold");
-  assert.equal(early.status(HELD), "open");
+  assert.equal(await early.done(HELD, "held", QUOTE), "");
+  await early.reply("It waits.");
+  assert.deepEqual([early.status(HELD), early.toldNow], ["held", 1]);
   const split = await drive(t, "ses-early-rows");
   await split.say(HELD);
   await writeChecklist(split.host, split.project, split.session, "i1", [{ ask: WORK, status: "open" }], "c");
   await split.input("go", "interactive", "steer");
   assert.equal(loadSessionIssues(split.project, split.session).length, 1);
   await writeChecklist(split.host, split.project, split.session, "i1", [{ ask: WORK, status: "held", quote: QUOTE }], "c2");
-  assert.equal(split.status(WORK), "open");
+  assert.equal(split.status(WORK), "held");
 
   const ran = await drive(t, "ses-ran");
   await ran.say(HELD);
@@ -659,27 +664,25 @@ test("a go beside an open question answers the question; the hold stays and the 
 });
 
 test("a go that answers the last reply or goes on with cut work leaves the hold; the next go frees it", SERIAL, async (t) => {
-  const PARSER = "look at the parser and tell me what is wrong with it";
-  const GUIDE = "write the migration guide for version two";
   const asked = async (d: any, text = "The parser drops the last token. Want me to fix it?") => { await d.say(PARSER); await d.end(text); };
   const cut = (outcome: string) => async (d: any) => { await d.say(GUIDE); await d.reply("", outcome); };
-  const cases: Record<string, [(d: any) => Promise<unknown>, string]> = {
-    question: [asked, "yes, go ahead"], word: [asked, "go"],
-    side: [async (d) => { await d.say("what time is it?"); await d.end("Three. Want me to set an alarm?"); }, "go ahead"],
-    early: [(d) => asked(d, "Want me to fix it? It is a small change.\n\n- the lexer\n- the parser"), "go ahead"],
-    list: [(d) => asked(d, "WORK LIST  i2  working\n  open  look at the parser\n  Want me to fix it?"), "go ahead"],
-    phrase: [(d) => asked(d, "The parser drops the last token. Let me know if I should fix it."), "go ahead"],
-    aborted: [cut("aborted"), "go on"], failed: [cut("error"), "go ahead"],
-    tool: [async (d) => { await d.say(GUIDE); await d.run(); }, "go on"], // Pi ended in the middle
-    noReply: [(d) => d.say(GUIDE), "go on"],
-    peer: [async (d) => { await asked(d); await d.say("[agent-msg from=pi-dev] The build is green."); await d.end("Good to know."); }, "yes, go ahead"],
-    ...Object.fromEntries(["waked", "wakedCut"].map((name) => [name, [async (d: any) => {
+  const cases: Record<string, (d: any) => Promise<unknown>> = {
+    question: asked,
+    side: async (d) => { await d.say("what time is it?"); await d.end("Three. Want me to set an alarm?"); },
+    early: (d) => asked(d, "Want me to fix it? It is a small change.\n\n- the lexer\n- the parser"),
+    list: (d) => asked(d, "WORK LIST  i2  working\n  open  look at the parser\n  Want me to fix it?"),
+    phrase: (d) => asked(d, "The parser drops the last token. Let me know if I should fix it."),
+    aborted: cut("aborted"), failed: cut("error"),
+    tool: async (d) => { await d.say(GUIDE); await d.run(); }, // Pi ended in the middle
+    noReply: (d) => d.say(GUIDE),
+    peer: async (d) => { await asked(d); await d.say("[agent-msg from=pi-dev] The build is green."); await d.end("Good to know."); },
+    ...Object.fromEntries(["waked", "wakedCut"].map((name) => [name, async (d: any) => {
       await (name === "waked" ? asked : cut("aborted"))(d);
       d.kept.add("custom_message", { customType: "workforce-subagent-result", content: "done", display: false });
       await d.end("The agent has finished.");
-    }, "go ahead"]])),
+    }])),
   };
-  for (const [name, [before, word]] of Object.entries(cases)) for (const reload of [false, true]) {
+  for (const [name, before] of Object.entries(cases)) for (const reload of [false, true]) {
     let d: any = await heldSession(t, `ses-other-${name.toLowerCase()}-${reload}`);
     await before(d);
     if (reload) {
@@ -687,14 +690,14 @@ test("a go that answers the last reply or goes on with cut work leaves the hold;
       await d.host.emit("session_start", { reason: "reload" });
     }
     const label = `${name}, reload ${reload}`;
-    assert.match(await d.say(word), TOLD, label);
+    assert.match(await d.say("go"), TOLD, label);
     assert.equal(d.status(HELD), "held", label);
     if (!reload && ["aborted", "failed", "noReply"].includes(name)) {
       assert.equal(loadSessionIssues(d.project, d.session).length, 2, `${label}: no request of its own`);
     }
     const sent = (await d.end("That is done. Your branch is still held.")).join("\n");
     assert.equal(sent.includes(HELD), false, `${label}: ${sent}`);
-    if (word === "go on") assert.ok(sent.includes(GUIDE), `${label}: the work that was cut goes on: ${sent}`);
+    if (["aborted", "failed", "tool", "noReply"].includes(name)) assert.ok(sent.includes(GUIDE), `${label}: the work that was cut goes on: ${sent}`);
     assert.match(await d.say("go ahead"), TOLD, `${label}: a longer go never does after that`);
     await d.end("Your branch is still held.");
     assert.equal(d.status(HELD), "held", label);
@@ -722,11 +725,6 @@ test("a go that answers the last reply or goes on with cut work leaves the hold;
   await whole.end("Three. Want me to set an alarm?");
   await whole.say("go ahead");
   assert.equal(whole.status(HELD), "held");
-  // Typed while a turn runs that has asked nothing.
-  const during = await heldSession(t, "ses-other-during");
-  await during.say(GUIDE);
-  await during.input("go", "interactive", "followUp");
-  assert.equal(during.status(HELD), "open");
   // A go that names the work frees it at once.
   const named = await heldSession(t, "ses-other-named");
   await asked(named);
@@ -742,31 +740,6 @@ test("a go that answers the last reply or goes on with cut work leaves the hold;
   }
 });
 
-test("after the turn that marked the hold the first go counts, unless its message asked for more", SERIAL, async (t) => {
-  for (const [at, [reply, outcome, word, status = "open"]] of [["Say the word and I delete it.", "completed", "go"],
-    ["Say go and I'll delete it.", "completed", "go"], ["Held: I'm not deleting the old branch until you say go.", "completed", "yes, go ahead"],
-    ["Held. Shall I wait for your go?", "completed", "yes, go ahead", "held"], ["Held until you say go?", "completed", "yes, go ahead", "held"], ["", "aborted", "go on"]].entries()) {
-    const d = await drive(t, "ses-just-" + at);
-    await d.say(HELD);
-    await d.done(HELD, "held", QUOTE);
-    await d.reply(reply, outcome);
-    await d.say(word);
-    assert.equal(d.status(HELD), status, reply || outcome);
-  }
-  for (const outcome of ["completed", "aborted"]) {
-    const d = await drive(t, "ses-just-more-" + outcome);
-    await d.say("Rename the loader now. Hold the docs until I say go.");
-    await d.done("Rename the loader", "open");
-    await d.done(DOCS, "held", "Hold the docs until I say go");
-    await d.reply(outcome === "completed" ? "The loader has two names. Want me to rename both?" : "", outcome);
-    await d.say("yes, go ahead");
-    assert.equal(d.status(DOCS), "held", outcome);
-    await d.reply("The loader is renamed. The docs are still held.");
-    await d.say("go");
-    assert.equal(d.status(DOCS), "open", outcome);
-  }
-});
-
 /** The same session in a Pi that was started again. */
 async function reloaded(t: any, d: any) {
   const again = await drive(t, d.session, d.project, d.kept);
@@ -774,6 +747,10 @@ async function reloaded(t: any, d: any) {
   return again;
 }
 const PARSER = "look at the parser and tell me what is wrong with it";
+const GUIDE = "write the migration guide for version two";
+/** How many rows are held, whichever row the model's words were matched with. */
+const heldRows = (d: any): number => loadSessionIssues(d.project, d.session).flatMap((issue: any) => issue.items)
+  .filter((item: any) => item.status === "held").length;
 const NOT_YET = "do not push until I say go";
 // The reviewer's replies of 2026-12-30: each asks something, and no list of phrases knows them all.
 const OFFERS = ["I can also fix the parser if you like.", "Tell me if you want the parser fixed.", "Say yes and I will fix the parser.",
@@ -781,8 +758,9 @@ const OFFERS = ["I can also fix the parser if you like.", "Tell me if you want t
   "Confirm and I will fix the parser.", 'Reply "yes" to fix the parser.', "OK to proceed.", "If that's fine, I'll fix it next.",
   "Fix it now, or leave it for later: your choice."];
 
-test("a longer go never frees after a reply that says more than that the work waits (H1, H4)", SERIAL, async (t) => {
-  const replies = [...OFFERS, "I leave it. The README link is broken. Want me to fix it?", "Your branch is still held. The parser is fine."];
+test("a longer go never frees held work, also not right after the hold (H1, H4)", SERIAL, async (t) => {
+  const replies = [...OFFERS, "Held.", "Held. Shall I wait for your go?", "I leave it. The README link is broken. Want me to fix it?",
+    "Tell me and I will put the old branch on hold.", "Say go and I will delete all the old ones."];
   for (const [at, reply] of replies.entries()) for (const later of [false, true]) for (const reload of [false, true]) {
     let d: any = await drive(t, `ses-offer-${at}-${later}-${reload}`);
     await d.say(HELD);
@@ -790,122 +768,153 @@ test("a longer go never frees after a reply that says more than that the work wa
     if (later) {
       await d.end("Held.");
       await d.say(PARSER);
+      await d.done(PARSER, "done");
     }
     await d.end(reply);
-    if (reload) d = await reloaded(t, d);
     const label = `${reply} later ${later}, reload ${reload}`;
-    for (const word of ["yes, go ahead", "go on", "OK, go ahead!", "start"]) {
+    const issues = loadSessionIssues(d.project, d.session).length;
+    for (const word of ["yes, go ahead", "go on", "OK, go ahead!", "start now"]) {
+      if (reload) d = await reloaded(t, d);
       assert.match(await d.say(word), TOLD, `${word}: ${label}`);
+      assert.match(await d.done(HELD, "open"), /only his own go frees it/, "not by the model either, in that turn");
       assert.equal(d.status(HELD), "held", `${word}: ${label}`);
-      assert.equal((await d.end(reply)).join("\n").includes(HELD), false, label);
+      assert.deepEqual(await d.end(reply), [], `${word}, nothing is ordered: ${label}`);
     }
-    await d.say("go");
-    assert.equal(d.status(HELD), "open", label);
-  }
-});
-
-test("a longer go frees only the rows of the message typed just before, not older ones with its words (H2)", SERIAL, async (t) => {
-  for (const [at, [reply, outcome, word]] of [["Fixed, not pushed. Should I also add a test?", "completed", "yes, go ahead"],
-    ["Fixed. It waits for your go.", "completed", "go ahead"], ["", "aborted", "go on"]].entries()) {
-    const d = await drive(t, "ses-older-" + at);
-    const first = `Delete the old branch, ${NOT_YET}`;
-    await d.say(first);
-    await d.done(first, "held", NOT_YET);
-    await d.end("Held.");
-    await d.say("what does parse do?");
-    await d.end("It parses.");
-    await d.say(`Fix the parser but ${NOT_YET}`);
-    await d.reply(reply, outcome);
-    assert.match(await d.say(word), TOLD, word);
-    assert.equal(d.status(first), "held", word);
-  }
-  // What it said between its steps counts as well.
-  const steps = await drive(t, "ses-older-steps");
-  await steps.say(HELD);
-  await steps.reply("I can fix the README link as well.", "toolUse");
-  await steps.done(HELD, "held", QUOTE);
-  await steps.end("Held.");
-  assert.match(await steps.say("go ahead"), TOLD);
-  // Two holds: the newer one goes, the older one is named.
-  const two = await heldSession(t, "ses-older-two");
-  const second = `${QUOTE}: update the docs page`;
-  await two.say(second);
-  await two.done(second, "held", QUOTE);
-  await two.end("Held.");
-  assert.match(await two.say("go ahead"), TOLD);
-  assert.deepEqual([two.status(HELD), two.status(second)], ["held", "open"]);
-  await two.done(second, "done");
-  await two.end("The docs are updated. The branch is still held.");
-  await two.say("go");
-  assert.equal(two.status(HELD), "open");
-  // The same message once more is a request of its own.
-  const twice = await heldSession(t, "ses-older-twice");
-  await twice.say(HELD);
-  await twice.done(HELD, "held", QUOTE);
-  await twice.end("Held.");
-  await twice.say("go ahead");
-  assert.equal(loadIssue(twice.project, twice.session, "i1").items[0].status, "held");
-});
-
-test("a go typed while a turn runs: only the word frees, not once the reply has asked, and he is told (H3)", SERIAL, async (t) => {
-  const ASKS = "Draft. Shall I also update the index?";
-  const cases: Array<[string, (d: any) => Promise<unknown>, string, string]> = [
-    ["streamed", (d) => d.host.emit("message_update", { message: turnEnd(ASKS).message }), "yes, go ahead", "held"],
-    ["streamedword", (d) => d.host.emit("message_update", { message: turnEnd(ASKS).message }), "go", "held"],
-    ["invited", (d) => d.host.emit("message_update", { message: turnEnd("Say `go` and I'll update the index.").message }), "go", "held"],
-    ["step", (d) => d.reply(ASKS, "toolUse"), "yes, go ahead", "held"], ["stepword", (d) => d.reply(ASKS, "toolUse"), "go", "held"],
-    ["quiet", (d) => d.host.emit("message_update", { message: turnEnd("I am at the second chapter").message }), "go ahead", "held"],
-    ["quietword", (d) => d.host.emit("message_update", { message: turnEnd("I am at the second chapter").message }), "go", "open"],
-    ["order", (d) => d.host.emit("message_update", { message: turnEnd(ASKS).message }), "go, delete the old branch", "open"]];
-  for (const [name, before, word, status] of cases) for (const how of ["steer", "followUp"]) {
-    const d = await heldSession(t, `ses-during-${name}-${how.toLowerCase()}`);
-    await d.say("write the migration guide for version two");
-    await before(d);
-    await d.input(word, "interactive", how);
-    assert.equal(d.status(HELD), status, `${name} ${how}`);
-    d.toldNow = 0;
-    await d.reply(ASKS);
-    d.kept.user(word);
-    assert.equal(d.toldNow, status === "held" ? 1 : 0, `${name} ${how}: with the message, no before_agent_start runs for it`);
-    await d.end("The guide is written. Your branch is still held. Shall I print it?");
-    assert.equal(d.toldNow, status === "held" ? 1 : 0, "once");
-    if (status === "open") continue;
+    assert.equal(loadSessionIssues(d.project, d.session).length, issues, "no request of its own");
+    if (reload) d = await reloaded(t, d);
     assert.doesNotMatch(await d.say("go"), TOLD);
-    assert.equal(d.status(HELD), "open", `${name} ${how}: the next go`);
+    assert.equal(d.status(HELD), "open", label);
+    assert.match(await d.done(HELD, "held", QUOTE), /after his last go/, "his old words hold nothing any more");
   }
-  // An agent's result wakes the session after work that he stopped: a go can be for that work.
-  const woken = await heldSession(t, "ses-during-woken");
-  await woken.say("write the migration guide for version two");
-  await woken.reply("Chapter one", "aborted");
-  woken.kept.add("custom_message", { customType: "workforce-subagent-result", content: "done", display: false });
-  await woken.input("go", "interactive", "steer");
-  assert.equal(woken.status(HELD), "held");
-  // Right after the hold, in the same turn.
-  const early = await drive(t, "ses-during-hold");
-  await early.say(HELD);
-  await early.done(HELD, "held", QUOTE);
-  await early.input("go ahead", "interactive", "steer");
-  assert.equal(early.status(HELD), "held");
-  // A go that he took back out of the queue was none.
-  const back = await heldSession(t, "ses-during-back");
-  await back.say("write the migration guide for version two");
-  await back.host.emit("message_update", { message: turnEnd(ASKS).message });
-  await back.input("go", "interactive", "steer");
-  back.host.ctx.hasPendingMessages = () => false;
-  await back.reply(ASKS, "aborted");
-  assert.equal(back.toldNow, 0);
-  assert.match(await back.say("go"), TOLD);
-  assert.equal(back.status(HELD), "held");
-  await back.reply("", "aborted");
-  await back.say("go");
-  assert.equal(back.status(HELD), "open", "the second one, though the first was cut off");
 });
 
-test("the word go never needs a third try, and is not taken from a reply that invites it for other work", SERIAL, async (t) => {
+test("a longer go beside unfinished work is a request of its own, and he may open the row in other words later", SERIAL, async (t) => {
+  const d = await heldSession(t, "ses-longer-more");
+  await d.say(PARSER);
+  await d.done(PARSER, "open");
+  await d.end("It drops a token.");
+  await d.reply("Want me to fix it?");
+  assert.match(await d.say("yes, go ahead"), TOLD);
+  assert.deepEqual(loadSessionIssues(d.project, d.session).map((issue: any) => issue.askFull), [HELD, PARSER, "yes, go ahead"]);
+  assert.match(await d.done(HELD, "open"), /only his own go frees it/);
+  await d.reply("Fixed.");
+  await d.say("the branch can be removed now, nobody needs it");
+  assert.equal(await d.done(HELD, "open"), "");
+});
+
+test("an earlier message of the user does not free a row that was held or named later (H2, N1)", SERIAL, async (t) => {
+  const MODULE = "Refactor the loader, and do not delete the old module until I say go";
+  const DELETE = "Delete the old module";
+  for (const word of ["go ahead", "go", "go on", "yes please"]) for (const reload of [false, true]) {
+    let d: any = await drive(t, `ses-late-${word.replace(" ", "")}-${reload}`);
+    await d.say(MODULE);
+    await d.reply("The loader has two parts. Want me to start?");
+    await d.say(word);
+    assert.equal(await d.done(DELETE, "held", "do not delete the old module until I say go"), "");
+    await d.end("Refactored. Should I also run the benchmarks?");
+    if (reload) d = await reloaded(t, d);
+    await d.say("go");
+    assert.equal(heldRows(d), 1, word);
+    await d.end("They are fast. Shall I plot them?");
+    if (reload) d = await reloaded(t, d);
+    await d.say("go");
+    assert.equal(heldRows(d), 0, word);
+  }
+  // Named by a go, then he types something else: the next go is a first one again.
+  const d = await heldSession(t, "ses-late-between");
+  await d.say(PARSER);
+  await d.end("Want me to fix it?");
+  assert.match(await d.say("go"), TOLD);
+  await d.end("Fixed.");
+  await d.say("what time is it?");
+  await d.end("Three. Want me to set an alarm?");
+  assert.match(await d.say("go"), TOLD);
+  assert.equal(d.status(HELD), "held");
+  // A row that is held after the go was not named by it.
+  await d.done(DOCS, "held", QUOTE);
+  await d.end("Set. Want me to set another one?");
+  await d.say("go");
+  assert.deepEqual([d.status(HELD), d.status(DOCS)], ["open", "held"]);
+});
+
+test("words that repeat a hold do not free it (N2)", SERIAL, async (t) => {
+  for (const [at, [text, quote, again]] of [[NOT_YET, "until I say go", "do not push"],
+    ["don't delete the old branch until I say", "until I say", "Don't delete the old branch!"],
+    ["wait with the deploy until I say so", "until I say so", "Wait with the deploy."]].entries()) {
+    const d = await drive(t, "ses-repeat-" + at);
+    await d.say(text);
+    assert.equal(await d.done(text, "held", quote), "");
+    await d.end("Held.");
+    await d.say(again);
+    assert.equal(loadIssue(d.project, d.session, "i1").items[0].status, "held", again);
+  }
+});
+
+test("nothing typed while a turn runs frees a held row: he is told with it, and can take it back (H3, N3)", SERIAL, async (t) => {
+  for (const word of ["go", "yes, go ahead", "go, delete the old branch"]) for (const how of ["steer", "followUp"]) {
+    const start = async (name: string) => {
+      const d = await heldSession(t, `ses-during-${name}-${how.toLowerCase()}-${word.length}`);
+      await d.say(GUIDE);
+      await d.done(GUIDE, "open");
+      await d.input(word, "interactive", how);
+      assert.equal(d.status(HELD), "held", word);
+      assert.equal(loadSessionIssues(d.project, d.session).length, 2, "no request of its own");
+      return d;
+    };
+    const d = await start("sent");
+    await d.reply("The guide is written. Shall I print it?");
+    d.kept.user(word);
+    assert.equal(d.toldNow, 1, "with the message, no before_agent_start runs for it");
+    assert.match(await d.done(HELD, "open"), /only his own go frees it/);
+    await d.done(GUIDE, "done");
+    await d.end("Printed. The branch is still held. Anything else?");
+    assert.equal(d.toldNow, 1, "once");
+    await d.say("go");
+    assert.equal(d.status(HELD), "open", "the next one");
+
+    // Alt+Up, then Esc: Pi's queue is empty.
+    for (const outcome of ["stop", "aborted"]) {
+      const back = await start("back" + outcome);
+      back.host.ctx.hasPendingMessages = () => outcome === "aborted"; // Pi empties it after the turn
+      await back.reply("The guide is written. Shall I print it?", outcome === "stop" ? "completed" : outcome);
+      await back.host.emit("before_agent_start", { messageType: "custom", systemPromptOptions: { sections: {} },
+        message: { customType: "workforce-subagent-result", content: "done" } });
+      assert.equal(back.toldNow, 0);
+      assert.equal(back.status(HELD), "held");
+      assert.match(await back.say("go"), TOLD, "the first go that he sent, after a question or cut-off work");
+      assert.equal(back.status(HELD), "held");
+    }
+    // The rows that an earlier go has named stay named when he types one more, and not when he types something else.
+    const again = await heldSession(t, `ses-during-again-${how.toLowerCase()}-${word.length}`);
+    await again.say(PARSER);
+    await again.end("Want me to fix it?");
+    assert.match(await again.say("go"), TOLD);
+    const more = word.includes("delete") ? "what is new?" : word;
+    await again.input(more, "interactive", how);
+    assert.equal(again.status(HELD), "held");
+    again.host.ctx.hasPendingMessages = () => false;
+    await again.reply("Fixed. Want me to run the tests?");
+    await again.say("go");
+    assert.equal(again.status(HELD), more === word ? "open" : "held");
+    // Taken back, and something else sent instead.
+    const other = await start("other");
+    other.host.ctx.hasPendingMessages = () => false;
+    await other.input("no, wait, keep that held", "interactive", how);
+    other.host.ctx.hasPendingMessages = () => true;
+    await other.reply("The guide is written.");
+    assert.equal(other.toldNow, 0);
+  }
+});
+
+test("a first go is left when it can be for something else, and the word never needs a third try", SERIAL, async (t) => {
   const asks: Record<string, (d: any) => Promise<unknown>> = {
     question: (d) => d.end("Want me to fix the parser?"), invite: (d) => d.end("Say go and I'll fix the parser."),
-    colon: (d) => d.end("Say go: I'll fix the parser."), it: (d) => d.end("It drops a token. Say go and I'll do it."), apart: (d) => d.end('Say "go" and the parser is next.'),
-    bold: (d) => d.end("The branch is held. Fixing the parser waits for your **go**."), cut: (d) => d.reply("Let me", "aborted"),
+    colon: (d) => d.end("Say go: I'll fix the parser."), apart: (d) => d.end('Say "go" and the parser is next.'),
+    bold: (d) => d.end("The branch is held. Fixing the parser waits for your **go**."), it: (d) => d.end("It drops a token. Say go and I'll do it."),
+    arabic: (d) => d.end("\u0647\u0644 \u0623\u0635\u0644\u062d\u0647\u061f"), japanese: (d) => d.end("\u4fee\u6b63\u3057\u307e\u3059\u304b\u3002"),
+    wide: (d) => d.end("\u4fee\u6b63\u3057\u307e\u3059\u304b\uff1f\u6b21\u306b\u9032\u307f\u307e\u3059\u3002"),
+    step: async (d) => { await d.reply("Shall I fix the parser too? I look at it first.", "toolUse"); await d.end("It drops a token."); },
+    cut: (d) => d.reply("Let me", "aborted"),
     listed: async (d) => { await d.done(DOCS, "waiting: user"); await d.end("Which style?"); },
   };
   for (const [name, ask] of Object.entries(asks)) {
@@ -918,61 +927,65 @@ test("the word go never needs a third try, and is not taken from a reply that in
     await d.say("ok, go");
     assert.equal(d.status(HELD), "open", name);
   }
-  // Typed twice before the reply is over.
-  const both = await heldSession(t, "ses-tries-both");
-  await both.say(PARSER);
-  await both.host.emit("message_update", { message: turnEnd("Want me to fix it?").message });
-  for (const status of ["held", "open"]) {
-    await both.input("go", "interactive", "steer");
-    assert.equal(both.status(HELD), status);
-  }
-  await both.reply("Want me to fix it?");
-  assert.equal(both.toldNow, 0, "nothing is held any more");
-  // After a longer go, "go" is the first of its kind when the reply to that one has not told him yet.
-  for (const how of ["cut", "running"]) {
-    const d = await heldSession(t, "ses-tries-longer-" + how);
-    await d.say(PARSER);
-    await d.end("Want me to fix it?");
-    await d.say("yes, go ahead");
-    if (how === "cut") await d.reply("Let me", "aborted");
-    else await d.host.emit("message_update", { message: turnEnd("Fixed. Want me to add a test?").message });
-    for (const status of ["held", "open"]) {
-      await d.input("go", "interactive", how === "cut" ? undefined : "steer");
-      assert.equal(d.status(HELD), status, how);
-      if (how === "cut") { d.kept.user("go"); await d.reply("", "aborted"); }
-    }
-  }
-  // Right after the hold the first go counts, however the reply speaks of it, unless it speaks of other work.
-  for (const [at, reply] of ["Held. Shall I wait for your go?", "I'll hold this. Say go when you want me to delete the old branch.",
-    "Held. Let me know when to start.", "Got it, the deletion is on hold. Say **go** and I start.", "Understood, nothing is deleted. Ready when you are: just say go.",
-    "Noted. I won't touch the branch until you give the go-ahead.", "WORK LIST  i1  working\n  held, go frees it  delete it\n\nParked. Say the word."].entries()) {
+  // Right after the hold: a reply that speaks of it does not cost a second go, one that speaks of other work does.
+  for (const [at, [reply, status]] of [["Say the word and I delete it.", "open"], ["Held. Say go when you want me to delete the old branch.", "open"],
+    ["I won't touch anything until you give the go-ahead.", "open"], ["WORK LIST  i1  working\n  held, go frees it  delete it\n\nHeld until you say **go**.", "open"],
+    ["Held. Shall I wait for your go?", "held"], ["I leave it. The README link is broken. Want me to fix it?", "held"],
+    ["Held. Say go and I'll fix the README link.", "held"], ["Held. Let me know if I should fix the README link.", "held"]].entries()) {
     const d = await drive(t, "ses-tries-just-" + at);
     await d.say(HELD);
     await d.done(HELD, "held", QUOTE);
     await d.end(reply);
     await d.say("go");
+    assert.equal(d.status(HELD), status, reply);
+    await d.end(reply);
+    if (status === "held") await d.say("go");
     assert.equal(d.status(HELD), "open", reply);
   }
-  for (const [at, reply] of ["I leave it. The README link is broken. Want me to fix it?", "Held. Say go and I'll fix the README link."].entries()) {
-    const d = await drive(t, "ses-tries-other-" + at);
-    await d.say(HELD);
-    await d.done(HELD, "held", QUOTE);
-    await d.end(reply);
-    for (const status of ["held", "open"]) {
-      await d.say("go");
-      assert.equal(d.status(HELD), status, reply);
-      if (status === "held") await d.end(reply);
-    }
-  }
-  // A reply that only names the held work and its go asks for nothing else.
-  for (const [at, reply] of ["It drops a token. The old branch is still held until you say go.", "Say go and I'll delete the old branch.",
-    "It drops a token. Your `go` starts deleting the branch."].entries()) {
-    const d = await heldSession(t, "ses-tries-hold-" + at);
-    await d.say(PARSER);
-    await d.end(reply);
-    await d.say("go");
-    assert.equal(d.status(HELD), "open", reply);
-  }
+  // Not when that message asked for more than the wait.
+  const more = await drive(t, "ses-tries-more");
+  await more.say("Rename the loader now. Hold the docs until I say go.");
+  await more.done("Rename the loader", "open");
+  await more.done(DOCS, "held", "Hold the docs until I say go");
+  await more.reply("The loader has two names. Say go and I rename both, the docs stay as they are.");
+  await more.say("go");
+  assert.equal(heldRows(more), 1);
+  // Nor do words between its steps, but for a question mark.
+  const steps = await heldSession(t, "ses-tries-steps");
+  await steps.say(PARSER);
+  await steps.reply("Let me go through it.", "toolUse");
+  await steps.end("It drops a token.");
+  await steps.say("go");
+  assert.equal(steps.status(HELD), "open");
+  // Our own words for a held row invite nothing.
+  const own = await heldSession(t, "ses-tries-own");
+  await own.say(PARSER);
+  await own.end('It drops a token. The old branch is still held, "go" frees it.');
+  // An emoji that says no is no go.
+  await own.say("go \u{1f44e}");
+  assert.equal(own.status(HELD), "held");
+  await own.end('The old branch is still held, "go" frees it.');
+  await own.say("go");
+  assert.equal(own.status(HELD), "open");
+});
+
+test("the turn of a go that left a row held asks nothing for work that was finished before", SERIAL, async (t) => {
+  const d = await drive(t, "ses-left-finished");
+  const online = "Look up the latest release of the parser online and verify it";
+  await d.say(`${online}. ${QUOTE}: delete the old branch`);
+  await writeChecklist(d.host, d.project, d.session, "i1", [{ ask: online, status: "open" }, { ask: WORK, status: "held", quote: QUOTE }], "c");
+  await d.done(online, "done");
+  await d.end("It is 2.1. Anything else?");
+  assert.match(await d.say("go ahead"), TOLD);
+  assert.deepEqual(await d.end("Nothing else to do. The branch is still held, go frees it."), []);
+  assert.equal(loadSessionIssues(d.project, d.session).length, 1);
+  // But for work of the turn that still runs it does ask.
+  const now = await drive(t, "ses-left-running");
+  await now.say(`${online}. ${QUOTE}: delete the old branch`);
+  await writeChecklist(now.host, now.project, now.session, "i1", [{ ask: online, status: "open" }, { ask: WORK, status: "held", quote: QUOTE }], "c");
+  await now.done(online, "done");
+  await now.input("go", "interactive", "followUp");
+  assert.match(await now.reply("It is 2.1."), /A gate check, not a new request/);
 });
 
 test("a longer go to another question does not free a request whose hold the model has not marked", SERIAL, async (t) => {
@@ -984,14 +997,6 @@ test("a longer go to another question does not free a request whose hold the mod
   const sent = await d.reply("The link is fixed.");
   assert.ok(sent.includes(HOLD_LINE) && !/has freed/.test(sent), sent);
   assert.equal(await d.done(HELD, "held", QUOTE), "", "his words still count");
-  // Marked in the turn of that go: the message before the next one was not the hold.
-  const late = await drive(t, "ses-unmarked-late");
-  await late.say(HELD);
-  await late.reply("Noted. Want me to fix the README link?");
-  await late.say("yes, go ahead");
-  await late.done(HELD, "held", QUOTE);
-  await late.end("It waits.");
-  assert.match(await late.say("go ahead"), TOLD);
   // The same for rows that the model has split out of it.
   const split = await drive(t, "ses-unmarked-split");
   await split.say(HELD);

@@ -1,10 +1,10 @@
 /**
  * Deterministic local provider for tests/e2e/held_row_tmux.py. No network or credentials.
  * Main holds the user's one job, then does it and closes the same row when the user types
- * "go on". The juror child answers with one "yes" verdict.
+ * "go". The juror child answers with one "yes" verdict.
  * With PWF_HELD_SCRIPT=other the user's go is first about something else: an offer that a reply made,
- * then a reply that he stopped, then a question that a reply asks while it still runs. Only "go" is
- * then for the job.
+ * then a reply that he stopped, then a question that a reply asks while it still runs. A "go" that he
+ * types during one more reply is taken back. Only the last "go" is for the job.
  * The fixture also traces Pi's own session_start, input and agent_settled events, so the test
  * can read the input source Pi reports and wait for a real idle instead of sleeping.
  */
@@ -47,10 +47,10 @@ function textOf(message: any): string {
   return message.content.map((part: any) => part?.type === "text" ? String(part.text ?? "") : "").join("\n");
 }
 
-type Step = { text: string; untilTyped?: boolean } | { tool: string; args: Record<string, unknown> } | { wait: true };
+type Step = { text: string; until?: () => boolean } | { tool: string; args: Record<string, unknown> } | { wait: true };
 
 const OTHER = process.env.PWF_HELD_SCRIPT === "other";
-const GO = OTHER ? "go" : "go on";
+const GO = "go";
 // Keep in step with held_row_tmux.py: what the user types before that "go", and the replies.
 const GUIDE = "Write the guide for version two.";
 const INDEX = "Write the index for it.";
@@ -63,8 +63,11 @@ const REPLIES: Record<string, string> = {
   "go ahead": "The guide is finished. The sub job is still held.",
   "Go.": "The index is sorted. The sub job is still held.",
 };
-/** What the user typed last. */
+const GLOSSARY = "Write the glossary for it.";
+/** What the user typed last, and whether Pi's queue holds something. */
 let typedLast = "";
+let pending = () => false;
+let queued = false;
 
 /** The next step follows from the transcript alone, so an extra request cannot shift the script. */
 function nextStep(messages: any[]): Step {
@@ -76,10 +79,17 @@ function nextStep(messages: any[]): Step {
     .flatMap((message) => message.content)
     .filter((part: any) => part?.type === "toolCall").map((part: any) => String(part.name));
   const typed = messages.filter((message) => message?.role === "user").map((message) => textOf(message).trim())
-    .filter((text) => text === GUIDE || text === INDEX || text in REPLIES).at(-1);
+    .filter((text) => text === GUIDE || [INDEX, GLOSSARY].includes(text) || text in REPLIES).at(-1);
   if (OTHER && freedAt < 0 && typed) {
     if (typed === GUIDE) return { wait: true };
-    if (typed === INDEX) return { text: INDEX_QUESTION, untilTyped: true };
+    if (typed === INDEX) return { text: INDEX_QUESTION, until: () => typedLast !== INDEX };
+    if (typed === GLOSSARY) {
+      return { text: "The glossary is written.", until: () => {
+        if (!queued && pending()) trace("queued", {});
+        queued ||= pending();
+        return queued && !pending();
+      } };
+    }
     const closed = messages.some((message) => message?.role === "toolResult" && textOf(message).includes(GUIDE));
     return typed === "go ahead" && !closed
       ? { tool: "workforce_done", args: { item: GUIDE, status: "done", proof: "written" } } : { text: REPLIES[typed] };
@@ -140,7 +150,7 @@ function scriptedStream(model: Model<any>, context: TranscriptContext, options?:
       output.content.push({ type: "text", text: step.text });
       stream.push({ type: "text_start", contentIndex: 0, partial: output });
       stream.push({ type: "text_delta", contentIndex: 0, delta: step.text, partial: output });
-      while (step.untilTyped && typedLast === INDEX) await new Promise((resolve) => setTimeout(resolve, 50));
+      while (step.until && !step.until()) await new Promise((resolve) => setTimeout(resolve, 50));
       stream.push({ type: "text_end", contentIndex: 0, content: step.text, partial: output });
       output.stopReason = "stop";
       stream.push({ type: "done", reason: "stop", message: output });
@@ -152,7 +162,8 @@ function scriptedStream(model: Model<any>, context: TranscriptContext, options?:
 
 export default function (pi: ExtensionAPI) {
   pi.on("session_start", async () => { trace("session_start", {}); });
-  pi.on("input", async (event) => {
+  pi.on("input", async (event, ctx) => {
+    pending = () => ctx.hasPendingMessages();
     trace("input", { inputSource: event.source, text: event.text, queued: event.streamingBehavior });
     typedLast = event.text;
     return { action: "continue" };
