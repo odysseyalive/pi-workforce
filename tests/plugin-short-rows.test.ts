@@ -203,6 +203,10 @@ test("the number of a list item ends no sentence, and a sentence that ends in a 
     ["1. Set the limit to 30. Then run the tests.", "Set the limit to 30."],
     ["Do both: 1. Fix a 2. Set b to 7. Then rest", "Do both: 1. Fix a 2. Set b to 7."],
     ["Build version 1.2.3 now. Then rest.", "Build version 1.2.3 now."],
+    ["1. Upgrade to version 2. Then test.", "Upgrade to version 2."],
+    ["1. Go back to step 2. Then test. 2. Report", "Go back to step 2."],
+    ["1. Fix a 2. Upgrade to version 3. Then test", "Fix a 2. Upgrade to version 3."],
+    ["1. Release the new version 2. Log in 3. Upgrade to production 4. Test", "Release the new version 2. Log in 3. Upgrade to production 4. Test"],
   ]) assert.equal(firstPromptSentence(text), first);
   assert.equal(shortRowText(undefined, "P1A 1. Inspect fixture 2. Report result"), "P1A 1. Inspect fixture 2. Report result");
 });
