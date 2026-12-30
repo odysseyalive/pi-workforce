@@ -79,7 +79,11 @@ test("unsplit messages are carried after real work, never in place of it", () =>
   const rows = carry(led);
   assert.equal(rows[0].ask, "real work");
   assert.equal(rows.length, 40);
-  assert.doesNotMatch(headLine("/p/x.json", { carried: rows }), /partitioned/);
+  const grouped = /group them by the part of the project/;
+  assert.doesNotMatch(headLine("/p/x.json", { carried: rows }), grouped);
+  const work = [1, 2, 3].map((n) => ({ issue: "i1", ask: "real work " + n, status: "open" }));
+  assert.match(headLine("/p/x.json", { carried: work }), grouped);
+  assert.doesNotMatch(headLine("/p/x.json", { carried: work.slice(1) }), grouped);
 });
 
 test("a message left unmarked is named once", () => {

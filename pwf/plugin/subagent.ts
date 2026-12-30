@@ -1142,8 +1142,9 @@ export const DELEGATION_GUIDANCE =
   "prose to writer, visuals to designer, reading and research to researcher, and review to reviewer. " +
   "Looking at one to three named files stays in the main session; code work is still delegated to coder. " +
   "The main session plans, hands off, checks results, and answers, keeping only conclusions from the " +
-  "subagents. Give each subagent a scoped brief with the paths and context it needs. When delegating " +
-  "several independent tasks, send all subagent calls in one message so they run in parallel. " +
+  "subagents. Give each subagent a scoped brief with the paths and context it needs. Tasks for one role " +
+  "in one part of the project (a feature, a subsystem) go to one subagent in one call, also across " +
+  "files; send calls for different parts in one message, so they run in parallel. " +
   "After dispatching a background subagent, do not check on it while it is still running (no polling, " +
   "sleep, pgrep, or reading session files, including Python time.sleep or python3 -c 'import time; " +
   "time.sleep(...)' in place of sleep): its result arrives by itself. Check a subagent result once, " +
