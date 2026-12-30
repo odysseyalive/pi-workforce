@@ -598,7 +598,8 @@ def run(argv, root=None):
     print("release  %s -> %s%s" % (current, version,
                                    " (review, nothing written)" if dry else ""))
     print("commits  %d since the last VERSION change" % len(commits))
-    print("tree     %s" % ("clean" if not dirty else "%d uncommitted" % dirty))
+    print("tree     %s" % ("not known: git gave no answer" if status is None else
+                           "clean" if not dirty else "%d uncommitted" % dirty))
     for subject in commits[:12]:
         print("  - %s" % subject[:100])
     if dry:

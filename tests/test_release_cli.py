@@ -48,6 +48,7 @@ class Release(unittest.TestCase):
         code, out, err = run("release", "0.2.0", "--root", self.root, "--dry-run")
         self.assertEqual(0, code, err)
         self.assertIn("nothing written", out)
+        self.assertIn("tree     not known: git gave no answer", out, "no repository, so not clean")
         self.assertEqual(before, read(os.path.join(self.root, "VERSION")))
         self.assertFalse(os.path.exists(os.path.join(self.root, "changes")))
 
