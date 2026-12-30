@@ -367,6 +367,20 @@ class InstalledLauncherTests(unittest.TestCase):
         self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
         self.assertIn("has its own %s, and an install hands on only the original" % agent, refused.stderr)
         self.assertFalse((self.root / "fourth" / ".pi").exists())
+        # A project that had an agent of that name keeps it, so its copy never got ours.
+        fifth = self.root / "fifth"
+        own = fifth / ".pi" / "agents" / "advisor.md"
+        own.parent.mkdir(parents=True)
+        own.write_text("mine\n", encoding="utf-8")
+        self.assertIn("kept .pi/agents/advisor.md", self.run_pwf("install", "--project", fifth, launcher=self.project_launcher).stdout)
+        lost = third / ".pi" / "agents" / "advisor.md"
+        lost.unlink()
+        for project, words in ((fifth, "has its own agents/advisor.md"), (third, "does not have %s" % lost)):
+            refused = self.run_pwf("install", "--project", self.root / "sixth", launcher=project / ".pi" / "workforce" / "bin" / "pwf")
+            self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+            self.assertIn("this installed copy %s, and an install hands on only the original. Install from a checkout or "
+                          "with the one-line installer" % words, refused.stderr)
+            self.assertFalse((self.root / "sixth" / ".pi").exists())
 
     def test_project_install_places_launcher_at_pi_workforce_bin(self):
         self.quiet_install(self.project)

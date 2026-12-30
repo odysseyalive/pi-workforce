@@ -325,11 +325,15 @@ def install(project, user=False, dry_run=False):
                  + [target for target in owned if (project / target).exists()], user)
     for source, mode in read_manifest():
         source_path = sources[source] = payload_file(source)
-        if not source_path.is_file() or source_path.is_symlink():
+        there = source_path.is_file() and not source_path.is_symlink()
+        if CHECKOUT_ROOT is None and (not there or digest(source_path) != given.get(source)):
+            # An agent that this project has of its own was never installed here: only its name is known.
+            raise InstallError("this installed copy %s %s, and an install hands on only the original. "
+                               "Install from a checkout or with the one-line installer" % (
+                                   "does not have" if source in given and not os.path.lexists(str(source_path)) else "has its own",
+                                   source_path if source in given else source.replace("pwf/", "", 1)))
+        if not there:
             raise InstallError("payload is missing or not a regular file: %s" % source_path)
-        if CHECKOUT_ROOT is None and digest(source_path) != given.get(source):
-            raise InstallError("this installed copy has its own %s, and an install hands on only the original. "
-                               "Install from a checkout or with the one-line installer" % source_path)
         target = str(target_for(project, source, user))
         if user_may_edit(source):
             absolute = project / target
