@@ -124,7 +124,8 @@ function assertDelegationGuidance(text: string): void {
   assert.match(text, /checks/i);
   assert.match(text, /answers/i);
   assert.match(text, /conclusions?/i);
-  assert.match(text, /one message/i);
+  assert.match(text, /one role in one part of the project [^.]*go to one subagent in one call, also across files/i);
+  assert.match(text, /different parts in one message/i);
   assert.match(text, /parallel/i);
   assert.match(text, /do not check/i);
   assert.match(text, /check a subagent result once, after it has arrived/i);
