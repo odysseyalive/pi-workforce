@@ -452,10 +452,14 @@ def run(argv):
         return 0
 
     record = chart_module.load_record(root)
-    outcome = chart_module.write_owned(root, rel, content, record)
-    if outcome == "written":
-        chart_module.save_record(root, record)
-    elif outcome == "conflict":
+    try:
+        outcome = chart_module.write_owned(root, rel, content, record)
+        if outcome == "written":
+            chart_module.save_record(root, record)
+    except OSError as exc:
+        sys.stderr.write("pwf hire: %s\n" % exc)
+        return 1
+    if outcome == "conflict":
         sys.stderr.write("pwf hire: %s was edited since the hire wrote it; "
                          "nothing was overwritten\n" % rel)
         return 1

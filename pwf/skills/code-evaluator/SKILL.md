@@ -71,7 +71,16 @@ WF="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin"
    When the gate script carries its own `--stamp`, `wf-code-eval` asks the gate to stamp itself,
    so the gate's own exclusions decide the hash.
 3. **Before-write direction.** If a before-write gate blocks, consult the `code-design-advisor`,
-   then `touch .pi/.code-eval-advised` and retry. A clean stamp clears it.
+   then run this and retry. A clean stamp clears it.
+
+   ```bash
+   if [ -L .pi ] || [ -L .pi/.code-eval-advised ]; then echo "stop: .pi or .pi/.code-eval-advised is a link; nothing written"; else
+     touch .pi/.code-eval-advised
+   fi
+   ```
+
+   After a `stop:` line save nothing under `.pi`, do not retry, and tell the user which folder is a
+   link.
 
 `"$WF/wf-code-eval"` with no flag lists the gates this project wires, and exits 1 if a
 registered gate's script is missing.

@@ -28,6 +28,7 @@ import os
 import re
 import sys
 
+from audit import ledger as ledger_module
 from audit import pwf_command as pwf_cmd
 
 BASELINE = os.path.join(".pi", "workforce", "pass-baseline.md")
@@ -130,9 +131,6 @@ def annotations(text):
 
 def capture(root, found):
     path = os.path.join(root, BASELINE)
-    directory = os.path.dirname(path)
-    if directory:
-        os.makedirs(directory, exist_ok=True)
     prior = annotations(read(path))
     lines = [
         "# Pass baseline",
@@ -156,8 +154,7 @@ def capture(root, found):
         lines.append("| `%s` | `%s` | `%s` | %s | %s |%s |"
                      % (token, artifact, locus, verdict, state,
                         " " + why if why else ""))
-    with open(path, "w", encoding="utf-8") as handle:
-        handle.write("\n".join(lines) + "\n")
+    ledger_module.atomic_write(root, path, ("\n".join(lines) + "\n").encode("utf-8"), makedirs=True)
     return path
 
 
@@ -212,7 +209,11 @@ def run(argv):
 
     found = findings(root)
     if "--capture" in argv:
-        path = capture(root, found)
+        try:
+            path = capture(root, found)
+        except OSError as exc:
+            sys.stderr.write("pwf ratchet: %s\n" % exc)
+            return 2
         print("pass baseline   %d finding(s) captured · %d pass(es) known · %s"
               % (len(found), len(KNOWN), path))
         return 0

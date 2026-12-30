@@ -167,7 +167,7 @@ export function cameWithRepository(project: string, folders: string[], timeout =
     const places = new Map<string, string>();
     for (const folder of folders) {
       const real = realpathSync(folder);
-      if (gitRoot(real) !== root || root && real !== join(top, relative(project, folder))) continue; // a symlink on the way
+      if (gitRoot(real) !== root || real !== join(top, relative(project, folder))) continue; // a symlink on the way
       places.set(folder, relative(root ?? real, real));
     }
     if (root && places.size) {

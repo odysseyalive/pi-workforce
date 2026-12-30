@@ -53,7 +53,7 @@ import sys
 _pkg = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _pkg not in sys.path:
     sys.path.insert(0, _pkg)
-from audit import agent_dir, git_at, git_root
+from audit import agent_dir, git_at, git_root, refuse_linked_folders
 
 MARKER = ".code-eval-reviewed"
 ACTIVE = ".code-eval-active"
@@ -109,13 +109,18 @@ def _sibling(name):
         sys.dont_write_bytecode = prev
 
 
-def refuse_write(root, path, what):
-    """True, after saying why, when `path` must not be written: `wf-settings-apply.write_refusal`,
-    the one CWE-59 test. A `.code-eval-active` or `.code-eval-reviewed` linked out of the project
-    was truncated or overwritten through the link (review of the 1.63.0 fix batch, finding 1)."""
-    why = _sibling("wf-settings-apply").write_refusal(root, path)
+def refuse_write(root, path, what, remove=False):
+    """True, after saying why, when `path` must not be written: it or a folder on the way to it is a
+    link. A `.code-eval-active` or `.code-eval-reviewed` linked out of the project was truncated or
+    overwritten through the link (review of the 1.63.0 fix batch, finding 1). To `remove` a mark that
+    is a link takes only the link away."""
+    why = "%s is a link. Nothing was changed." % path if os.path.islink(path) and not remove else ""
+    try:
+        refuse_linked_folders(root, path)
+    except OSError as exc:
+        why = str(exc)
     if why:
-        print("code-eval %s: REFUSED — %s; nothing written" % (what, why), file=sys.stderr)
+        print("code-eval %s: REFUSED — %s" % (what, why), file=sys.stderr)
     return bool(why)
 
 
@@ -269,6 +274,8 @@ def active(root, state):
         with open(flag, "w", encoding="utf-8"):
             pass
         return 0
+    if refuse_write(root, flag, "active", remove=True):
+        return 1
     try:
         os.remove(flag)
     except FileNotFoundError:

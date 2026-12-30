@@ -335,9 +335,13 @@ def run(argv):
     if write:
         text = render(data)
         record = chart_module.load_record(root)
-        outcome = chart_module.write_owned(root, ROSTER, text, record)
-        if outcome in ("written", "same", "would write"):
-            chart_module.save_record(root, record)
+        try:
+            outcome = chart_module.write_owned(root, ROSTER, text, record)
+            if outcome in ("written", "same", "would write"):
+                chart_module.save_record(root, record)
+        except OSError as exc:
+            sys.stderr.write("pwf roster: %s\n" % exc)
+            return 1
         print("wrote   %s (%s)" % (ROSTER, outcome))
         if outcome == "conflict":
             sys.stderr.write("pwf roster: %s was edited since the roster wrote it; "

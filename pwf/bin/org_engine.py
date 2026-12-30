@@ -17,7 +17,7 @@ PACKAGE_ROOT = str(Path(__file__).resolve().parents[1])
 if PACKAGE_ROOT not in sys.path:
     sys.path.insert(0, PACKAGE_ROOT)
 import workforce_install
-from audit import agent_dir, pwf_command as pwf_cmd
+from audit import agent_dir, LinkedFolder, pwf_command as pwf_cmd, refuse_linked_folders
 
 ROOT = workforce_install.ROOT
 PAYLOAD = workforce_install.PAYLOAD
@@ -31,8 +31,9 @@ def digest(path):
     return value.hexdigest()
 
 
-def atomic_write(path, text):
+def atomic_write(project, path, text):
     path = Path(path)
+    refuse_linked_folders(project, path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".%s." % path.name, dir=str(path.parent))
     try:
@@ -391,6 +392,7 @@ def render_chart(project):
 
 def write_chart_owned(project, content, record, dry=False):
     path = project / CHART_REL
+    refuse_linked_folders(project, path, project / AUDIT_REL)
     key = str(CHART_REL)
     entry = record["generated"].get(key)
     if path.exists():
@@ -401,7 +403,7 @@ def write_chart_owned(project, content, record, dry=False):
             return "same"
     if dry:
         return "would write"
-    atomic_write(path, content)
+    atomic_write(project, path, content)
     record["generated"][key] = dict(entry or {}, sha256=digest(path))
     return "written"
 
@@ -424,6 +426,7 @@ def cmd_retire(args):
     agent_rel = Path(".pi") / "agents" / (role + ".md")
     agent_path = project / agent_rel
     entry = record["generated"].get(str(agent_rel))
+    refuse_linked_folders(project, agent_path, project / CHART_REL, project / AUDIT_REL)
     if agent_path.exists():
         if not entry:
             print("pwf retire: %s is not owned by this project; refusing to delete it" % agent_rel, file=sys.stderr)
@@ -456,7 +459,7 @@ def cmd_retire(args):
     if agent_path.exists():
         agent_path.unlink()
     record["generated"].pop(str(agent_rel), None)
-    atomic_write(project / AUDIT_REL, json.dumps(record, indent=2, sort_keys=True) + "\n")
+    atomic_write(project, project / AUDIT_REL, json.dumps(record, indent=2, sort_keys=True) + "\n")
     print("retired      %s" % role)
     print("chart        %s (row removed)" % CHART_REL)
     print("agent        %s" % ("not present" if not agent_path.exists() else "present"))
@@ -498,7 +501,7 @@ def cmd_audit(args):
         if outcome == "conflict":
             print("pwf audit: org-chart.md was hand-edited; refusing to overwrite it", file=sys.stderr)
             return 1
-        atomic_write(project / AUDIT_REL, json.dumps(record, indent=2, sort_keys=True) + "\n")
+        atomic_write(project, project / AUDIT_REL, json.dumps(record, indent=2, sort_keys=True) + "\n")
         print("audit: %s %s" % (outcome, project / CHART_REL))
         return 0
     index = read_index(project)
@@ -584,7 +587,7 @@ def cmd_ratchet(args):
     if regressions:
         print("RATCHET FAIL: " + "; ".join(regressions))
         return 1
-    atomic_write(path, json.dumps(body, indent=2, sort_keys=True) + "\n")
+    atomic_write(project, path, json.dumps(body, indent=2, sort_keys=True) + "\n")
     print("RATCHET OK: " + json.dumps(current, sort_keys=True))
     return 0
 
@@ -600,7 +603,7 @@ def cmd_stamp(args):
     if stamp_path.exists() and stamp_path.read_text(encoding="utf-8") != text and not args.force:
         print("STAMP refuses to overwrite existing differing stamp (use --force)")
         return 1
-    atomic_write(stamp_path, text)
+    atomic_write(project, stamp_path, text)
     print("STAMP OK %s" % stamp_path)
     return 0
 
@@ -613,6 +616,7 @@ def cmd_hire(args):
     project = Path(args.project).resolve()
     directory = project / ".pi" / "agents"
     path = directory / (name + ".md")
+    refuse_linked_folders(project, path, project / CHART_REL, project / AUDIT_REL)
     if path.exists():
         print("agent already exists: %s" % path, file=sys.stderr)
         return 1
@@ -634,7 +638,7 @@ def cmd_hire(args):
     else:
         lines.append("Verification: none found - no role-specific check was declared at hire time")
     lines.extend(["", "## Guardrails", "", "Stay within the delegated scope and report any missing evidence.", ""])
-    atomic_write(path, "\n".join(lines))
+    atomic_write(project, path, "\n".join(lines))
     record = load_audit_record(project)
     record["generated"][str(Path(".pi") / "agents" / (name + ".md"))] = {"sha256": digest(path)}
     outcome = write_chart_owned(project, render_chart(project), record)
@@ -642,7 +646,7 @@ def cmd_hire(args):
         path.unlink()
         print("pwf hire: org-chart.md was hand-edited; the agent was not hired", file=sys.stderr)
         return 1
-    atomic_write(project / AUDIT_REL, json.dumps(record, indent=2, sort_keys=True) + "\n")
+    atomic_write(project, project / AUDIT_REL, json.dumps(record, indent=2, sort_keys=True) + "\n")
     print("HIRED %s -> %s" % (name, path))
     return 0
 
@@ -710,7 +714,11 @@ def org_cli(argv):
         return 2
     if args.command == "audit" and getattr(args, "execute", False):
         args.action = "execute"
-    return commands[args.command](args)
+    try:
+        return commands[args.command](args)
+    except LinkedFolder as error:
+        print("pwf %s: %s" % (args.command, error), file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

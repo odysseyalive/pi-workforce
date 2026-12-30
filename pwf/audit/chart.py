@@ -26,6 +26,8 @@ import os
 import re
 
 from audit import design as design_module
+from audit import ledger as ledger_module
+from audit import refuse_linked_folders
 
 WORKFORCE = os.path.join(".pi", "workforce")
 CHART = os.path.join(WORKFORCE, "org-chart.md")
@@ -105,17 +107,18 @@ def load_record(root):
 
 def save_record(root, record):
     path = os.path.join(root, RECORD)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as handle:
-        json.dump(record, handle, indent=2, sort_keys=True)
-        handle.write("\n")
+    text = json.dumps(record, indent=2, sort_keys=True) + "\n"
+    ledger_module.atomic_write(root, path, text.encode("utf-8"), makedirs=True)
 
 
 def write_owned(root, rel, content, record, dry=False):
-    """Write a generated file if the record still owns it. Returns an outcome word."""
+    """Write a generated file if the record still owns it. Returns an outcome word. Raises an
+    OSError, with nothing written, when this file or the record cannot be written where it is."""
     if not inside_open_code(root, rel):
         return "refused"
     full = os.path.join(root, rel)
+    record_path = os.path.join(root, RECORD)
+    refuse_linked_folders(root, full, record_path)
     new_hash = sha_bytes(content)
     entry = record["generated"].get(rel)
     if os.path.exists(full):
@@ -126,9 +129,8 @@ def write_owned(root, rel, content, record, dry=False):
             return "same"
     if dry:
         return "would write"
-    os.makedirs(os.path.dirname(full), exist_ok=True)
-    with open(full, "w") as handle:
-        handle.write(content)
+    ledger_module.refuse_write(root, full, record_path)
+    ledger_module.atomic_write(root, full, content.encode("utf-8"), makedirs=True)
     record["generated"][rel] = dict(entry or {}, sha256=new_hash)
     return "written"
 

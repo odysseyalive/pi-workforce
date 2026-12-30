@@ -590,6 +590,7 @@ test("daily use: no command that a shipped skill tells the model to run is refus
   const jobs = '"${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/jobs/handoff-1"';
   const shipped = shippedCommands();
   assert.ok(shipped.length > 100, String(shipped.length));
+  assert.ok(shipped.filter((command) => command.includes("is a link; nothing")).length >= 9, "the blocks that stop at a link are among them");
   const commands = [`"$PWF" handoff load .pi/workforce/jobs/handoff-1 --asks ${asks}`, `"$PWF" handoff load ${jobs} --asks ${asks}`,
     `H=${jobs}; "$PWF" handoff load "$H" --asks "${asks}" --tracked-ok`, `"$PWF" handoff check ${jobs} && "$PWF" handoff render ${jobs}`,
     `"$PWF" handoff load ${jobs} --asks "\${PI_WORKFORCE_PROJECT_DIR:-$PWD}/${asks}"`, `"$PWF" handoff load "$H" --asks "$A"; cat .pi/workforce/issues/index.json`, ...shipped];

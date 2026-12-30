@@ -2,7 +2,7 @@ import os as _os, sys as _sys
 _pkg = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
 if _pkg not in _sys.path:
     _sys.path.insert(0, _pkg)
-from audit import git_at, git_root, pwf_command as pwf_cmd
+from audit import git_at, git_root, pwf_command as pwf_cmd, refuse_linked_folders
 
 """handoff: a handoff's work as data, one entry per separate thing.
 
@@ -250,28 +250,46 @@ def uncovered(folder, items):
             and (issue.get("id"), row["ask"][:ROW_MAX]) not in named]
 
 
+def project_of(path):
+    """The project that a path in its .pi/workforce belongs to, None for a path elsewhere."""
+    inside = os.path.join(os.sep, ".pi", "workforce", "")
+    return (path[:path.rindex(inside)] or os.sep) if inside in path else None
+
+
 def write(path, text):
+    """Replace `path`. In a project no folder on the way may be a link, also not one that the shell
+    went through to get to this folder: only $PWD still names it."""
+    names = [os.path.abspath(path)]
+    here = os.path.abspath(os.environ.get("PWD") or ".")
+    if not os.path.isabs(path) and os.path.realpath(here) == os.getcwd():
+        # The second is this folder itself: a `..` in the path takes a link out of the first.
+        names += [os.path.abspath(os.path.join(here, name)) for name in (path, os.path.basename(path))]
+    for name in names:
+        project = project_of(name)
+        if project:
+            refuse_linked_folders(project, name)
+    path = names[0]
     tmp = "%s.%d.tmp" % (path, os.getpid())
-    with open(tmp, "w", encoding="utf-8") as handle:
+    with open(tmp, "x", encoding="utf-8") as handle:
         handle.write(text)
     os.replace(tmp, path)
 
 
 def tracked(folder):
-    """True when the handoff came with the repository: git tracks it, or nobody can tell
+    """True when the handoff came with the repository: git tracks it, or nobody can tell, as with a
+    link below the project, which an archive without git can bring as well
     (`cameWithRepository` in handoff-model.ts). Git is asked at the root of the project's own
     repository, nowhere below it."""
     folder = os.path.abspath(folder)
-    inside = os.path.join(os.sep, ".pi", "workforce", "")
-    project = folder[:folder.rindex(inside)] if inside in folder else os.path.dirname(os.path.dirname(folder))
+    project = project_of(folder) or os.path.dirname(os.path.dirname(folder))
     real = os.path.realpath(folder)
     root = git_root(project)
     if git_root(real) != root:
         return True
-    if not root:
-        return False
     if real != os.path.join(os.path.realpath(project), os.path.relpath(folder, project)):
         return True  # a symlink on the way
+    if not root:
+        return False
     git, env = git_at(root)
     for name in [name for name in env if name.startswith("GIT_")]:
         if name not in ("GIT_CEILING_DIRECTORIES", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",

@@ -152,7 +152,7 @@ import time
 import zipfile
 
 from audit import chart as chart_module
-from audit import git_at, git_root, pwf_command as pwf_cmd
+from audit import git_at, git_root, pwf_command as pwf_cmd, refuse_linked_folders
 from audit import ledger as ledger_module
 from audit import survey as survey_module
 
@@ -521,6 +521,7 @@ def ledger_append(root, records, argv=None):
     if not records:
         return
     path = os.path.join(root, LEDGER_REL)
+    refuse_linked_folders(root, path)
     if not ledger_module.inside_root(root, path):
         raise OSError(errno.EPERM,
                       "resolves outside the project root; nothing is written there", path)

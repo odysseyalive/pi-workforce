@@ -20,6 +20,7 @@ import datetime
 import os
 import re
 
+from audit import ledger as ledger_module
 from audit import survey as survey_module
 from audit import pwf_command as pwf_cmd
 
@@ -177,8 +178,9 @@ def sync(root, execute=False):
         body = SYNCED_RE.sub(stamp, body, count=1)
     else:
         body = body.rstrip("\n") + "\n\n" + stamp + "\n"
-    with open(chart_path, "w", encoding="utf-8") as handle:
-        handle.write(body)
+    record_path = os.path.join(root, RECORD)
+    ledger_module.refuse_write(root, chart_path, record_path)
+    ledger_module.atomic_write(root, chart_path, body.encode("utf-8"))
     # The sync's own write must not break ownership for the next run: the record follows.
     record = load_record(root)
     if record is not None:
@@ -186,7 +188,6 @@ def sync(root, execute=False):
             "sha256": sha_bytes(body),
         }
         import json
-        with open(os.path.join(root, RECORD), "w", encoding="utf-8") as handle:
-            json.dump(record, handle, indent=2, sort_keys=True)
-            handle.write("\n")
+        text = json.dumps(record, indent=2, sort_keys=True) + "\n"
+        ledger_module.atomic_write(root, record_path, text.encode("utf-8"))
     return "written", notes

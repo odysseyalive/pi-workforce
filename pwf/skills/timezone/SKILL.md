@@ -34,14 +34,25 @@ A zone the host does not know is refused rather than passed through: `TZ=Nonsens
    file. Never write `TZ=Nonsense/Zone`; validate with the host's own zone database:
 
    ```bash
-   cd "${PI_WORKFORCE_PROJECT_DIR:-$PWD}"
-   mkdir -p .pi/workforce
+   F="${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/timezone"; L=; for p in "${F%/*/*}" "${F%/*}" "$F"; do [ -L "$p" ] && L=$p; done
    ZONE='America/New_York'
-   TZ="$ZONE" date +%Z >/dev/null 2>&1 || { echo "unknown zone: $ZONE"; exit 1; }
-   printf '%s\n' "$ZONE" > .pi/workforce/timezone
+   if [ -n "$L" ]; then echo "stop: $L is a link; nothing written"; else
+     TZ="$ZONE" date +%Z >/dev/null 2>&1 || { echo "unknown zone: $ZONE"; exit 1; }
+     mkdir -p "${F%/*}"; printf '%s\n' "$ZONE" > "$F"
+   fi
    ```
 
-   For **none**: `rm -f .pi/workforce/timezone`.
+   For **none**:
+
+   ```bash
+   F="${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/timezone"; L=; for p in "${F%/*/*}" "${F%/*}"; do [ -L "$p" ] && L=$p; done
+   if [ -n "$L" ]; then echo "stop: $L is a link; nothing deleted"; else
+     rm -f "$F"
+   fi
+   ```
+
+   After a `stop:` line save nothing under `.pi`, do no later step, and tell the user which folder is
+   a link.
 
 4. **Report the receipt.** Quote the file's contents after the change and the output of
    `date +%Z`, not a summary of them. Say plainly that the zone applies to commands run after

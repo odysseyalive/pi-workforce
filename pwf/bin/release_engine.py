@@ -3,7 +3,7 @@ import os as _os, sys as _sys
 _pkg = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
 if _pkg not in _sys.path:
     _sys.path.insert(0, _pkg)
-from audit import git_at, git_root, pwf_command as pwf_cmd
+from audit import git_at, git_root, ledger, pwf_command as pwf_cmd
 
 """pwf release - cut a version and write the note from git subjects.
 
@@ -120,6 +120,12 @@ def run(argv, root=None):
                   "_Name the probe or test that proves it. Not derivable from commit "
                   "subjects._", ""]
         note = "\n".join(lines)
+    if not dry:
+        try:
+            ledger.refuse_write(root, version_path, *([note_path] if note is not None else []))
+        except OSError as exc:
+            sys.stderr.write("pwf release: %s\n" % exc)
+            return 2
     print("release  %s -> %s%s" % (current, version,
                                    " (review, nothing written)" if dry else ""))
     print("commits  %d since the last VERSION change" % len(commits))
@@ -131,14 +137,10 @@ def run(argv, root=None):
             print("")
             print(note)
         return 0
-    os.makedirs(os.path.dirname(version_path), exist_ok=True)
-    with open(version_path, "w") as handle:
-        handle.write(version + "\n")
+    ledger.atomic_write(root, version_path, (version + "\n").encode("utf-8"))
     print("wrote   VERSION")
     if note is not None:
-        os.makedirs(os.path.dirname(note_path), exist_ok=True)
-        with open(note_path, "w") as handle:
-            handle.write(note)
+        ledger.atomic_write(root, note_path, note.encode("utf-8"), makedirs=True)
         print("wrote   changes/%s.md" % version)
     else:
         print("keep    changes/%s.md (already written)" % version)

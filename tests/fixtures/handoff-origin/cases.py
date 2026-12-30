@@ -123,6 +123,11 @@ def build(top):
     os.rename(os.path.join(project, ".pi"), os.path.join(project, "dot"))
     os.symlink("dot", os.path.join(project, ".pi"))
     commit(project)
+    for at in (".pi", ".pi/workforce", ".pi/workforce/jobs", JOB):
+        project = case("no repository, a link at " + at, True, project="no git " + at.replace("/", " "))
+        handoff(project)
+        os.rename(os.path.join(project, at), os.path.join(project, "moved"))
+        os.symlink(os.path.join(project, "moved"), os.path.join(project, at))
     project = case("the files are links", True)
     for name in ("JOB.md", "items.json"):
         put(os.path.join(project, name), "handoff: open\n")
@@ -201,6 +206,8 @@ def build(top):
     handoff(project)
     os.symlink("untracked", os.path.join(top, "link"))
     here("the project through a link", project="link")
+    os.symlink("no repository", os.path.join(top, "plain link"))
+    here("no repository, the project through a link", project="plain link")
     os.makedirs(os.path.join(top, "super"))
     git(os.path.join(top, "super"), "init", "-q")
     git(os.path.join(top, "super"), "submodule", "-q", "add", os.path.join(top, "ignored"), "mod")

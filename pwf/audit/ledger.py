@@ -119,6 +119,8 @@ import os
 import re
 import sys
 
+from audit import refuse_linked_folders
+
 PROG = "python3 -m owf.audit.ledger"
 
 TYPES = ("INC", "DEC", "PAT", "FLW")
@@ -304,6 +306,28 @@ def inside_root(root, path):
     return os.path.commonpath([real_root, real]) == real_root
 
 
+def refuse_write(root, *paths):
+    """Raise an OSError that names the reason when `atomic_write` would not write one of `paths`.
+    A command that writes several files asks for all of them before the first. Hard links stop only
+    this writer: what `stamp --force`, `handoff render` and `install` replace is Workforce's own, and
+    the other name keeps the old state, as a copy does."""
+    import errno
+    for path in paths:
+        refuse_linked_folders(root, path)
+        if not inside_root(root, path):
+            raise OSError(errno.EPERM, "resolves to %s, outside the project root %s; nothing "
+                          "is written there" % (os.path.realpath(path), os.path.realpath(root)),
+                          path)
+        try:
+            links = os.stat(path).st_nlink
+        except OSError:
+            continue
+        if links > 1:
+            raise OSError(errno.EMLINK, "has %d hard links; a rename would split them and an "
+                          "in-place write is not atomic, so it is left alone. Make it a plain copy "
+                          "(cp -p FILE FILE.new && mv FILE.new FILE) and run this again" % links, path)
+
+
 def atomic_write(root, path, data, makedirs=False):
     """Replace `path`'s bytes with `data`, or leave them exactly as they were.
 
@@ -312,20 +336,17 @@ def atomic_write(root, path, data, makedirs=False):
     became 2048 bytes and a 7459-byte hand-kept index 7168, and neither was put back
     (review of the 1.63.0 fix batch, finding 1).
 
-    REFUSED, as an OSError naming the reason, when the path resolves outside `root`: a
-    symlinked directives directory took an extraction into a directory outside the project
-    (finding 3). A symlink INSIDE the root is written THROUGH, deliberately: the rename
-    happens in the target's directory, so the link survives and keeps pointing where it
-    did. A rename in place over the link would replace it with a regular file. Refused too
-    when the file has other hard links, because a rename would leave them holding the old
-    bytes and an in-place write is the truncation this function exists to remove."""
-    import errno
+    REFUSED, as an OSError naming the reason, when a folder on the way is a link or the path
+    resolves outside `root`: a symlinked directives directory took an extraction into a
+    directory outside the project (finding 3). A FILE that is a symlink to one INSIDE the root
+    is written THROUGH, deliberately: the rename happens in the target's directory, so the link
+    survives and keeps pointing where it did. A rename in place over the link would replace it
+    with a regular file. Refused too when the file has other hard links, because a rename would
+    leave them holding the old bytes and an in-place write is the truncation this function
+    exists to remove."""
     import stat
     import tempfile
-    if not inside_root(root, path):
-        raise OSError(errno.EPERM, "resolves to %s, outside the project root %s; nothing "
-                      "is written there" % (os.path.realpath(path), os.path.realpath(root)),
-                      path)
+    refuse_write(root, path)
     real = os.path.realpath(path)
     if makedirs:
         os.makedirs(os.path.dirname(real), exist_ok=True)
@@ -333,9 +354,6 @@ def atomic_write(root, path, data, makedirs=False):
         st = os.stat(real)
     except FileNotFoundError:
         st = None
-    if st is not None and st.st_nlink > 1:
-        raise OSError(errno.EMLINK, "has %d hard links; a rename would split them and an "
-                      "in-place write is not atomic, so it is left alone" % st.st_nlink, path)
     if st is not None:
         mode = stat.S_IMODE(st.st_mode)
     else:

@@ -3,7 +3,8 @@
 
 Only an explicit project/.claude directory is read. Symlinks are never followed,
 home Claude/OpenCode directories are never consulted, source files are never
-modified, and existing project .pi targets are never overwritten.
+modified, and existing project .pi targets are never overwritten. No folder of the
+project that a target is in may be a link.
 """
 from __future__ import print_function
 
@@ -13,6 +14,12 @@ from pathlib import Path
 import sys
 import tempfile
 
+PACKAGE_ROOT = str(Path(__file__).resolve().parents[1])
+if PACKAGE_ROOT not in sys.path:
+    sys.path.insert(0, PACKAGE_ROOT)
+from audit import LinkedFolder, refuse_linked_folders
+
+REPORT = Path(".pi") / "workforce" / "legacy-report.json"
 ALLOWED_AGENT_FIELDS = {"name", "description", "tools", "steps", "spawn", "readonly"}
 ALLOWED_SKILL_FIELDS = {"name", "description", "license", "compatibility", "metadata",
                         "allowed-tools", "disable-model-invocation"}
@@ -101,13 +108,14 @@ def convert_tree(project, source_root, apply=False):
         report["skipped"].append({"kind": "directory", "source": str(source_root), "reason": "unsafe directory or symlink"})
         return report
 
+    pending = []
+
     def write_target(kind, source, target, text):
         if target.exists() or target.is_symlink():
             report["conflicts"].append({"kind": kind, "source": str(source), "target": str(target),
                                         "reason": "target exists; not overwritten"})
             return
-        if apply:
-            atomic_write(target, text)
+        pending.append((target, text))
         report["converted"].append({"kind": kind, "source": str(source), "target": str(target)})
 
     agents_dir = source_root / "agents"
@@ -162,19 +170,27 @@ def convert_tree(project, source_root, apply=False):
             continue
         convert_settings(source, report)
 
+    # All of them before the first write. The preview says it too.
+    refuse_linked_folders(project, *[target for target, _text in pending])
+    for target, text in pending if apply else []:
+        atomic_write(target, text)
     return report
 
 
 def bridge(project, apply=False):
     project = Path(project).resolve()
+    refuse_linked_folders(project, project / REPORT)
     return convert_tree(project, project / ".claude", apply)
 
 
 def legacy_cli(project, apply=False):
-    report = bridge(project, apply)
+    try:
+        report = bridge(project, apply)
+    except LinkedFolder as error:
+        print("pwf legacy: %s" % error, file=sys.stderr)
+        return 1
     if apply:
-        atomic_write(Path(project).resolve() / ".pi" / "workforce" / "legacy-report.json",
-                     json.dumps(report, indent=2, sort_keys=True) + "\n")
+        atomic_write(Path(project).resolve() / REPORT, json.dumps(report, indent=2, sort_keys=True) + "\n")
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0
 

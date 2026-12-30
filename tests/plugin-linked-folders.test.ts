@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHost, fakeSession, isolated as juryHost } from "./jury-host.ts";
@@ -128,9 +128,16 @@ async function goesOnWithout(h: Awaited<ReturnType<typeof host>>, project: strin
     assert.ok(!(await h.reply(reply))?.continue, `goes on by itself after: ${reply}`);
   }
   if (existsSync(join(project, JOB))) {
+    // Behind a link it may have come with the project: it goes on only with the user's yes.
+    const linked = realpathSync(join(project, JOB)) !== join(realpathSync(project), JOB);
     await h.command("handoff", JOB);
+    if (linked) {
+      assert.deepEqual(h.sent, []);
+      assert.match(h.notes.pop()!, /--tracked-ok/);
+      await h.command("handoff", `${JOB} --tracked-ok`);
+    }
     assert.equal(h.sent.length, 1);
-    assert.match(h.sent[0], /^\/skill:handoff .*jobs\/handoff-1\n\n.*is a link/);
+    assert.match(h.sent[0], /^\/skill:handoff .*jobs\/handoff-1(?: --tracked-ok)?\n\n.*is a link/);
   }
   await h.command("workforce", "");
   assert.match(h.notes.at(-1)!, /No work list.*is a link/);

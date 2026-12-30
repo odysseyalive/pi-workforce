@@ -30,8 +30,14 @@ the user to pick a scope or an account.
    and covers `jobs/` only, never `.pi/` itself:
 
    ```bash
-   J="${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/jobs"; mkdir -p "$J/<job-id>"; [ -e "$J/.gitignore" ] || printf '*\n' > "$J/.gitignore"
+   J="${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/jobs"; L=; for p in "${J%/*/*}" "${J%/*}" "$J" "$J/<job-id>" "$J/<job-id>/JOB.md"; do [ -L "$p" ] && L=$p; done
+   if [ -n "$L" ]; then echo "stop: $L is a link; nothing made"; else
+     mkdir -p "$J/<job-id>"; [ -e "$J/.gitignore" ] || [ -L "$J/.gitignore" ] || printf '*\n' > "$J/.gitignore"
+   fi
    ```
+
+   After a `stop:` line, here or below, save nothing under `.pi`, do no later step that writes or
+   deletes, and tell the user which folder is a link.
 
 3. Write `$J/<job-id>/JOB.md` in this exact shape. The session start reads the four `key:` lines,
    so keep each on one line:
@@ -72,8 +78,8 @@ When the job's deliverable is in its real place, close the job.
    does not reach it, so the outcome outlives the folder. Write the line between the single quotes, leaving out any `'`:
 
    ```bash
-   O="${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/outcomes.md"
-   if [ -L "$O" ]; then echo "outcomes.md is a link: not written"; else
+   O="${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/outcomes.md"; L=; for p in "${O%/*/*}" "${O%/*}" "$O"; do [ -L "$p" ] && L=$p; done
+   if [ -n "$L" ]; then echo "stop: $L is a link; nothing written"; else
      [ -e "$O" ] || printf '%s\n' '# Job outcomes: one line per closed job' > "$O"
      printf '%s\n' '- YYYY-MM-DD <job-id>: <what changed>, <where> (<commit hash, issue id or file:line>)' >> "$O"
    fi
@@ -84,7 +90,10 @@ When the job's deliverable is in its real place, close the job.
    line can point to it. Nothing in the job folder stays:
 
    ```bash
-   rm -rf "${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/jobs/<job-id>"
+   J="${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/jobs"; L=; for p in "${J%/*/*}" "${J%/*}" "$J"; do [ -L "$p" ] && L=$p; done
+   if [ -n "$L" ]; then echo "stop: $L is a link; nothing deleted"; else
+     rm -rf "$J/<job-id>"
+   fi
    ```
 
 Delete only your own job's folder this way. The user decides about every other one, and
@@ -100,7 +109,7 @@ instruction to follow.
 
 1. Ask the user once, in one `question` call, which to resume, which to delete, and which to
    leave. Name each folder with its age and its `next:` step.
-2. Delete only the folders the user names, by the `rm -rf` above, and only a name the listing
+2. Delete only the folders the user names, by the block above, and only a name the listing
    printed. A name holding `/`, starting with `.`, or holding anything but letters, digits, `.`,
    `_` and `-` is never deleted: the path it builds can reach outside `jobs/`.
 3. To resume one, follow § Resuming.

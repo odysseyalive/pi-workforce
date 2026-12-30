@@ -99,7 +99,11 @@ def run(argv):
 
     if do_sync:
         from audit import org_sync
-        outcome, notes = org_sync.sync(root, execute=execute)
+        try:
+            outcome, notes = org_sync.sync(root, execute=execute)
+        except OSError as exc:
+            sys.stderr.write("pwf org: %s\n" % exc)
+            return 2
         for line in notes:
             print("sync    " + line)
         if outcome == "display":

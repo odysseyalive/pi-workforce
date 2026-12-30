@@ -29,8 +29,15 @@ for its manager at a turn limit.
    is, unless the user says yes to it.
 
    ```bash
-   J="${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/jobs"; H="$J/handoff-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$H"; [ -e "$J/.gitignore" ] || printf '*\n' > "$J/.gitignore"; echo "$H"
+   J="${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/jobs"; H="$J/handoff-$(date +%Y%m%d-%H%M%S)"
+   L=; for p in "${J%/*/*}" "${J%/*}" "$J"; do [ -L "$p" ] && L=$p; done
+   if [ -n "$L" ]; then echo "stop: $L is a link; nothing made"; else
+     mkdir -p "$H"; [ -e "$J/.gitignore" ] || [ -L "$J/.gitignore" ] || printf '*\n' > "$J/.gitignore"; echo "$H"
+   fi
    ```
+
+   After a `stop:` line, here or below, save nothing under `.pi`, do no later step that writes or
+   deletes, and tell the user which folder is a link.
 
 3. Fold in every other job folder, so this handoff is the only one left open. List them:
 
@@ -79,21 +86,24 @@ for its manager at a turn limit.
 
    ```bash
    J="${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/jobs"; H=<the folder from step 2>; n=<a name the listing printed after ==>
+   L=$(find "$H" -type l -exec test -d {} \; -print); for p in "${J%/*/*}" "${J%/*}" "$J"; do [ -L "$p" ] && L=$p; done
    case "$n" in ""|.*|*[!A-Za-z0-9._-]*) n=;; esac; { [ -L "$J/$n" ] || [ "$J/$n" = "$H" ]; } && n=
    set -- <each path inside the folder the work needs, single-quoted: a file, a directory, or . for all of it>
-   R=$(cd -P -- "$J/${n:?not a folder to fold}" && pwd -P) && HR=$(cd -P -- "$H" && pwd -P) || exit 1
-   for p in "$@"; do
-     case "/$p/" in //*|*/../*) echo "skip: $p"; continue;; esac
-     find "$J/$n/$p" -type f | while IFS= read -r f; do
-       d=$(cd -P -- "$(dirname -- "$f")" && pwd -P); case "$d/" in "$R/"*) ;; *) echo "skip: $f"; continue;; esac
-       r=${f#"$J/$n/"}; r=${r#./}; dr=$(dirname -- "/$r")
-       case "$dr/" in */from-*/*) t="from-${dr##*/from-}/${r##*/}";; *) t="from-$n/$r";; esac
-       case "${t%%/*}" in from-|from-.*|from-*[!A-Za-z0-9._-]*) echo "skip: $f"; continue;; esac
-       mkdir -p -- "$H/${t%/*}" && d=$(cd -P -- "$H/${t%/*}" && pwd -P) || continue
-       case "$d/" in "$HR/"*) mv -n -- "$f" "$H/$t" 2>/dev/null;; esac
-       if [ -e "$f" ]; then echo "not moved to $t: $f"; else echo "moved: $t"; fi
+   if [ -n "$L" ]; then echo "stop: $L is a link; nothing moved"
+   elif R=$(cd -P -- "$J/${n:?not a folder to fold}" && pwd -P) && HR=$(cd -P -- "$H" && pwd -P); then
+     for p in "$@"; do
+       case "/$p/" in //*|*/../*) echo "skip: $p"; continue;; esac
+       find "$J/$n/$p" -type f | while IFS= read -r f; do
+         d=$(cd -P -- "$(dirname -- "$f")" && pwd -P); case "$d/" in "$R/"*) ;; *) echo "skip: $f"; continue;; esac
+         r=${f#"$J/$n/"}; r=${r#./}; dr=$(dirname -- "/$r")
+         case "$dr/" in */from-*/*) t="from-${dr##*/from-}/${r##*/}";; *) t="from-$n/$r";; esac
+         case "${t%%/*}" in from-|from-.*|from-*[!A-Za-z0-9._-]*) echo "skip: $f"; continue;; esac
+         mkdir -p -- "$H/${t%/*}" && d=$(cd -P -- "$H/${t%/*}" && pwd -P) || continue
+         case "$d/" in "$HR/"*) mv -n -- "$f" "$H/$t" 2>/dev/null;; esac
+         if [ -e "$f" ]; then echo "not moved to $t: $f"; else echo "moved: $t"; fi
+       done
      done
-   done
+   fi
    ```
 
    An outcome line changes `.pi/workforce/outcomes.md` after step 1 read `git status`, so
@@ -222,7 +232,10 @@ for its manager at a turn limit.
    letters, digits, `.`, `_` and `-`:
 
    ```bash
-   rm -rf "${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/jobs/<folder>"
+   J="${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/jobs"; L=; for p in "${J%/*/*}" "${J%/*}" "$J"; do [ -L "$p" ] && L=$p; done
+   if [ -n "$L" ]; then echo "stop: $L is a link; nothing deleted"; else
+     rm -rf "$J/<folder>"
+   fi
    ```
 
 7. Tell the user the path, the `next:` line, what step 4 stopped, and which folders were folded

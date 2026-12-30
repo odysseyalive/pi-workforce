@@ -163,19 +163,25 @@ def write_probe(root, run_id, handbook, verdict, reason, body, opened=None, clos
     this module did until 2026-12-12, left `.spawn` and the release's own check with
     nothing to read.
     """
-    row = write_verdict(root, run_id, handbook, verdict, reason)
+    table = run_path(root, run_id)
+    row_text(handbook, verdict, reason)
     tail = probe_tail(root, run_id, handbook)
     name = str(handbook) + tail
     finished = closed or datetime.datetime.now(datetime.timezone.utc)
     started = opened or finished
     report_rel = os.path.join(WORK, str(run_id), "probe-" + name, "report.md")
     report_path = os.path.join(root, report_rel)
+    edge_rel = os.path.join(WORK, str(run_id), "audit-to-probe-" + name + ".spawn")
+    try:
+        ledger_module.refuse_write(root, table, report_path, os.path.join(root, edge_rel))
+    except OSError as exc:
+        raise Refused("not written: %s" % (exc.strerror or exc))
+    row = write_verdict(root, run_id, handbook, verdict, reason)
     try:
         ledger_module.atomic_write(root, report_path, body.encode("utf-8"), makedirs=True)
     except OSError as exc:
         raise Refused("%s not written: %s" % (os.path.relpath(report_path, root),
                                               exc.strerror or exc))
-    edge_rel = os.path.join(WORK, str(run_id), "audit-to-probe-" + name + ".spawn")
     edge_text = ("opened: %s\ncallee: probe-%s\nclosed: %s returned %s\n"
                  % (_stamp(started), name, _stamp(finished), str(verdict).upper()))
     try:

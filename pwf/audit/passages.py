@@ -93,6 +93,7 @@ import os
 import re
 import sys
 
+from audit import ledger as ledger_module
 from audit import survey as survey_module
 
 _SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -772,6 +773,15 @@ def record(root, args, cur=None, hist=_UNSET, stamp=None, authority=None,
         sys.stderr.write("pwf passages: no handbook for %s\n"
                          % (", ".join(unresolved) or "(no --agent)"))
         return 2
+    if getattr(args, "execute", False):
+        paths = [path for _name, path, _kind in targets]
+        for name, _path, kind in targets if stamp is not None else []:
+            paths += stamp.staged_paths(root, name) if kind == "registered" else []
+        try:
+            ledger_module.refuse_write(root, *paths)
+        except OSError as exc:
+            sys.stderr.write("pwf passages: %s\n" % exc)
+            return 1
     if authority is None and getattr(args, "authority", None):
         if stamp is not None:
             authority = stamp.resolve_authority(root, args.authority)
@@ -918,14 +928,12 @@ def record(root, args, cur=None, hist=_UNSET, stamp=None, authority=None,
             print("  ~ would record %s" % name)
             print("\n".join(lines))
             continue
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(updated)
+        ledger_module.atomic_write(root, path, updated.encode("utf-8"))
         also = ""
         for staged_path in (stamp.staged_paths(root, name)
                             if kind == "registered" and stamp is not None else []):
             if _read(staged_path) == body:
-                with open(staged_path, "w", encoding="utf-8") as handle:
-                    handle.write(updated)
+                ledger_module.atomic_write(root, staged_path, updated.encode("utf-8"))
                 also = " (staged %s too)" % stamp._rel(root, staged_path)
         print("  + recorded %s%s" % (name, also))
         print("\n".join(lines))

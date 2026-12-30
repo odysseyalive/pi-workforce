@@ -22,7 +22,7 @@ CHECKOUT_ROOT = (PAYLOAD.parent
 ROOT = CHECKOUT_ROOT if CHECKOUT_ROOT is not None else PAYLOAD
 if str(PAYLOAD) not in sys.path:
     sys.path.insert(0, str(PAYLOAD))
-from audit import agent_dir
+from audit import agent_dir, LinkedFolder, refuse_linked_folders
 MANIFEST = ROOT / "manifest.txt"
 OWNERSHIP = Path(".pi") / "workforce" / "installed.tsv"
 USER_OWNERSHIP = Path("workforce") / "installed.tsv"
@@ -258,6 +258,16 @@ def write_ownership(project, rows, user=False):
     atomic_write(project / ownership_relative(user), "\n".join(lines) + "\n")
 
 
+def refuse_links(project, targets, user):
+    """No folder of a project may be a link on the way to a target. A personal install may have them."""
+    if user:
+        return
+    try:
+        refuse_linked_folders(project, *[project / target for target in targets])
+    except LinkedFolder as error:
+        raise InstallError(str(error))
+
+
 def guarded_target(project, target, owned):
     absolute = project / target
     if absolute.is_symlink():
@@ -307,6 +317,8 @@ def install(project, user=False, dry_run=False):
     desired = {}
     kept = set()
     # Check the whole set before writing any payload file.
+    refuse_links(project, [ownership_relative(user)] + [target_for(project, source, user) for source, _mode in read_manifest()]
+                 + [target for target in owned if (project / target).exists()], user)
     for source, mode in read_manifest():
         source_path = ROOT / source
         if not source_path.is_file() or source_path.is_symlink():
@@ -551,6 +563,7 @@ def remove_bytecode(path):
 def uninstall(project, user=False, dry_run=False):
     project = project.resolve()
     rows = parse_ownership(project, user)
+    refuse_links(project, [target for target in list(rows) + [ownership_relative(user)] if (project / target).exists()], user)
     remaining = {}
     failures = 0
     for target, row in sorted(rows.items()):

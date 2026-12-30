@@ -1,4 +1,5 @@
 """Pi Workforce audit mechanisms ported from OpenCode 0.6.0."""
+import errno
 import os
 import re
 import sys
@@ -46,6 +47,31 @@ def agent_dir():
         except (AttributeError, UnicodeDecodeError):
             sys.exit("PI_CODING_AGENT_DIR does not name a folder on this computer: %s" % configured)
     return configured
+
+
+class LinkedFolder(OSError):
+    """A folder of the project is a link. The text says which one, for the user."""
+
+    def __str__(self):
+        return self.strerror
+
+
+def refuse_linked_folders(project, *targets):
+    """Raise LinkedFolder when a folder between `project` and a target is a link, also a link that
+    stays in the project. The project folder itself and what is above it may be links, and a target
+    that is one itself is the caller's to look at. A command asks for all that it is going to write
+    or delete before the first of them. Not for the user's own agent folder: links are fine there."""
+    tops = [os.path.abspath(str(project)), os.path.realpath(str(project))]
+    for target in targets:
+        path = os.path.abspath(str(target))
+        top = next((top for top in tops if path.startswith(os.path.join(top, ""))), None)
+        if top is None:
+            raise OSError(errno.EPERM, "not in the project %s; nothing was changed" % project, path)
+        for name in os.path.relpath(path, top).split(os.sep)[:-1]:
+            top = os.path.join(top, name)
+            if os.path.islink(top):
+                raise LinkedFolder(errno.EPERM, "%s is a link, and Workforce does not write through a linked "
+                                   "folder of a project. Nothing was changed." % top, path)
 
 
 def git_root(folder):
