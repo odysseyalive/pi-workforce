@@ -316,13 +316,20 @@ def install(project, user=False, dry_run=False):
     owned = parse_ownership(project, user)
     desired = {}
     kept = set()
+    sources = {}
+    # An installed copy hands on only what it was given: an edited file would count as ours over there.
+    given = {} if CHECKOUT_ROOT is not None else {
+        row["source"]: row["sha256"] for row in parse_ownership_file(PAYLOAD / "installed.tsv").values()}
     # Check the whole set before writing any payload file.
     refuse_links(project, [ownership_relative(user)] + [target_for(project, source, user) for source, _mode in read_manifest()]
                  + [target for target in owned if (project / target).exists()], user)
     for source, mode in read_manifest():
-        source_path = ROOT / source
+        source_path = sources[source] = payload_file(source)
         if not source_path.is_file() or source_path.is_symlink():
             raise InstallError("payload is missing or not a regular file: %s" % source_path)
+        if CHECKOUT_ROOT is None and digest(source_path) != given.get(source):
+            raise InstallError("this installed copy has its own %s, and an install hands on only the original. "
+                               "Install from a checkout or with the one-line installer" % source_path)
         target = str(target_for(project, source, user))
         if user_may_edit(source):
             absolute = project / target
@@ -363,7 +370,7 @@ def install(project, user=False, dry_run=False):
         return 0
     for target in sorted(desired):
         row = desired[target]
-        source_path = ROOT / row["source"]
+        source_path = sources[row["source"]]
         destination = project / target
         destination.parent.mkdir(parents=True, exist_ok=True)
         # Payload is copied through a same-directory temporary file and rename.

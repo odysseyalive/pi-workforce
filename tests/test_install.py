@@ -350,6 +350,24 @@ class InstalledLauncherTests(unittest.TestCase):
         self.assertFalse(self.launcher.exists())
         self.assertFalse((self.agent / workforce_install.USER_OWNERSHIP).exists())
 
+    def test_an_installed_copy_installs_into_a_project(self):
+        """From a personal copy, and from that project's copy into a third one, without a checkout."""
+        self.quiet_install(self.agent, user=True)
+        third = self.root / "third"
+        for launcher, project in ((self.launcher, self.project), (self.project_launcher, third)):
+            self.assert_launcher_ok(self.run_pwf("install", "--project", project, launcher=launcher), label="install")
+            verified = self.run_pwf("verify", "--project", project, launcher=project / ".pi" / "workforce" / "bin" / "pwf")
+            self.assert_launcher_ok(verified, label="verify")
+            for target, row in workforce_install.parse_ownership(project).items():
+                self.assertEqual(row["sha256"], workforce_install.digest(ROOT / row["source"]), target)
+                self.assertEqual(row["mode"], (project / target).stat().st_mode & 0o777, target)
+        agent = self.agent / "workforce" / "agents" / "writer.md"
+        agent.write_text(agent.read_text(encoding="utf-8") + "My own line.\n", encoding="utf-8")
+        refused = self.run_pwf("install", "--project", self.root / "fourth")
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+        self.assertIn("has its own %s, and an install hands on only the original" % agent, refused.stderr)
+        self.assertFalse((self.root / "fourth" / ".pi").exists())
+
     def test_project_install_places_launcher_at_pi_workforce_bin(self):
         self.quiet_install(self.project)
         self.assertTrue(self.project_launcher.is_file())

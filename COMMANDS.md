@@ -40,7 +40,7 @@ Verify every ownership row's regular-file status, SHA-256, and exact mode. Print
 
 ## `"$PWF" install --project DIR`
 
-Equivalent to `./install --project DIR`.
+Equivalent to `./install --project DIR`. An installed copy installs from its own files. When one of them, such as an agent, is one that you edited, it writes nothing and names that file: install from a checkout or with the one-line installer then.
 
 ## `"$PWF" uninstall --project DIR`
 
