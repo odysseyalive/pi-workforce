@@ -155,7 +155,9 @@ def git_at(root, limit=LIMITED):
     content filter: a `status` or a `diff` of the working tree starts one that the .git names."""
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=os.path.dirname(root), GIT_OPTIONAL_LOCKS="0",
                # A git too old for the first is allowed no protocol to fetch by.
-               GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
+               GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
+               # What git shows in the place of a commit is not what a push sends.
+               GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=os.devnull)
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
         env.pop(name, None)
     reason = why_not_ask(root)
@@ -163,4 +165,7 @@ def git_at(root, limit=LIMITED):
         return [sys.executable, "-IS", "-c", "import sys; sys.stderr.write(%r); sys.exit(128)" % (
             "fatal: %s\n" % reason)], env
     return limited_git(limit) + ["-C", root, "-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit",
-            "-c", "core.hooksPath=" + os.devnull, "-c", "log.showSignature=false"], env
+            "-c", "core.hooksPath=" + os.devnull, "-c", "log.showSignature=false",
+            "-c", "advice.graftFileDeprecated=false",
+            # The user's own settings that leave files or words out of what a caller here reads.
+            "-c", "diff.relative=false", "-c", "log.showRoot=true", "-c", "i18n.logOutputEncoding=UTF-8"], env
