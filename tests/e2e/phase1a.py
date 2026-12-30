@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -26,11 +27,17 @@ def dump(path, value):
 
 
 def run_command(args, cwd, env, name):
-    completed = subprocess.run(args, cwd=str(cwd), env=env, stdout=subprocess.PIPE,
+    completed = subprocess.run(args, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, timeout=20, check=False)
     (EVIDENCE / (name + ".stdout")).write_bytes(completed.stdout)
     (EVIDENCE / (name + ".stderr")).write_bytes(completed.stderr)
     return completed
+
+
+def own_folders(root):
+    """The slot and queue folders of one test. The machine's are shared: agents at work elsewhere hold their few slots, and the test's wait."""
+    return {"WORKFORCE_SUBAGENTS_DIR": str(root / "slots"), "WORKFORCE_HEAVY_DIR": str(root / "heavy"),
+            "WORKFORCE_BG_DIR": str(root / "background")}
 
 
 class Rpc:
@@ -41,7 +48,7 @@ class Rpc:
         self._buffer = b""
         self.stderr = (EVIDENCE / (name + ".stderr")).open("wb")
         self.process = subprocess.Popen(args, cwd=str(cwd), env=env, stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, stderr=self.stderr)
+                                        stdout=subprocess.PIPE, stderr=self.stderr, start_new_session=True)
 
     def send(self, record):
         self.process.stdin.write(json.dumps(record, separators=(",", ":")).encode("utf-8") + b"\n")
@@ -132,6 +139,12 @@ class Rpc:
         except subprocess.TimeoutExpired:
             self.process.terminate()
             code = self.process.wait(timeout=5)
+        for _ in range(1000):  # Ends the helpers that Pi started, which would write into the folder being removed.
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                break
+            time.sleep(0.01)
         self.process.stdout.close()
         self.stderr.close()
         with (EVIDENCE / (self.name + ".jsonl")).open("w", encoding="utf-8") as handle:
@@ -162,6 +175,7 @@ def main():
                # Preserve the Phase 1a no-gate vertical-slice contract.
                "PI_WORKFORCE_GATE": "off", "PI_WORKFORCE_LOOP": "off", "PI_WORKFORCE_JURY": "off",
                "XDG_CONFIG_HOME": str(home / ".config"), "XDG_CACHE_HOME": str(home / ".cache")}
+        env.update(own_folders(temp))
 
         installed = run_command([str(ROOT / "install"), "--project", str(project)], project, env, "install")
         checks.append(("project install", installed.returncode == 0))

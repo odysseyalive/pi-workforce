@@ -45,6 +45,7 @@ def main():
                "PI_SKIP_VERSION_CHECK": "1", "PWF_PROBE_TRACE": str(trace),
                "PI_WORKFORCE_LOOP": "off", "PI_WORKFORCE_JURY": "off",
                "XDG_CONFIG_HOME": str(home / ".config"), "XDG_CACHE_HOME": str(home / ".cache")}
+        env.update(harness.own_folders(temp))
         installed = harness.run_command([str(ROOT / "install"), "--project", str(project)], project, env, "install")
         checks.append(("project install", installed.returncode == 0))
         extension = project / ".pi" / "extensions" / "workforce" / "index.ts"
@@ -65,8 +66,8 @@ def main():
             checks.append((name + " exits cleanly", code == 0))
             return rpc
 
-        success = run_session("phase1b-success", "P1B_HEARING\nWhy was the fixture token removed from this project?", "rpc-success")
-        capped = run_session("phase1b-capped", "P1B_HEARING_CAP\nWhy was the fixture token removed from this project?", "rpc-capped")
+        success = run_session("phase1b-success", "P1B_HEARING\nExplain who removed the fixture token from this project.", "rpc-success")
+        capped = run_session("phase1b-capped", "P1B_HEARING_CAP\nExplain who removed the fixture token from this project.", "rpc-capped")
         state = project / ".pi" / "workforce"
 
         success_asks = json.loads((state / "asks" / "phase1b-success.i1.json").read_text(encoding="utf-8"))

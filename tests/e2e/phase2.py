@@ -46,6 +46,7 @@ def main():
                     "PWF_PROVIDER_EXTENSION": str(PROVIDER),
                     "PWF_CHILD_READ_FILE": str(fixture), "PWF_GATE_FIXTURE": str(fixture),
                     "XDG_CONFIG_HOME": str(home / ".config"), "XDG_CACHE_HOME": str(home / ".cache")}
+        base_env.update(harness.own_folders(temp))
         installed = harness.run_command([str(ROOT / "install"), "--project", str(project)], project, base_env, "install")
         checks.append(("project install", installed.returncode == 0))
         extension = project / ".pi" / "extensions" / "workforce" / "index.ts"
@@ -114,6 +115,7 @@ def main():
             if sub.process.poll() is None:
                 sub.close()
         checks.append(("subagent session exits cleanly", sub_code == 0))
+        checks.append(("agents took this test's own slots", (temp / "slots" / "state.json").is_file()))
 
         def issue(session, iid):
             return json.loads((state / "issues" / f"{session}.{iid}.json").read_text(encoding="utf-8"))

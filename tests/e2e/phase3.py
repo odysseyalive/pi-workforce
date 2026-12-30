@@ -71,6 +71,7 @@ def main():
                "WORKFORCE_BG_GRACE_MS": "120", "WORKFORCE_BG_DIR": str(bg_dir),
                "PWF_CHILD_READ_FILE": str(project / "fixture.txt"),
                "WORKFORCE_HEAVY_DIR": str(heavy_dir), "WORKFORCE_HEAVY_JOBS": "1",
+               "WORKFORCE_SUBAGENTS_DIR": str(temp / "slots"),
                "PI_WORKFORCE_GATE": "off", "PI_WORKFORCE_LOOP": "off", "PI_WORKFORCE_JURY": "off",
                "XDG_CONFIG_HOME": str(home / ".config"), "XDG_CACHE_HOME": str(home / ".cache")}
         installed = harness.run_command([str(ROOT / "install"), "--project", str(project)], project, env, "install")

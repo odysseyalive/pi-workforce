@@ -5,10 +5,13 @@ from __future__ import print_function
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 import phase1a as harness
 
@@ -64,6 +67,43 @@ def wait_idle(rpc, timeout=10.0):
     raise AssertionError("parent session did not become idle")
 
 
+def type_in_window(args, project, env, command, expected, timeout=20.0):
+    """Types a command in Pi's own window, where it counts as the user's yes, and returns the screen."""
+    base = ["tmux", "-f", "/dev/null", "-L", "pwf-mm-" + uuid.uuid4().hex[:10]]
+
+    def tmux(*rest):
+        return subprocess.run(base + list(rest), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, check=True).stdout.decode("utf-8", "replace")
+
+    def wait_text(text):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            screen = tmux("capture-pane", "-p", "-S", "-", "-t", "pi")
+            if text in screen:
+                return screen
+            time.sleep(0.1)
+        raise AssertionError("timed out waiting for %r in the window:\n%s" % (text, screen))
+
+    tmux("new-session", "-d", "-s", "pi", "-x", "220", "-y", "100", "-c", str(project), "bash --noprofile --norc")
+    socket_path = tmux("display-message", "-p", "#{socket_path}").strip()
+    try:
+        # The quotes keep the shell's own echo of the line from ending the wait.
+        tmux("send-keys", "-t", "pi", "-l", " ".join(shlex.quote(arg) for arg in args) + "; echo PI_\"\"ENDED")
+        tmux("send-keys", "-t", "pi", "Enter")
+        wait_text("(pwf-scripted) scripted-a")
+        tmux("send-keys", "-t", "pi", "-l", command)
+        tmux("send-keys", "-t", "pi", "Enter")
+        screen = wait_text(expected)
+        tmux("send-keys", "-t", "pi", "-l", "/quit")
+        tmux("send-keys", "-t", "pi", "Enter")
+        wait_text("PI_ENDED")
+        return screen
+    finally:
+        subprocess.run(base + ["kill-server"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        if os.path.exists(socket_path):
+            os.unlink(socket_path)
+
+
 def session_files(sessions, session_id):
     return sorted(path for path in sessions.rglob("*.jsonl") if session_id in path.name)
 
@@ -104,6 +144,7 @@ def main():
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_CACHE_HOME": str(home / ".cache"),
         }
+        env.update(harness.own_folders(temp))
         installed = harness.run_command([str(ROOT / "install"), "--project", str(project)], project, env, "install")
         checks.append(("project install", installed.returncode == 0))
         extension = project / ".pi" / "extensions" / "workforce" / "index.ts"
@@ -114,13 +155,14 @@ def main():
             "provider": "radius",
         }, indent=2) + "\n", encoding="utf-8")
 
-        args = [
-            "pi", "--mode", "rpc", "--agent-dir", str(agent), "--session-dir", str(sessions),
-            "--session-id", "model-modes-live", "--no-extensions", "--no-skills",
+        common = [
+            "--agent-dir", str(agent), "--session-dir", str(sessions), "--no-extensions", "--no-skills",
             "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-mcp", "--offline",
             "--model", "pwf-scripted/scripted-a", "--thinking", "low", "--tools", "subagent,read,bash,model_mode",
             "-e", str(PROVIDER), "-e", str(extension),
         ]
+        args = ["pi", "--mode", "rpc", "--session-id", "model-modes-live"] + common
+        window_args = ["pi", "--approve", "--session-id", "typed-switch"] + common
         rpc = harness.Rpc(args, project, env, "rpc-live")
         try:
             initial_status = rpc.command_until(
@@ -130,8 +172,8 @@ def main():
                 and "Mode: single" in record.get("message", ""),
             )
             initial_text = initial_status.get("message", "")
-            checks.append(("single status names the radius login and previews anthropic mode per agent",
-                           initial_text.splitlines()[0] == "Agents use Anthropic models through your radius login"
+            checks.append(("single status names the session's model and previews anthropic mode per agent",
+                           initial_text.splitlines()[0] == "Agents use the session's model (pwf-scripted/scripted-a)"
                            and "Mode: single" in initial_text
                            and "- coder: pwf-scripted/scripted-a (session model), thinking low (session)" in initial_text
                            and "anthropic mode: radius/claude-opus-5-6, thinking high" in initial_text
@@ -139,15 +181,22 @@ def main():
                            and "anthropic mode: anthropic/claude-fable-5-2, thinking high (fallback via anthropic login)" in initial_text
                            and "- anthropic: offers all" in initial_text))
 
-            command = rpc.command_until(
+            # Only what the user types in Pi's window is their yes to the models of a project.
+            before = override.read_text(encoding="utf-8")
+            refused = rpc.command_until(
                 "/model-mode anthropic --project",
                 lambda record: record.get("type") == "extension_ui_request"
                 and record.get("method") == "notify"
-                and "Model mode set to anthropic" in record.get("message", ""),
+                and "Only the user can agree" in record.get("message", ""),
             )
-            message = command.get("message", "")
+            checks.append(("without a window the command changes nothing and says where to type it",
+                           "type /model-mode anthropic --project in Pi's window" in refused.get("message", "")
+                           and override.read_text(encoding="utf-8") == before))
+            message = type_in_window(window_args, project, dict(env, TERM="screen-256color"),
+                                     "/model-mode anthropic --project", "Billing: with a Claude subscription login")
+            message = message[message.index("Agents use "):]
             checks.append(("command switches to anthropic with radius first line, advisor fallback and billing lines",
-                           message.splitlines()[0] == "Agents use Anthropic models through your radius login"
+                           message.splitlines()[0].strip() == "Agents use Anthropic models through your radius login"
                            and "Model mode set to anthropic for this project" in message
                            and "Fallback: advisor uses the anthropic login for anthropic/claude-fable-5-2" in message
                            and "Billed by radius." in message
@@ -156,11 +205,8 @@ def main():
                            and "Disable this warning" not in message
                            and "/login" not in message))
             saved = json.loads(override.read_text(encoding="utf-8"))
-            checks.append(("switch stores resolved plain ids and preserves provider",
-                           saved.get("mode") == "anthropic" and saved.get("provider") == "radius"
-                           and saved.get("agents", {}).get("coder", {}).get("model") == "claude-opus-5-6"
-                           and saved.get("agents", {}).get("worker", {}).get("model") == "claude-sonnet-5-6"
-                           and saved.get("agents", {}).get("advisor", {}).get("model") == "claude-fable-5-2"))
+            checks.append(("switch stores the mode alone and preserves provider",
+                           saved == {"mode": "anthropic", "provider": "radius"}))
 
             status = rpc.command_until(
                 "/model-mode status",
@@ -194,13 +240,12 @@ def main():
                      20, "model_mode tool switches project back to single", rpc)
             wait_idle(rpc)
             tool_saved = json.loads(override.read_text(encoding="utf-8"))
-            checks.append(("model_mode tool switches project to single and preserves provider and rows",
-                           tool_saved.get("mode") == "single"
-                           and tool_saved.get("provider") == "radius"
-                           and tool_saved.get("agents", {}).get("advisor", {}).get("model") == "claude-fable-5-2"))
+            checks.append(("model_mode tool switches project to single and preserves provider",
+                           tool_saved == {"mode": "single", "provider": "radius"}))
         finally:
             rpc_code = rpc.close()
         checks.append(("parent RPC exits cleanly", rpc_code == 0))
+        checks.append(("agents took this test's own slots", (temp / "slots" / "state.json").is_file()))
 
         worker_files = session_files(sessions, worker_row.get("childSession", ""))
         advisor_files = session_files(sessions, advisor_row.get("childSession", ""))

@@ -118,7 +118,8 @@ function scriptedStream(model: Model<any>, context: TranscriptContext, options?:
             const data = JSON.parse(readFileSync(m[1], "utf8"));
             if (!data.items || !data.items.length) {
               data.title = "Loop fixture";
-              data.items = [{ ask: "Keep working", status: "open" }];
+              // Two rows: a single one that does not move is handed out once more instead of reaching the cap.
+              data.items = [{ ask: "Keep working", status: "open" }, { ask: "Keep the notes", status: "open" }];
               writeFileSync(m[1], JSON.stringify(data, null, 2) + "\n");
             }
           } catch {}

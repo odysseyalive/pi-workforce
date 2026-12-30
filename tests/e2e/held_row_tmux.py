@@ -56,7 +56,7 @@ class HeldRowTUI(LiveTUI):
             temp = self.root / "tmp"
             temp.mkdir()
             self.env.update({
-                # Workforce keeps its slot and queue folders under TMPDIR: not the user's.
+                # Not the user's temp folder. The slot and queue folders are LiveTUI's own.
                 "TMPDIR": str(temp),
                 "PWF_PROVIDER_EXTENSION": str(PROVIDER),
                 # Only the row's own docket may seat a juror here, never the random blind sample.

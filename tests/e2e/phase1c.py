@@ -38,6 +38,7 @@ def main():
                "PI_WORKFORCE_REPO_DIR": str(ROOT),
                "XDG_CONFIG_HOME": str(home / ".config"),
                "XDG_CACHE_HOME": str(home / ".cache")}
+        env.update(harness.own_folders(temp))
         installed = harness.run_command([str(ROOT / "install"), "--project", str(project)], project, env, "install")
         checks.append(("project install", installed.returncode == 0))
         extension = project / ".pi" / "extensions" / "workforce" / "index.ts"

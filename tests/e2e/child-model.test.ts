@@ -37,7 +37,8 @@ const root = mkdtempSync(join(tmpdir(), "pwf-child-model-"));
 const [agentDir, cwd] = [join(root, "agent"), join(root, "project")];
 for (const directory of [agentDir, cwd, join(root, "home")]) mkdirSync(directory);
 for (const key of Object.keys(process.env)) if (/^(?:PI_|PWF_)/.test(key)) delete process.env[key];
-Object.assign(process.env, { HOME: join(root, "home"), PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1" });
+Object.assign(process.env, { HOME: join(root, "home"), PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1",
+  WORKFORCE_SUBAGENTS_DIR: join(root, "slots"), WORKFORCE_HEAVY_DIR: join(root, "heavy"), WORKFORCE_BG_DIR: join(root, "background") });
 test.after(() => { server.close(); rmSync(root, { recursive: true, force: true }); });
 
 function logins(models: Record<string, string[]>): void {

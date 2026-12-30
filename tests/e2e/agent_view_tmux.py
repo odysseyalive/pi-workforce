@@ -22,6 +22,8 @@ import tempfile
 import time
 import uuid
 
+import phase1a as harness
+
 ROOT = Path(__file__).resolve().parents[2]
 PROVIDER = ROOT / "tests" / "e2e" / "fixtures" / "agent-view-provider.ts"
 BANANA_MESSAGE = "also write the word BANANA in your report"
@@ -94,6 +96,7 @@ class LiveTUI:
             "PWF_AGENTVIEW_TRACE": str(self.trace_path),
             "PWF_AV_CHILD_DELAY_MS": str(child_delay_ms),
         })
+        self.env.update(harness.own_folders(self.root))
         installed = subprocess.run(
             ["bash", str(ROOT / "install"), "--user"],
             cwd=str(self.root), env=self.env,

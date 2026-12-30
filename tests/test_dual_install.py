@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -45,17 +46,29 @@ class DualInstallTests(unittest.TestCase):
                     "PI_OFFLINE": "1", "PI_SKIP_VERSION_CHECK": "1", "PYTHONDONTWRITEBYTECODE": "1",
                     "PI_WORKFORCE_GATE": "off", "PI_WORKFORCE_LOOP": "off", "PI_WORKFORCE_JURY": "off",
                     "PWF_PROVIDER_EXTENSION": str(PROVIDER), "PWF_MODEL_MODE_TRACE": str(self.trace),
-                    "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_CACHE_HOME": str(self.home / ".cache")}
+                    "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_CACHE_HOME": str(self.home / ".cache"),
+                    # Shared by the whole machine otherwise: agents at work elsewhere hold its few slots, and these wait.
+                    "WORKFORCE_SUBAGENTS_DIR": str(self.root / "slots"), "WORKFORCE_HEAVY_DIR": str(self.root / "heavy"),
+                    "WORKFORCE_BG_DIR": str(self.root / "background")}
         self.process = None
 
     def tearDown(self):
         if self.process:
-            if self.process.poll() is None:
-                self.process.kill()
-            self.process.wait()
+            self.stop(self.process)
             for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
                 stream.close()
         self.tmp.cleanup()
+
+    def stop(self, process):
+        """Ends Pi and the helpers it started: wf-bg-watch outlives Pi otherwise, and writes into the folder being removed."""
+        for _ in range(1000):  # Over as soon as the group is gone; not endless where nobody collects dead processes.
+            process.poll()  # Collects Pi itself, or its group never ends.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                break
+            time.sleep(0.01)
+        process.wait()
 
     def install(self, *scope):
         subprocess.run([str(ROOT / "install")] + list(scope), env=self.env, cwd=str(self.root), check=True,
@@ -72,7 +85,7 @@ class DualInstallTests(unittest.TestCase):
     def open(self, *extra):
         self.records, self.lines, self.counter = [], queue.Queue(), 0
         self.process = subprocess.Popen(self.args("--mode", "rpc", *extra), env=self.env, cwd=str(self.project),
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 
         def read(stream, lines):
             for line in stream:
@@ -158,6 +171,7 @@ class DualInstallTests(unittest.TestCase):
         deadline = time.monotonic() + 40
         while len(returned()) < 2 and time.monotonic() < deadline:
             time.sleep(0.1)
+        self.assertTrue((self.root / "slots" / "state.json").is_file(), "the agents took slots of the machine, not of this test")
         self.assertEqual([(row.get("agent"), row.get("state")) for row in returned()], [("worker", "returned"), ("advisor", "returned")])
         requests = [json.loads(line) for line in self.trace.read_text(encoding="utf-8").splitlines()]
         parent = [request for request in requests if "subagent" in request["tools"]]

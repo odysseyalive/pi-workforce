@@ -147,6 +147,8 @@ def capture_pi_system_prompt(project, root, setup_agent_dir=None):
             "PI_WORKFORCE_JURY": "off",
             "PI_WORKFORCE_LOOP": "off",
             "PWD": str(project),
+            "WORKFORCE_SUBAGENTS_DIR": str(root / "slots"), "WORKFORCE_HEAVY_DIR": str(root / "heavy"),
+            "WORKFORCE_BG_DIR": str(root / "background"),
         })
         proc = subprocess.run([
             "pi", "--no-extensions", "-e", str(ROOT / "pwf" / "plugin" / "index.ts"),
@@ -4715,6 +4717,8 @@ class FixtureSmokeTests(ConvertTestBase):
                 "PI_WORKFORCE_JURY": "off",
                 "PI_WORKFORCE_LOOP": "off",
                 "PWD": str(self.project),
+                "WORKFORCE_SUBAGENTS_DIR": str(self.root / "slots"), "WORKFORCE_HEAVY_DIR": str(self.root / "heavy"),
+                "WORKFORCE_BG_DIR": str(self.root / "background"),
             })
             proc = subprocess.run([
                 "pi", "--no-extensions", "-e", str(ROOT / "pwf" / "plugin" / "index.ts"),
