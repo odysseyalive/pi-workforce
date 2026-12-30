@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Live tmux proof for a held row: hold one job, type "go on", work it, one juror.
+"""Live tmux proof for a held row: hold one job, type "go on", work it, one juror. Then: a go that
+answers a question, also after /reload, or that goes on after Esc, leaves the job held.
 
 Python 3.6+ stdlib only. Reuses the isolated LiveTUI session of agent_view_tmux.py
 (own tmux server, temp HOME, agent dir, session dir and install) with gate, loop and
@@ -47,7 +48,7 @@ def read_jsonl(path):
 class HeldRowTUI(LiveTUI):
     """LiveTUI with the held-row provider and with gate, loop and jury switched on."""
 
-    def __init__(self):
+    def __init__(self, script=""):
         self.root = None
         try:
             LiveTUI.__init__(self, "held-row", 140, 45)
@@ -59,6 +60,7 @@ class HeldRowTUI(LiveTUI):
                 # Not the user's temp folder. The slot and queue folders are LiveTUI's own.
                 "TMPDIR": str(temp),
                 "PWF_PROVIDER_EXTENSION": str(PROVIDER),
+                "PWF_HELD_SCRIPT": script,
                 # Only the row's own docket may seat a juror here, never the random blind sample.
                 "PI_WORKFORCE_BLIND_SAMPLE": "0",
             })
@@ -257,6 +259,49 @@ def scenario_held_row():
     say("PASS held row: same issue, row done, one new juror (touch), Stop line, Pi idle after one turn")
 
 
+def scenario_other_go():
+    say("== held row: a go for a question and one for stopped work leave it held, \"go\" frees it ==")
+    with HeldRowTUI("other") as tui:
+        tui.wait_until(lambda capture: tui.events("session_start") and "scripted-held" in capture,
+                       30, "Pi ready for input")
+        settled = [0]
+
+        def turn(text, reply):
+            settled[0] = len(tui.events("agent_settled"))
+            tui.type_message(text)
+            tui.wait_settled(settled[0] + 1, 60, "Pi idle after %r" % text)
+            tui.wait_text(reply, history=True)
+
+        def still_held(step):
+            rows = [row[2] for row in tui.rows("issues") if row[1] == ROW]
+            if rows != ["held"] or (tui.project / "calc.py").read_text(encoding="utf-8") != CALC:
+                report(tui, ["the job must still be held and not begun, got %r" % rows], step)
+
+        turn(ROW, HELD_REPLY)
+        turn("What does add do?", "Want me to add a docstring?")
+        starts = len(tui.events("session_start"))
+        tui.type_message("/reload")
+        tui.wait_until(lambda capture: len(tui.events("session_start")) > starts, 30, "Pi ready after /reload")
+        turn("yes, go ahead", "The docstring is noted.")
+        still_held("after \"yes, go ahead\" to a question in prose, over a reload")
+
+        settled = [len(tui.events("agent_settled"))]
+        tui.type_message("Write the guide for version two.")
+        tui.wait_until(lambda capture: any(record.get("step") == "wait" for record in tui.main_requests()),
+                       30, "the reply that waits")
+        tui.send_key("Escape")
+        tui.wait_settled(settled[0] + 1, 30, "Pi idle after Esc")
+        turn("go ahead", "The guide is finished.")
+        still_held("after \"go ahead\" to stopped work")
+
+        turn("go", FINAL_REPLY)
+        rows = [row[2] for row in tui.rows("issues") if row[1] == ROW]
+        if rows != ["done"]:
+            report(tui, ["\"go\" must free the job, got %r" % rows], "after \"go\"")
+        tui.quit_pi()
+    say("PASS held row: two goes for something else left it held, \"go\" freed it")
+
+
 def main():
     for program in ["tmux", "pi"]:
         if not shutil.which(program):
@@ -265,6 +310,7 @@ def main():
     signal.signal(signal.SIGTERM, lambda _signal, _frame: sys.exit(143))
     started = time.monotonic()
     scenario_held_row()
+    scenario_other_go()
     say("LIVE HELD-ROW CHECK PASSED in %.1fs" % (time.monotonic() - started))
 
 

@@ -7,6 +7,7 @@ import { ASKS_RULES, CARRY_ASK, absorbCarried, absorbFile, agentSpawnIdFor, askC
 import { asksPathFor, earlierRowStates, knownRows, readLastGood, reconstructAskFile, rememberRows, rowState, saveLastGood, writeAsksFile } from "./asks-recovery.ts";
 import { fileRows, queueRows, carriedRow } from "./queue.ts";
 import { SHORT_ROW_MAX, requestShortText, shortRowText } from "./short-text.ts";
+import type { LastTurn } from "./worklist-continue.ts";
 import { peerFrom, peerShownWords, peerWords, shownPeerBody, type PeerInfo } from "./peer.ts";
 import {
   assertOwnedWritable,
@@ -1479,16 +1480,19 @@ export interface Release {
   issue?: string;
   /** The message was an order for exactly one held row. */
   ordered: boolean;
-  /** Held rows that a go left alone, because it answers a question. */
+  /** Held rows that a go left alone, because it can be about something else. */
   kept: string[];
 }
 /** The user has typed `text`. It frees every row of this session that waits for his answer. A held row
  * waits for his go (`go`: the message is nothing else), or for a message that orders exactly its work.
- * A go beside an open question answers the question only. Without a held row it starts the request
- * `current` when that has no status yet: the turn was aborted, or he typed the go before it ended.
+ * A go beside an open question answers the question only. So does one after a turn that asked him
+ * something in prose or was cut off (`last`), but for the rows that this very turn put on hold and
+ * nothing else. When it frees no held row it starts the request `current` when that has no status yet:
+ * the turn was aborted, or he typed the go before it ended.
  * A freed row gets its mark in the same write as its status, so a release that fails halfway
  * leaves no open row without one. */
-export function releaseUserHeld(cwd: string, sessionId: string, text = "", go = false, current?: string): Release {
+export function releaseUserHeld(cwd: string, sessionId: string, text = "", go = false, current?: string,
+  last?: LastTurn): Release {
   return withStateLock(cwd, () => {
     const session = safeId(sessionId);
     const p = paths(cwd);
@@ -1500,9 +1504,20 @@ export function releaseUserHeld(cwd: string, sessionId: string, text = "", go = 
       .flatMap((issue) => (issue.items ?? []).filter((item) => item && !item.channel));
     const answers = openRows.some((item) => isUserHeld(item) && !isHeld(item));
     const starts = go && !answers;
-    const anyHeld = openRows.some(isHeld);
-    if (go && answers) out.kept = openRows.filter(isHeld).map((item) => shortRowText(item.short, item.ask));
-    const frees = (item: any): boolean => isUserHeld(item) && (!isHeld(item) || starts || ordersRow(text, item));
+    // The turn before put this row on hold, and its message asked for nothing else.
+    const heldJustNow = (item: any): boolean => {
+      const quote = plainWords(item.quote);
+      return Boolean(quote) && plainWords(last?.typed).includes(quote) && issues.some((issue) =>
+        (issue.items ?? []).includes(item) && (issue.items ?? []).every((other) => !other || other.channel ||
+          isHeld(other) || ["superseded", "dropped"].includes(statusWord(other))));
+    };
+    const stays = openRows.filter((item) => isHeld(item) && (!starts || Boolean(last?.left) && !heldJustNow(item)));
+    // A copy in a checklist can hold a longer row cut.
+    const keptAsks = new Set(stays.map((item) => askCut(item.ask)));
+    const goFrees = (item: any): boolean => starts && !keptAsks.has(askCut(item.ask));
+    const freesHeld = openRows.some((item) => isHeld(item) && goFrees(item));
+    if (go) out.kept = stays.map((item) => shortRowText(item.short, item.ask));
+    const frees = (item: any): boolean => isUserHeld(item) && (!isHeld(item) || goFrees(item) || ordersRow(text, item));
     const release = (item: any) => {
       if (isHeld(item) && !starts) out.ordered = true;
       item.status = "open";
@@ -1531,10 +1546,10 @@ export function releaseUserHeld(cwd: string, sessionId: string, text = "", go = 
         }
       }
       const rows = closed ? [] : (issue.items ?? []).filter((item) => item && !item.channel);
-      const unsettled = starts && !anyHeld && issue.id === current && issue.typed && !closed && !issue.spawns?.length &&
+      const unsettled = starts && !freesHeld && issue.id === current && issue.typed && !closed && !issue.spawns?.length &&
         !repliedQuestion(issue);
       const started = Boolean(unsettled && holdUnasked(issue));
-      const whole = unsettled ? openFallbackRows(issue) : [];
+      const whole = unsettled ? openFallbackRows(issue).filter((item) => !isHeld(item)) : [];
       const held = rows.filter((item) => whole.includes(item) || frees(item));
       if (held.length) {
         held.forEach(release);

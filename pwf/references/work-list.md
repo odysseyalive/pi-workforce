@@ -69,8 +69,13 @@ Only the user's own go frees it: a message that says nothing else ("go", "go on"
 ahead") frees every held row, and one that orders exactly the work of a row frees that row. For any other
 words of assent ("the docs can go out now") set that row to `open` in the same turn; the plugin refuses it
 in every other turn. A question, "thanks", "not yet", another agent's message, a finished agent or a
-continuation leaves it held. When he says "go" while a question of yours is open too, that answers the
-question: the held row stays, and you tell him so in one line.
+continuation leaves it held.
+
+A go can be meant for something else. It leaves the held rows alone, and you tell him in one line that they
+are still held and that "go" frees them, when a question of yours is open on the list, when a reply of the
+turn before asked him something, or when that turn was cut off, by him or by an error. His next go frees them;
+if your reply to the first one asks something again, only the word "go" does. The first go counts at once for
+a row that the turn before put on hold, when its message asked for nothing else, and for work that he names.
 
 A held row that is done or that he withdrew is marked as such at any time. A reload keeps a hold, and so
 does a handoff whose entry names the row in `replaces`.

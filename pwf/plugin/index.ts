@@ -44,7 +44,7 @@ import { registerChildStuckCheck } from "./child-stuck.ts";
 import { appendOwnedJsonl, paths, readBytesNoFollow, readJsonFile, recordsLink, safeId, sha256, tellLinkedFolder, withStateLock, writeOwnedJson } from "./state.ts";
 import { causeAskBlocker, claimTrips, evidenceHearing, failedAttempt, failedWebSearch, gateTrips, hasLimitText, hasWebSearchTool, loadThresholds, seat, sampleRate } from "./seating.ts";
 import { declaredHold, unfinished } from "./stop.ts";
-import { initialLoopState, isHandoff, listNews, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
+import { initialLoopState, isHandoff, lastTurn, listNews, shouldContinue as shouldContinueQueue, type LastTurn, type LoopState } from "./worklist-continue.ts";
 import { HEAD, WAITING, fileRows, heldByAgent, rowKey, signature, workable } from "./queue.ts";
 import { agentSayShowIds } from "./peer.ts";
 import { modelRowName, normalizeAgentDescription, renderCommand, renderSystemSection, renderVisibleList, renderWidget, shortAgentDescription, shortRowText } from "./worklist.ts";
@@ -1623,6 +1623,24 @@ function start(pi: ExtensionAPI): void {
     loops.set(session, loop);
   }
 
+  const BARE_CONTINUE = /^\s*(?:(?:ok|okay|yes|yeah|sure|right|alright)[,\s]+)*(?:please\s+)?(?:(?<go>go(?:\s+(?:on|ahead|for\s+it))?|start)|continue|resume|carry\s+on|keep\s+going|proceed|next)(?:[\s,.:;!-]+(?:please|now|then|with\s+(?:it|that|the\s+rest|the\s+list))?)*[\s.!?]*$/i;
+  const isGo = (text: string): boolean => Boolean(BARE_CONTINUE.exec(text)?.groups?.go) && !text.includes("?");
+  const typedByUser = (text: string): boolean => opensIssue(text) &&
+    !PEER_NOTE_INPUT.test(text) && !/^\s*\[agent-msg\s/i.test(text);
+
+  /** The turn that a go follows. After a go that left the held rows alone he was told that "go" frees them,
+   * so that word alone does, whatever the reply asked besides. */
+  function turnBeforeGo(ctx: ExtensionContext, text: string): LastTurn | undefined {
+    if (typeof ctx.sessionManager?.getBranch !== "function") return undefined;
+    try {
+      const last = lastTurn(ctx.sessionManager.getBranch(), typedByUser);
+      return last.left === "asked" && isGo(last.typed) && /^\s*go[\s.!]*$/i.test(text) ? { typed: last.typed } : last;
+    } catch (error) {
+      degrade(ctx, "last_turn", error);
+      return undefined;
+    }
+  }
+
   const receiveInput = async (event: any, ctx: ExtensionContext, whole = String(event.text || "")): Promise<{ action: "continue" }> => {
     const session = sessionId(ctx);
     rememberTurnOrigin(session, {
@@ -1647,18 +1665,19 @@ function start(pi: ExtensionAPI): void {
       absorbAllSessionChecklists(ctx.cwd, session);
       const text = String(event.text || "");
       // Pi sends "interactive" for typed text and "rpc" for API clients.
-      const userTyped = ["interactive", "rpc"].includes(event.source) && opensIssue(text) &&
-        !PEER_NOTE_INPUT.test(text) && !/^\s*\[agent-msg\s/i.test(text);
+      const userTyped = ["interactive", "rpc"].includes(event.source) && typedByUser(text);
       if (userTyped) turnQuestions.set(session, new Set(sideIssues.get(session)));
       const queued = event.streamingBehavior;
       if (userTyped && !inChildSession()) {
         typedNow.set(session, { queued, texts: [...(queued ? typedNow.get(session)?.texts ?? [] : []),
           { text, at: new Date().toISOString() }] });
       } else if (!queued) typedNow.delete(session);
-      const bareContinue = userTyped && /^\s*(?:(?:ok|okay|yes|yeah|sure|right|alright)[,\s]+)*(?:please\s+)?(?:(?<go>go(?:\s+(?:on|ahead|for\s+it))?|start)|continue|resume|carry\s+on|keep\s+going|proceed|next)(?:[\s,.:;!-]+(?:please|now|then|with\s+(?:it|that|the\s+rest|the\s+list))?)*[\s.!?]*$/i.exec(text);
-      const released = userTyped ? releaseUserHeld(ctx.cwd, session, text,
-        Boolean(bareContinue && bareContinue.groups?.go && !text.includes("?")),
-        resolveCurrentWork(ctx.cwd, session, currentIssue.get(session))?.issue.id) : undefined;
+      const bareContinue = userTyped && BARE_CONTINUE.exec(text);
+      const go = userTyped && isGo(text);
+      const released = userTyped ? releaseUserHeld(ctx.cwd, session, text, go,
+        resolveCurrentWork(ctx.cwd, session, currentIssue.get(session))?.issue.id,
+        // A go typed while the turn runs answers no reply.
+        go && !queued ? turnBeforeGo(ctx, text) : undefined) : undefined;
       if (released?.freed) absorbAllSessionChecklists(ctx.cwd, session);
       if (released?.kept.length) stillHeld.set(session, released.kept);
       // A bare "go on" after a hold is the user freeing the held rows, not a new ask.
@@ -1763,7 +1782,7 @@ function start(pi: ExtensionAPI): void {
         _event.systemPromptOptions.sections["workforce"] = renderSystemSection(view)
           + "\nUse the question tool when human input is required; a question stops the work-list loop."
           + "\n" + checklistPrompt(ctx.cwd, session, view.issue.id)
-          + (stillHeld.has(session) ? "\nThe user's go answers your question. Say in one line of your reply that this is " +
+          + (stillHeld.has(session) ? "\nThe user's go answers your last question or goes on with the work before it. Say in one line of your reply that this is " +
             "still held and that \"go\" frees it: " + stillHeld.get(session)!.join("; ") : "");
         stillHeld.delete(session);
         _event.systemPromptOptions.sections["workforce-work-list"] =

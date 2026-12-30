@@ -2,6 +2,8 @@
  * Deterministic local provider for tests/e2e/held_row_tmux.py. No network or credentials.
  * Main holds the user's one job, then does it and closes the same row when the user types
  * "go on". The juror child answers with one "yes" verdict.
+ * With PWF_HELD_SCRIPT=other the user's go is first about something else: a question that a reply
+ * asked, then a reply that he stopped. Only "go" is then for the job.
  * The fixture also traces Pi's own session_start, input and agent_settled events, so the test
  * can read the input source Pi reports and wait for a real idle instead of sleeping.
  */
@@ -44,17 +46,35 @@ function textOf(message: any): string {
   return message.content.map((part: any) => part?.type === "text" ? String(part.text ?? "") : "").join("\n");
 }
 
-type Step = { text: string } | { tool: string; args: Record<string, unknown> };
+type Step = { text: string } | { tool: string; args: Record<string, unknown> } | { wait: true };
+
+const OTHER = process.env.PWF_HELD_SCRIPT === "other";
+const GO = OTHER ? "go" : "go on";
+// Keep in step with held_row_tmux.py: what the user types before that "go", and the replies.
+const GUIDE = "Write the guide for version two.";
+const REPLIES: Record<string, string> = {
+  "What does add do?": "It returns a + b. Want me to add a docstring?",
+  "yes, go ahead": "The docstring is noted. The sub job is still held.",
+  "go ahead": "The guide is finished. The sub job is still held.",
+};
 
 /** The next step follows from the transcript alone, so an extra request cannot shift the script. */
 function nextStep(messages: any[]): Step {
   if (IS_CHILD) return { text: VERDICT };
-  const freedAt = messages.findIndex((message) => message?.role === "user" && textOf(message).trim() === "go on");
+  const freedAt = messages.findIndex((message) => message?.role === "user" && textOf(message).trim() === GO);
   const turn = messages.slice(Math.max(0, freedAt));
   const calls = turn
     .filter((message) => message?.role === "assistant" && Array.isArray(message.content))
     .flatMap((message) => message.content)
     .filter((part: any) => part?.type === "toolCall").map((part: any) => String(part.name));
+  const typed = messages.filter((message) => message?.role === "user").map((message) => textOf(message).trim())
+    .filter((text) => text === GUIDE || text in REPLIES).at(-1);
+  if (OTHER && freedAt < 0 && typed) {
+    if (typed === GUIDE) return { wait: true };
+    const closed = messages.some((message) => message?.role === "toolResult" && textOf(message).includes(GUIDE));
+    return typed === "go ahead" && !closed
+      ? { tool: "workforce_done", args: { item: GUIDE, status: "done", proof: "written" } } : { text: REPLIES[typed] };
+  }
   if (freedAt < 0) {
     return calls.includes("workforce_done") ? { text: HELD_REPLY }
       : { tool: "workforce_done", args: { item: ROW, status: "held", quote: "Do not start yet, wait until I write again" } };
@@ -70,7 +90,7 @@ function nextStep(messages: any[]): Step {
   return { text: FINAL_REPLY };
 }
 
-function scriptedStream(model: Model<any>, context: TranscriptContext, _options?: SimpleStreamOptions): AssistantMessageEventStream {
+function scriptedStream(model: Model<any>, context: TranscriptContext, options?: SimpleStreamOptions): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
   const messages = (context.messages ?? []) as any[];
   const last = messages[messages.length - 1];
@@ -78,7 +98,7 @@ function scriptedStream(model: Model<any>, context: TranscriptContext, _options?
   const request = ++requestNumber;
   trace("request", {
     request, lastRole: String(last?.role ?? ""), lastTool: String(last?.toolName ?? ""),
-    lastText: textOf(last).slice(0, 4000), step: "tool" in step ? step.tool : "text",
+    lastText: textOf(last).slice(0, 4000), step: "tool" in step ? step.tool : "wait" in step ? "wait" : "text",
   });
   const output: AssistantMessage = {
     role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id,
@@ -90,6 +110,15 @@ function scriptedStream(model: Model<any>, context: TranscriptContext, _options?
   };
   queueMicrotask(() => {
     stream.push({ type: "start", partial: output });
+    if ("wait" in step) {
+      const stop = () => {
+        output.stopReason = "aborted";
+        stream.push({ type: "error", reason: "aborted", error: output });
+        stream.end();
+      };
+      if (options?.signal?.aborted) stop(); else options?.signal?.addEventListener("abort", stop, { once: true });
+      return;
+    }
     if ("tool" in step) {
       const toolCall: any = { type: "toolCall", id: `held_${process.pid}_${request}`, name: step.tool, arguments: step.args };
       output.content.push(toolCall);

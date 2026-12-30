@@ -66,6 +66,36 @@ export function isHandoff(reply: string): boolean {
   return CLOSING_QUESTION.test(closing) || HANDOFF.test(closing);
 }
 
+/** What the last turn that the user started left behind, when that can be what his go is about: a
+ * question in prose, or work that was cut off. */
+export interface LastTurn {
+  left?: "asked" | "cut";
+  /** What he typed for it. */
+  typed: string;
+}
+
+/** Read from the session's branch, so it holds after a reload and after /tree. A question anywhere in
+ * a finished reply counts: one that is taken for a question wrongly costs him a second go, one that is
+ * missed starts work he told us to hold. */
+export function lastTurn(branch: any[], typedByUser: (text: string) => boolean): LastTurn {
+  const messages = branch.filter((entry) => entry?.type === "message").map((entry) => entry.message)
+    .filter((message) => ["user", "assistant", "toolResult"].includes(message?.role));
+  const text = (message: any): string => typeof message?.content === "string" ? message.content
+    : (Array.isArray(message?.content) ? message.content : []).map((part: any) => part?.text ?? "").join("\n");
+  let start = messages.length - 1;
+  while (start >= 0 && !(messages[start].role === "user" && typedByUser(text(messages[start])))) start -= 1;
+  if (start < 0) return { typed: "" };
+  const typed = text(messages[start]);
+  const last = messages[messages.length - 1];
+  const ended = (message: any) => message.role === "assistant" && (message.stopReason ?? "stop") === "stop";
+  if (!ended(last) || messages.slice(start).some((message) => message.stopReason === "aborted")) return { left: "cut", typed };
+  // The list that the reply starts with can hold a request that is a question.
+  const asks = messages.slice(start).filter(ended)
+    .map((message) => text(message).replace(/^.*WORK LIST {2}.*(?:\n(?: {2,}[a-z][^?\n]*? {2}|STILL OPEN FROM ).*)*/gm, ""))
+    .some((reply) => isHandoff(reply) || /[?\uff1f](?=[\s*_`)\]]|$)/.test(maskProse(reply)));
+  return asks ? { left: "asked", typed } : { typed };
+}
+
 export function effectiveIssue(issue: WorklistIssue, file?: WorklistIssue | null): WorklistIssue {
   if (file && Array.isArray(file.items) && file.items.length) return { items: file.items };
   return issue;
