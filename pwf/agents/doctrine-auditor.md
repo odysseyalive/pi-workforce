@@ -40,9 +40,8 @@ confidence is not evidence.
 
 ## Procedure
 
-1. **Classify each normative claim** (see `plan/opencode-workforce.md` § Hard invariants for the
-   class the author uses): **structural**, **procedural**, or **advisory**. Advisory claims are
-   complete as written; move on.
+1. **Classify each normative claim**: **structural**, **procedural**, or **advisory**. Advisory
+   claims are complete as written; move on.
 2. **Structural: locate the assertion.** That is a test, a check that the project's own verify
    command runs, or a probe. In Pi Workforce's own repository: `tests/`, `tools/audit_rules.py`,
    `pwf verify` and `tests/probes/`. Name the edit that would break the rule, then confirm some

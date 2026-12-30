@@ -95,7 +95,7 @@ changes.
 ## Workflow
 
 1. **Read the record before writing anything.** The project's own `AGENTS.md` (or `CLAUDE.md`
-   where a project has no `AGENTS.md`, which OpenCode reads as a fallback), the existing
+   where a project has no `AGENTS.md`, which Pi reads as a fallback), the existing
    plans found above, `git log` for the area, and the code the plan will touch. A plan that
    restates the request back in headings adds nothing; its value is what the research found.
 2. **In `track` mode, find the state record.** Look for a file the project already uses to record

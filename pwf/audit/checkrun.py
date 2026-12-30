@@ -355,7 +355,7 @@ def load_census():
     if not os.path.isfile(path):
         sys.dont_write_bytecode = _prev
         raise RuntimeError(
-            "owf-census is not installed (%s); a DECLARED command's own script "
+            "%s is missing from this install; a DECLARED command's own script "
             "cannot be resolved" % path)
     loader = importlib.machinery.SourceFileLoader("owf_census", path)
     spec = importlib.util.spec_from_loader("owf_census", loader)
@@ -1337,7 +1337,7 @@ def run(argv):
         sys.stderr.write("pwf checkrun: %s\n" % exc)
         return 2
     except RuntimeError as exc:
-        sys.stderr.write("pwf checkrun: cannot load the owf-census resolver: %s\n" % exc)
+        sys.stderr.write("pwf checkrun: cannot load the census: %s\n" % exc)
         return 2
 
     print_report(data, quiet=quiet)

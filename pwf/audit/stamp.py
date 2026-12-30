@@ -1216,7 +1216,7 @@ def stamp_contracts(root, names=None, execute=False, restamp=False, authority_ar
         if state == "NO-SECTIONS":
             counts[state] += 1
             print("  ~ NO-SECTIONS %s  ## Procedure or ## Verification absent, nothing to "
-                  "hash; wf-conform owns that verdict" % label)
+                  "hash; `pwf lint` says which" % label)
             continue
         if state == "OK":
             counts[state] += 1
