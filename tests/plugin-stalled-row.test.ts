@@ -360,6 +360,27 @@ test("L1(c) result arriving after turn_end clears passed so the row is workable 
   }
 });
 
+test("a row that does not move when the cap is reached: the user has the choice, and no row is handed out", { concurrency: false, timeout: 20000 }, async (t) => {
+  const { project } = isolated(t);
+  process.env.PI_WORKFORCE_LOOP_CAP = "2";
+  const session = "ses-capped";
+  try {
+    const host = await createHost(project, session);
+    await armWorkTurn(host, project, session); // the plan and the work order: two continuations
+    const event = turnEnd("Finished without moving the row.");
+    const result = await host.emit("turn_end", event);
+    assert.equal(result?.continue, true);
+    const sent = customEntries(result, event).filter((entry: any) => entry.customType !== "workforce-work-list");
+    assert.deepEqual(sent.map((entry: any) => entry.customType), ["workforce-cap"]);
+    assert.match(sent[0].content, /still has 1 open item.*present the user with the choice now: continue with the list, or stop/);
+    const last = await host.emit("turn_end", turnEnd("Go on, or stop here?"));
+    assert.notEqual(last?.continue, true, "once");
+    await host.shutdown();
+  } finally {
+    delete process.env.PI_WORKFORCE_LOOP_CAP;
+  }
+});
+
 test("L1(d) a row that still does not move is handed out and named once, then the loop stops", { concurrency: false, timeout: 20000 }, async (t) => {
   const { root, agent, project } = isolated(t);
   installAgent(agent, "coder");

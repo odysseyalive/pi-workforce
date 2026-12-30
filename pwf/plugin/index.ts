@@ -2901,12 +2901,13 @@ function start(pi: ExtensionAPI): void {
         passedRemaining.length === openRemaining.length
         ? passedRemaining.filter((row: any) => !handled(row))
         : [];
+      const capped = loop.count >= loop.cap;
       const closedWithNoWork = (issue.state === "closed" || repliedQuestion(issue)) && !queueWork.length;
       let wl = shouldContinueQueue({
         rows: queueWork, left: rows.length,
         shown: (row: any) => rows.indexOf(row) < HEAD,
         waiting,
-        stuck: (loop.still || 0) >= 2 || (Boolean(loop.still) && !queueWork.length),
+        stuck: (loop.still || 0) >= 2 || (Boolean(loop.still) && !queueWork.length) || (capped && freshPassed.length > 0),
         mark: (row: any) => " (mark it with workforce_done { \"item\": " +
           JSON.stringify(row.ask) + ", \"status\": \"done\", \"proof\": \"<commit, file or run>\" })",
         reply, running, done: loop.count, cap: loop.cap, enabled: true, planned: loop.planned,
@@ -2934,9 +2935,10 @@ function start(pi: ExtensionAPI): void {
             "Do not mark it done unless it is done.",
         };
       }
-      if (!closedWithNoWork && !busy && !queueWork.length && freshPassed.length) {
+      if (!closedWithNoWork && !busy && !capped && !queueWork.length && freshPassed.length) {
         // Every remaining open row was already marked passed. Hand each out once more; if a
         // row still does not move, main must name it and why to the user, then the loop stops.
+        // At the cap the user has the choice instead.
         for (const row of freshPassed) loop.passedHandled!.push(rowKey(row));
         handed = freshPassed;
         loop.still = 0;
