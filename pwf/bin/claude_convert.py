@@ -93,9 +93,25 @@ MAX_SKILL_FILE = 5 * 1024 * 1024
 
 REPORT_JSON = os.path.join(".pi", "workforce", "convert-report.json")
 REPORT_MD = os.path.join(".pi", "workforce", "convert-report.md")
-BACKUP_DIR = os.path.join(".pi", "workforce", "convert-backup")
 CLAUDE_HOOKS_REL = os.path.join(".pi", "workforce", "claude-hooks.json")
 CLAUDE_HOOKS_MODE = 0o600
+# The files that apply changes, each with its one backup.
+CHANGED_FILES = {
+    "AGENTS.md": ".pi/workforce/convert-backup/AGENTS.md",
+    ".pi/workforce/model-modes.json": ".pi/workforce/convert-backup/model-modes.json",
+}
+# The files that apply creates, by kind. A name given with --rename-clash may hold folders.
+CREATED_FILES = {
+    "skill": r"\.pi/skills/.+/SKILL\.md",
+    "skill-file": r"\.pi/skills/[^/]+/.+",
+    "agent": r"\.pi/agents/.*\.md",
+    "prompt": r"\.pi/prompts/[^/]+\.md",
+    "mcp": r"\.pi/mcp\.json",
+    "handoff-file": r"\.pi/workforce/jobs/handoff-[^/]*/.+",
+    "claude-hooks-manifest": r"\.pi/workforce/claude-hooks\.json",
+    "model-modes": r"\.pi/workforce/model-modes\.json",
+    "org-chart": r"\.pi/workforce/org-chart\.md",
+}
 CLAUDE_HOOK_TIMEOUT_DEFAULTS = {
     "UserPromptSubmit": 30,
     "SessionEnd": 1.5,
@@ -226,6 +242,7 @@ def hook_display_context(event, matcher):
 def _report_line(line):
     """One line of a report as the terminal may get it: a command shows its line breaks and every
     control character, so it cannot look like another line."""
+    line = line.encode("utf-8", "replace").decode("utf-8")  # a file name may hold other bytes
     return hook_approvals.show_hidden(line).replace("\n", "\n      \\n ")
 
 
@@ -476,18 +493,151 @@ def shipped_workforce_names(root=None):
     return skills, agents
 
 
-def safe_target(path, project):
-    norm = os.path.normpath(os.path.abspath(str(path)))
+def no_link(path, project):
+    """No component of path below project is a link, path itself included."""
+    cur = os.path.normpath(os.path.abspath(str(path)))
     project_abs = os.path.abspath(str(project))
-    pi_root = os.path.join(project_abs, ".pi")
-    if norm != pi_root and not norm.startswith(pi_root + os.sep):
-        return False
-    cur = norm
     while cur != project_abs and cur != os.path.dirname(cur):
         if os.path.islink(cur):
             return False
         cur = os.path.dirname(cur)
     return True
+
+
+def safe_target(path, project):
+    norm = os.path.normpath(os.path.abspath(str(path)))
+    pi_root = os.path.join(os.path.abspath(str(project)), ".pi")
+    if norm != pi_root and not norm.startswith(pi_root + os.sep):
+        return False
+    return no_link(norm, project)
+
+
+def created_by_apply(kind, rel):
+    """Whether apply creates files of this kind at this path of the project."""
+    if not (isinstance(kind, str) and kind in CREATED_FILES and isinstance(rel, str)):
+        return False
+    try:
+        os.fsencode(rel)
+    except UnicodeError:
+        return False
+    return ("\0" not in rel and os.path.normpath(rel) == rel
+            and re.match("(?s)(?:%s)\\Z" % CREATED_FILES[kind], rel) is not None
+            and not (kind == "skill-file" and EXCLUDED_SKILL_DIRS & set(rel.split("/")[3:])))
+
+
+def json_object(pairs):
+    """Hook for json: an object that names a key twice is an error, not its last value."""
+    found = OrderedDict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("an object names a key twice")
+    return found
+
+
+def only_adds(rel, old, new):
+    """Whether new is old with nothing but the additions that apply makes to that file."""
+    try:
+        if rel == "AGENTS.md":
+            old, new = [data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+                        for data in (old, new)]
+            return not old or new.startswith(old + "\n\n")
+        old, new = [json.loads(data.decode("utf-8"), object_pairs_hook=json_object)
+                    for data in (old, new)]
+        old = dict(old, agents=dict(new["agents"], **(old.get("agents") or {})))
+        # As text, because 1, 1.0 and true are equal in Python.
+        return json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True)
+    except Exception:
+        return False
+
+
+def read_report(project):
+    """The report of an earlier apply, or None."""
+    path = os.path.join(project, REPORT_JSON)
+    if not safe_target(path, project) or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            report = json.load(handle)
+    except Exception:
+        return None
+    return report if isinstance(report, dict) else None
+
+
+def report_entries(report, key):
+    """The entries of a list in an earlier report that have the form apply writes."""
+    items = report.get(key) if report else None
+    return [item for item in (items if isinstance(items, list) else [])
+            if isinstance(item, dict) and not any(
+                isinstance(item.get(name), (dict, list))
+                for name in ("targetRelative", "kind", "path", "line"))]
+
+
+def undo_step(key, item, project):
+    """What undo does with an entry of the report: (step, detail), without doing it.
+
+    "restore" with the bytes of the original, "remove", "missing", "kept" with the reason, or
+    "unsafe" when apply does not write such an entry or left another backup."""
+    item = item if isinstance(item, dict) else {}
+    rel, digest, mode = item.get("target"), item.get("sha256"), item.get("mode", "")
+    changed = key == "modifiedFiles"
+    if changed:
+        known = (isinstance(rel, str) and rel in CHANGED_FILES
+                 and item.get("backup") == CHANGED_FILES[rel])
+    else:
+        known = created_by_apply(item.get("kind"), rel)
+    if not known or not isinstance(digest, str) or not isinstance(mode, str):
+        return "unsafe", None
+    target = os.path.join(project, rel)
+    backup = os.path.join(project, CHANGED_FILES[rel]) if changed else target
+    if (not no_link(target, project) or not no_link(backup, project)
+            or os.path.lexists(backup) and changed and not os.path.isfile(backup)):
+        return "unsafe", None
+    if not os.path.lexists(target):
+        return "missing", None
+    if not os.path.isfile(target):
+        return "kept", "not a regular file any more; kept as-is"
+    if mode and "%04o" % mode_of(target) != mode:
+        return "kept", "mode changed since apply; kept as-is (not removed)"
+    try:
+        with open(target, "rb") as handle:
+            data = handle.read()
+        if not changed:
+            return ("remove", None) if sha_bytes(data) == digest else (
+                "kept", "edited since apply; kept as-is (not removed)")
+        by_hand = ("kept as-is (not restored from backup). To have the file from before apply back, "
+                   "look at %s and copy it over %s by hand if it is your own file" % (CHANGED_FILES[rel], rel))
+        # A file that is the original again needs no more than its backup taken away.
+        if sha_bytes(data) not in (digest, item.get("originalSha256")):
+            return "kept", "edited since apply; " + (
+                by_hand if os.path.isfile(backup) else "kept as-is (its backup is gone)")
+        if not os.path.isfile(backup):
+            return "missing", None
+        with open(backup, "rb") as handle:
+            original = handle.read()
+    except OSError:
+        return "unsafe", None
+    if sha_bytes(original) != item.get("originalSha256"):
+        return "unsafe", None
+    if original != data and not only_adds(rel, original, data):
+        return "kept", "differs from its backup by more than additions; " + by_hand
+    return "restore", original
+
+
+def prune_empty(directory, project):
+    """Remove directory and its parents up to .pi while they are empty; never through a link."""
+    while safe_target(directory, project):
+        try:
+            os.rmdir(directory)
+        except OSError:
+            break
+        directory = os.path.dirname(directory)
+
+
+def same_bytes(path, other):
+    """Whether both are regular files with the same content."""
+    try:
+        return os.path.isfile(path) and os.path.isfile(other) and sha_file(path) == sha_file(other)
+    except OSError:
+        return False
 
 
 def mode_of(path):
@@ -2621,7 +2771,15 @@ class Converter(object):
         self._global_drops = OrderedDict()
         self._seen_hook_decisions = {}
         self._shipped_skills, self._shipped_agents = shipped_workforce_names()
-        self._prior_created = self._load_prior_created()
+        self._previous = read_report(self.project)
+        self._earlier, self._earlier_left_out = {}, 0
+        for key in ("created", "modifiedFiles"):
+            items = (self._previous or {}).get(key)
+            items = items if isinstance(items, list) else []
+            self._earlier[key] = [item for item in items
+                                  if undo_step(key, item, self.project)[0] != "unsafe"]
+            self._earlier_left_out += len(items) - len(self._earlier[key])
+        self._prior_created = {item["target"]: item for item in self._earlier["created"]}
         self._claude_workforce_record_paths = None
         self._planned = []           # dicts: entry, target, data, mode, kind
         self._planned_targets = set()
@@ -2792,25 +2950,6 @@ class Converter(object):
                     thinking_raw, raw_model, ", ".join(THINKING_LEVELS)))
         return {"agent": str(agent_name), "model": resolved, "thinking": thinking,
                 "sourceRelative": source_rel}, None
-
-    def _load_prior_created(self):
-        path = os.path.join(self.project, REPORT_JSON)
-        if os.path.islink(path) or not os.path.isfile(path):
-            return {}
-        try:
-            with open(path, "r", encoding="utf-8") as handle:
-                previous = json.load(handle)
-        except Exception:
-            return {}
-        owned = {}
-        for item in previous.get("created", []) if isinstance(previous, dict) else []:
-            if not isinstance(item, dict):
-                continue
-            rel = item.get("target")
-            if not rel or not item.get("sha256"):
-                continue
-            owned[str(rel).replace(os.sep, "/")] = item
-        return owned
 
     def _claude_workforce_recorded_paths_set(self):
         if self._claude_workforce_record_paths is not None:
@@ -5479,7 +5618,7 @@ class Converter(object):
             return None, None, "existing %s is not a regular file; not written" % MODEL_MODES_REL
         try:
             with open(target, "r", encoding="utf-8") as handle:
-                raw = json.load(handle, object_pairs_hook=OrderedDict)
+                raw = json.load(handle, object_pairs_hook=json_object)
         except Exception as error:
             return None, None, "existing %s is not valid JSON (%s); not written" % (
                 MODEL_MODES_REL, error)
@@ -5574,7 +5713,7 @@ class Converter(object):
                     conflict["agent"], conflict["reason"])})
         self.report["proposedModelRows"] = proposal
 
-    def apply_model_rows(self, prior_modified_by_target):
+    def apply_model_rows(self):
         proposal = self.report.get("proposedModelRows")
         if not proposal or proposal.get("blocked"):
             return
@@ -5590,38 +5729,18 @@ class Converter(object):
             proposal["blocked"] = error
             proposal["decision"] = "not written: %s" % error
             return
-        existed = os.path.isfile(target) and not os.path.islink(target)
-        if existed:
+        merged = OrderedDict(raw)
+        merged["agents"] = OrderedDict(existing_agents)
+        merged["agents"].update(new_rows)
+        new_bytes = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
+        # The entry of an earlier apply gives way to the one made here.
+        self.report["created"] = [
+            item for item in self.report["created"] if item.get("target") != target_rel]
+        if os.path.isfile(target) and not self._made_model_modes():
             with open(target, "rb") as handle:
                 old_bytes = handle.read()
-            merged = OrderedDict(raw)
-            merged_agents = OrderedDict(existing_agents)
-            for name, row in new_rows.items():
-                merged_agents[name] = row
-            merged["agents"] = merged_agents
-            new_bytes = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
-            backup_rel = os.path.join(BACKUP_DIR, "model-modes.json").replace(os.sep, "/")
-            backup_abs = os.path.join(self.project, BACKUP_DIR, "model-modes.json")
-            if not os.path.exists(backup_abs):
-                atomic_write_bytes(backup_abs, old_bytes, 0o600)
-            old_sha = sha_bytes(old_bytes)
-            atomic_write_bytes(target, new_bytes, mode_of(target))
-            original_sha = old_sha
-            prior = prior_modified_by_target.get(target_rel)
-            if prior and prior.get("backup") == backup_rel:
-                original_sha = prior.get("originalSha256", old_sha)
-            self.report["modifiedFiles"].append({
-                "target": target_rel,
-                "sha256": sha_bytes(new_bytes),
-                "originalSha256": original_sha,
-                "backup": backup_rel,
-            })
-            # The edited file must not also remain in the created/removal set.
-            self.report["created"] = [
-                item for item in self.report["created"] if item.get("target") != target_rel]
+            self._change_file(target_rel, old_bytes, new_bytes)
         else:
-            merged = OrderedDict([("agents", OrderedDict(new_rows))])
-            new_bytes = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
             atomic_write_bytes(target, new_bytes, 0o644)
             self.report["created"].append({
                 "kind": "model-modes", "target": target_rel,
@@ -5721,6 +5840,11 @@ class Converter(object):
         return self.report
 
     def run(self):
+        if self._earlier_left_out:
+            self.add_warning({
+                "kind": "earlier-report", "target": REPORT_JSON.replace(os.sep, "/"),
+                "message": "%d entries of the earlier report are not as apply writes them, or "
+                           "their backup is not; left out" % self._earlier_left_out})
         self.process_skills()
         self.process_agents()
         self.process_commands()
@@ -5746,6 +5870,10 @@ class Converter(object):
         self.finalize_pending_text()
         self.finish_report()
         if self.apply:
+            blocked = self._blocked_write()
+            if blocked:
+                self.report["error"] = "Nothing was written: %s and run the command again." % blocked
+                return self.report
             self.apply_writes()
             self.report["created"] = list(self.report["created"])
             self.write_reports()
@@ -5768,38 +5896,76 @@ class Converter(object):
                 (" Git ignores it now, so change .gitignore, or use git add -f."
                  if is_git_ignored(self.project, name) else ""))
 
+    def _adds_to_agents(self):
+        """Whether apply writes AGENTS.md: accepted, and still the text the proposal was made from."""
+        if not (self.accept_instructions and self._proposed_agents_addition.strip()
+                and os.path.isfile(self._agents_path) and not os.path.islink(self._agents_path)):
+            return False
+        try:
+            return safe_read_text(self._agents_path) == self._agents_existing_text
+        except (OSError, UnicodeError):
+            return False
+
+    def _made_model_modes(self):
+        """Whether model-modes.json is a file that an earlier apply created, unchanged since."""
+        made = self._prior_created.get(MODEL_MODES_REL.replace(os.sep, "/"))
+        return made is not None and undo_step("created", made, self.project)[0] == "remove"
+
+    def _blocked_write(self):
+        """Why this apply cannot write a backup or the org chart, and what helps, or None."""
+        chart = ".pi/workforce/org-chart.md"
+        changed = []
+        if self._adds_to_agents():
+            changed.append("AGENTS.md")
+        if (self.accept_model_rows and (self.report.get("proposedModelRows") or {}).get("new")
+                and os.path.isfile(self._model_modes_target()) and not self._made_model_modes()):
+            changed.append(MODEL_MODES_REL.replace(os.sep, "/"))
+        writes = [CHANGED_FILES[rel] for rel in changed]
+        if (self.accept_org_chart and getattr(self, "proposed_org_chart", None)
+                and not os.path.lexists(os.path.join(self.project, chart))):
+            writes.append(chart)
+        for rel in writes:
+            if not safe_target(os.path.join(self.project, rel), self.project):
+                return ("%s, or a folder on the way to it, is a link. Replace the link with a real "
+                        "folder" % rel)
+        for rel in changed:
+            backup = os.path.join(self.project, CHANGED_FILES[rel])
+            folder = os.path.dirname(backup)
+            taken = os.path.lexists(backup) or os.path.lexists(folder) and not os.path.isdir(folder)
+            # Only a file that is still as the last apply left it keeps the backup from then. A
+            # backup with the bytes of the file is as good as the one that apply would write.
+            if (taken and not same_bytes(backup, os.path.join(self.project, rel))
+                    and not any(undo_step("modifiedFiles", item, self.project)[0] == "restore"
+                                for item in self._earlier["modifiedFiles"] if item["target"] == rel)):
+                return ("%s, or its folder, is there already and is not the backup of %s as it is "
+                        "now. Move it to another place" % (CHANGED_FILES[rel], rel))
+        return None
+
+    def _change_file(self, rel, old_bytes, new_bytes):
+        """Write a file of CHANGED_FILES; its first original stays as the backup."""
+        target = os.path.join(self.project, rel)
+        backup = os.path.join(self.project, CHANGED_FILES[rel])
+        if not os.path.lexists(backup):
+            atomic_write_bytes(backup, old_bytes, 0o600)
+        atomic_write_bytes(target, new_bytes, mode_of(target))
+        self.report["modifiedFiles"].append({
+            "target": rel,
+            "sha256": sha_bytes(new_bytes),
+            "originalSha256": sha_file(backup),
+            "backup": CHANGED_FILES[rel],
+        })
+
     def apply_writes(self):
-        json_path = os.path.join(self.project, REPORT_JSON)
-        previous_created = []
-        previous_modified = []
-        previous = None
-        if os.path.isfile(json_path) and not os.path.islink(json_path):
-            try:
-                with open(json_path, "r", encoding="utf-8") as handle:
-                    previous = json.load(handle)
-                if isinstance(previous.get("created"), list):
-                    previous_created = previous["created"]
-                if isinstance(previous.get("modifiedFiles"), list):
-                    previous_modified = previous["modifiedFiles"]
-            except Exception:
-                previous = None
-                previous_created = []
-                previous_modified = []
-        prior_modified_by_target = {}
-        for item in previous_modified:
-            if isinstance(item, dict) and item.get("target"):
-                prior_modified_by_target[item["target"]] = item
+        previous = self._previous
         # Keep earlier conversion-time body path checks so --check still knows
         # which paths were already missing in the Claude source after a repeat apply.
-        if isinstance(previous, dict):
+        if previous:
             seen_checks = set(
                 (item.get("targetRelative"), item.get("kind"), item.get("path"),
                  item.get("line"))
                 for item in self.report.get("bodyPathSourceChecks", [])
                 if isinstance(item, dict))
-            for item in previous.get("bodyPathSourceChecks", []):
-                if not isinstance(item, dict):
-                    continue
+            for item in report_entries(previous, "bodyPathSourceChecks"):
                 key = (item.get("targetRelative"), item.get("kind"), item.get("path"),
                        item.get("line"))
                 if key in seen_checks:
@@ -5810,9 +5976,7 @@ class Converter(object):
                 (item.get("targetRelative"), item.get("path"))
                 for item in self.report.get("sourceMissingPaths", [])
                 if isinstance(item, dict))
-            for item in previous.get("sourceMissingPaths", []):
-                if not isinstance(item, dict):
-                    continue
+            for item in report_entries(previous, "sourceMissingPaths"):
                 key = (item.get("targetRelative"), item.get("path"))
                 if key in seen_missing:
                     continue
@@ -5897,54 +6061,33 @@ class Converter(object):
         # Keep previous converter-created files in the undo set so a second apply
         # does not orphan files the first apply created.
         current_targets = set(item.get("target") for item in self.report["created"])
-        for old in previous_created:
-            rel = old.get("target")
-            if not rel or rel in current_targets:
+        for old in self._earlier["created"]:
+            rel = old["target"]
+            if rel in current_targets:
                 continue
             abs_target = os.path.join(self.project, rel)
             if os.path.exists(abs_target) and not os.path.islink(abs_target):
                 self.report["created"].append(old)
                 current_targets.add(rel)
         # Optional accepted instructions merge (only on explicit flag)
-        current_modified_targets = set()
-        if (self.accept_instructions and self._proposal_agents_text
-                and self._proposed_agents_addition.strip()):
-            existing_path = self._agents_path
-            if existing_path and os.path.isfile(existing_path) and not os.path.islink(existing_path):
-                with open(existing_path, "rb") as handle:
-                    old_bytes = handle.read()
-                old_sha = sha_bytes(old_bytes)
-                new_text = self._proposal_agents_text
-                new_bytes = new_text.encode("utf-8")
-                if new_bytes != old_bytes:
-                    backup_rel = os.path.join(BACKUP_DIR, "AGENTS.md")
-                    backup_abs = os.path.join(self.project, backup_rel)
-                    if not os.path.exists(backup_abs):
-                        atomic_write_bytes(backup_abs, old_bytes, 0o600)
-                    atomic_write_bytes(existing_path, new_bytes, mode_of(existing_path))
-                    prior = prior_modified_by_target.get("AGENTS.md")
-                    original_sha = old_sha
-                    if prior and prior.get("backup") == backup_rel.replace(os.sep, "/"):
-                        original_sha = prior.get("originalSha256", old_sha)
-                    self.report["modifiedFiles"].append({
-                        "target": "AGENTS.md",
-                        "sha256": sha_bytes(new_bytes),
-                        "originalSha256": original_sha,
-                        "backup": backup_rel.replace(os.sep, "/"),
-                    })
-                    current_modified_targets.add("AGENTS.md")
+        if self._adds_to_agents():
+            with open(self._agents_path, "rb") as handle:
+                old_bytes = handle.read()
+            self._change_file("AGENTS.md", old_bytes, self._proposal_agents_text.encode("utf-8"))
+        elif (self.accept_instructions and self._proposed_agents_addition.strip()
+              and os.path.lexists(self._agents_path)):
+            self.add_warning({
+                "kind": "agents-md-not-written", "target": "AGENTS.md",
+                "message": "nothing was added to AGENTS.md: it is a link, cannot be read as UTF-8, "
+                           "or changed while apply ran"})
         # Optional accepted model-mode project rows (only on explicit opt-in)
         if self.accept_model_rows:
-            self.apply_model_rows(prior_modified_by_target)
-        # Keep earlier modified-file backups in the undo set across repeat runs.
-        for old in previous_modified:
-            if not isinstance(old, dict):
-                continue
-            rel = old.get("target")
-            if not rel or rel in current_modified_targets:
-                continue
-            if not any(item.get("target") == rel
-                       for item in self.report["modifiedFiles"]):
+            self.apply_model_rows()
+        # Keep earlier modified-file backups in the undo set across repeat runs, but not of a file
+        # that was deleted since and that apply created anew.
+        for old in self._earlier["modifiedFiles"]:
+            if not any(item["target"] == old["target"]
+                       for item in self.report["modifiedFiles"] + self.report["created"]):
                 self.report["modifiedFiles"].append(old)
         # Optional accepted org chart proposal (never overwrite existing)
         if self.accept_org_chart and getattr(self, "proposed_org_chart", None):
@@ -6400,18 +6543,13 @@ def forget_hooks(project):
     return 0
 
 
-def undo_project(project):
-    project = os.path.abspath(str(project))
-    refusal = hook_approvals.keep_guards(project)
-    if refusal:
-        return {"version": 1, "tool": "pwf convert", "action": "undo", "project": project, "error": refusal}
-    try:
-        hook_approvals.forget(project)
-    except OSError as error:
-        return {"version": 1, "tool": "pwf convert", "action": "undo", "project": project,
-                "error": "nothing changed: %s" % (error.strerror or error)}
+def plan_undo(project):
+    """What undo would do with the project as it is now: (result, report, todo). Changes nothing.
+
+    todo names each file to restore, with the bytes of its original, or to remove, with None. When
+    the report holds anything that apply does not write, result has an "error" and todo is void."""
     report_path = os.path.join(project, REPORT_JSON)
-    md_path = os.path.join(project, REPORT_MD)
+    report_rel = REPORT_JSON.replace(os.sep, "/")
     result = {
         "version": 1,
         "tool": "pwf convert",
@@ -6427,116 +6565,97 @@ def undo_project(project):
         "conflicts": [],
         "reportRemoved": False,
     }
-    if os.path.islink(report_path) or not os.path.isfile(report_path):
-        result["note"] = "no convert report found; nothing to undo"
+    todo = OrderedDict()
+    report = read_report(project)
+    lists = [(key, (report or {}).get(key, [])) for key in ("created", "modifiedFiles")]
+    if os.path.lexists(report_path) and (
+            report is None or not all(isinstance(items, list) for _key, items in lists)):
+        result["error"] = ("Nothing was changed: %s could not be read as a report of apply, or a "
+                           "folder on the way to it is a link. Put it back as apply wrote it, from "
+                           "git for example, and run the command again." % report_rel)
+        return result, report, todo
+    made = set()
+    for key, items in lists:
+        for item in reversed(items):
+            step, detail = undo_step(key, item, project)
+            rel = item.get("target") if isinstance(item, dict) else item
+            if step != "unsafe" and key == "created":
+                made.add(rel)
+            elif step != "unsafe" and rel in made:
+                continue  # changed by one apply, deleted, and created by a later one
+            if step in ("restore", "remove"):
+                folders = [os.path.dirname(os.path.join(project, path))
+                           for path in ((rel, CHANGED_FILES[rel]) if step == "restore" else (rel,))]
+                if rel in todo or not all(os.access(folder, os.W_OK | os.X_OK) for folder in folders):
+                    step = "unsafe"
+                else:
+                    todo[rel] = detail
+            if step == "unsafe":
+                result["unsafe"].append(str(rel))
+            elif step == "missing":
+                result["missing"].append(rel)
+            elif step == "kept":
+                result["keptEdited"].append(rel)
+                result["conflicts"].append({"target": rel, "reason": detail})
+    if result["unsafe"]:
+        result["keptEdited"], result["missing"], result["conflicts"] = [], [], []
+        result["error"] = (
+            "Nothing was changed: these entries of %s are not as apply writes them, their backup is "
+            "another one, or their folder cannot be written. Look at each path: make its folder "
+            "writable, put a real folder in the place of a link, or put its backup back. An entry "
+            "that is not from your own apply you can take out of the report; its file then stays as "
+            "it is. Run the command again after that." % report_rel)
+    return result, report, todo
+
+
+def undo_project(project):
+    """Take back what apply wrote. The whole report is checked first; nothing is changed, and no
+    approval forgotten, when it holds anything that apply does not write."""
+    project = os.path.abspath(str(project))
+    report_path = os.path.join(project, REPORT_JSON)
+    md_path = os.path.join(project, REPORT_MD)
+    result, report, todo = plan_undo(project)
+    if result.get("error"):
+        return result
+    refusal = hook_approvals.keep_guards(project)
+    if refusal:
+        result["error"] = refusal
+        return result
+    # The answer may have taken any time: only what holds now counts.
+    result, report, todo = plan_undo(project)
+    if result.get("error"):
         return result
     try:
-        with open(report_path, "r", encoding="utf-8") as handle:
-            report = json.load(handle)
-    except Exception:
-        result["error"] = "convert report could not be read; nothing removed"
+        forgotten = hook_approvals.forget(project)
+    except OSError as error:
+        result["error"] = "nothing changed: %s" % (error.strerror or error)
         return result
-    for item in reversed(report.get("modifiedFiles", [])):
-        rel = str(item.get("target", ""))
-        target = os.path.join(project, rel) if rel else ""
-        if (not rel or os.path.isabs(rel) or ".." in rel.replace("\\", "/").split("/")
-                or not inside(target, project) or rel.startswith(".claude/")
-                or os.path.islink(target)):
-            result["unsafe"].append(rel)
-            continue
-        backup_rel = str(item.get("backup", ""))
-        backup = os.path.join(project, backup_rel) if backup_rel else ""
-        if os.path.islink(target) or not os.path.isfile(target):
-            result["missing"].append(rel)
-            continue
-        if sha_file(target) != item.get("sha256"):
-            result["keptEdited"].append(rel)
-            result["conflicts"].append({
-                "target": rel,
-                "reason": ("edited since apply; kept as-is (not restored from backup)")})
-            continue
-        if not backup or os.path.islink(backup) or not os.path.isfile(backup):
-            result["missing"].append(rel)
-            continue
-        with open(backup, "rb") as handle:
-            old_bytes = handle.read()
-        atomic_write_bytes(target, old_bytes, mode_of(target))
+    if not os.path.lexists(report_path):
+        result["note"] = "no convert report found; nothing to undo"
+        return result
+    for rel, original in todo.items():
+        path = rel
         try:
-            os.unlink(backup)
-        except OSError:
-            pass
-        # prune empty backup directories under .pi
-        directory = os.path.dirname(backup)
-        pi_root = os.path.join(project, ".pi")
-        while directory == pi_root or directory.startswith(pi_root + os.sep):
-            if os.path.islink(directory) or not os.path.isdir(directory):
-                break
-            try:
-                if os.listdir(directory):
-                    break
-                os.rmdir(directory)
-            except OSError:
-                break
-            if directory == pi_root:
-                break
-            directory = os.path.dirname(directory)
-        result["restored"].append(rel)
-    for item in reversed(report.get("created", [])):
-        rel = str(item.get("target", ""))
-        if (not rel or os.path.isabs(rel) or ".." in rel.replace("\\", "/").split("/")
-                or not safe_target(os.path.join(project, rel), project)):
-            result["unsafe"].append(rel)
-            continue
-        target = os.path.join(project, rel)
-        if os.path.islink(target):
-            result["unsafe"].append(rel)
-            continue
-        if not os.path.exists(target):
-            result["missing"].append(rel)
-            continue
-        if not os.path.isfile(target):
-            result["keptEdited"].append(rel)
-            result["conflicts"].append({
-                "target": rel,
-                "reason": "not a regular file any more; kept as-is"})
-            continue
-        if sha_file(target) != item.get("sha256"):
-            result["keptEdited"].append(rel)
-            result["conflicts"].append({
-                "target": rel,
-                "reason": "edited since apply; kept as-is (not removed)"})
-            continue
-        if item.get("mode") and ("%04o" % (mode_of(target) & 0o777)) != item.get("mode"):
-            result["keptEdited"].append(rel)
-            result["conflicts"].append({
-                "target": rel,
-                "reason": "mode changed since apply; kept as-is (not removed)"})
-            continue
-        try:
-            os.unlink(target)
-        except OSError:
-            result["unsafe"].append(rel)
-            continue
-        result["removed"].append(rel)
-    # clean empty directories under .pi from removed files (never follow symlinks)
-    for rel in result["removed"]:
-        directory = os.path.dirname(os.path.join(project, rel))
-        pi_root = os.path.join(project, ".pi")
-        while directory == pi_root or directory.startswith(pi_root + os.sep):
-            if os.path.islink(directory) or not os.path.isdir(directory):
-                break
-            try:
-                if os.listdir(directory):
-                    break
-                os.rmdir(directory)
-            except OSError:
-                break
-            if directory == pi_root:
-                break
-            directory = os.path.dirname(directory)
-    # remove generated report files only when nothing was kept edited/unsafe
-    keep_report = bool(result["keptEdited"] or result["unsafe"])
-    if not keep_report:
+            if original is None:
+                os.unlink(os.path.join(project, path))
+                result["removed"].append(rel)
+            else:
+                target = os.path.join(project, path)
+                atomic_write_bytes(target, original, mode_of(target))
+                result["restored"].append(rel)
+                path = CHANGED_FILES[rel]
+                os.unlink(os.path.join(project, path))
+        except OSError as error:
+            done = result["restored"] + result["removed"]
+            result["notUndone"] = [name for name in todo if name not in done]
+            result["error"] = "Stopped at %s: %s. Only the files listed as restored or removed are " \
+                "undone.%s Run the command again when the cause is gone." % (
+                    path, error.strerror or error,
+                    " Pi no longer looks for hooks and deny rules in this project." if forgotten else "")
+            return result
+        prune_empty(os.path.dirname(os.path.join(project, path)), project)
+    # remove generated report files only when nothing was kept edited
+    if not result["keptEdited"]:
         for path in (report_path, md_path):
             if os.path.isfile(path) and not os.path.islink(path):
                 try:
@@ -6545,22 +6664,7 @@ def undo_project(project):
                         result["reportRemoved"] = True
                 except OSError:
                     pass
-        # clean empty dirs left after removing generated reports too
-        for base in (os.path.dirname(report_path), os.path.dirname(os.path.dirname(report_path))):
-            directory = base
-            pi_root = os.path.join(project, ".pi")
-            while directory == pi_root or directory.startswith(pi_root + os.sep):
-                if os.path.islink(directory) or not os.path.isdir(directory):
-                    break
-                try:
-                    if os.listdir(directory):
-                        break
-                    os.rmdir(directory)
-                except OSError:
-                    break
-                if directory == pi_root:
-                    break
-                directory = os.path.dirname(directory)
+        prune_empty(os.path.dirname(report_path), project)
     else:
         report["undo"] = result
         try:
@@ -6621,7 +6725,7 @@ def _check_body_paths_split(body, body_start, target_rel, project, skill_dir,
             if not token or not token.startswith(".pi/"):
                 continue
             candidate = os.path.join(os.path.abspath(str(project)), token)
-            if not os.path.exists(candidate):
+            if os.path.normpath(token).startswith("..") or not os.path.exists(candidate):
                 add(token, line_no)
         if skill_dir:
             for match in SKILL_REL_PATH_RX.finditer(line):
@@ -6648,8 +6752,8 @@ def _check_hook_manifest(project):
     manifest_rel = CLAUDE_HOOKS_REL.replace(os.sep, "/")
     faults = []
     manifest = None
-    if os.path.islink(manifest_path):
-        faults.append("%s: manifest is a symlink, not a regular file" % manifest_rel)
+    if not safe_target(manifest_path, project):
+        faults.append("%s: manifest is a symlink or lies behind one, not a regular file" % manifest_rel)
     elif os.path.exists(manifest_path):
         if not os.path.isfile(manifest_path):
             faults.append("%s: manifest is not a regular file" % manifest_rel)
@@ -7178,46 +7282,30 @@ def check_project_detailed(project):
     project = os.path.abspath(str(project))
     targets = OrderedDict()
     source_missing = set()
-    report_path = os.path.join(project, REPORT_JSON)
-    if os.path.isfile(report_path) and not os.path.islink(report_path):
-        try:
-            with open(report_path, "r", encoding="utf-8") as handle:
-                report = json.load(handle)
-        except Exception:
-            report = None
-        if isinstance(report, dict):
-            for item in report.get("sourceMissingPaths", []):
-                if not isinstance(item, dict):
-                    continue
-                rel = item.get("targetRelative")
-                token = item.get("path")
-                if rel and token:
-                    source_missing.add((str(rel).replace(os.sep, "/"), str(token)))
-            for group in ("created", "converted"):
-                for item in report.get(group, []):
-                    if not isinstance(item, dict):
-                        continue
-                    kind = item.get("kind")
-                    if kind not in ("skill", "agent"):
-                        continue
-                    rel = item.get("targetRelative")
-                    if not rel and item.get("target"):
-                        raw_target = str(item["target"])
-                        if os.path.isabs(raw_target):
-                            rel = rel_to(raw_target, project)
-                        else:
-                            rel = raw_target.replace(os.sep, "/")
-                    if rel and rel not in targets:
-                        targets[rel] = kind
+    foreign = 0
+    report = read_report(project)
+    for item in report_entries(report, "sourceMissingPaths"):
+        if item.get("targetRelative") and item.get("path"):
+            source_missing.add((str(item["targetRelative"]).replace(os.sep, "/"), str(item["path"])))
+    for group in ("created", "converted"):
+        items = report.get(group) if report else None
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict) or item.get("kind") not in ("skill", "agent"):
+                continue
+            rel = item.get("targetRelative", item.get("target"))
+            if created_by_apply(item["kind"], rel):
+                targets.setdefault(rel, item["kind"])
+            else:
+                foreign += 1
     if not targets:
         skills_root = os.path.join(project, ".pi", "skills")
-        if os.path.isdir(skills_root) and not os.path.islink(skills_root):
+        if os.path.isdir(skills_root) and safe_target(skills_root, project):
             for name in sorted(os.listdir(skills_root)):
                 path = os.path.join(skills_root, name, "SKILL.md")
                 if os.path.isfile(path) or os.path.islink(path):
                     targets[rel_to(path, project)] = "skill"
         agents_root = os.path.join(project, ".pi", "agents")
-        if os.path.isdir(agents_root) and not os.path.islink(agents_root):
+        if os.path.isdir(agents_root) and safe_target(agents_root, project):
             for name in sorted(os.listdir(agents_root)):
                 if name.endswith(".md"):
                     targets[rel_to(os.path.join(agents_root, name), project)] = "agent"
@@ -7242,11 +7330,14 @@ def check_project_detailed(project):
     _manifest, manifest_faults = _check_hook_manifest(project)
     for line in manifest_faults:
         add_fault(line)
+    if foreign:
+        add_fault("%s: %d entries name a file that apply does not write; not checked" % (
+            REPORT_JSON.replace(os.sep, "/"), foreign))
 
     for rel, kind in targets.items():
         target = os.path.join(project, rel)
-        if os.path.islink(target):
-            add_fault("%s: target is a symlink, not a regular file" % rel)
+        if not no_link(target, project):
+            add_fault("%s: target is a symlink or lies behind one, not a regular file" % rel)
             continue
         if not os.path.isfile(target):
             add_fault("%s: missing converted %s file" % (rel, kind))
@@ -7317,7 +7408,8 @@ def convert_cli(argv=None):
     parser.add_argument("--project", default=".")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--undo", action="store_true",
-                        help="take the conversion back; for a project with hooks or deny rules it "
+                        help="take the conversion back, or change nothing when the report or a "
+                             "backup is not as apply left it; for a project with hooks or deny rules it "
                              "says what stops being protected and waits for a typed yes, on a "
                              "terminal outside Pi")
     parser.add_argument("--accept-instructions", action="store_true",
@@ -7392,15 +7484,20 @@ def convert_cli(argv=None):
         return 0 if result["ok"] else 1
     if args.undo:
         result = undo_project(args.project)
-        if "removed" not in result:
-            print(result["error"])
+        if result.get("error"):
+            print(_report_line(result["error"]))
+            for name, paths in (("unsafe", result["unsafe"]), ("restored", result["restored"]),
+                                ("removed", result["removed"]),
+                                ("not undone", result.get("notUndone", []))):
+                for path in paths:
+                    print(_report_line("- %s: %s" % (name, path)))
             return 1
         if args.text:
             print("undo removed %d, restored %d, kept edited %d, missing %d" % (
                 len(result["removed"]), len(result["restored"]),
                 len(result["keptEdited"]), len(result["missing"])))
-            for path in result.get("keptEdited", []):
-                print(_report_line("- kept edited (conflict): %s" % path))
+            for item in result["conflicts"]:
+                print(_report_line("- kept edited (conflict): %s: %s" % (item["target"], item["reason"])))
         else:
             print(json.dumps(result, indent=2, sort_keys=True))
         return 0
@@ -7414,6 +7511,9 @@ def convert_cli(argv=None):
                              rename_clashes=args.rename_clash,
                              project_wins=args.project_wins,
                              keep_clashes=args.keep_clash)
+    if report.get("error"):
+        print(report["error"])
+        return 1
     if args.text:
         print(Converter(args.project, apply=args.apply).readable_report(report), end="")
     else:

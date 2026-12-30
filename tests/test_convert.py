@@ -2946,6 +2946,656 @@ class ReportUndoTests(ConvertTestBase):
         self.assertTrue((self.project / ".pi" / "workforce" / "convert-report.json").exists())
 
 
+class UndoTests(ConvertTestBase):
+    """Undo takes back what apply writes, and nothing when the report says anything else."""
+    REPORT = ".pi/workforce/convert-report.json"
+    ROWS = ".pi/workforce/model-modes.json"
+    BACKUPS = {"AGENTS.md": ".pi/workforce/convert-backup/AGENTS.md",
+               ROWS: ".pi/workforce/convert-backup/model-modes.json"}
+    ALL = {"accept_agents_md": True, "accept_model_rows": True, "accept_org_chart": True}
+
+    def setUp(self):
+        super().setUp()
+        write(self.project / "CLAUDE.md", "# Shop\nUse tabs.\n")
+        write(self.project / "AGENTS.md", b"# Agents\r\nRun make test.\n\n")
+        write(self.project / self.ROWS, '{"version": 1, "agents": {}}\n')
+        self._agent("shop-coder")
+
+    def _agent(self, name):
+        write(self.claude("agents/%s.md" % name),
+              "---\nname: %s\ndescription: Works in the shop\n"
+              "model: claude-opus-5-6\neffort: high\n---\nBody.\n" % name)
+
+    def _state(self, below=""):
+        """Every file, folder and link of the test, with its permissions and content."""
+        found = {}
+        for path in self.root.rglob("*"):
+            rel = str(path.relative_to(self.root))
+            if not rel.startswith(below):
+                continue
+            if path.is_symlink():
+                content = os.readlink(str(path))
+            else:
+                content = sha(path) if path.is_file() and os.access(str(path), os.R_OK) else ""
+            found[rel] = (path.lstat().st_mode, content)
+        return found
+
+    def _edit_report(self, change):
+        path = self.project / self.REPORT
+        report = json.loads(path.read_text())
+        change(report)
+        path.write_text(json.dumps(report))
+
+    def _refused(self, unsafe=None):
+        """Undo stops with a message before it asks, forgets or changes anything."""
+        before = self._state()
+        with mock.patch.object(hook_approvals, "keep_guards", side_effect=AssertionError), \
+                mock.patch.object(hook_approvals, "forget", side_effect=AssertionError):
+            undo = cc.undo_project(str(self.project))
+        self.assertIn("Nothing was changed", undo["error"])
+        self.assertEqual(([], [], [], False), (undo["restored"], undo["removed"],
+                                               undo["keptEdited"], undo["reportRemoved"]))
+        if unsafe is not None:
+            self.assertEqual(unsafe, undo["unsafe"])
+        self.assertEqual(before, self._state())
+
+    def _refused_on_the_command_line(self):
+        before = self._state()
+        for flags in (("--undo",), ("--undo", "--text")):
+            code, out, err = self.run_cli(*flags)
+            self.assertEqual((1, ""), (code, err))
+            self.assertIn("Nothing was changed", out)
+        self.assertEqual(before, self._state())
+
+    # -- files that apply changes -------------------------------------------
+    def test_apply_and_undo_share_one_table_of_changed_files(self):
+        before = self._state()
+        report = self.convert(apply=True, **self.ALL)
+        self.assertEqual(self.BACKUPS, {m["target"]: m["backup"] for m in report["modifiedFiles"]})
+        self.assertEqual(self.BACKUPS, cc.CHANGED_FILES)
+        undo = cc.undo_project(str(self.project))
+        self.assertEqual((set(self.BACKUPS), [], True),
+                         (set(undo["restored"]), undo["missing"], undo["reportRemoved"]))
+        self.assertEqual(before, self._state())
+
+    def test_an_entry_that_apply_does_not_write_stops_undo(self):
+        self.convert(apply=True, **self.ALL)
+        report = self.project / self.REPORT
+        saved = report.read_text()
+        merged = (self.project / "AGENTS.md").read_bytes()
+        for rel in ("docs/AGENTS.md", ".pi/workforce/convert-backup/other.md"):
+            write(self.project / rel, merged)
+        for change in ({"target": "docs/AGENTS.md"}, {"target": "./AGENTS.md"},
+                       {"target": self.ROWS}, {"target": self.BACKUPS["AGENTS.md"]},
+                       {"backup": ".pi/workforce/convert-backup/other.md"},
+                       {"backup": self.BACKUPS[self.ROWS]}, {"backup": "docs/AGENTS.md"},
+                       {"backup": ""}, {"target": 5}, {"target": ["AGENTS.md"]},
+                       {"target": "\ud800"}, {"backup": None}, {"backup": {"a": 1}},
+                       {"sha256": None}, {"sha256": ["x"]}, {"originalSha256": None},
+                       {"originalSha256": "0" * 64}):
+            with self.subTest(change=change):
+                self._edit_report(lambda r: r["modifiedFiles"][0].update(change))
+                self._refused()
+            report.write_text(saved)
+        for name in ("target", "backup", "sha256", "originalSha256"):
+            with self.subTest(without=name):
+                self._edit_report(lambda r: r["modifiedFiles"][0].pop(name))
+                self._refused()
+            report.write_text(saved)
+        self._edit_report(lambda r: r["modifiedFiles"].append(r["modifiedFiles"][0]))
+        self._refused(["AGENTS.md"])
+        self._refused_on_the_command_line()
+        report.write_text(saved)
+        self.assertEqual(set(self.BACKUPS), set(cc.undo_project(str(self.project))["restored"]))
+
+    def test_a_backup_that_changed_stops_undo(self):
+        self.convert(apply=True, **self.ALL)
+        for rel in self.BACKUPS:
+            with self.subTest(target=rel):
+                backup = self.project / self.BACKUPS[rel]
+                saved = backup.read_bytes()
+                backup.write_bytes(saved + b"\n")
+                self._refused([rel])
+                backup.unlink()
+                backup.mkdir()
+                self._refused([rel])
+                backup.rmdir()
+                backup.write_bytes(saved)
+
+    def test_undo_only_takes_text_out_of_a_file(self):
+        self.convert(apply=True, **self.ALL)
+        texts = {"AGENTS.md": "# Agents\nRun make lint.\n",
+                 self.ROWS: '{"version": 2, "agents": {}}\n'}
+        for rel, text in texts.items():
+            write(self.project / self.BACKUPS[rel], text)
+        self._edit_report(lambda r: [m.update(originalSha256=cc.sha_bytes(texts[m["target"]]))
+                                     for m in r["modifiedFiles"]])
+        before = {rel: sha(self.project / rel) for rel in texts}
+        undo = cc.undo_project(str(self.project))
+        self.assertEqual((set(texts), []), (set(undo["keptEdited"]), undo["restored"]))
+        self.assertIn(".pi/agents/shop-coder.md", undo["removed"])
+        self.assertEqual(before, {rel: sha(self.project / rel) for rel in texts})
+
+    def test_an_edited_file_stays_and_the_rest_is_undone(self):
+        self.convert(apply=True, **self.ALL)
+        agents = self.project / "AGENTS.md"
+        agents.write_text(agents.read_text() + "Mine.\n")
+        write(self.project / self.BACKUPS["AGENTS.md"], "something else\n")
+        code, out, err = self.run_cli("--undo", "--text")
+        self.assertEqual((0, ""), (code, err))
+        self.assertIn("kept edited (conflict): AGENTS.md", out)
+        self.assertIn("Mine.", agents.read_text())
+        self.assertFalse((self.project / ".pi/agents").exists())
+        self.assertTrue((self.project / self.REPORT).exists())
+
+    # -- the backup and a second apply --------------------------------------
+    def test_a_second_apply_keeps_the_first_original(self):
+        before = self._state()
+        self.convert(apply=True, **self.ALL)
+        first = {rel: sha(self.project / rel) for rel in self.BACKUPS}
+        write(self.project / "CLAUDE.md", "# Shop\nUse tabs.\nShip on Friday.\n")
+        self._agent("shop-writer")
+        self.convert(apply=True, **self.ALL)
+        for rel in self.BACKUPS:
+            self.assertNotEqual(first[rel], sha(self.project / rel))
+        self.convert(apply=True, **self.ALL)
+        self.convert(apply=True)
+        undo = cc.undo_project(str(self.project))
+        self.assertEqual((set(self.BACKUPS), True), (set(undo["restored"]), undo["reportRemoved"]))
+        write(self.project / "CLAUDE.md", "# Shop\nUse tabs.\n")
+        self.claude("agents/shop-writer.md").unlink()
+        self.assertEqual(before, self._state())
+
+    def test_apply_stops_at_a_backup_that_is_not_its_own(self):
+        for rel, flag in (("AGENTS.md", "--accept-agents-md"), (self.ROWS, "--accept-model-rows")):
+            backup = self.project / self.BACKUPS[rel]
+            for folder in (False, True):
+                with self.subTest(target=rel, folder=folder):
+                    if folder:
+                        backup.mkdir(parents=True)
+                    else:
+                        write(backup, "not from apply\n")
+                    before = self._state()
+                    code, out, err = self.run_cli("--apply", flag)
+                    self.assertEqual((1, ""), (code, err))
+                    self.assertIn("Nothing was written", out)
+                    self.assertIn(self.BACKUPS[rel], out)
+                    self.assertEqual(before, self._state())
+                shutil.rmtree(str(backup.parent))
+        write(backup.parent, "a file\n")
+        self.assertIn("Nothing was written", self.convert(apply=True, **self.ALL)["error"])
+
+    def test_apply_after_an_edit_loses_neither_text(self):
+        self.convert(apply=True, **self.ALL)
+        agents, backup = self.project / "AGENTS.md", self.project / self.BACKUPS["AGENTS.md"]
+        original = backup.read_bytes()
+        agents.write_text(agents.read_text() + "Mine.\n")
+        mine = agents.read_bytes()
+        write(self.project / "CLAUDE.md", "# Shop\nUse tabs.\nShip on Friday.\n")
+        report = self.convert(apply=True, accept_agents_md=True)
+        self.assertIn(self.BACKUPS["AGENTS.md"], report.get("error", ""))
+        self.assertEqual((mine, original), (agents.read_bytes(), backup.read_bytes()))
+        backup.rename(self.project / "agents-first.md")
+        self.assertNotIn("error", self.convert(apply=True, accept_agents_md=True))
+        self.assertIn("Ship on Friday.", agents.read_text())
+        self.assertIn("AGENTS.md", cc.undo_project(str(self.project))["restored"])
+        self.assertEqual(mine, agents.read_bytes())
+
+    def test_apply_carries_over_only_entries_that_undo_accepts(self):
+        write(self.project / "docs" / "note.txt", "note\n")
+        write(self.project / ".pi" / "settings.json", "{}\n", 0o644)
+        write(self.project / ".pi" / "workforce" / "convert-backup" / "note.txt", "other\n")
+        write(self.project / self.REPORT, json.dumps({
+            "modifiedFiles": [{"target": "docs/note.txt", "sha256": cc.sha_bytes("note\n"),
+                               "originalSha256": cc.sha_bytes("other\n"),
+                               "backup": ".pi/workforce/convert-backup/note.txt"}],
+            "created": [{"kind": "skill", "target": ".pi/settings.json",
+                         "sha256": cc.sha_bytes("{}\n"), "mode": "0644"}]}))
+        report = self.convert(apply=True)
+        self.assertEqual(([], [".pi/agents/shop-coder.md"]), (
+            report["modifiedFiles"], [item["target"] for item in report["created"]]))
+        self.assertEqual(["2 entries"], [w["message"][:9] for w in report["warnings"]
+                                         if w["kind"] == "earlier-report"])
+        undo = cc.undo_project(str(self.project))
+        self.assertEqual(([".pi/agents/shop-coder.md"], []), (undo["removed"], undo["restored"]))
+        self.assertEqual("note\n", (self.project / "docs/note.txt").read_text())
+        self.assertTrue((self.project / ".pi/settings.json").exists())
+
+    def test_apply_reads_past_an_earlier_report_of_another_form(self):
+        self.convert(apply=True)
+        odd = [None, 3, ["x"], {"target": 5}, {"target": ["x"]}, {"target": "a\0b"},
+               {"target": "x", "sha256": ["y"]}, {"targetRelative": ["x"], "path": {}}]
+        for value in (odd, None, 3, "text", {"a": 1}):
+            with self.subTest(value=value):
+                self._edit_report(lambda r: r.update({key: value for key in (
+                    "created", "modifiedFiles", "bodyPathSourceChecks", "sourceMissingPaths")}))
+                for flags in (("--apply",), ("--apply", "--text")):
+                    code, _out, err = self.run_cli(*flags)
+                    self.assertEqual((0, ""), (code, err))
+
+    # -- files that apply creates -------------------------------------------
+    def test_undo_removes_only_places_where_apply_creates_files(self):
+        self.convert(apply=True)
+        report = self.project / self.REPORT
+        saved = report.read_text()
+        for kind, rel in (("agent", "docs/note.md"), ("skill", ".pi/settings.json"),
+                          ("mcp", ".pi/settings.json"), ("prompt", ".pi/extensions/a.ts"),
+                          ("agent", ".pi/skills/a/SKILL.md"), ("skill", ".pi/agents/a.md"),
+                          ("agent", ".pi/agents/a.txt"), ("skill-file", ".pi/skills/a.md"),
+                          ("skill-file", ".pi/skills/a/node_modules/b.js"),
+                          ("handoff-file", ".pi/workforce/jobs/other/JOB.md"),
+                          ("org-chart", ".pi/workforce/items.json"),
+                          ("", ".pi/skills/b/SKILL.md"), (None, ".pi/skills/b/SKILL.md"),
+                          (["skill"], ".pi/skills/b/SKILL.md"),
+                          ("skill", ".pi/skills/./b/SKILL.md"),
+                          ("skill", ".pi/skills/b/../b/SKILL.md")):
+            with self.subTest(kind=kind, target=rel):
+                path = write(self.project / rel, "text\n", 0o644)
+                self._edit_report(lambda r: r["created"].append(
+                    {"kind": kind, "target": rel, "sha256": sha(path), "mode": "0644"}))
+                self._refused([rel])
+            report.write_text(saved)
+        for change in ({"sha256": None}, {"sha256": 5}, {"mode": 5}, {"mode": None},
+                       {"target": None}, {"target": {"a": 1}}, {"target": "a\0b"}):
+            with self.subTest(change=change):
+                self._edit_report(lambda r: r["created"][0].update(change))
+                self._refused()
+            report.write_text(saved)
+        self._edit_report(lambda r: r["created"].append(r["created"][0]))
+        self._refused([".pi/agents/shop-coder.md"])
+
+    def test_every_file_of_a_full_conversion_is_in_the_table(self):
+        shutil.rmtree(str(self.project))
+        shutil.copytree(str(FIXTURE), str(self.project), symlinks=True)
+        write(self.claude("commands/shop/open.md"), "---\ndescription: Open\n---\nOpen it.\n")
+        write(self.claude("skills/shop-list/SKILL.md"),
+              "---\nname: shop-list\ndescription: Lists the shop\n---\nBody.\n")
+        write(self.claude("skills/shop-list/references/deep/a.txt"), "a\n")
+        write(self.project / ".mcp.json", '{"mcpServers": {"a": {"command": "a"}}}\n')
+        before = self._state("project")
+        report = self.convert(apply=True, accept_hooks=True,
+                              rename_clashes={"tester": "shop-tester"}, **self.ALL)
+        for item in report["created"]:
+            self.assertTrue(cc.created_by_apply(item["kind"], item["target"]), item)
+        self.assertLessEqual({"skill", "skill-file", "agent", "prompt", "mcp",
+                              "claude-hooks-manifest", "org-chart", "model-modes"},
+                             {item["kind"] for item in report["created"]})
+        with mock.patch.object(hook_approvals, "on_terminal", return_value=True):
+            self.assertNotIn("error", cc.undo_project(str(self.project)))
+        self.assertEqual(before, self._state("project"))
+
+    # -- all or nothing ------------------------------------------------------
+    def test_a_report_of_another_form_stops_undo(self):
+        self.convert(apply=True, **self.ALL)
+        report = self.project / self.REPORT
+        saved = report.read_text()
+        for key in ("modifiedFiles", "created"):
+            for value in (None, 3, "text", {"a": 1}, True, [None], [3], [["x"]], [{}]):
+                with self.subTest(key=key, value=value):
+                    self._edit_report(lambda r: r.update({key: value}))
+                    self._refused()
+                report.write_text(saved)
+        for text in ("[]", "null", "7", '"x"', "{", "", "\xff"):
+            with self.subTest(report=text):
+                report.write_text(text, encoding="latin-1")
+                self._refused([])
+        self._refused_on_the_command_line()
+
+    def test_the_approval_stays_when_undo_stops(self):
+        write(self.claude("settings.json"), json.dumps({"permissions": {"deny": ["Bash(rm:*)"]}}))
+        self.convert(apply=True, accept_hooks=True)
+        known = hook_approvals.known_guards(str(self.project))
+        self.assertTrue(known)
+        self._edit_report(lambda r: r.update(created=3))
+        with mock.patch.object(hook_approvals, "on_terminal", return_value=True):
+            self.assertIn("error", cc.undo_project(str(self.project)))
+        self.assertEqual(known, hook_approvals.known_guards(str(self.project)))
+
+    def test_a_link_on_the_way_stops_undo_and_apply(self):
+        for rel in (".pi", ".pi/workforce", ".pi/workforce/convert-backup", "AGENTS.md",
+                    self.REPORT, ".pi/agents"):
+            with self.subTest(linked=rel):
+                self.convert(apply=True, **self.ALL)
+                place, moved = self.project / rel, self.root / "moved"
+                place.rename(moved)
+                place.symlink_to(moved)
+                self._refused()
+                if rel in (".pi", ".pi/workforce", ".pi/workforce/convert-backup"):
+                    write(self.project / "CLAUDE.md", "# Shop\nUse tabs.\nShip on Friday.\n")
+                    before = self._state()
+                    self.assertIn("link", self.convert(apply=True, accept_agents_md=True)["error"])
+                    self.assertEqual(before, self._state())
+                    write(self.project / "CLAUDE.md", "# Shop\nUse tabs.\n")
+                place.unlink()
+                moved.rename(place)
+                self.assertNotIn("error", cc.undo_project(str(self.project)))
+
+    def test_files_that_cannot_be_read_or_printed(self):
+        name = os.fsdecode(b"caf\xe9.txt")
+        for file in ("a.txt", name):
+            write(self.claude("skills/shop-list/" + file), "text\n")
+        write(self.claude("skills/shop-list/SKILL.md"),
+              "---\nname: shop-list\ndescription: Lists the shop\n---\nBody.\n")
+        self.convert(apply=True)
+        folder = self.project / ".pi/skills/shop-list"
+        write(folder / name, "mine\n")
+        os.chmod(str(folder / "a.txt"), 0)
+        os.chmod(str(folder), 0o555)
+        try:
+            self._refused([".pi/skills/shop-list/SKILL.md"])
+        finally:
+            os.chmod(str(folder), 0o755)
+        code, out, err = self.run_cli("--undo", "--text")
+        self.assertEqual((0, ""), (code, err))
+        self.assertIn("kept edited 2", out)
+        self.assertEqual({"a.txt", name}, set(os.listdir(str(folder))))
+
+    # -- after the typed yes ---------------------------------------------------
+    def _guarded(self):
+        """Apply to a project with a deny rule; returns the state from before."""
+        write(self.claude("settings.json"), json.dumps({"permissions": {"deny": ["Bash(rm:*)"]}}))
+        before = self._state("project")
+        self.convert(apply=True, accept_hooks=True, **self.ALL)
+        patch = mock.patch.object(hook_approvals, "on_terminal", return_value=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return before
+
+    def _undo_while(self, change):
+        """Undo of a user who changes something before the typed yes."""
+        def answer(*_args, **_kwargs):
+            change()
+            return True
+        with mock.patch.object(hook_approvals, "ask_on_terminal", side_effect=answer):
+            return cc.undo_project(str(self.project))
+
+    def test_an_edit_made_before_the_typed_yes_stays(self):
+        self._guarded()
+        paths = [self.project / rel for rel in ("AGENTS.md", ".pi/agents/shop-coder.md")]
+        undo = self._undo_while(lambda: [p.write_text(p.read_text() + "Mine.\n") for p in paths])
+        self.assertNotIn("error", undo)
+        self.assertEqual({"AGENTS.md", ".pi/agents/shop-coder.md"}, set(undo["keptEdited"]))
+        self.assertEqual([self.ROWS], undo["restored"])
+        for path in paths:
+            self.assertTrue(path.read_text().endswith("Mine.\n"))
+
+    def test_an_edit_made_while_apply_asks_stays(self):
+        self._guarded()
+        write(self.claude("settings.json"), json.dumps({"hooks": {"Stop": [
+            {"hooks": [{"type": "command", "command": "echo one"}]}]}}))
+        write(self.project / "CLAUDE.md", "# Shop\nUse tabs.\nShip on Friday.\n")
+        agents = self.project / "AGENTS.md"
+        mine = agents.read_bytes() + b"Mine.\n"
+
+        def answer(*_args, **_kwargs):
+            agents.write_bytes(mine)
+            return True
+        with mock.patch.object(hook_approvals, "ask_on_terminal", side_effect=answer):
+            report = self.convert(apply=True, accept_hooks=True, accept_agents_md=True)
+        self.assertEqual(mine, agents.read_bytes())
+        self.assertIn("agents-md-not-written", [w["kind"] for w in report["warnings"]])
+
+    def test_a_project_that_is_unsafe_at_the_typed_yes_stays_as_it_is(self):
+        self._guarded()
+        known = hook_approvals.known_guards(str(self.project))
+        folder, moved, seen = self.project / ".pi/agents", self.root / "moved", []
+
+        def change():
+            folder.rename(moved)
+            folder.symlink_to(moved)
+            seen.append(self._state())
+        undo = self._undo_while(change)
+        self.assertIn("Nothing was changed", undo.get("error", ""))
+        self.assertEqual([".pi/agents/shop-coder.md"], undo["unsafe"])
+        self.assertEqual(seen, [self._state()])
+        self.assertEqual(known, hook_approvals.known_guards(str(self.project)))
+
+    def test_undo_that_stops_midway_says_what_is_done_and_can_go_on(self):
+        agent, backup = ".pi/agents/shop-coder.md", self.BACKUPS[self.ROWS]
+        forget = hook_approvals.forget
+        for closed in (agent, backup):
+            with self.subTest(closed=closed):
+                before = self._guarded()
+                folder = (self.project / closed).parent
+
+                def forget_then_close(project):
+                    os.chmod(str(folder), 0o555)
+                    return forget(project)
+                out = io.StringIO()
+                try:
+                    with mock.patch.object(hook_approvals, "forget", side_effect=forget_then_close), \
+                            contextlib.redirect_stdout(out):
+                        code = cc.convert_cli(["--project", str(self.project), "--undo", "--text"])
+                finally:
+                    os.chmod(str(folder), 0o755)
+                lines = out.getvalue().splitlines()
+                self.assertEqual(1, code)
+                self.assertIn("Stopped at %s: Permission denied." % closed, lines[0])
+                self.assertIn("no longer looks for hooks", lines[0])
+                self.assertEqual([], hook_approvals.known_guards(str(self.project)))
+                self.assertIn("- removed: .pi/workforce/claude-hooks.json", lines)
+                self.assertIn("- not undone: AGENTS.md", lines)
+                self.assertIn("- not undone: " + agent if closed == agent else
+                              "- restored: " + self.ROWS, lines)
+                for rel in (agent, ".pi/workforce/claude-hooks.json"):
+                    self.assertEqual("- removed: " + rel not in lines, (self.project / rel).exists())
+                undo = cc.undo_project(str(self.project))
+                self.assertEqual((None, [], True), (undo.get("error"), undo["keptEdited"],
+                                                    undo["reportRemoved"]))
+                self.assertEqual(before, self._state("project"))
+
+    # -- files that apply cannot read, and files made again ----------------------
+    def test_apply_leaves_an_agents_file_that_it_cannot_read(self):
+        write(self.claude("rules/js.md"), "Use semicolons.\n")
+        agents = self.project / "AGENTS.md"
+        for data, mode in ((b"# Caf\xe9\nKeep this.\n", 0o644), (b"# Shop\nKeep this.\n", 0)):
+            with self.subTest(mode=mode):
+                agents.write_bytes(data)
+                os.chmod(str(agents), mode)
+                code, out, err = self.run_cli("--apply", "--accept-agents-md", "--text")
+                os.chmod(str(agents), 0o644)
+                self.assertEqual((0, "", data), (code, err, agents.read_bytes()))
+                self.assertIn("nothing was added to AGENTS.md", out)
+                self.assertFalse((self.project / self.BACKUPS["AGENTS.md"]).exists())
+                self.assertEqual([], cc.undo_project(str(self.project))["keptEdited"])
+
+    def test_a_kept_file_is_named_with_its_backup(self):
+        self.convert(apply=True, **self.ALL)
+        backup = self.project / self.BACKUPS["AGENTS.md"]
+        backup.write_bytes(b"# Caf\xe9\n")
+        self._edit_report(lambda r: [m.update(originalSha256=sha(backup))
+                                     for m in r["modifiedFiles"] if m["target"] == "AGENTS.md"])
+        code, out, err = self.run_cli("--undo", "--text")
+        self.assertEqual((0, ""), (code, err))
+        self.assertRegex(out, r"kept edited \(conflict\): AGENTS\.md: .*look at %s and copy it over "
+                              r"AGENTS\.md by hand if it is your own file" % re.escape(self.BACKUPS["AGENTS.md"]))
+        self.assertTrue(backup.exists())
+
+    def test_a_file_changed_deleted_and_created_again_does_not_block_undo(self):
+        for more in (False, True):
+            for earlier in (False, True):
+                with self.subTest(other_rows=more, report_of_an_earlier_release=earlier):
+                    shutil.rmtree(str(self.project / ".pi"))
+                    write(self.project / self.ROWS, '{"agents": {}}\n')
+                    report = self.convert(apply=True, accept_model_rows=True)
+                    (self.project / self.ROWS).unlink()
+                    if more:
+                        self._agent("shop-writer-%s" % earlier)
+                    again = self.convert(apply=True, accept_model_rows=True)
+                    if not earlier:
+                        self.assertEqual([], again["modifiedFiles"])
+                    else:
+                        self._edit_report(lambda r: r.update(modifiedFiles=report["modifiedFiles"]))
+                    undo = cc.undo_project(str(self.project))
+                    self.assertNotIn("error", undo)
+                    self.assertEqual(([], [], True), (undo["restored"], undo["keptEdited"],
+                                                      undo["reportRemoved"]))
+                    self.assertFalse((self.project / self.ROWS).exists())
+                    self.assertFalse((self.project / ".pi/agents").exists())
+
+    def test_a_second_apply_still_owns_the_rows_file_it_created(self):
+        (self.project / self.ROWS).unlink()
+        (self.project / self.ROWS).parent.rmdir()
+        (self.project / ".pi").rmdir()
+        before = self._state()
+        self.convert(apply=True, **self.ALL)
+        self._agent("shop-writer")
+        self.convert(apply=True, **self.ALL)
+        self.assertEqual({"shop-coder", "shop-writer"},
+                         set(json.loads((self.project / self.ROWS).read_text())["agents"]))
+        undo = cc.undo_project(str(self.project))
+        self.assertIn(self.ROWS, undo["removed"])
+        self.claude("agents/shop-writer.md").unlink()
+        self.assertEqual(before, self._state())
+        # With the user's own change in it, it is the user's file.
+        self.convert(apply=True, **self.ALL)
+        mine = dict(json.loads((self.project / self.ROWS).read_text()), note="mine")
+        write(self.project / self.ROWS, json.dumps(mine))
+        saved = (self.project / self.ROWS).read_bytes()
+        self._agent("shop-writer")
+        self.convert(apply=True, **self.ALL)
+        self.assertIn(self.ROWS, cc.undo_project(str(self.project))["restored"])
+        self.assertEqual(saved, (self.project / self.ROWS).read_bytes())
+
+    def test_apply_accepts_a_backup_that_equals_the_file(self):
+        before = self._state()
+        original = (self.project / "AGENTS.md").read_bytes()
+        self.convert(apply=True, **self.ALL)
+        (self.project / "AGENTS.md").write_bytes(original)
+        for report_there in (True, False):
+            with self.subTest(report=report_there):
+                if not report_there:
+                    write(self.project / self.BACKUPS["AGENTS.md"], original)
+                self.assertNotIn("error", self.convert(apply=True, **self.ALL))
+                self.assertNotEqual(original, (self.project / "AGENTS.md").read_bytes())
+                self.assertIn("AGENTS.md", cc.undo_project(str(self.project))["restored"])
+                self.assertEqual(before, self._state())
+
+    def test_the_refusal_says_what_the_user_can_do(self):
+        self.convert(apply=True, **self.ALL)
+        saved = (self.project / self.REPORT).read_text()
+        for change in (lambda r: r.update(created=3), lambda r: r["created"].append({})):
+            self._edit_report(change)
+            self.assertIn("un the command again", cc.undo_project(str(self.project))["error"])
+            (self.project / self.REPORT).write_text(saved)
+
+    def test_a_rows_file_is_compared_strictly(self):
+        self.convert(apply=True, **self.ALL)
+        report = self.project / self.REPORT
+        saved = report.read_text()
+        for text in ('{"version": 1, "agents": {"a": "b"}, "agents": {}}',
+                     '{"version": 2, "version": 1, "agents": {}}',
+                     '{"version": 1.0, "agents": {}}', '{"version": true, "agents": {}}'):
+            with self.subTest(text=text):
+                write(self.project / self.BACKUPS[self.ROWS], text)
+                self._edit_report(lambda r: [m.update(originalSha256=cc.sha_bytes(text))
+                                             for m in r["modifiedFiles"] if m["target"] == self.ROWS])
+                plan = cc.undo_step("modifiedFiles", [
+                    m for m in json.loads(report.read_text())["modifiedFiles"]
+                    if m["target"] == self.ROWS][0], str(self.project))
+                self.assertEqual("kept", plan[0])
+            report.write_text(saved)
+        # Apply would lose the first of the two, so it does not write.
+        twice = '{"agents": {"a": {}}, "agents": {}}\n'
+        write(self.project / self.ROWS, twice)
+        rows = self.convert(apply=True, accept_model_rows=True)["proposedModelRows"]
+        self.assertIn("names a key twice", rows["blocked"])
+        self.assertEqual(twice, (self.project / self.ROWS).read_text())
+
+    # -- check -----------------------------------------------------------------
+    def test_check_reads_only_what_apply_creates_in_the_project(self):
+        self.convert(apply=True)
+        report = self.project / self.REPORT
+        saved = report.read_text()
+        self.assertEqual([], cc.check_project(str(self.project)))
+        other = "---\nname: Other Name\n---\n"
+        write(self.root / "beside" / "SKILL.md", other)
+        write(self.project / "docs" / "SKILL.md", other)
+        for group in ("created", "converted"):
+            for name in ("target", "targetRelative"):
+                for rel in (str(self.root / "beside/SKILL.md"), "../beside/SKILL.md",
+                            "docs/SKILL.md", 5, ["x"], {"a": 1}, "a\0b"):
+                    with self.subTest(group=group, name=name, value=rel):
+                        self._edit_report(lambda r: r[group].append({"kind": "skill", name: rel}))
+                        faults = cc.check_project(str(self.project))
+                        self.assertEqual(1, len(faults), faults)
+                        self.assertNotIn("Other Name", faults[0])
+                    report.write_text(saved)
+        for key in ("created", "converted", "sourceMissingPaths"):
+            for value in (None, 3, "text", {"a": 1}, [None, 3, ["x"]]):
+                with self.subTest(key=key, value=value):
+                    self._edit_report(lambda r: r.update({key: value}))
+                    self.assertEqual([], cc.check_project(str(self.project)))
+                report.write_text(saved)
+        self._edit_report(lambda r: r.update(sourceMissingPaths=[{"targetRelative": [], "path": {}}]))
+        self.assertEqual([], cc.check_project(str(self.project)))
+
+    def test_check_does_not_follow_links(self):
+        write(self.root / "beside" / "agents" / "shop-coder.md", "---\nname: Other Name\n---\n")
+        self.convert(apply=True)
+        for rel in (".pi/agents", ".pi/workforce", ".pi"):
+            with self.subTest(linked=rel):
+                place, moved = self.project / rel, self.root / "moved"
+                place.rename(moved)
+                place.symlink_to(self.root / "beside/agents" if rel == ".pi/agents" else moved)
+                faults = cc.check_project(str(self.project))
+                self.assertTrue(faults)
+                self.assertNotIn("Other Name", "".join(faults))
+                place.unlink()
+                moved.rename(place)
+
+    # -- earlier releases ------------------------------------------------------
+    def test_undo_of_what_an_earlier_release_applied(self):
+        write(self.claude("settings.json"), json.dumps({
+            "permissions": {"deny": ["Read(.env)"]},
+            "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo one"}]}]}}))
+        write(self.claude("skills/shop-list/SKILL.md"),
+              "---\nname: shop-list\ndescription: Lists the shop\n---\nBody.\n")
+        source = (self.project / "CLAUDE.md").read_bytes()
+        tried = 0
+        for tag in ("v1.3.0", "v1.4.1", "v1.5.0"):
+            code = self.root / tag
+            archive = subprocess.run(["git", "-C", str(ROOT), "archive", tag, "bin", "pwf"],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if archive.returncode:
+                continue
+            tried += 1
+            code.mkdir()
+            subprocess.run(["tar", "-x", "-C", str(code)], input=archive.stdout, check=True)
+            for without in (None, "AGENTS.md", ".pi"):
+                with self.subTest(release=tag, without=without):
+                    kept = self.root / "kept"
+                    shutil.copytree(str(self.project), str(kept))
+                    if without == ".pi":
+                        shutil.rmtree(str(self.project / without))
+                    elif without:
+                        (self.project / without).unlink()
+                    before = self._state("project")
+                    for more in (b"", b"Ship on Friday.\n"):
+                        (self.project / "CLAUDE.md").write_bytes(source + more)
+                        proc = subprocess.run(
+                            [str(code / "bin" / "pwf"), "convert", "--project", str(self.project),
+                             "--apply", "--accept-agents-md", "--accept-model-rows",
+                             "--accept-org-chart", "--accept-hooks"],
+                            env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True)
+                        self.assertEqual(0, proc.returncode, proc.stderr)
+                    changed = json.loads((self.project / self.REPORT).read_text())["modifiedFiles"]
+                    self.assertEqual(2 if without is None else 1, len(changed))
+                    for item in changed:
+                        self.assertEqual(item["originalSha256"], sha(self.project / item["backup"]))
+                    with mock.patch.object(hook_approvals, "on_terminal", return_value=True):
+                        undo = cc.undo_project(str(self.project))
+                    self.assertNotIn("error", undo)
+                    self.assertEqual(([], []), (undo["keptEdited"], undo["missing"]))
+                    (self.project / "CLAUDE.md").write_bytes(source)
+                    self.assertEqual(before, self._state("project"))
+                    shutil.rmtree(str(self.project))
+                    kept.rename(self.project)
+        if not tried:
+            self.skipTest("the tags of the earlier releases are not in this clone")
+
+
 class SymlinkSourceTests(ConvertTestBase):
     def test_in_project_linked_agent_copied_and_outside_link_named(self):
         skill = self.claude("skills/studio")

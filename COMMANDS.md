@@ -441,6 +441,19 @@ Settings give one decision per hook that matters. Apply writes `.pi/workforce/co
 restores an unchanged `AGENTS.md` or `.pi/workforce/model-modes.json` and removes unchanged
 created files, the hook list included, so that no carried hook or deny rule works any more. When the project
 has hooks or deny rules, it first asks for a typed `yes`, as `--forget-hooks` does.
+Undo restores these two files only, each from its own backup in `.pi/workforce/convert-backup/`, and
+removes files only in places where apply creates them. It checks the whole report first: when the
+report cannot be read, an entry is not as apply writes it, a backup that is still needed has changed or a
+link is on the way, it changes nothing, keeps the approval of the hooks, says why and what you can do, and exits with 1.
+After your `yes` it checks everything again, and does only what that second check allows. When a step then
+fails, it lists what is undone and what is not. A file you edited since apply stays as it is, and the rest
+is undone; `--text` says why it stays and where its backup is. A `model-modes.json` that apply
+created is removed when you did not change it, also after a second `--apply`.
+A second `--apply` keeps the first backup. When you edited the file in between, or something else is
+in the backup's place, `--apply` writes nothing and names that backup: move it to another place and
+run the command again. A backup that equals the file is fine. `--apply` also writes nothing when a backup
+or the org chart would go through a link, and it adds nothing to an `AGENTS.md` that is not UTF-8, or to a
+`model-modes.json` that names a key twice.
 
 ### Claude hooks and deny rules in Pi
 
