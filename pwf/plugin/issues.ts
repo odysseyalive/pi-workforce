@@ -1510,16 +1510,30 @@ export function leaveHeld(cwd: string, sessionId: string): string[] {
   }));
 }
 
+/** The words of a reply that only says that work waits. A word that is missing here costs him one more go and
+ * starts nothing, so none goes in that can name other work: also, too, next, other, rest, all, ones. */
+const WAIT_WORDS = new Set((
+  "a acknowledged ahead alone alright am an and any anything approval are as at back be been before begin both " +
+  "but by care confirm do doing don done explicit for free frees from get give given go going got green happen " +
+  "happens has have hear held here hold holding i if in is it item its just keep keeping know leave leaving let " +
+  "light list ll look looked m mark marked me my no not noted nothing now of off ok okay on once only or park " +
+  "parked pause paused permission ping please problem proceed put re ready request right row run s say signal so " +
+  "soon standing start started starting starts stay stays still sure t take task tell thanks that the them then " +
+  "there these they this those till time to touch touched understood until untouched ve wait waiting waits want " +
+  "was we when whenever will with without won word work yet you your").split(" "));
+/** A verb of the row in another form: "deleting" for "delete". No plural, that is more than the row. */
+const verbForm = (word: string): string => word.length > 4 ? word.replace(/(?:ing|ion|ed|e)$/, "") : word;
+
 /** True when the turn before asked him something, invited a go, or was cut off, so that "go" can be about
- * that. Right after a message that asked for nothing but the wait, a sentence without a question mark that
- * names the wait or the held work speaks of the hold. */
+ * that. It cannot when his message asked for nothing but the wait, and the reply asks no question and has only
+ * words of the wait and of the held work. The whole reply counts: "say go and I'll do it" can be about the
+ * sentence before. */
 function askedElse(last: LastTurn, issues: any[]): boolean {
+  if (last.cut || !last.asked) return last.cut;
   const rows = ownRows(issues.find((issue) => plainWords(issueAskFull(issue)) === plainWords(last.typed)) ?? {});
-  const onlyHeld = rows.some(isHeld) && rows.every((item) => isHeld(item) || ["superseded", "dropped"].includes(statusWord(item)));
-  const names = new Set(rows.flatMap((item) => plainWords(item.ask).replace(plainWords(item.quote), "").split(" "))
-    .filter((word) => word.length > 3).concat("held", "hold", "holding", "wait", "waiting", "until"));
-  return last.cut || last.asks.some((sentence) => !onlyHeld || QUESTION.test(sentence) ||
-    !plainWords(sentence).split(" ").some((word) => names.has(word)));
+  const own = new Set(rows.flatMap((item) => plainWords(item.ask).split(" ").map(verbForm)));
+  return !rows.some(isHeld) || rows.some((item) => !isHeld(item) && !["superseded", "dropped"].includes(statusWord(item))) ||
+    QUESTION.test(last.said) || plainWords(last.said).split(" ").some((word) => !WAIT_WORDS.has(word) && !own.has(verbForm(word)));
 }
 
 /** The user has typed `text`. It frees every row of this session that waits for his answer. A held row

@@ -75,8 +75,10 @@ export interface LastTurn {
   typed: string;
   /** It was cut off, by him or by an error. */
   cut: boolean;
-  /** The sentences that asked him something or spoke of a go. */
-  asks: string[];
+  /** A sentence asked him something or spoke of a go. */
+  asked: boolean;
+  /** All that it said to him, without the printed list. */
+  said: string;
 }
 
 /** Read from the session's branch, so it holds after a reload and after /tree. A question anywhere in
@@ -89,17 +91,19 @@ export function lastTurn(branch: any[], typedByUser: (text: string) => boolean):
     : (Array.isArray(message?.content) ? message.content : []).map((part: any) => part?.text ?? "").join("\n");
   let start = messages.length - 1;
   while (start >= 0 && !(messages[start].role === "user" && typedByUser(text(messages[start])))) start -= 1;
-  if (start < 0) return { typed: "", cut: false, asks: [] };
+  if (start < 0) return { typed: "", cut: false, asked: false, said: "" };
   const turn = messages.slice(start);
   const ended = (message: any) => message.role === "assistant" && (message.stopReason ?? "stop") === "stop";
-  // The list that the reply starts with can hold a request that is a question. "go" in quotes or code is
-  // the word he is asked for, unless it stands in our own "still held, go frees it".
-  const prose = (message: any) => maskProse(text(message)
-    .replace(/^.*WORK LIST {2}.*(?:\n(?: {2,}[a-z][^?\n]*? {2}|STILL OPEN FROM ).*)*/gm, "")
+  // The list that the reply starts with can hold a request that is a question.
+  const spoken = turn.filter((message) => message.role === "assistant").map((message) => ({ ended: ended(message),
+    said: text(message).replace(/^.*WORK LIST {2}.*(?:\n(?: {2,}[a-z][^?\n]*? {2}|STILL OPEN FROM ).*)*/gm, "") }));
+  // "go" in quotes or code is the word he is asked for, unless it stands in our own "still held, go frees it".
+  const prose = (said: string) => maskProse(said
     .replace(/["\u201c'`*_]{1,3}(go(?: ahead| on)?)["\u201d'`*_]{1,3}/gi, "$1").replace(/\bgo frees\b/gi, ""));
   return { typed: text(messages[start]), cut: !ended(turn[turn.length - 1]) || turn.some((message) => message.stopReason === "aborted"),
-    asks: turn.filter((message) => message.role === "assistant").flatMap((message) => prose(message).split(SENTENCE)
-      .filter((sentence) => QUESTION.test(sentence) || ended(message) && (HANDOFF.test(sentence) || /\bgo\b/i.test(sentence)))) };
+    asked: spoken.some((part) => prose(part.said).split(SENTENCE)
+      .some((sentence) => QUESTION.test(sentence) || part.ended && (HANDOFF.test(sentence) || /\bgo\b/i.test(sentence)))),
+    said: spoken.map((part) => part.said).join("\n") };
 }
 
 export function effectiveIssue(issue: WorklistIssue, file?: WorklistIssue | null): WorklistIssue {
