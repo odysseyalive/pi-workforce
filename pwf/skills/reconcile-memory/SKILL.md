@@ -37,9 +37,10 @@ every account. The Workforce memory file is only a carry-over notice:
    `AGENTS.MD`, `CLAUDE.md` and `CLAUDE.MD` in the project's folder. A rule with another home goes on
    being sent.
 
-   Only read a `CLAUDE.md`: never create or change one, also not through an `AGENTS.md` that is a
-   link to it. A rule that it holds already can be recorded with `--file CLAUDE.md`. A new
-   `AGENTS.md` beside it would make Pi stop loading it, so tell the user that before you propose one.
+   Only read a `CLAUDE.md` or `CLAUDE.MD`: never create or change one, also not through an
+   `AGENTS.override.md`, `AGENTS.md` or `AGENTS.MD` that is a link to it. A rule that it holds already
+   can be recorded with `--file CLAUDE.md`. A new `AGENTS.md` beside it would make Pi stop loading it,
+   so tell the user that before you propose one.
 
 3. **Ask once.** Show the mapping and ask for the user's yes before writing. Name each line that you
    want to record as applied, also one that the project holds already, with the file and the exact

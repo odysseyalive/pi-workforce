@@ -60,8 +60,9 @@ function rulesFile(cwd: string): string | undefined {
 
 /** Its text. It may be a link to another of these files beside it, and to nothing else. */
 function readRules(cwd: string, name: string): string {
-  const target = realpathSync(join(cwd, name));
-  if (dirname(target) !== realpathSync(cwd) || !FILES.includes(basename(target))) throw new Error(`${name} is a link`);
+  // The native one follows a link before the ".." behind it, as Pi and memory_engine.py do.
+  const target = realpathSync.native(join(cwd, name));
+  if (dirname(target) !== realpathSync.native(cwd) || !FILES.includes(basename(target))) throw new Error(`${name} is a link`);
   return readLimited(target);
 }
 

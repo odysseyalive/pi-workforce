@@ -349,6 +349,22 @@
    "say": "AGENTS.md is a link"
   },
   {
+   "name": "a link that goes back up from a linked folder, which is outside",
+   "files": {
+    "../outside/sub/other.md": "other\n",
+    "../outside/CLAUDE.md": "- Never push without a yes\n",
+    "CLAUDE.md": "- Never push without a yes\n"
+   },
+   "links": {
+    "d": "../outside/sub",
+    "AGENTS.md": "d/../CLAUDE.md"
+   },
+   "file": "AGENTS.md",
+   "piLoads": "AGENTS.md",
+   "held": false,
+   "say": "AGENTS.md is a link"
+  },
+  {
    "name": "a link out of the project",
    "files": {
     "../CLAUDE.md": "- Never push without a yes\n"
