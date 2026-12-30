@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { clipAskText, type AskFile } from "./asks.ts";
 import { askCut, canonicalStatus, carry as carryChecklist, parseChecklistText, readFile, tagRow, type ChecklistFile } from "./checklist.ts";
-import { atomicWriteText, paths, readBytesNoFollow, safeId, sha256, writeOwnedJsonAdopting, writeOwnedTextAdopting } from "./state.ts";
+import { assertNoLinkedFolder, atomicWriteText, paths, readBytesNoFollow, safeId, sha256, writeOwnedJsonAdopting, writeOwnedTextAdopting } from "./state.ts";
 
 export interface AsksCheck {
   path: string;
@@ -83,6 +83,7 @@ export function saveLastGood(cwd: string, asksPath: string, text: string): boole
   if (!parseChecklistText(raw).file) return false;
   try {
     rememberRows(cwd, asksPath, raw);
+    assertNoLinkedFolder(cwd, lastGoodPath(cwd, asksPath));
     atomicWriteText(lastGoodPath(cwd, asksPath), raw);
     return true;
   } catch {
@@ -131,8 +132,10 @@ export function rememberRows(cwd: string, asksPath: string, text: string): void 
   const before = states.size;
   for (const row of [...(file?.items ?? []), ...(file?.carried ?? [])]) states.add(rowState(row));
   if (states.size === before) return;
-  try { atomicWriteText(rowStatesPath(cwd, asksPath), JSON.stringify([...states].slice(-MAX_ROW_STATES)) + "\n"); }
-  catch { /* like the last-good copy: it must not stop the list from being saved */ }
+  try {
+    assertNoLinkedFolder(cwd, rowStatesPath(cwd, asksPath));
+    atomicWriteText(rowStatesPath(cwd, asksPath), JSON.stringify([...states].slice(-MAX_ROW_STATES)) + "\n");
+  } catch { /* like the last-good copy: it must not stop the list from being saved */ }
 }
 
 /** Write a checklist file the plugin changed itself, so those changes do not count as edits. Rows

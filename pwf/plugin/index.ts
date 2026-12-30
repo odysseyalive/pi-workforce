@@ -37,10 +37,10 @@ import { readMemory } from "./memory.ts";
 import { startOneCopy } from "./one-copy.ts";
 import { registerQuestionTool } from "./question.ts";
 import { bindReportContext, currentReportContext, reportDegrade, reportNotice } from "./report.ts";
-import { DELEGATION_GUIDANCE, registerNestedStepCap, registerSubagentTool, type LiveAgentSnapshot } from "./subagent.ts";
+import { DELEGATION_GUIDANCE, registerNestedStepCap, registerSubagentTool, WAITING_ROW_GUIDANCE, type LiveAgentSnapshot } from "./subagent.ts";
 import { registerChildModelCheck } from "./child-model.ts";
 import { registerChildStuckCheck } from "./child-stuck.ts";
-import { appendOwnedJsonl, paths, readBytesNoFollow, readJsonFile, safeId, sha256, withStateLock, writeOwnedJson } from "./state.ts";
+import { appendOwnedJsonl, paths, readBytesNoFollow, readJsonFile, recordsLink, safeId, sha256, tellLinkedFolder, withStateLock, writeOwnedJson } from "./state.ts";
 import { causeAskBlocker, claimTrips, evidenceHearing, failedAttempt, failedWebSearch, gateTrips, hasLimitText, hasWebSearchTool, loadThresholds, seat, sampleRate } from "./seating.ts";
 import { declaredHold, unfinished } from "./stop.ts";
 import { initialLoopState, listNews, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
@@ -721,6 +721,35 @@ function start(pi: ExtensionAPI): void {
     }, (error) => degrade(ctx, "agent_list_stop_all", error));
   }
 
+  /** Whether a linked folder keeps the records of this project off. Then the session goes on without
+   * a work list: it lets go of what it had there, so nothing is continued, judged or demanded. */
+  function recordsOff(ctx: ExtensionContext, session: string): boolean {
+    const link = recordsLink(ctx.cwd);
+    if (!link) return false;
+    tellLinkedFolder(ctx.cwd, link);
+    for (const map of [currentIssue, currentItemHints, issueInputText, loops, sideIssues, turnQuestions, refusedQuestions,
+      asksRepairs, waitingMarked, closedThisTurn, unjudgedRows]) map.delete(session);
+    for (const entry of pendingSessionEntries(session)) pendingJury.delete(entry.key);
+    skipGateTurn.delete(session);
+    if (juryNotices.delete(session)) setJudgeStatus(ctx, undefined);
+    return true;
+  }
+
+  /** The answer to a command or tool that needs the work list, when there is none. */
+  function noWorkList(ctx: ExtensionContext): string {
+    return `No work list here: ${relative(ctx.cwd, recordsLink(ctx.cwd) ?? paths(ctx.cwd).root)} is a link, and Workforce keeps no work list in such a project.`;
+  }
+
+  let doneToolOff = false;
+  /** Without a work list the model is not offered `workforce_done`. Only a tool that this took away
+   * comes back; a new session and a reload of Pi start with it again. */
+  function offerDoneTool(on: boolean): void {
+    const names = pi.getActiveTools?.() ?? [];
+    if (names.includes("workforce_done") === on || on && !doneToolOff) return;
+    doneToolOff = !on;
+    pi.setActiveTools?.(on ? [...names, "workforce_done"] : names.filter((name) => name !== "workforce_done"));
+  }
+
   function markAskRepair(session: string, info: AsksRepairInfo): void {
     const map = asksRepairs.get(session) ?? new Map<string, AsksRepairInfo>();
     map.set(info.path, info);
@@ -921,6 +950,7 @@ function start(pi: ExtensionAPI): void {
   }
 
   function buildWorkView(cwd: string, session: string, issueId?: string) {
+    if (recordsLink(cwd)) return undefined;
     const work = resolveCurrentWork(cwd, session, issueId ?? currentIssue.get(session));
     if (!work) return undefined;
     const id = work.issue.id;
@@ -1346,13 +1376,17 @@ function start(pi: ExtensionAPI): void {
   }
   function scheduleIdleJuryDrain(session: string): void {
     const ctx = sessionContexts.get(session);
-    if (!ctx || ctx.mode === "print") return;
+    if (!ctx || ctx.mode === "print" || recordsOff(ctx, session)) return;
     loadPendingJury(ctx, session);
     if (!pendingSessionEntries(session).length) return;
     if (ownSessionBusy(ctx, session)) return;
     void drainPendingJury(ctx, session, "idle").catch((error) => degrade(ctx, "jury_drain", error));
   }
   function finalizeSessionPending(ctx: ExtensionContext, session: string, diagnostic: string): void {
+    if (recordsLink(ctx.cwd)) {
+      for (const entry of pendingSessionEntries(session)) pendingJury.delete(entry.key);
+      return;
+    }
     loadPendingJury(ctx, session);
     for (const snapshot of pendingSessionEntries(session)) {
       pendingJury.delete(snapshot.key);
@@ -1489,6 +1523,10 @@ function start(pi: ExtensionAPI): void {
     async execute(_id, params, _signal, _onUpdate, ctx) {
       const session = sessionId(ctx);
       sessionContexts.set(session, ctx);
+      if (recordsOff(ctx, session)) {
+        const text = `workforce_done: ${noWorkList(ctx)} There is nothing to mark; go on with the work.`;
+        return { content: [{ type: "text", text }], details: { status: "error", error: text }, isError: true };
+      }
       let issueId = currentIssue.get(session);
       if (!issueId) {
         try {
@@ -1587,6 +1625,10 @@ function start(pi: ExtensionAPI): void {
     process.env.PI_WORKFORCE_SESSION_ID = session;
     process.env.PI_WORKFORCE_PROJECT_DIR = ctx.cwd;
     closedThisTurn.delete(session);
+    if (recordsOff(ctx, session)) {
+      refreshWorkforceUi(ctx, session);
+      return { action: "continue" };
+    }
     try {
       checklistSynced.delete(session);
       absorbAllSessionChecklists(ctx.cwd, session);
@@ -1675,7 +1717,12 @@ function start(pi: ExtensionAPI): void {
         rememberSkillMessage(session, { role: "user", content: (_event as any).prompt });
       }
       if ((_event as any)?.message) rememberSkillMessage(session, (_event as any).message);
-      loadPendingJury(ctx, session);
+      const off = recordsOff(ctx, session);
+      offerDoneTool(!off);
+      if (off && Array.isArray(promptOptions?.skills)) {
+        promptOptions.skills = promptOptions.skills.filter((skill: any) => skill?.name !== "workforce"); // it is about the list
+      }
+      if (!off) loadPendingJury(ctx, session);
       if (!ownSessionBusy(ctx, session)) scheduleIdleJuryDrain(session);
       const preId = currentIssue.get(session);
       if (preId) checkAndRecoverAsks(ctx, session, preId);
@@ -1687,19 +1734,20 @@ function start(pi: ExtensionAPI): void {
           .concat("Repair the asks checklist now by writing the whole valid JSON file, or use workforce_done to tick rows.")
           .join("\n");
       }
-      if (!view) return;
-      const work = view;
-      currentIssue.set(session, work.issue.id);
-      _event.systemPromptOptions.sections["workforce"] = renderSystemSection(view)
-        + "\nUse the question tool when human input is required; a question stops the work-list loop."
-        + "\n" + checklistPrompt(ctx.cwd, session, work.issue.id);
-      _event.systemPromptOptions.sections["workforce-work-list"] =
-        "Show this work list as the first text of your reply, before any next tool call: print\n" +
-        "every line below exactly as shown, including the and N more items line, and add no others:\n" +
-        renderVisibleList(view);
+      if (!view && !off) return;
+      if (view) {
+        currentIssue.set(session, view.issue.id);
+        _event.systemPromptOptions.sections["workforce"] = renderSystemSection(view)
+          + "\nUse the question tool when human input is required; a question stops the work-list loop."
+          + "\n" + checklistPrompt(ctx.cwd, session, view.issue.id);
+        _event.systemPromptOptions.sections["workforce-work-list"] =
+          "Show this work list as the first text of your reply, before any next tool call: print\n" +
+          "every line below exactly as shown, including the and N more items line, and add no others:\n" +
+          renderVisibleList(view);
+      }
       const agents = discoverAgents(ctx.cwd);
       if (agents.length) {
-        _event.systemPromptOptions.sections["workforce-org"] = DELEGATION_GUIDANCE +
+        _event.systemPromptOptions.sections["workforce-org"] = DELEGATION_GUIDANCE + (view ? ` ${WAITING_ROW_GUIDANCE}` : "") +
           "\nAvailable agents:\n" + agents
             .map((agent) => `- ${agent.name} (${agent.readonly ? "readonly" : "write"}, spawn=${agent.spawn}): ${agent.description}`)
             .join("\n");
@@ -1756,9 +1804,10 @@ function start(pi: ExtensionAPI): void {
     try {
       const name = String(event.toolName || "").toLowerCase();
       const additions: any[] = [];
+      const off = recordsOff(ctx, session);
       const pendingAsk = event.toolCallId ? asksWrites.get(event.toolCallId) : undefined;
       if (event.toolCallId) asksWrites.delete(event.toolCallId);
-      if (!inChildSession() && !event.isError && ["write", "edit", "patch"].includes(name)) {
+      if (!off && !inChildSession() && !event.isError && ["write", "edit", "patch"].includes(name)) {
         const input = (event as any).input ?? {};
         const rawPath = pendingAsk?.path ?? (input as any).path ?? (input as any).file_path;
         const target = resolveAsksTarget(ctx.cwd, rawPath);
@@ -1886,6 +1935,12 @@ function start(pi: ExtensionAPI): void {
       active.delete(event.toolCallId);
       if (active.size === 0) activeTools.delete(session);
     }
+    if (recordsOff(ctx, session)) {
+      toolArgs.delete(event.toolCallId);
+      refreshWorkforceUi(ctx, session);
+      syncActivityTimer(session);
+      return;
+    }
     try {
       toolCounts.set(session, (toolCounts.get(session) ?? 0) + 1);
       const args = toolArgs.get(event.toolCallId) ?? (event as any).args ?? (event as any).input ?? {};
@@ -1959,6 +2014,11 @@ function start(pi: ExtensionAPI): void {
 
   pi.on("turn_end", async (event, ctx) => {
     const session = sessionId(ctx);
+    // No records, no gate, jury or loop: the turn ends as it would without Workforce.
+    if (recordsOff(ctx, session)) {
+      refreshWorkforceUi(ctx, session);
+      return;
+    }
     let issueId = currentIssue.get(session);
     const reply = assistantText(event.message);
     let replyHistoryTargets: Array<{ issueId: string; reply: string }> = [];
@@ -2967,8 +3027,9 @@ function start(pi: ExtensionAPI): void {
         return;
       }
       try {
+        const off = recordsOff(ctx, sessionId(ctx));
         const view = refreshWorkforceUi(ctx, sessionId(ctx));
-        const lines = renderCommand(view);
+        const lines = off ? [noWorkList(ctx)] : renderCommand(view);
         notify(ctx, lines.join("\n"), "info");
       } catch (error) { degrade(ctx, "workforce_command", error); }
     },
@@ -3020,20 +3081,26 @@ function start(pi: ExtensionAPI): void {
     }, keep);
   }
 
-  /** The handoff was refused, the rest of what the user typed was not: it is an open row and goes to
-   * the model. */
+  /** The handoff was refused, the rest of what the user typed was not: it is an open row, where there is
+   * a work list, and goes to the model. */
   async function goOnWithout(ctx: ExtensionContext, text: string, why: string): Promise<void> {
     const session = sessionId(ctx);
-    const latest = loadLatestWork(ctx.cwd, session);
-    // withRequest kept the request that it opened for these words; beside an open one they are a new one.
-    const kept = latest?.issue.items.some((item) => !itemDone(item) && oneLine(item.ask) === oneLine(text));
-    const work = latest && kept ? latest : createIssue(ctx.cwd, session, text);
-    startRequest(ctx, session, work, text);
-    writeQueueFile(ctx.cwd, session, work.issue.id);
-    refreshWorkforceUi(ctx, session, work.issue.id);
+    if (!recordsOff(ctx, session)) {
+      const latest = loadLatestWork(ctx.cwd, session);
+      // withRequest kept the request that it opened for these words; beside an open one they are a new one.
+      const kept = latest?.issue.items.some((item) => !itemDone(item) && oneLine(item.ask) === oneLine(text));
+      const work = latest && kept ? latest : createIssue(ctx.cwd, session, text);
+      startRequest(ctx, session, work, text);
+      writeQueueFile(ctx.cwd, session, work.issue.id);
+      refreshWorkforceUi(ctx, session, work.issue.id);
+    }
     await pi.sendUserMessage(`${text}\n\nThis handoff was not loaded: ${why}\nDo not load it unless the user says so; do the rest of the request.`,
       ctx.isIdle?.() === false ? { deliverAs: "followUp" } : undefined);
   }
+
+  /** The words of `pwf/bin/handoff_engine.py`, which is not asked where there are no rows to load. */
+  const TRACKED_HANDOFF = "pwf handoff: git tracks this handoff, or cannot rule it out, so it may not be from a session here. " +
+    "Ask the user, and load it with --tracked-ok on their yes";
 
   pi.registerCommand("handoff", {
     description: "Write or pick up a handoff; with the path of one, load its rows onto the work list and go on with it",
@@ -3050,13 +3117,24 @@ function start(pi: ExtensionAPI): void {
             "/handoff and the path of a handoff folder in .pi/workforce/jobs.", "warning");
           return;
         }
-        const hasRows = Boolean(handoff?.folder && existsSync(join(handoff.folder, "items.json")));
+        const off = recordsOff(ctx, sessionId(ctx));
+        const rows = Boolean(handoff?.folder && existsSync(join(handoff.folder, "items.json")));
+        const trackedOk = splitQuoted(text).filter((word) => word === "--tracked-ok");
+        if (off && rows && !trackedOk.length && cameWithRepository(ctx.cwd, [handoff!.folder!]).length) {
+          notify(ctx, TRACKED_HANDOFF, "warning"); // what `pwf handoff load` says elsewhere
+          if (handoff!.more) await goOnWithout(ctx, text, TRACKED_HANDOFF);
+          return;
+        }
+        const hasRows = !off && rows;
         if (!hasRows) await handoffModel.typed(ctx, args, `/handoff ${text}`);
-        if (handoff?.folder) {
+        if (off) {
+          busy = ctx.isIdle?.() === false;
+          if (handoff?.folder) note = `\n\n${noWorkList(ctx)} Do not load the rows of the handoff; the rest of the skill applies.`;
+        } else if (handoff?.folder) {
           const prompt = handoff.more ? text : `Continue from the handoff in ${relative(ctx.cwd, handoff.folder)}`;
           if (hasRows) {
             askedMore = handoff.more;
-            await loadHandoffRows(ctx, prompt, handoff.folder, splitQuoted(text).filter((word) => word === "--tracked-ok"), askedMore, `/handoff ${text}`);
+            await loadHandoffRows(ctx, prompt, handoff.folder, trackedOk, askedMore, `/handoff ${text}`);
             askedMore = false;
             note = "\n\nIts rows are on the work list already: do not load them again.";
           } else requestFor(ctx, prompt);
@@ -3096,6 +3174,10 @@ function start(pi: ExtensionAPI): void {
         if (!inside || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
           notify(ctx, `${path ? `There is no blueprint at ${path}; type` : "Type"} ` +
             "/blueprint load and the path of a blueprint file in this project.", "warning");
+          return;
+        }
+        if (recordsOff(ctx, session)) {
+          notify(ctx, `The steps of ${rel} were not loaded. ${noWorkList(ctx)}`, "warning");
           return;
         }
         const steps = currentBlueprintSteps(readBytesNoFollow(file).toString("utf8"));

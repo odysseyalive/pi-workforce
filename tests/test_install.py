@@ -125,6 +125,18 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("KEEP your own .pi/workforce/model-modes.json, .pi/workforce/accepted-models.json\n", output.getvalue())
         self.assertTrue((folder / "accepted-models.json").is_file())
 
+    def test_the_ignore_file_of_the_session_records_is_not_the_installers(self):
+        ignore = self.project / ".pi" / "workforce" / ".gitignore"
+        ignore.parent.mkdir(parents=True)
+        ignore.write_text("/ledger/\n")
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(workforce_install.install(self.project), 0)
+            self.assertEqual(workforce_install.install(self.project), 0)
+            self.assertEqual(workforce_install.verify(self.project), 0)
+            self.assertEqual(workforce_install.uninstall(self.project), 0)
+        self.assertNotIn(".gitignore", said.getvalue())
+        self.assertEqual(ignore.read_text(), "/ledger/\n")
+
     def test_unchanged_uninstall_removes_ownership(self):
         workforce_install.install(self.project)
         self.assertEqual(workforce_install.uninstall(self.project), 0)

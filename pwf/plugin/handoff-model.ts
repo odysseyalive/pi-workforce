@@ -11,7 +11,7 @@ import { billingLinesForProviders, THINKING_LEVELS } from "./model-modes.ts";
 import { GIT_ASKS, GIT_FAILED } from "./removal-check.ts";
 import { reportDegrade, reportNotice } from "./report.ts";
 import { splitQuoted } from "./short-text.ts";
-import { atomicBytes, paths, readBytesNoFollow } from "./state.ts";
+import { assertNoLinkedFolder, atomicBytes, paths, readBytesNoFollow } from "./state.ts";
 
 export const HANDOFF_MODEL_ENTRY = "workforce-handoff-model";
 const MODEL_RX = /^[^/\x00-\x1f\x7f-\x9f]+\/[^\x00-\x1f\x7f-\x9f]+$/;
@@ -246,6 +246,7 @@ export function registerHandoffModel(pi: ExtensionAPI): HandoffModel {
       const model = Buffer.from(`${ctx.model.provider}/${ctx.model.id}`).toString("latin1");
       const next = withModelLines(text, model, pi.getThinkingLevel());
       if (next === text) continue;
+      assertNoLinkedFolder(ctx.cwd, job.path);
       atomicBytes(job.path, Buffer.from(next, "latin1"), job.mode);
       const written = handoffJobs(ctx.cwd).find((other) => other.name === job.name);
       if (written) state.seen.set(job.name, written.signature);

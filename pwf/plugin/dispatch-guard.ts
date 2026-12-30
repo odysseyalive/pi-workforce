@@ -5,6 +5,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { agentDir } from "./config.ts";
+import { linkedFolder } from "./state.ts";
 
 export const REMINDER_EVERY = 15;
 
@@ -614,9 +615,15 @@ function scratchName(path: string, project: string): boolean {
   return /^\.?tmp(?:-.*)?$/i.test(first) || /^\.?(?:scratch|temp)(?:-.*)?$/i.test(first);
 }
 
+/** A linked .pi/workforce is not exempt: the folder it leads to can be any other of the project. */
+function ownFolder(project: string): string[] {
+  const folder = join(resolve(project), ".pi", "workforce");
+  try { return linkedFolder(project, folder) ? [] : [folder]; } catch { return []; }
+}
+
 export function exemptRoots(project: string): string[] {
   const roots: string[] = [
-    realPath(join(project, ".pi", "workforce")),
+    ...ownFolder(project).map(realPath),
     realPath(agentDir()),
   ];
   const home = realPath(project);
@@ -673,7 +680,7 @@ export function parent_paths(code: string): string[] {
 
 export function names_elsewhere(command: string, cwd: string, project: string): boolean {
   const text = String(command || "");
-  if (text.includes("wf-asks.") || text.includes(".pi/workforce/") || text.includes("mktemp")) {
+  if (text.includes("wf-asks.") || (text.includes(".pi/workforce/") && ownFolder(project).length) || text.includes("mktemp")) {
     return true;
   }
   const projectReal = realPath(project);

@@ -18,7 +18,7 @@ import { notStarted } from "./child-model.ts";
 import { listRows, MAX_LIST_ROWS, visible } from "./hooks.ts";
 import { extensionLogin } from "./login-extension.ts";
 import { screenText } from "./short-text.ts";
-import { sha256, utcNow } from "./state.ts";
+import { assertNoLinkedFolder, linkedFolder, sha256, utcNow } from "./state.ts";
 
 export type ModelMode = "single" | "anthropic" | "multi";
 export type ModelModeSource = "default" | "user" | "project";
@@ -1506,12 +1506,15 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   const env = options.env ?? process.env;
   const scope: ModelModeScope = options.scope === "project" ? "project" : "all";
   const paths = modelModesPaths(cwd, agentRoot);
+  if (scope === "project") assertNoLinkedFolder(cwd, paths.project);
   const { base, dataPath } = loadBase(env);
   const setAside: string[] = [];
   const read = (path: string): ReturnType<typeof readOverrideRaw> => {
     try { return readOverrideRaw(path); }
     catch (error) {
       if (!options.typed || options.mode !== "single") throw error;
+      const link = path === paths.project ? linkedFolder(cwd, dirname(path)) : undefined;
+      if (link) throw new Error(`${link} is a link, so the settings file of the project stays as it is; repair or remove it by hand: ${error instanceof Error ? error.message : error}`);
       return withoutBrokenFile(path, error, setAside, path === paths.user ? readRecord(agentRoot).values : {});
     }
   };
@@ -1619,7 +1622,10 @@ export async function setModelMode(options: SetModelModeOptions): Promise<SetMod
   };
   const changed = !existsSync(targetPath) || !deepEqualJson(raw, scope === "project" ? prospectiveRaw : { ...raw, ...change });
   if (Object.keys(change).length) changeSettings(agentRoot, change);
-  if (scope === "project" && changed) writeOverrideRaw(targetPath, prospectiveRaw);
+  if (scope === "project" && changed) {
+    assertNoLinkedFolder(cwd, targetPath); // the user may have been asked in between
+    writeOverrideRaw(targetPath, prospectiveRaw);
+  }
   if (next && (next.ignored || !confirm)) storeProjectAnswer(cwd, agentRoot, next.ignored?.wanted ?? next, true);
   const final = buildResolution(cwd, agentRoot, env);
   const effectiveScope: "project" | "all" = final.modeSource === "project" ? "project" : "all";

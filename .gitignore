@@ -2,6 +2,9 @@ __pycache__/
 *.pyc
 .tmp-*
 
+# Session records and settings of Pi Workforce in this checkout.
+/.pi/
+
 # Probe raw dumps carry temp home paths, session ids, and protocol/file dumps.
 tests/probes/evidence/**/*.jsonl
 tests/probes/evidence/**/*.stderr

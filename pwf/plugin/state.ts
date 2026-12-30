@@ -18,8 +18,8 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
-import { reportDegrade } from "./report.ts";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { isChildProcess, reportDegrade, reportNotice } from "./report.ts";
 // Workforce's native project layout is deliberately fixed to .pi; keeping this
 // module host-package-free also lets node --test exercise the state invariants.
 export const CONFIG_DIR_NAME = ".pi";
@@ -52,6 +52,66 @@ export function paths(cwd: string): WorkforcePaths {
     owners: join(root, "owners"),
     index: join(root, "issues", "index.json"),
   };
+}
+
+/** The folders that the records of a turn go to, below .pi/workforce. With a link at one of them the
+ * records would hold half of a turn, so the work list, the gate and the jury are off then; transcripts
+ * of agents and the project's settings still go to folders that are real. Not `jobs`: no turn needs it. */
+const RECORD_FOLDERS = ["asks", "issues", "ledger", "gate", "jury", "widen", "owners", "children",
+  join("last-good", "asks"), join("last-good", "row-states")];
+
+/** The first link on the way from the project folder down to one of these folders. The project folder
+ * itself, and what lies above it, may be a link. Looked up anew each time: a folder can become one. */
+export function linkedFolder(cwd: string, ...folders: string[]): string | undefined {
+  const project = resolve(cwd);
+  const looked = new Set<string>();
+  for (const folder of folders) {
+    let path = project;
+    for (const name of relative(project, folder).split(sep)) {
+      if (!name || name === "..") break;
+      path = join(path, name);
+      if (looked.has(path)) continue;
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (stat?.isSymbolicLink()) return path;
+      if (!stat) break;
+      looked.add(path);
+    }
+  }
+  return undefined;
+}
+
+/** The link that keeps the work list of this project off, when there is one. */
+export function recordsLink(cwd: string): string | undefined {
+  try { return linkedFolder(cwd, ...RECORD_FOLDERS.map((name) => join(paths(cwd).root, name))); }
+  catch { return undefined; } // the write itself says what is wrong
+}
+
+/** A write that was not made because a folder on the way is a link; the user was told already. */
+export class LinkedFolderError extends Error {}
+
+/** Say once per project and session what a link keeps off. Agents leave it to the main session. */
+export function tellLinkedFolder(cwd: string, folder: string): void {
+  if (isChildProcess()) return;
+  const off = recordsLink(cwd);
+  const name = relative(resolve(cwd), off ?? folder);
+  if (!off) {
+    reportNotice({ cwd, kind: "warning", once: "linked folder",
+      message: `Workforce writes nothing in ${name}, because it is a link. Everything else works as usual.` });
+    return;
+  }
+  const nothing = `${resolve(paths(cwd).root)}${sep}`.startsWith(off + sep);
+  reportNotice({ cwd, kind: "warning", once: "linked records", message: (nothing
+    ? `Workforce keeps no records in this project, because ${name} is a link: the work list and the checks at the end of a turn are off. `
+    : `Workforce has no work list and no checks at the end of a turn in this project, because ${name} is a link. `) +
+    "Messages, agents and tools work as usual. A real folder in its place turns them on again." });
+}
+
+/** Records are not written through a linked folder: call this before the first mkdir, lock or write. */
+export function assertNoLinkedFolder(cwd: string, ...targets: string[]): void {
+  const folder = linkedFolder(cwd, ...targets.map((target) => dirname(target)));
+  if (!folder) return;
+  tellLinkedFolder(cwd, folder);
+  throw new LinkedFolderError(`${relative(resolve(cwd), folder)} is a link, and Workforce writes only into real folders of a project`);
 }
 
 export function safeId(value: string): string {
@@ -129,6 +189,11 @@ interface OwnerRecord {
   sha256: string;
 }
 
+/** The folders of a record and of its ownership record. */
+function assertRealFolders(cwd: string, target: string): void {
+  assertNoLinkedFolder(cwd, target, ownerPath(cwd, target));
+}
+
 export function assertOwnedWritable(cwd: string, target: string): void {
   if (!existsSync(target)) return;
   const recordPath = ownerPath(cwd, target);
@@ -139,18 +204,22 @@ export function assertOwnedWritable(cwd: string, target: string): void {
 }
 
 function writeOwner(cwd: string, target: string, source: string): void {
+  const path = ownerPath(cwd, target);
+  assertNoLinkedFolder(cwd, path);
   const record: OwnerRecord = { version: 1, source, sha256: sha256(readBytesNoFollow(target)) };
-  atomicWriteJson(ownerPath(cwd, target), record);
+  atomicWriteJson(path, record);
 }
 
 /** Write JSON only if the existing bytes still match their ownership record. */
 export function writeOwnedJson(cwd: string, target: string, value: unknown, source: string): void {
+  assertRealFolders(cwd, target);
   assertOwnedWritable(cwd, target);
   atomicWriteJson(target, value);
   writeOwner(cwd, target, source);
 }
 
 export function writeOwnedText(cwd: string, target: string, text: string, source: string): void {
+  assertRealFolders(cwd, target);
   assertOwnedWritable(cwd, target);
   atomicBytes(target, Buffer.from(text, "utf8"));
   writeOwner(cwd, target, source);
@@ -158,6 +227,7 @@ export function writeOwnedText(cwd: string, target: string, text: string, source
 
 /** Atomically publish an existing file without loading it into memory, then record ownership. */
 export function writeOwnedFile(cwd: string, target: string, contentPath: string, source: string): void {
+  assertRealFolders(cwd, target);
   assertOwnedWritable(cwd, target);
   mkdirSync(dirname(target), { recursive: true });
   const temporary = join(dirname(target), `.${randomBytes(6).toString("hex")}.tmp`);
@@ -180,12 +250,14 @@ export function writeOwnedFile(cwd: string, target: string, contentPath: string,
 
 /** Update ownership after an authorized session edit (used only for checklist files). */
 export function writeOwnedJsonAdopting(cwd: string, target: string, value: unknown, source: string): void {
+  assertRealFolders(cwd, target);
   if (existsSync(target)) assertRegularNoFollow(target);
   atomicWriteJson(target, value);
   writeOwner(cwd, target, source);
 }
 
 export function writeOwnedTextAdopting(cwd: string, target: string, text: string, source: string): void {
+  assertRealFolders(cwd, target);
   if (existsSync(target)) assertRegularNoFollow(target);
   atomicBytes(target, Buffer.from(String(text), "utf8"));
   writeOwner(cwd, target, source);
@@ -193,6 +265,7 @@ export function writeOwnedTextAdopting(cwd: string, target: string, text: string
 
 /** Append one bounded JSONL record without copying prompt/tool content into state. */
 export function appendOwnedJsonl(cwd: string, target: string, value: unknown, source: string): void {
+  assertRealFolders(cwd, target);
   assertOwnedWritable(cwd, target);
   mkdirSync(dirname(target), { recursive: true });
   const bytes = Buffer.from(JSON.stringify(value) + "\n", "utf8");
@@ -206,6 +279,52 @@ export function appendOwnedJsonl(cwd: string, target: string, value: unknown, so
     closeSync(fd);
   }
   writeOwner(cwd, target, source);
+}
+
+/** What the runtime writes in `.pi/workforce`, by name: anything else there may be the project's to
+ * share. Of last-good only the copies of the work list; hooks.ts reads a hook list beside them. */
+const RECORDS_IGNORED = `# Pi Workforce keeps the records of your sessions out of git. Edit this file as you like: it is written only when it is missing.
+/.gitignore
+/asks/
+/children/
+/gate/
+/issues/
+/jobs/
+/jury/
+/last-good/asks/
+/last-good/row-states/
+/ledger/
+/owners/
+/widen/
+/writer.lock*
+/.*.tmp
+`;
+const ignoreFailed = new Set<string>(); // where that was said already
+
+/** Give the record folder its .gitignore when there is none, also after a `git clean -fdx` in a running
+ * session: one lstat per lock. One that is there, of any kind, stays; a failure never stops the record.
+ * withStateLock has looked for links. */
+function ignoreRecords(cwd: string): void {
+  const root = resolve(paths(cwd).root);
+  const file = join(root, ".gitignore");
+  try {
+    if (lstatSync(file, { throwIfNoEntry: false })) return;
+    mkdirSync(root, { recursive: true });
+    const fd = openSync(file, "wx", 0o644); // "wx" follows no link, also not a dangling one
+    try {
+      writeFileSync(fd, RECORDS_IGNORED);
+    } catch (error) {
+      unlinkSync(file); // half a file would stay for good
+      throw error;
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error: any) {
+    if (error?.code === "EEXIST") return; // another process was faster
+    if (ignoreFailed.has(root)) return;
+    ignoreFailed.add(root);
+    reportDegrade({ cwd, where: "record_ignore", message: `no ${file}, so git add takes the session records too: ${error?.message ?? error}` });
+  }
 }
 
 function processAlive(pid: number): boolean {
@@ -336,7 +455,10 @@ function acquireLockFile(
  * this same process fails at once.
  */
 export function withStateLock<T>(cwd: string, operation: () => T): T {
-  return withFileLock(join(paths(cwd).root, "writer.lock"), "writer", operation, cwd);
+  const lock = join(paths(cwd).root, "writer.lock");
+  assertNoLinkedFolder(cwd, lock);
+  ignoreRecords(cwd);
+  return withFileLock(lock, "writer", operation, cwd);
 }
 
 /** The same for any other file; `pwf/bin/hook_approvals.py` takes a lock of this form as well. */

@@ -8,6 +8,7 @@
  */
 import { ledgerDegraded } from "./ledger.ts";
 import { screenLines } from "./short-text.ts";
+import { LinkedFolderError } from "./state.ts";
 
 export type ReportKind = "info" | "warning";
 
@@ -30,6 +31,8 @@ export interface ReportNoticeOptions {
   session?: string;
   message: string;
   kind?: ReportKind;
+  /** Say it once per project and session under this name. */
+  once?: string;
 }
 
 interface PendingItem {
@@ -46,6 +49,7 @@ let ledgerDepth = 0;
 
 const PLAIN_WHERE: Record<string, string> = {
   peer_show: "a peer message could not be updated",
+  record_ignore: "git is not told to leave the session records out",
   asks_recovery: "the asks file could not be recovered",
   input: "the input could not be recorded",
   before_agent_start: "the turn could not be prepared",
@@ -130,7 +134,7 @@ function resolveTarget(options: { ctx?: any; cwd?: string; session?: string }): 
   return { ctx: ctx ?? undefined, cwd, session };
 }
 
-function isChildProcess(): boolean {
+export function isChildProcess(): boolean {
   const depth = Number(process.env.PI_WORKFORCE_DEPTH ?? "0");
   return Boolean(process.env.PI_WORKFORCE_CHILD || process.env.PI_WORKFORCE_JUROR) ||
     (Number.isFinite(depth) && depth > 0);
@@ -236,16 +240,17 @@ function duplicate(identity: string, key: string): boolean {
   return false;
 }
 
-function plainWarning(where: string, message: string): string {
+function plainWarning(where: string, message: string, inLedger: boolean): string {
   const normalized = String(where || "").replace(/[_:.]+/g, " ").replace(/\s+/g, " ").trim();
   const phrase = PLAIN_WHERE[where] ||
     (normalized ? `${normalized} needs attention` : "something went wrong");
-  const text = `Workforce warning: ${phrase}. Details are in the ledger.`;
+  const text = `Workforce warning: ${phrase}${inLedger ? ". Details are in the ledger." : `: ${message}`}`;
   return text.length <= 200 ? text : text.slice(0, 197) + "...";
 }
 
 /** Record a warning/degrade in the ledger and show it once per session, short and plain. */
 export function reportDegrade(options: ReportDegradeOptions): void {
+  if (options.error instanceof LinkedFolderError && !options.answer) return; // tellLinkedFolder said it
   const { ctx, cwd, session } = resolveTarget(options);
   const where = String(options.where || "workforce").trim() || "workforce";
   const message = options.message !== undefined
@@ -253,12 +258,14 @@ export function reportDegrade(options: ReportDegradeOptions): void {
     : options.error instanceof Error
       ? options.error.message
       : String(options.error ?? "");
+  let inLedger = true;
   if (cwd && session && ledgerDepth === 0) {
     ledgerDepth += 1;
     try {
       ledgerDegraded(cwd, session, where, message);
-    } catch {
+    } catch (error) {
       /* fail open: reporting must never block the session */
+      inLedger = !(error instanceof LinkedFolderError);
     } finally {
       ledgerDepth -= 1;
     }
@@ -268,7 +275,7 @@ export function reportDegrade(options: ReportDegradeOptions): void {
   if (duplicate(identity, dedupeKey) && !options.answer) return;
   const item: PendingItem = {
     kind: "warning",
-    text: options.short ? String(options.short) : plainWarning(where, message),
+    text: options.short ? String(options.short) : plainWarning(where, message, inLedger),
     raw: options.stderrLine ? String(options.stderrLine) : `Workforce degraded at ${where}: ${message}`,
   };
   if (!ctx) {
@@ -278,11 +285,12 @@ export function reportDegrade(options: ReportDegradeOptions): void {
   deliver(ctx, item);
 }
 
-/** Deliver a normal notice through the same UI/queue/stderr path, without degrade dedupe. */
+/** Deliver a normal notice through the same UI/queue/stderr path; shown each time unless `once` is set. */
 export function reportNotice(options: ReportNoticeOptions): void {
   const { ctx, cwd, session } = resolveTarget(options);
   const message = String(options.message ?? "");
   if (!message) return;
+  if (options.once && duplicate(identityKey(cwd, session), options.once)) return;
   const item: PendingItem = {
     kind: options.kind === "warning" ? "warning" : "info",
     text: message,

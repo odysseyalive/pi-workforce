@@ -103,7 +103,8 @@ export function fakeSession(session: string, file?: string, parentSession?: stri
   };
 }
 
-export async function createHost(project: string, kept: ReturnType<typeof fakeSession>) {
+/** `extra`: parts of Pi's own interface that a test wants to see used, such as registerTool. */
+export async function createHost(project: string, kept: ReturnType<typeof fakeSession>, extra: Record<string, any> = {}) {
   const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
   const notes: string[] = [];
   const ctx: any = {
@@ -116,7 +117,7 @@ export async function createHost(project: string, kept: ReturnType<typeof fakeSe
   workforce({
     on: (name: string, handler: any) => { handlers.set(name, [...(handlers.get(name) ?? []), handler]); },
     registerTool() {}, registerCommand() {}, getActiveTools: () => ["read", "bash"],
-    sendUserMessage: async () => {}, sendMessage() {},
+    sendUserMessage: async () => {}, sendMessage() {}, ...extra,
   } as any);
   const emit = async (name: string, event: any = {}) => {
     let result: any;

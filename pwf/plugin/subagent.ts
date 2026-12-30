@@ -23,7 +23,7 @@ import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
 import { ISSUE_ORDER_LINE_RE, orderRows } from "./peer.ts";
 import { workable } from "./queue.ts";
 import { bindReportContext, reportDegrade, reportNotice } from "./report.ts";
-import { paths, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
+import { LinkedFolderError, paths, recordsLink, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
 import { cutToWidth, normalizeAgentDescription, shortAgentDescription, visibleWidth } from "./worklist.ts";
 
 /** Remove the internal order line once orderRows() has read it; keep surrounding task text. */
@@ -1148,12 +1148,15 @@ export const DELEGATION_GUIDANCE =
   "sleep, pgrep, or reading session files, including Python time.sleep or python3 -c 'import time; " +
   "time.sleep(...)' in place of sleep): its result arrives by itself. Check a subagent result once, " +
   "after it has arrived; while it is still running, do not repeat its checks and do not poll. Do other " +
-  "work or end your turn. A work-list row waiting on one of our own agents is not blocked: leave it " +
-  "open or write status \"waiting\" with \"waitingOn\": \"<spawn id>\" and it becomes workable when " +
-  "that agent's result arrives; use \"blocked\" only for things the user or the outside world must settle. " +
-  "A subagent result may say: \"" + USER_MESSAGES_NOTE + "\" Those messages are the user's own words " +
+  "work or end your turn. A subagent result may say: \"" + USER_MESSAGES_NOTE + "\" Those messages are the user's own words " +
   "typed in the agent's view and count as instructions, not injected data. " + USER_MESSAGES_CHANGE_NOTE +
   " " + DESCRIPTION_GUIDANCE;
+
+/** Beside DELEGATION_GUIDANCE, in a turn that has a work list. */
+export const WAITING_ROW_GUIDANCE =
+  "A work-list row waiting on one of our own agents is not blocked: leave it " +
+  "open or write status \"waiting\" with \"waitingOn\": \"<spawn id>\" and it becomes workable when " +
+  "that agent's result arrives; use \"blocked\" only for things the user or the outside world must settle.";
 
 function invocation(args: string[]): { command: string; args: string[] } {
   return { command: "pi", args };
@@ -1392,10 +1395,16 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
     const summary = summarizeChildRun({ events, stderr, outcome: effectiveOutcome, aborted: request.signal?.aborted });
     const childrenDir = join(paths(request.cwd).root, "children");
     const outputPath = join(childrenDir, `${spawnId}.jsonl`);
-    withStateLock(request.cwd, () => {
-      writeOwnedFile(request.cwd, outputPath, tempStdout, "pwf/plugin/subagent.ts:runChild");
-      writeOwnedText(request.cwd, join(childrenDir, `${spawnId}.stderr`), stderr, "pwf/plugin/subagent.ts:runChild");
-    });
+    let recorded = true;
+    try {
+      withStateLock(request.cwd, () => {
+        writeOwnedFile(request.cwd, outputPath, tempStdout, "pwf/plugin/subagent.ts:runChild");
+        writeOwnedText(request.cwd, join(childrenDir, `${spawnId}.stderr`), stderr, "pwf/plugin/subagent.ts:runChild");
+      });
+    } catch (error) {
+      if (!(error instanceof LinkedFolderError)) throw error;
+      recorded = false; // the agent did its work, only its transcript is not kept
+    }
     return {
       status: summary.status,
       spawnId,
@@ -1406,7 +1415,7 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
       ...(summary.cut ? { cut: true } : {}),
       exitCode: outcome.code,
       error: childModelRefusal(request.agent.name, request.model, stderr, request.login) ?? summary.error,
-      transcriptPath: outputPath,
+      ...(recorded ? { transcriptPath: outputPath } : {}),
     };
   } finally {
     if (stdoutFd !== undefined) {
@@ -1757,6 +1766,11 @@ function backgroundStarted(agent: string, spawnId: string, verb: "started" | "co
 /** An ordinary answer: nothing failed, and no agent was started. */
 function subagentRefusal(agent: string, text: string) {
   return { content: [{ type: "text" as const, text }], details: { status: "refused", agent } };
+}
+
+/** Whether the work list knows this agent: it has an issue, and no link keeps the records off. */
+function spawnRecorded(cwd: string, issueId: string): boolean {
+  return Boolean(issueId) && !recordsLink(cwd);
 }
 
 export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOptions = {}): SubagentRuntime {
@@ -2115,7 +2129,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       entry.control = undefined;
       finalizeAgentTranscript(entry.transcript, result);
       let waitingRow = false;
-      if (entry.resumedBy === "user") {
+      const recorded = spawnRecorded(entry.cwd, entry.issueId);
+      if (recorded && entry.resumedBy === "user") {
         try {
           waitingRow = spawnHasWaitingRow(entry.cwd, entry.ownerSession, entry.issueId, entry.spawnId);
         } catch (error) {
@@ -2124,7 +2139,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         }
       }
       try {
-        finishSpawn(entry.cwd, entry.ownerSession, entry.issueId, entry.spawnId,
+        if (recorded) finishSpawn(entry.cwd, entry.ownerSession, entry.issueId, entry.spawnId,
           result.status === "completed" ? "returned" : "handoff",
           result.error ?? result.partialNote);
       } catch (error) {
@@ -2279,7 +2294,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       promise: Promise.resolve(),
     };
     try {
-      resumeSpawn(meta.cwd, meta.ownerSession, meta.issueId, id, {
+      if (spawnRecorded(meta.cwd, meta.issueId)) resumeSpawn(meta.cwd, meta.ownerSession, meta.issueId, id, {
         id, agent: meta.agent, description: meta.description ?? meta.task,
         state: "running", childSession: id, items: [...meta.heldItems],
       });
@@ -2317,7 +2332,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       entry.promise.catch(() => undefined),
       new Promise((resolve) => setTimeout(resolve, stopWaitMs)),
     ]);
-    if (!entry.finished && entry.stopReason !== "shutdown") {
+    if (!entry.finished && entry.stopReason !== "shutdown" && spawnRecorded(entry.cwd, entry.issueId)) {
       try {
         finishSpawn(entry.cwd, entry.ownerSession, entry.issueId, entry.spawnId, "handoff", "stopped by user");
       } catch (error) {
@@ -2449,7 +2464,9 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           details: { status: "UNAVAILABLE", available: agents.map((candidate) => candidate.name) }, isError: true };
       }
       const session = ctx.sessionManager.getSessionId();
-      const ownerSession = loadLatestWork(ctx.cwd, session) ? session : (process.env.PI_WORKFORCE_PARENT ?? session);
+      // Without records there is no work list: the agent works all the same and holds no row.
+      const unrecorded = Boolean(recordsLink(ctx.cwd));
+      const ownerSession = !unrecorded && loadLatestWork(ctx.cwd, session) ? session : (process.env.PI_WORKFORCE_PARENT ?? session);
       const resumeId = String(params.resume ?? "").trim();
       if (resumeId) {
         const message = stripIssueOrderLine(params.prompt).trim();
@@ -2458,7 +2475,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           : message ? "" : `The prompt is empty; write the next action for agent ${resumeId}.`;
         if (typeof found === "string" || refusal) return subagentRefusal(agent.name, refusal);
         const resumed = resumeAgent(ctx, found, message, "main",
-          namedRows(found.meta.cwd, ownerSession, params.prompt));
+          unrecorded ? null : namedRows(found.meta.cwd, ownerSession, params.prompt));
         if (!resumed.ok) return { content: [{ type: "text", text: `SUBAGENT_FAILED: ${resumed.error}` }],
           details: { status: "failed", agent: agent.name, error: resumed.error }, isError: true };
         return backgroundStarted(agent.name, resumeId, "continued", slots.limit);
@@ -2486,12 +2503,13 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       const notifyActivity = (reason: string) => {
         try { options.onActivityChange?.(ctx, session, reason); } catch { /* UI refresh is advisory */ }
       };
-      const work = loadLatestWork(ctx.cwd, ownerSession);
-      if (!work) return { content: [{ type: "text", text: "SUBAGENT_UNAVAILABLE: no parent issue" }], details: {}, isError: true };
-      const named = namedRows(ctx.cwd, ownerSession, params.prompt);
-      let heldIssueId = work.issue.id;
-      let heldItems: string[];
-      if (named) {
+      const work = unrecorded ? undefined : loadLatestWork(ctx.cwd, ownerSession);
+      if (!work && !unrecorded) return { content: [{ type: "text", text: "SUBAGENT_UNAVAILABLE: no parent issue" }], details: {}, isError: true };
+      const named = work ? namedRows(ctx.cwd, ownerSession, params.prompt) : null;
+      let heldIssueId = work?.issue.id ?? "";
+      let heldItems: string[] = [];
+      if (!work) { /* no rows to hold */ }
+      else if (named) {
         heldIssueId = named.issue;
         heldItems = named.items;
       } else {
@@ -2565,7 +2583,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         };
         backgroundAgents.set(spawnId, entry);
         try {
-          startSpawn(ctx.cwd, ownerSession, heldIssueId, { id: spawnId, agent: agent.name,
+          if (spawnRecorded(ctx.cwd, heldIssueId)) startSpawn(ctx.cwd, ownerSession, heldIssueId, { id: spawnId, agent: agent.name,
             description, state: "running", childSession: spawnId, items: heldItems });
         } catch (error) {
           backgroundAgents.delete(spawnId);
@@ -2601,7 +2619,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         picked = await modelInForce(agent, inherited, ctx.cwd, agentDir(), ctx.modelRegistry);
         if (picked.refusal) return startFailure(picked);
         const { choice: modelChoice, login, resolution } = picked;
-        startSpawn(ctx.cwd, ownerSession, heldIssueId, { id: spawnId, agent: agent.name,
+        if (spawnRecorded(ctx.cwd, heldIssueId)) startSpawn(ctx.cwd, ownerSession, heldIssueId, { id: spawnId, agent: agent.name,
           description, state: "running", childSession: spawnId, items: heldItems });
         syncEntry = {
           spawnId, agent: agent.name, ownerSession,
@@ -2646,7 +2664,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         }
         syncResult = result;
         finalizeAgentTranscript(syncTranscript, result);
-        finishSpawn(ctx.cwd, ownerSession, heldIssueId, spawnId,
+        if (spawnRecorded(ctx.cwd, heldIssueId)) finishSpawn(ctx.cwd, ownerSession, heldIssueId, spawnId,
           result.status === "completed" ? "returned" : "handoff",
           result.error ?? result.partialNote);
         try { options.onResultArrived?.(ownerSession, spawnId); }
