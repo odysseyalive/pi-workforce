@@ -147,5 +147,6 @@ export function handoffAskItems(file: HandoffFile, source: string): AskItem[] {
     short: item.title,
     status: item.kind === "decision" ? "decision" : "open",
     from: `${source}#${item.id}`,
+    ...(item.held ? { status: "held", quote: String(item.held) } : {}),
   }));
 }

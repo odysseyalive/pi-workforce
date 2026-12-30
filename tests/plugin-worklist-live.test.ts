@@ -199,6 +199,8 @@ test("promise, asks, plan, and gate continuations stay model-only; Stop lines st
   const offHost = await createHost(t, project, "ses-hidden-off");
 
   await offHost.emit("input", { source: "interactive", text: "Implement two things and report back clearly." });
+  // A request without a status: the session is asked for one before anything else.
+  await offHost.emit("turn_end", turnEnd("Done."));
   const asksEvent = turnEnd("Done.");
   const asksResult = await offHost.emit("turn_end", asksEvent);
   assert.equal(asksResult?.continue, true);
@@ -210,6 +212,7 @@ test("promise, asks, plan, and gate continuations stay model-only; Stop lines st
   assert.match(asks.content, /Stop hook reported a problem:\nASKS/);
 
   await offHost.emit("input", { source: "interactive", text: "Implement the promise feature." });
+  await offHost.emit("turn_end", turnEnd("Ready."));
   const promiseEvent = turnEnd("I'll now wire the ledger.");
   const promiseResult = await offHost.emit("turn_end", promiseEvent);
   assert.equal(promiseResult?.continue, true);
@@ -243,6 +246,7 @@ test("promise, asks, plan, and gate continuations stay model-only; Stop lines st
 
   const gateHost = await createHost(t, project, "ses-hidden-gate");
   await gateHost.emit("input", { source: "interactive", text: "Verify the build." });
+  await gateHost.emit("turn_end", turnEnd("Ready."));
   const gateEvent = turnEnd("It is done.");
   const gateResult = await gateHost.emit("turn_end", gateEvent);
   assert.equal(gateResult?.continue, true);

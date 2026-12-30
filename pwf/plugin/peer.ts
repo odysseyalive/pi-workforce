@@ -1,5 +1,5 @@
 /** Pluggable peer-envelope parsing and display, ported from opencode-workforce asks.js. */
-import { itemDone, numberedRows, openFallbackRows } from "./checklist.ts";
+import { isUserHeld, itemDone, numberedRows, openFallbackRows } from "./checklist.ts";
 import { commandInvocations } from "./heavy.ts";
 import { shortRowText } from "./short-text.ts";
 
@@ -228,7 +228,7 @@ export function missingFromOrder(prompt: string, ledger: OrderLedger): string {
   const missing = named.filter((n) => !rows[n - 1]);
   const closed = named.filter((n) => rows[n - 1] && itemDone(rows[n - 1]));
   if (!missing.length && !closed.length) return "";
-  const open = rows.map((row, index) => ({ number: index + 1, row })).filter(({ row }) => !itemDone(row));
+  const open = rows.map((row, index) => ({ number: index + 1, row })).filter(({ row }) => !itemDone(row) && !isUserHeld(row));
   return [missing.length ? `issue ${issue.id} has no ${plural(missing)}` : "",
     closed.length ? `${plural(closed)} of issue ${issue.id} ${closed.length === 1 ? "is" : "are"} closed` : ""]
     .filter(Boolean).join(" and ") + " (" + (open.length ? `open: ${listed(issue.id, open)}`

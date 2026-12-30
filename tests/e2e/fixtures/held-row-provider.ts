@@ -57,7 +57,7 @@ function nextStep(messages: any[]): Step {
     .filter((part: any) => part?.type === "toolCall").map((part: any) => String(part.name));
   if (freedAt < 0) {
     return calls.includes("workforce_done") ? { text: HELD_REPLY }
-      : { tool: "workforce_done", args: { item: ROW, status: "waiting: user" } };
+      : { tool: "workforce_done", args: { item: ROW, status: "held", quote: "Do not start yet, wait until I write again" } };
   }
   // The dispatch guard stops the first change in main once; the exact retry is allowed.
   const worked = turn.some((message) => message?.role === "toolResult" && message.toolName === "bash" && !message.isError);

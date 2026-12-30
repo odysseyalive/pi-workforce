@@ -2,7 +2,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { clipAskText, type AskFile } from "./asks.ts";
-import { askCut, canonicalStatus, carry as carryChecklist, parseChecklistText, readFile, tagRow, type ChecklistFile } from "./checklist.ts";
+import { askCut, canonicalStatus, carry as carryChecklist, copyQuote, parseChecklistText, readFile, tagRow, type ChecklistFile } from "./checklist.ts";
 import { assertNoLinkedFolder, atomicWriteText, paths, readBytesNoFollow, safeId, sha256, writeOwnedJsonAdopting, writeOwnedTextAdopting } from "./state.ts";
 
 export interface AsksCheck {
@@ -206,6 +206,7 @@ export function reconstructAskFile(cwd: string, sessionId: string, issueId: stri
       if (typeof item.proof === "string" && item.proof.trim()) out.proof = askCut(item.proof);
       if (typeof item.reason === "string" && item.reason.trim()) out.reason = askCut(item.reason);
       if (typeof item.waitingOn === "string" && item.waitingOn.trim()) out.waitingOn = askCut(item.waitingOn);
+      copyQuote(out, item);
       if (typeof item.from === "string" && item.from.trim()) out.from = askCut(item.from);
       if (Array.isArray(item.kinds)) out.kinds = item.kinds.slice();
       if (Array.isArray(item.senses)) out.senses = item.senses.slice();
@@ -221,6 +222,7 @@ export function reconstructAskFile(cwd: string, sessionId: string, issueId: stri
         ask: row.ask,
         ...(typeof row.short === "string" && row.short.trim() ? { short: askCut(row.short) } : {}),
         status: row.status ?? "open",
+        ...(row.quote ? { quote: row.quote } : {}),
       };
       if (Array.isArray(row.kinds)) out.kinds = row.kinds.slice();
       if (Array.isArray(row.senses)) out.senses = row.senses.slice();

@@ -1,5 +1,5 @@
 /** One queue of every open row: five shown, a true count, and the workable order. */
-import { agentSpawnIdFor, askCut, fromAgent, isUserHeld, itemDone, numberedRows, pendingFallbackRow, promptHoldSpec, promptHoldsRow, runningSpawnIds, spawnRuns, statusWord, TRACKED } from "./checklist.ts";
+import { agentSpawnIdFor, askCut, fromAgent, isHeld, isUserHeld, itemDone, numberedRows, pendingFallbackRow, runningSpawnIds, spawnRuns, statusWord, TRACKED } from "./checklist.ts";
 import { shortRowText } from "./short-text.ts";
 
 export const HEAD = 5;
@@ -97,27 +97,21 @@ export function queueRows(ledger: QueueLedger, options: any = {}): QueueRow[] {
   const running = runningSpawnIds(ledger?.issues);
   for (const issue of Array.isArray(ledger && ledger.issues) ? ledger.issues : []) {
     if (!issue || issue.state !== "open") continue;
-    const written = numberedRows(issue);
-    const writtenAt = new Map<any, number>();
-    written.forEach((item: any, index: number) => writtenAt.set(item, index));
-    const holdSpec = !(issue as any).holdReleased
-      ? promptHoldSpec(String((issue as any).askFull || (issue as any).ask || "").trim())
-      : promptHoldSpec("");
+    const numbers = new Map<any, number>(numberedRows(issue).map((item, index) => [item, index + 1]));
     for (const item of issue.items || []) {
       if (!item || item.channel || !item.ask || itemDone(item)) continue;
-      const isWritten = item.fallback !== true && writtenAt.has(item);
-      const untouched = issue.id === options.current &&
-        pendingFallbackRow(issue, item);
-      const promptHeld = Boolean(isWritten && holdSpec.active &&
-        promptHoldsRow(holdSpec, writtenAt.get(item) ?? -1, written.length));
-      if (!untouched && (isUserHeld(item) || promptHeld)) {
-        const heldItem = { ...item, status: "waiting: user" };
+      // A request that the user has freed is worked like the current one, whichever came last.
+      const untouched = (issue.id === options.current || Boolean(item.freed)) && pendingFallbackRow(issue, item);
+      if (isUserHeld(item)) {
+        const status = isHeld(item) ? "held" : "waiting: user";
+        const heldItem = { ...item, status };
         delete heldItem.waitingOn;
         rows.push({
           issue: issue.id, ask: item.ask,
-          short: shortRowText(heldItem.short, heldItem.ask), status: "waiting: user",
-          item: heldItem, label: "waiting: user", rank: WAITING,
+          short: shortRowText(heldItem.short, heldItem.ask), status,
+          item: heldItem, label: isHeld(item) ? "held, go frees it" : status, rank: WAITING,
           at: String(item.at || issue.createdAt || issue.opened_at || ""), order: rows.length,
+          ...(untouched ? { untouched: true } : {}),
         });
         continue;
       }
@@ -138,7 +132,7 @@ export function queueRows(ledger: QueueLedger, options: any = {}): QueueRow[] {
         label: untouched ? "open" : wait.active ? "waiting" : wait.released ? "open" : statusOf(item, issue),
         rank: rankOf(issue, item, status, running, options.current, options.liveSpawnIds, wait.active),
         at: String(item.at || issue.createdAt || issue.opened_at || ""), order: rows.length,
-        ...(isWritten ? { number: writtenAt.get(item)! + 1 } : {}),
+        ...(numbers.has(item) ? { number: numbers.get(item) } : {}),
         ...(untouched ? { untouched: true } : {}),
       });
     }
@@ -198,6 +192,7 @@ function rowTags(item: any): { kinds?: string[]; senses?: string[] } {
 export function carriedRow(row: QueueRow): Record<string, unknown> {
   const short = explicitShort(row);
   return { issue: row.issue, ask: row.ask, ...(short ? { short } : {}), status: row.status,
+    ...(row.item?.quote ? { quote: row.item.quote } : {}),
     ...rowTags(row.item) };
 }
 
@@ -212,6 +207,7 @@ export function fileRows(rows: QueueRow[], issueID: string | null | undefined): 
       status: row.status, ...(row.item.from ? { from: row.item.from } : {}),
       ...(row.item.toolAdded === true ? { toolAdded: true } : {}),
       ...(row.status === "waiting" && row.item.waitingOn ? { waitingOn: row.item.waitingOn } : {}),
+      ...(row.item.quote ? { quote: row.item.quote } : {}),
       ...rowTags(row.item),
     })),
     carried: head.filter((row) => !own(row)).map(carriedRow),

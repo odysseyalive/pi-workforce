@@ -181,8 +181,8 @@ def check_held(tui):
         problems.append("the held message must open one issue, got %r" % issues)
     for folder in ["issues", "asks"]:
         rows = tui.rows(folder)
-        if [row[1:] for row in rows] != [(ROW, "waiting: user")]:
-            problems.append("the held row in %s must be the job with status 'waiting: user', got %r" % (folder, rows))
+        if [row[1:] for row in rows] != [(ROW, "held")]:
+            problems.append("the held row in %s must be the job with status 'held', got %r" % (folder, rows))
     if (tui.project / "calc.py").read_text(encoding="utf-8") != CALC:
         problems.append("calc.py changed while the job was held")
     return problems
@@ -200,7 +200,7 @@ def check_done(tui, held_issues, held_requests, held_jury):
     for folder in ["issues", "asks"]:
         left = [row for row in tui.rows(folder) if row[2] != "done"]
         if left:
-            problems.append("no row in %s may be left open or 'waiting: user', got %r" % (folder, left))
+            problems.append("no row in %s may be left open or held, got %r" % (folder, left))
     # The held turn's own reply is judged too, before "go on"; the work must add exactly one.
     seats = [(record.get("status"), record.get("seats")) for record in tui.jury_records()[held_jury:]]
     if seats != [("judged", ["touch"])]:

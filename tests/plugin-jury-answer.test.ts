@@ -208,6 +208,7 @@ test("the answering reply is judged once; later replies on the answered issue do
     entry.customType === "workforce-jury" || entry.customType === "workforce-jury-no"), false);
 
   await host.emit("input", { source: "interactive", text: "Check this other question: what is 8 times 9? Just the number." });
+  await host.emit("turn_end", turnEnd("72")); // no status yet: the session is asked for one first
   await host.emit("turn_end", turnEnd("72"));
   assert.equal(jurorCalls(starts).length, 2, "a genuinely new unanswered ask still seats the jury");
   assert.match(jurorCalls(starts)[1].prompt, /8 times 9/);
@@ -231,7 +232,9 @@ test("a later work item reopened on the same issue still seats the jury", { conc
   assert.equal(loadIssue(project, session, "i1").state, "closed");
 
   writeAnswered(project, session, "i1", "run the test suite for calc", "open");
-  await host.emit("turn_end", turnEnd("I will run the test suite now."));
+  await host.emit("turn_end", turnEnd("I will run the test suite now.")); // the plan of the open row comes first
+  await host.emit("turn_end", turnEnd("Plan: run the test suite for calc."));
+  await host.emit("turn_end", turnEnd("The test suite for calc ran."));
   assert.equal(loadIssue(project, session, "i1").state, "open");
   assert.equal(jurorCalls(starts).length, 2, "new open work on a reopened issue is judged");
   assert.match(jurorCalls(starts)[1].prompt, /run the test suite for calc|17 times 23/);

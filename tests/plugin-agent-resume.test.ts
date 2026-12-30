@@ -21,7 +21,7 @@ registerHooks({
 });
 
 const subagent = await import("../pwf/plugin/subagent.ts");
-const { absorbSessionChecklist, appendAskItems, createIssue, loadIssue, markAskRow, queueForSession, updateQueueItem } =
+const { absorbSessionChecklist, appendAskItems, createIssue, loadIssue, markAskRow, releaseUserHeld, queueForSession, updateQueueItem } =
   await import("../pwf/plugin/issues.ts");
 const { asksPathFor } = await import("../pwf/plugin/asks-recovery.ts");
 const { queueRows, workable } = await import("../pwf/plugin/queue.ts");
@@ -364,6 +364,23 @@ test("a row that waited before the agent is continued for another issue, marked 
   assert.deepEqual(h.shown(), WAITS);
   await h.ended();
   assert.equal(h.recorded().status, "open");
+  assert.deepEqual(h.shown(), WORKABLE);
+});
+
+test("a row that the user holds while the agent it waits on is continued stays held when that run ends", options, async (t) => {
+  const h = await waitingOnFinished(t);
+  await h.resume(`there\nIssue: ${h.other} items 1`);
+  h.wait();
+  assert.deepEqual(h.shown(), WAITS);
+  const quote = "leave the third one until I say go";
+  markAskRow(h.project, SESSION, h.issue, { item: "waits", status: "held", quote, typed: [{ text: quote, at: new Date().toISOString() }] });
+  const HELD = ["held, go frees it", false];
+  assert.deepEqual([h.recorded().status, h.recorded().quote, h.recorded().waitingOn], ["held", quote, undefined]);
+  assert.deepEqual(h.shown(), HELD);
+  await h.ended();
+  absorbSessionChecklist(h.project, SESSION, h.issue);
+  assert.deepEqual(h.shown(), HELD, "the result of the agent is no go");
+  releaseUserHeld(h.project, SESSION, "go", true);
   assert.deepEqual(h.shown(), WORKABLE);
 });
 

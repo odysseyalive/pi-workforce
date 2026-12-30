@@ -4,7 +4,7 @@ import type { Sense } from "./classify.ts";
 
 export const ASK_LIMIT = 8000;
 export const DISPLAY_ASK_LIMIT = 200;
-export const ASK_STATUSES = ["open", "working", "waiting", "waiting: user", "done", "answered", "dropped", "standing", "blocked"] as const;
+export const ASK_STATUSES = ["open", "working", "waiting", "waiting: user", "held", "done", "answered", "dropped", "standing", "blocked"] as const;
 export type AskStatus = typeof ASK_STATUSES[number];
 
 export interface EvidenceRef {
@@ -101,7 +101,7 @@ export function transitionAsk(item: AskItem, status: AskStatus, evidence?: Evide
 
 export function openCount(file: AskFile): number {
   return file.items.filter((item) => !item.fallback && !item.channel &&
-    ["open", "working", "waiting", "waiting: user", "blocked"].includes(String(item.status || "").trim().toLowerCase())).length;
+    ["open", "working", "waiting", "waiting: user", "held", "blocked"].includes(String(item.status || "").trim().toLowerCase())).length;
 }
 
 export function askDigest(file: AskFile): string {

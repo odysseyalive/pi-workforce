@@ -339,12 +339,12 @@ test("the jury judges the worked row by its own tags, not only the first prompt'
   absorbSessionChecklist(project, session, "i1");
 
   await host.emit("turn_end", turnEnd("Context noted."));
-  assert.equal(jurorCalls(starts).length, 1, "the initial turn is judged");
+  assert.equal(jurorCalls(starts).length, 0, "nothing is judged before the session was asked about a hold");
   await host.emit("turn_end", turnEnd("Plan: Why did the lantern crash when the batch runs? I will check the lantern crash."));
   const workTurn = turnEnd("Checked the lantern crash and fixed it.");
   await host.emit("turn_end", workTurn);
   const calls = jurorCalls(starts);
-  assert.equal(calls.length, 2, "the work turn is judged");
+  assert.equal(calls.length, 1, "the work turn is judged");
   const prompt = calls[calls.length - 1]!.prompt;
   assert.match(prompt, /Why did the lantern crash when the batch runs\?/);
   assert.match(prompt, /kinds: [^\n]*history/);

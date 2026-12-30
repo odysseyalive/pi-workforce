@@ -7,6 +7,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHost, fakeSession, isolated as juryHost } from "./jury-host.ts";
 import { rememberRows, saveLastGood } from "../pwf/plugin/asks-recovery.ts";
+import { HOLD_LINE } from "../pwf/plugin/checklist.ts";
 import { path_exempt } from "../pwf/plugin/dispatch-guard.ts";
 import { loadSessionIssues } from "../pwf/plugin/issues.ts";
 import { modelModesPaths, setModelMode } from "../pwf/plugin/model-modes.ts";
@@ -312,6 +313,22 @@ test("a folder that becomes a link during a session, and a real one again", alon
   assert.match((await h.prompt())["workforce-work-list"], /fence/);
   assert.match(h.told(), /Use only workforce_done/, "the tool is back with the work list");
   assert.equal(loadSessionIssues(project, S).length, 2);
+});
+
+test("a request to wait: without a work list nothing asks about it or judges it", alone, async (t) => {
+  const { project, prompts } = isolated(t);
+  linkTo(project, ".pi/workforce", "outside");
+  const h = await host(project);
+  await h.ask("Fix the pump and test it. Wait with the door until I say go");
+  await h.prompt();
+  assert.doesNotMatch(h.told(), /\bheld\b|frees it/);
+  for (const reply of ["I wait with the door.", DONE]) {
+    const result = await h.reply(reply);
+    assert.ok(!result?.continue && !JSON.stringify(result ?? "").includes(HOLD_LINE), JSON.stringify(result));
+  }
+  await h.ask("go");
+  assert.deepEqual(h.sent, []);
+  assert.deepEqual(prompts(), []);
 });
 
 test("workforce_done stays away when it was the user who switched it off", alone, async (t) => {

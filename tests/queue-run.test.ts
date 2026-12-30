@@ -242,7 +242,7 @@ test("every row of this session that can be worked is closed, none is lost, and 
       }
       const text = turn.text;
       rounds += 1;
-      const resumed = /Your earlier request has not been started: (.*)\. Write its items and do it\./.exec(text);
+      const resumed = /Your earlier request has no status yet: (.*?)\. If the user asked you to wait/.exec(text);
       if (resumed) {
         const asks = readAsks();
         asks.items = [{ ask: resumed[1], status: "open" }];

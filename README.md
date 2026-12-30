@@ -161,7 +161,8 @@ The work list is what you asked for and what isn't finished yet. You don't fill 
 | A row says | What it means |
 | --- | --- |
 | `open` | Still to do |
-| `waiting` | An agent is working on it, or you asked to leave it alone |
+| `waiting` | An agent is working on it, or Pi waits for your answer |
+| `held` | You told Pi to wait with it. Say go, and it starts |
 | `blocked` | It needs something from you or from outside |
 | `decision` | It's a question only you can answer |
 

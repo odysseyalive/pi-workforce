@@ -59,6 +59,21 @@ rows in place, and absorbs changes made with the `workforce_done` tool.
   stops nothing and is named in the answer. A line in a fenced block is text, unless the block is the whole
   prompt. A step loaded from a blueprint whose text is on the list already gets a number in front,
   `(2) Run the tests`: use that text to tick it.
+- Two statuses wait for the user. `held`: he told you to wait with it. Its `quote` holds his words, and
+  counts only when they stand in a message that he typed himself, so no agent and no guess can hold a row.
+  `waiting: user`: you asked him something, and his next message, whatever it says, opens the row.
+
+## A held row
+
+Only the user's own go frees it: a message that says nothing else ("go", "go on", "start now", "yes, go
+ahead") frees every held row, and one that orders exactly the work of a row frees that row. For any other
+words of assent ("the docs can go out now") set that row to `open` in the same turn; the plugin refuses it
+in every other turn. A question, "thanks", "not yet", another agent's message, a finished agent or a
+continuation leaves it held. When he says "go" while a question of yours is open too, that answers the
+question: the held row stays, and you tell him so in one line.
+
+A held row that is done or that he withdrew is marked as such at any time. A reload keeps a hold, and so
+does a handoff whose entry names the row in `replaces`.
 
 ## What closes a request
 
@@ -72,13 +87,15 @@ A message the session never split into rows stays on the list, as `tracked` once
 current one. Name that row in `workforce_done` with a finished word to close it; any other word
 (`standing`, `blocked`) makes it a row of the session's own.
 
-A request the user typed does not let its turn end with nothing written about it: the plugin says
-that it has not been started and continues. It does not, for example, when:
+A request the user typed does not let its turn end with nothing written about it: the plugin says once
+that it has no status and continues. You then do it, mark it held if he asked you to wait, or give it the
+status it has. The same question comes with the first plan of a request that you have split. Until it was
+asked, neither gate nor jury looks at the open part of the request. The plugin does not say it when:
 
 - the message reads as a question. A request that is worded like one is not continued either, but it
   stays on the list;
 - the message ends in a question mark, unless it asks to go on ("can you continue?");
-- the reply asks the user something;
+- the reply asks the user something, no tool has run and the gate has nothing to ask for;
 - the plugin has already offered the choice to stop or go on, at the continuation cap.
 
 A message that still has no row is named once at the start of the next turn. It is named once more at

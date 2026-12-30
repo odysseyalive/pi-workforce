@@ -526,7 +526,7 @@ test("the next question does not go on with the answered one", { concurrency: fa
   assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i2\b/, "the new question is current");
   // Two questions before one reply: neither is held against the turn.
   await say(host, "What is 8 times 9? Just the number.");
-  assert.doesNotMatch(await stop(host, "Halfway, and 72."), /has not been started|How far|8 times 9/);
+  assert.doesNotMatch(await stop(host, "Halfway, and 72."), /has no status yet|How far|8 times 9/);
   await host.shutdown();
 });
 
@@ -556,7 +556,7 @@ test("the rule of a short message marks the question, not the earlier request", 
   assert.match(await turnStart(host), /use workforce_done \{ item: <the user's words>, status: "answered"/);
   await mark(host, "How far are you?", "answered");
   assert.deepEqual(["i1", "i2"].map((id) => loadIssue(project, session, id).state), ["open", "closed"]);
-  assert.match(await stop(host, "Halfway."), /has not been started: Fix the login page/);
+  assert.match(await stop(host, "Halfway."), /has no status yet: Fix the login page/);
   await host.shutdown();
 });
 
@@ -574,9 +574,10 @@ test("a question that the session writes rows for goes on as work", { concurrenc
   const gated = await createHost(project, "ses-gated");
   await say(gated, "Why was the retry limit chosen?");
   writeRows(project, "ses-gated", "i1", ["Look up the retry limit"]);
-  const event = turnEnd("I wrote the row.");
+  assert.match(await stop(gated, "I wrote the row."), /PLAN THIS ASK/);
+  const event = turnEnd("Plan: Look up the retry limit. I will read the log.");
   const result = await gated.emit("turn_end", event);
-  assert.ok(customEntries(result, event).some((entry: any) => entry.customType === "workforce-gate-correction"));
+  assert.deepEqual(customEntries(result, event).map((entry: any) => entry.customType), ["workforce-gate-correction"]);
   await gated.shutdown();
 });
 

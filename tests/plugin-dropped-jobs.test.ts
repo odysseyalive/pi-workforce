@@ -211,7 +211,7 @@ test("Q1 tool answer says the request still has to be split until asks items are
     const entries = result?.entries ?? event.entries ?? [];
     const loop = entries.find((entry: any) => entry?.type === "custom_message" &&
       entry.customType === "workforce-loop");
-    assert.match(String(loop?.content ?? ""), /Your earlier request has not been started/);
+    assert.match(String(loop?.content ?? ""), /Your earlier request has no status yet/);
 
     const path = asksPath(project, session);
     const file = JSON.parse(readFileSync(path, "utf8"));

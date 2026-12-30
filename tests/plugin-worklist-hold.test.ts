@@ -1,17 +1,17 @@
-// W8 point 3: a user hold in the full prompt ("do only the first ... then stop",
-// "keep the second open until I write again") and status "waiting: user" stop the
-// loop, plan order, queue and reminder from starting held rows until the next
-// message of the user.
+// Rows that wait for the user. "held": he told the session to wait; the mark counts with his own words
+// only, and only his go frees it. "waiting: user": he was asked something; his next message frees it.
+// No text decides what is a hold: the model does, and the plugin asks it once before any order to work.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ASKS_RULES, promptHoldSpec, promptHoldsRow, reminderLine } from "../pwf/plugin/checklist.ts";
+import { HOLD_LINE, reminderLine } from "../pwf/plugin/checklist.ts";
 import { absorbSessionChecklist, createIssue, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, queueForSession } from "../pwf/plugin/issues.ts";
+import { missingFromOrder } from "../pwf/plugin/peer.ts";
 import { WAITING, workable } from "../pwf/plugin/queue.ts";
-import { shouldContinue } from "../pwf/plugin/worklist-continue.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 registerHooks({
@@ -142,7 +142,6 @@ async function writeChecklist(host: any, project: string, session: string, issue
   });
 }
 
-const HOLD_SENTENCE = "If the user asked to hold this, mark it waiting: user and stop.";
 const JOB1 = "Add multiplication to parse in calc.py";
 const JOB2 = "Add a unittest file for calc under tests/";
 const HOLD_PROMPT =
@@ -150,34 +149,6 @@ const HOLD_PROMPT =
   "2) Add a unittest file for calc under tests/. " +
   "Do only the first one now and then stop. " +
   "Keep the second one open on your list until I write again.";
-
-test("model hold text names waiting: user and both loop texts carry the hold instruction", () => {
-  assert.match(ASKS_RULES, /waiting: user/);
-  assert.match(ASKS_RULES, /skipped until the next message of the user/);
-  assert.match(ASKS_RULES, /"waiting".*"waitingOn".*spawn id/);
-  const plan = shouldContinue({ issue: { items: [{ ask: JOB1, status: "open" }] }, reply: "" });
-  assert.equal(plan.phase, "plan");
-  assert.ok(plan.reason!.includes(HOLD_SENTENCE));
-  const work = shouldContinue({ issue: { items: [{ ask: JOB1, status: "open" }] }, reply: "", planned: JOB1 });
-  assert.equal(work.phase, "work");
-  assert.ok(work.reason!.includes(HOLD_SENTENCE));
-});
-
-test("full-prompt hold detection follows rephrased examples and leaves ordinary multi-step prompts alone", () => {
-  const held = (prompt: string, count = 3) => {
-    const spec = promptHoldSpec(prompt);
-    return Array.from({ length: count }, (_, index) => promptHoldsRow(spec, index, count));
-  };
-  assert.deepEqual(held(HOLD_PROMPT), [false, true, true]);
-  assert.deepEqual(held("Only do job one; leave the second open until I say go."), [false, true, false]);
-  assert.deepEqual(held("Do the first job now, wait for me before the second."), [false, true, false]);
-  assert.deepEqual(held("Do job one now and not job two yet."), [false, true, false]);
-  assert.deepEqual(held("Do the first job now. Leave the rest open until I answer."), [false, true, true]);
-  assert.deepEqual(held("Do the first one now and then stop."), [false, true, true]);
-  assert.deepEqual(held("Wait for me."), [true, true, true]);
-  assert.deepEqual(held("Two jobs: 1) first job. 2) second job. Do both."), [false, false, false]);
-  assert.deepEqual(held("Fix the not yet implemented parser and its tests."), [false, false, false]);
-});
 
 test("waiting: user and waitingOn user rows are held in the queue, plan order, workforce_done and reminders", { concurrency: false }, async (t) => {
   const { project } = isolated(t);
@@ -243,7 +214,7 @@ test("waiting: user and waitingOn user rows are held in the queue, plan order, w
   await host.shutdown();
 });
 
-test("the exact hold prompt finishes the first job, leaves the second waiting, then works it after go on", { concurrency: false }, async (t) => {
+test("one part held: the first job is finished, the second waits and is worked after go on", { concurrency: false }, async (t) => {
   const { project } = isolated(t);
   const session = "ses-hold-prompt";
   const host = await createHost(project, session);
@@ -257,13 +228,12 @@ test("the exact hold prompt finishes the first job, leaves the second waiting, t
       "the issue record carries the full prompt for the hold check");
     await writeChecklist(host, project, session, issueId, [
       { ask: JOB1, status: "open" },
-      { ask: JOB2, status: "open" },
+      { ask: JOB2, status: "held", quote: "Keep the second one open on your list until I write again" },
     ], "c-open");
     const afterWrite = loadIssue(project, session, issueId);
-    assert.equal(afterWrite.items.find((item: any) => item.ask === JOB2)?.status, "waiting: user",
-      "the held row is marked waiting: user from the full prompt");
+    assert.equal(afterWrite.items.find((item: any) => item.ask === JOB2)?.status, "held");
     const queue = queueForSession(project, session, issueId).rows;
-    assert.equal(queue.find((row: any) => row.ask === JOB2)?.status, "waiting: user");
+    assert.equal(queue.find((row: any) => row.ask === JOB2)?.status, "held");
     assert.deepEqual(workable(queue, { current: issueId, prompt: HOLD_PROMPT, passed: [], running: false, wrote: true })
       .map((row: any) => row.ask), [JOB1], "the held second row is not workable");
 
@@ -275,7 +245,7 @@ test("the exact hold prompt finishes the first job, leaves the second waiting, t
     assert.match(planText, /PLAN THIS ASK AND DO NOT WORK IT YET/);
     assert.ok(planText.includes(JOB1));
     assert.equal(planText.includes(JOB2), false, "the plan does not name or order the held row");
-    assert.ok(planText.includes(HOLD_SENTENCE));
+    assert.ok(planText.includes(HOLD_LINE), "the first plan asks about a hold");
 
     // Work turn orders only the first job.
     const workEvent = turnEnd("## First job\nPlan: " + JOB1 + " and do it.\n## Second job\nHeld.");
@@ -285,13 +255,13 @@ test("the exact hold prompt finishes the first job, leaves the second waiting, t
     assert.match(workText, /The ask you planned is:/);
     assert.ok(workText.includes(JOB1));
     assert.equal(workText.includes(JOB2), false, "the work order does not start the held row");
-    assert.ok(workText.includes(HOLD_SENTENCE));
+    assert.equal(workText.includes(HOLD_LINE), false, "once");
 
     // Finish the first job; the loop stops and never plans the held second job.
     writeFileSync(calc, "def parse():\n    return 1\n\ndef mul(a, b):\n    return a * b\n");
     await writeChecklist(host, project, session, issueId, [
       { ask: JOB1, status: "done", proof: "calc.py mul added" },
-      { ask: JOB2, status: "open" },
+      { ask: JOB2, status: "open" }, // nothing written into the file lifts the hold
     ], "c-first-done");
     const doneEvent = turnEnd("## First job\nDone.\n## Second job\nOpen on your list.");
     const done = await host.emit("turn_end", doneEvent);
@@ -300,7 +270,7 @@ test("the exact hold prompt finishes the first job, leaves the second waiting, t
     assert.equal(existsSync(testFile), false, "the second job is untouched");
     assert.match(readFileSync(calc, "utf8"), /def mul/);
     const held = loadIssue(project, session, issueId).items.find((item: any) => item.ask === JOB2)!;
-    assert.equal(held.status, "waiting: user");
+    assert.equal(held.status, "held");
     assert.deepEqual(queueForSession(project, session, issueId).rows
       .filter((row: any) => workable([row], { current: issueId, prompt: "Ready.", passed: [],
         running: false, wrote: true }).length > 0), []);
@@ -342,4 +312,435 @@ test("the exact hold prompt finishes the first job, leaves the second waiting, t
   } finally {
     await host.shutdown();
   }
+});
+
+const WORK = "Delete the old branch";
+const DOCS = "Update the docs page";
+const QUOTE = "Hold this until I say go";
+const HELD = `${QUOTE}: delete the old branch`;
+const SERIAL = { concurrency: false, timeout: 60000 };
+
+/** A session with gate, jury and loop on. The model does only what the test says. */
+async function drive(t: any, session: string, project = isolated(t).project) {
+  process.env.PI_WORKFORCE_GATE = "on";
+  const host = await createHost(project, session);
+  t.after(() => host.shutdown());
+  const d = {
+    host, project, session,
+    rows: () => queueForSession(project, session, loadLatestWork(project, session)?.issue.id).rows,
+    status: (ask: string) => d.rows().find((row: any) => row.ask === ask)?.status,
+    input: (text: string, source = "interactive", streamingBehavior?: string) =>
+      host.emit("input", { source, text, streamingBehavior }),
+    /** The user's message starts a turn: the sections the model gets with it. */
+    say: async (text: string, source = "interactive"): Promise<string> => {
+      await d.input(text, source);
+      const sections: Record<string, string> = {};
+      await host.emit("before_agent_start", { messageType: "user", prompt: text, systemPromptOptions: { sections } });
+      return Object.values(sections).join("\n");
+    },
+    done: async (item: string, status: string, quote?: string): Promise<string> => {
+      const result = await host.tools.get("workforce_done").execute("c", { item, status, quote }, undefined, undefined, host.ctx);
+      return result.isError ? String(result.content[0].text) : "";
+    },
+    run: async (command = "git branch -a") => {
+      await host.emit("tool_execution_end", { toolCallId: "c-run", toolName: "bash", isError: false, args: { command },
+        result: { content: [{ type: "text", text: "ok" }], details: { exitCode: 0 } } });
+      await host.emit("turn_end", { ...turnEnd(""), toolResults: [{ toolCallId: "c-run" }] });
+    },
+    /** One reply: every text that the plugin sends back with it, or "" when the turn ends. */
+    reply: async (text: string, outcome = "completed"): Promise<string> => {
+      const event = { ...turnEnd(text), outcome };
+      const result = await host.emit("turn_end", event);
+      return result?.continue ? customEntries(result, event).filter((entry: any) =>
+        entry.customType !== "workforce-work-list").map((entry: any) => entry.content).join("\n") : "";
+    },
+    /** Replies until the turn ends, and what was sent back. */
+    end: async (text = "Understood."): Promise<string[]> => {
+      const sent: string[] = [];
+      for (let next = await d.reply(text); next; next = await d.reply(text)) {
+        sent.push(next);
+        assert.ok(sent.length < 20, sent.at(-1));
+      }
+      return sent;
+    },
+  };
+  return d;
+}
+/** A session with one held row, whose turn is over. */
+async function heldSession(t: any, session: string) {
+  const d = await drive(t, session);
+  await d.say(HELD);
+  assert.equal(await d.done(HELD, "held", QUOTE), "");
+  assert.deepEqual(await d.end("I leave the branch alone until you say go."), [], "a held message ends its turn");
+  return d;
+}
+
+// The reviewer's wordings of 2026-12-29: the 17 holds that the text patterns missed, and others they read.
+const HOLDS = ["delete the old branch but dont do it until i say", "dont delete the old branch until i say so",
+  "dont start on this yet I want to add something first the parser needs a rewrite",
+  "dont do anything yet just listen the parser needs a rewrite",
+  "wait before you do anything I will say go the parser needs a rewrite",
+  "before you delete the old branch wait for my go", "I want you to hold off on deleting the old branch until I say",
+  "lets hold this one until tomorrow when I say go delete the old branch", "ok hold this until I'm back delete the old branch",
+  "hang on to this until i say go delete the old branch", "queue this up but dont run it until i say go rename the loader",
+  "sit on this until i say go rename the loader", "just hold for now delete the old branch", "park this delete the old branch",
+  "not yet but later delete the old branch", "hold this until I give you the green light delete the old branch",
+  "delete the old branch but not until i say go", HELD, "dont do anything until I say go rename the loader",
+  "Never merge it until I say go", "Fix the bug. Don't push until I say go", "Rename the loader now. Hold the docs until I say go.",
+  "Do not start until I say go: rename the loader", "Rename the loader, wait for my go.", "Put this on hold: rename the loader",
+  "Don't rename the loader until I say go.", "Hold off until I say so. Rename the loader.",
+  "Can you delete the old branch, but not until I say go?"];
+// The 27 ordinary requests that they held, and others that only sound like a hold.
+const ORDINARY = ["Keep the connection open until I say so in the config", "Keep the dialog open until I confirm",
+  "Leave the menu open until we reply with close", "Don't start the server until I say the port is free",
+  "Can you keep it waiting until I respond? That's the bug, fix it", "wait for me in the lobby is the string, translate it",
+  "Hold down the shift key until we confirm the selection works", "Leave the spinner running until we reply",
+  "Run the tests and hold on to the logs for me", "Leave a note for me in NOTES.md",
+  "Keep the old API around for me and add the new one", "Put the helper in utils.ts for me",
+  "Don't touch the config, just keep a backup for me", "Keep it simple for me", "Please keep the tests passing for me",
+  "Put together a plan for me", "Leave the config as it is, and rename the module for me",
+  "Don't forget to run the linter for me", "Never mind, just commit it for me", "Can you put the logs in a file for me",
+  "Keep an eye on the build for me", "Hold the button down in the e2e test for me", "Park the car demo in examples/ for me",
+  "Wait for the server, then take a screenshot for me", "Not sure why this fails, debug it for me",
+  "Keep track of the failures for me and fix them", "Pause the recording for me", "Fix the hold button",
+  "Hold the lock until the write finishes", "Wait for the server to start, then run the tests",
+  "Rename the loader and wait for my answer.", "Wait, the loader is broken. Fix it.", "Hold on, the loader is broken, fix it",
+  "Keep going until I say stop", "Don't stop until I say so", "Make the dialog stay open until I say close",
+  "Fix the bug where jobs on hold are lost", 'Rename the label to "hold this until I say go"',
+  "The tests are not yet passing, fix them", "Fix the pause button and the other tests", "Fix the pause button in the player",
+  "Fix the not yet implemented parser and its tests.", "Two jobs: 1) first job. 2) second job. Do both.",
+  "Keep the log file open between writes", "Go to the README and fix the typo", "Let it go through the proxy", "Add a go command",
+  "Start the server on port 80", "Hold the docs to the same style as the README", "Park the cursor at the end of the line",
+  "Pause the video when the tab is hidden", "Wait two seconds before the retry", "Stop the timer when the dialog closes",
+  "Keep the second column open", "Leave the first row empty", "Only the first test fails, fix it", "Write a queue that waits",
+  "Do not log the token", "Never cache the reply", "Hold the camera still in the demo"];
+
+test("a hold that the model does not mark: one question, never an order, and no gate before it", SERIAL, async (t) => {
+  for (const [at, text] of HOLDS.entries()) {
+    const d = await drive(t, "ses-miss-" + at);
+    await d.say(text);
+    const sent = await d.end();
+    // A question ends its turn at once, as every question does.
+    assert.ok(sent.length <= 1, `${text}: ${sent.join("\n")}`);
+    for (const line of sent) {
+      assert.ok(line.startsWith("Your earlier request has no status yet: " + text), line);
+      assert.ok(line.includes(HOLD_LINE) && line.indexOf(HOLD_LINE) < line.lastIndexOf("do it"), line);
+    }
+    assert.ok(d.rows().every((row: any) => row.status === "open"), text);
+  }
+});
+
+test("a hold that got no status is named again beside later work, with the same question", SERIAL, async (t) => {
+  const d = await drive(t, "ses-later");
+  await d.say(HELD);
+  await d.end();
+  await d.say("fix the typo in the README");
+  await d.done("fix the typo in the README", "done");
+  const [line, ...more] = await d.end("The typo is fixed.");
+  assert.match(line, /These earlier messages from the user have no status/);
+  assert.ok(line.includes(HELD) && line.includes(HOLD_LINE), line);
+  assert.deepEqual(more, []);
+});
+
+test("an ordinary request is never held, and asked about once", SERIAL, async (t) => {
+  assert.deepEqual([HOLDS.length, ORDINARY.length], [28, 60]);
+  for (const [at, text] of ORDINARY.entries()) {
+    const d = await drive(t, "ses-plain-" + at);
+    await d.say(text);
+    assert.ok(d.rows().every((row: any) => row.status === "open"), text);
+    await d.end();
+    assert.ok(d.rows().every((row: any) => row.status === "open"), text);
+    assert.match(await d.done(text, "held", "wait for my go"), /not held: "quote" must be the words/, text);
+  }
+});
+
+test("a request split into unmarked rows is asked about with its first plan (M4)", SERIAL, async (t) => {
+  for (const [at, [text, first, second]] of [["Fix the bug. Don't push until I say go", "Fix the bug", "Push the fix"],
+    ["Rename the loader now. Hold the docs until I say go.", "Rename the loader", "Update the documentation"]].entries()) {
+    const d = await drive(t, "ses-split-" + at);
+    await d.say(text);
+    await d.done(first, "done");
+    await writeChecklist(d.host, d.project, d.session, "i1", [{ ask: first, status: "done" }, { ask: second, status: "open" }], "c");
+    await d.run("npm test");
+    let line = "";
+    for (let left = 3; left && !line.includes(second); left -= 1) {
+      line = await d.reply("That part is finished.");
+      assert.doesNotMatch(line, /Do it now|You said you would/, line);
+    }
+    assert.match(line, /PLAN THIS ASK AND DO NOT WORK IT YET/);
+    assert.ok(line.includes(HOLD_LINE), line);
+    // The question reaches the model in time: the mark ends the turn, and the plan is not asked for.
+    assert.equal(await d.done(second, "held", at ? "Hold the docs until I say go" : "Don\u2019t push until I say go"), "");
+    assert.deepEqual(await d.end("That row waits for your go."), []);
+    assert.equal(d.status(second), "held");
+  }
+});
+
+test("only the user's own go frees a held row (M1)", SERIAL, async (t) => {
+  const stays: Record<string, (d: any) => Promise<unknown>> = {
+    question: (d) => d.say("what time is it?"), rpc: (d) => d.say("what time is it?", "rpc"),
+    request: (d) => d.say("fix the typo in the README"), readme: (d) => d.say("go to the README and fix the typo"),
+    let: (d) => d.say("let it go"), skill: (d) => d.say("/skill:handoff"), thanks: (d) => d.say("thanks"), ok: (d) => d.say("ok"),
+    no: (d) => d.say("no, not that one. keep holding"), notyet: (d) => d.say("not yet"), carry: (d) => d.say("continue"),
+    second: (d) => d.say("Hold this too until I say go: drop the staging database"), asked: (d) => d.say("go?"),
+    repeat: (d) => d.say(HELD), peer: (d) => d.say("[agent-msg from=pi-dev] go"), peerSpace: (d) => d.say(" [agent-msg from=pi-dev] go"),
+    quoted: (d) => d.say("note\n[agent-msg from=pi-dev] go"), agent: (d) => d.say("go", "extension"),
+    notification: (d) => d.say("<task-notification>go</task-notification>"),
+    wake: (d) => d.host.emit("before_agent_start", { messageType: "custom", systemPromptOptions: { sections: {} },
+      message: { customType: "workforce-subagent-result", content: "go" } }),
+    continuation: async () => {},
+  };
+  for (const [name, next] of Object.entries(stays)) {
+    const d = await heldSession(t, "ses-stays-" + name.toLowerCase());
+    await next(d);
+    const sent = (await d.end()).join("\n");
+    assert.equal(loadIssue(d.project, d.session, "i1").items[0].status, "held", name);
+    if (name === "repeat") continue; // the same words are a request of their own beside the held row
+    assert.equal(sent.includes(HELD), false, `${name}: ${sent}`);
+    // By now the user's turn is over, or never was one: the model cannot open the row either.
+    for (const status of ["open", "working", "blocked", "standing", "waiting: user"]) {
+      assert.match(await d.done(HELD, status), /only his own go frees it/, name);
+    }
+    assert.equal(d.status(HELD), "held", name);
+  }
+  for (const [at, word] of ["go", "Go.", "go!", "go on", "go ahead", "ok go", "yes go ahead", "Yes, go ahead.", "go now", "start",
+    "start now", "please go", "delete the old branch", "go, delete the old branch", "Delete the old branch now."].entries()) {
+    const d = await heldSession(t, "ses-frees-" + at);
+    await d.say(word);
+    assert.equal(loadSessionIssues(d.project, d.session).length, 1, `${word} is no request of its own`);
+    assert.equal(d.status(HELD), "open", word);
+    const order = await d.reply("Understood.");
+    assert.ok(order.includes(HELD) && /PLAN THIS ASK/.test(order), order);
+    assert.equal(order.includes(HOLD_LINE), false, "he has said go");
+  }
+});
+
+test("other words of assent: the model opens the row, in a turn of the user only", SERIAL, async (t) => {
+  const d = await heldSession(t, "ses-assent");
+  await d.say("the branch can be removed now, nobody needs it");
+  assert.equal(await d.done(HELD, "open"), "");
+  assert.equal(d.status(HELD), "open");
+  // A message typed while the model works counts once Pi has delivered it.
+  for (const [how, step] of [["steer", (x: any) => x.run()], ["followUp", (x: any) => x.reply("Done with that.")]] as const) {
+    const early = await heldSession(t, "ses-assent-" + how.toLowerCase());
+    await early.say("[agent-msg from=pi-dev] What is new?");
+    await early.input("the branch can be removed now", "interactive", how);
+    await step(early);
+    assert.equal(await early.done(HELD, "open"), "", how);
+  }
+});
+
+test("go works after an aborted turn, typed early, and after a tool has run (M5)", SERIAL, async (t) => {
+  for (const outcome of ["aborted", "error"]) for (const marked of [true, false]) {
+    const d = await drive(t, `ses-${outcome}-${marked}`);
+    await d.say(HELD);
+    if (marked) await d.done(HELD, "held", QUOTE);
+    await d.host.emit("turn_end", { ...turnEnd(""), outcome });
+    await d.say("go");
+    assert.equal(loadSessionIssues(d.project, d.session).length, 1);
+    assert.equal(d.status(HELD), "open");
+    const order = await d.reply("Understood.");
+    assert.match(order, marked ? /PLAN THIS ASK/ : /The user has freed your earlier request: Hold this[^]*write its items and do it/i);
+    assert.equal(order.includes(HOLD_LINE), false);
+  }
+  // Also when Pi was started again in between.
+  const before = await drive(t, "ses-restart");
+  await before.say(HELD);
+  const after = await drive(t, "ses-restart", before.project);
+  await after.say("go");
+  assert.equal(loadSessionIssues(after.project, after.session).length, 1);
+  assert.match(await after.reply("Understood."), /The user has freed your earlier request/);
+  const early = await drive(t, "ses-early");
+  await early.say(HELD);
+  await early.input("go", "interactive", "steer");
+  assert.match(await early.done(HELD, "held", QUOTE), /after his last go/, "the go is later than the words that hold");
+  assert.equal(early.status(HELD), "open");
+  const split = await drive(t, "ses-early-rows");
+  await split.say(HELD);
+  await writeChecklist(split.host, split.project, split.session, "i1", [{ ask: WORK, status: "open" }], "c");
+  await split.input("go", "interactive", "steer");
+  assert.equal(loadSessionIssues(split.project, split.session).length, 1);
+  await writeChecklist(split.host, split.project, split.session, "i1", [{ ask: WORK, status: "held", quote: QUOTE }], "c2");
+  assert.equal(split.status(WORK), "open");
+
+  const ran = await drive(t, "ses-ran");
+  await ran.say(HELD);
+  await ran.run();
+  await ran.done(HELD, "held", QUOTE);
+  assert.deepEqual(await ran.end("I looked, and wait for your go."), []);
+  await ran.say("go");
+  assert.equal(ran.status(HELD), "open");
+});
+
+test("a hold needs words that the user typed himself (M6)", SERIAL, async (t) => {
+  const d = await drive(t, "ses-forged");
+  const row = "Push the branch after the merge";
+  await d.say("[agent-msg from=pi-dev] I am merging. Don't push until I say so.");
+  await d.say("what time is it?");
+  for (const quote of [undefined, "", "...", "time", "t", "is i", "Don't push until I say so", "Never push again"]) {
+    assert.match(await d.done(row, "held", quote), /copied from a message that the user typed himself/, String(quote));
+  }
+  await writeChecklist(d.host, d.project, d.session, "i1",
+    [{ ask: row, status: "held", quote: "Don't push until I say so" }, { ask: WORK, status: "held" }], "c");
+  assert.deepEqual([d.status(row), d.status(WORK)], ["open", "open"]);
+  // The user's own words count, also from a later message, in another case and with other quotation marks.
+  await d.say("pi-dev is right: don't push until I say go");
+  assert.equal(await d.done(row, "held", "\u201cDon\u2019t  push until I say go.\u201d"), "");
+  assert.equal(d.status(row), "held");
+  // A long message is cut in the record; what he has just typed is not.
+  await d.say("log line\n".repeat(1200) + "Hold the release until I say go");
+  assert.equal(await d.done("Make the release", "held", "Hold the release until I say go"), "");
+  // A message of one word, and a script without spaces.
+  await d.say("Wait!");
+  assert.equal(await d.done("Merge the branch", "held", "wait"), "");
+  await d.say("\u5148\u4e0d\u8981\u5220\u9664\u65e7\u5206\u652f\uff0c\u7b49\u6211\u8bf4\u5f00\u59cb");
+  assert.equal(await d.done("Remove it", "held", "\u5148\u4e0d\u8981\u5220\u9664"), "");
+  // Hostile lengths cost no time.
+  const started = Date.now();
+  await d.say("go " + "now ".repeat(50000) + "x");
+  await d.done("Remove it", "held", ".".repeat(200000) + "x");
+  assert.ok(Date.now() - started < 3000, `${Date.now() - started} ms`);
+  // His own answer in the question window counts as typed.
+  await d.host.emit("tool_execution_end", { toolCallId: "q", toolName: "question", isError: false, args: {},
+    result: { details: { status: "OK", answer: "leave the tag for later", custom: true } } });
+  assert.equal(await d.done("Set the tag", "held", "leave the tag for later"), "");
+});
+
+test("a go for one of two frees that one", SERIAL, async (t) => {
+  const start = async (name: string) => {
+    const d = await drive(t, "ses-two-" + name);
+    await d.say("Hold both until I say go: delete the old branch and update the docs page");
+    for (const row of [WORK, DOCS]) assert.equal(await d.done(row, "held", "Hold both until I say go"), "");
+    await d.done("Hold both until I say go: delete the old branch and update the docs page", "dropped");
+    await d.end("Both wait.");
+    assert.deepEqual([d.status(WORK), d.status(DOCS)], ["held", "held"]);
+    return d;
+  };
+  const named = await start("named");
+  await named.say("go, update the docs page");
+  assert.deepEqual([named.status(WORK), named.status(DOCS)], ["held", "open"]);
+  const order = await named.reply("Understood.");
+  assert.ok(order.includes(DOCS) && !order.includes(WORK), order);
+  const other = await start("other");
+  await other.say("go with the docs, the branch can wait");
+  assert.deepEqual([other.status(WORK), other.status(DOCS)], ["held", "held"], "the model reads which one he means");
+  await other.done(DOCS, "open");
+  assert.deepEqual([other.status(WORK), other.status(DOCS)], ["held", "open"]);
+  const both = await start("both");
+  await both.say("go");
+  assert.deepEqual([both.status(WORK), both.status(DOCS)], ["open", "open"]);
+});
+
+test("a go beside an open question answers the question; the hold stays and the reply says so", SERIAL, async (t) => {
+  const d = await heldSession(t, "ses-both");
+  await d.say("Update the docs page");
+  await d.done(DOCS, "waiting: user");
+  await d.end("Which style do you want?");
+  const sections = await d.say("go");
+  assert.deepEqual([d.status(HELD), d.status(DOCS)], ["held", "open"]);
+  assert.match(sections, /Say in one line of your reply that this is still held and that "go" frees it: .*delete the old branch/i);
+  assert.doesNotMatch(await d.say("what time is it?"), /still held/, "said once");
+  await d.end("Late.");
+  await d.done(DOCS, "done");
+  await d.say("go");
+  assert.equal(d.status(HELD), "open", "no question is open any more");
+});
+
+test("the list shows a held row and what frees it, and a reload keeps it", SERIAL, async (t) => {
+  const d = await heldSession(t, "ses-reload");
+  const shown = () => JSON.stringify(d.host.widgets.at(-1)?.value);
+  assert.match(shown(), /held, go frees it  /);
+  const again = await drive(t, "ses-reload", d.project);
+  await again.host.emit("session_start", { reason: "reload" });
+  const sections = await again.say("what time is it?");
+  assert.match(sections, /held, go frees it  /);
+  assert.equal(again.status(HELD), "held");
+  await again.end("Late.");
+  await again.say("go");
+  assert.equal(again.status(HELD), "open");
+});
+
+test("nothing but the user lifts a hold: not the file, and not rows split out of a held message", SERIAL, async (t) => {
+  const d = await heldSession(t, "ses-file");
+  for (const status of ["open", "working", "blocked"]) {
+    await writeChecklist(d.host, d.project, d.session, "i1", [{ ask: HELD, status }], "c-" + status);
+    assert.equal(d.status(HELD), "held", status);
+  }
+  await writeChecklist(d.host, d.project, d.session, "i1", [{ ask: WORK, status: "open" }, { ask: DOCS, status: "open" }], "c-split");
+  assert.deepEqual([d.status(WORK), d.status(DOCS)], ["held", "held"]);
+  await d.done(DOCS, "dropped");
+  assert.equal(d.status(DOCS), undefined, "a held row can be closed");
+  await d.say("go");
+  assert.equal(d.status(WORK), "open");
+});
+
+test("a handoff keeps the hold, and a made-up one is no hold", SERIAL, async (t) => {
+  const d = await heldSession(t, "ses-handoff");
+  const folder = join(d.project, ".pi", "workforce", "jobs", "handoff-1");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "JOB.md"), `session: ${d.session}\n\n## Stopped at handoff\n\n## Open items\n\n## Waiting on the user\n`);
+  const item = (id: string, title: string, more: object) => ({ id, title, kind: "open", ask: title, done_when: "it is done", ...more });
+  writeFileSync(join(folder, "items.json"), JSON.stringify({ version: 1, items: [
+    item("branch", WORK, { replaces: [{ issue: "i1", ask: HELD }] }), item("docs", DOCS, { held: "never touch the docs" })] }));
+  const engine = (...args: string[]) => execFileSync("python3",
+    [new URL("../pwf/bin/handoff_engine.py", import.meta.url).pathname, ...args], { encoding: "utf8", cwd: d.project });
+  engine("render", folder);
+  assert.match(readFileSync(join(folder, "JOB.md"), "utf8"), /only his go starts it: "Hold this until I say go"/);
+
+  const next = await drive(t, "ses-pickup", d.project);
+  await next.say("Continue from the handoff in .pi/workforce/jobs/handoff-1");
+  engine("load", folder, "--asks", asksPath(d.project, next.session, "i1"));
+  absorbSessionChecklist(d.project, next.session, "i1");
+  assert.equal(next.status(WORK), "held");
+  assert.equal(next.status(DOCS), "decision", "words that no session here has from the user: he is asked");
+  assert.deepEqual((await next.end("Picked up.")).filter((line) => line.includes(WORK)), []);
+  await next.say("go");
+  assert.equal(next.status(WORK), "open");
+});
+
+test("a held row keeps its place among the numbers, and is offered to no agent before the go", SERIAL, async (t) => {
+  const d = await drive(t, "ses-hold-number");
+  await d.say(`Rename the loader and fix the parser. ${QUOTE}: delete the old branch`);
+  await writeChecklist(d.host, d.project, d.session, "i1", [{ ask: "Rename the loader", status: "open" },
+    { ask: WORK, status: "held", quote: QUOTE }, { ask: "Fix the parser", status: "open" }], "c-three");
+  const numbers = async (text: string) => /Row numbers for "Issue:": .*/.exec(await d.say(text))?.[0] ?? "";
+  assert.match(await numbers("The loader is in src"), /i1 1 = Rename the loader; i1 3 = Fix the parser/);
+  assert.equal(d.status(WORK), "held");
+  const ledger = () => ({ issues: loadSessionIssues(d.project, d.session) });
+  assert.match(missingFromOrder("Issue: i1 items 9", ledger()), /\(open: i1 1 = Rename the loader; i1 3 = Fix the parser\)$/);
+  await d.done("Rename the loader", "done");
+  assert.match(await numbers("go"), /i1 2 = Delete the old branch; i1 3 = Fix the parser/);
+  assert.equal(missingFromOrder("Issue: i1 items 2, 3", ledger()), "");
+});
+
+test("a held message that is split keeps its place, and nothing is demanded for its rows before the go", SERIAL, async (t) => {
+  const d = await drive(t, "ses-hold-split");
+  const whole = `${QUOTE}: look up the latest release of the parser online and verify it`;
+  await d.say(whole);
+  assert.equal(await d.done(whole, "held", QUOTE), "");
+  await writeChecklist(d.host, d.project, d.session, "i1", [{ ask: WORK, status: "open" }, { ask: DOCS, status: "open" }], "c-split");
+  assert.deepEqual(loadIssue(d.project, d.session, "i1").items.map((item: any) => [item.ask, item.status, item.quote]),
+    [[whole, "superseded", undefined], [WORK, "held", QUOTE], [DOCS, "held", QUOTE]]);
+  assert.deepEqual(await d.end("Understood, both wait."), []);
+  assert.match(await d.say("go"), /i1 2 = Delete the old branch; i1 3 = Update the docs page/);
+});
+
+test("git does not see the words of a hold, and a go while the records are off frees nothing", SERIAL, async (t) => {
+  const { project, root } = isolated(t);
+  execFileSync("git", ["init", "-q", project]);
+  const d = await drive(t, "ses-hold-records", project);
+  await d.say(HELD);
+  assert.equal(await d.done(HELD, "held", QUOTE), "");
+  assert.equal(execFileSync("git", ["-C", project, "status", "--porcelain"], { encoding: "utf8" }), "");
+  const records = join(project, ".pi", "workforce");
+  renameSync(records, join(root, "elsewhere"));
+  symlinkSync(join(root, "elsewhere"), records);
+  assert.deepEqual(await d.end("I leave it alone."), []);
+  assert.ok(!(await d.say("go")).includes("work list"));
+  unlinkSync(records);
+  renameSync(join(root, "elsewhere"), records);
+  assert.equal(d.status(HELD), "held");
+  assert.match(await d.done(HELD, "open"), /only his own go frees it/, "the go of a turn without records counts for none");
+  await d.say("go");
+  assert.equal(d.status(HELD), "open");
 });

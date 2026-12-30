@@ -173,7 +173,7 @@ async function driveJobsToDone(host: any, project: string, session: string, issu
     if (!result?.continue) return;
     const content = loopContent(result, event);
     let reply = "Working.";
-    if (/Your earlier request has not been started:/.test(content)) {
+    if (/Your earlier request has no status yet:/.test(content)) {
       if (!written) {
         written = true;
         await writeChecklist(host, project, session, issueId,
@@ -235,8 +235,8 @@ test("6j(a) a side question before any write resumes the untouched request and f
   const result = await host.emit("turn_end", event);
   assert.equal(result?.continue, true, "the loop resumes the untouched earlier request");
   const content = loopContent(result, event);
-  assert.match(content, /Your earlier request has not been started: Three jobs: 1\)/);
-  assert.match(content, /Write its items and do it\./);
+  assert.match(content, /Your earlier request has no status yet: Three jobs: 1\)/);
+  assert.match(content, /write its items and do it/);
   assert.doesNotMatch(content, /17 times 23/);
   assertSideTracked(project, session);
   assertFallbackShownOpen(host, project, session, "i1");
@@ -257,8 +257,8 @@ test("6j(b) a side question after an empty items write resumes the untouched req
   const result = await host.emit("turn_end", event);
   assert.equal(result?.continue, true, "the loop resumes after an empty write");
   const content = loopContent(result, event);
-  assert.match(content, /Your earlier request has not been started: Three jobs: 1\)/);
-  assert.match(content, /Write its items and do it\./);
+  assert.match(content, /Your earlier request has no status yet: Three jobs: 1\)/);
+  assert.match(content, /write its items and do it/);
   assert.doesNotMatch(content, /17 times 23/);
   assertSideTracked(project, session);
   assertFallbackShownOpen(host, project, session, "i1");
@@ -280,7 +280,7 @@ test("6j(c) a side question after writing items returns to the earlier issue and
   const content = loopContent(result, event);
   assert.match(content, /PLAN THIS ASK AND DO NOT WORK IT YET/);
   assert.match(content, new RegExp(JOBS[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-  assert.doesNotMatch(content, /Your earlier request has not been started/);
+  assert.doesNotMatch(content, /Your earlier request has no status yet/);
   assert.doesNotMatch(content, /17 times 23/);
   assertSideTracked(project, session);
   assert.match(JSON.stringify(host.widgets.at(-1)?.value ?? []), /WORK LIST\s+i1\b/);

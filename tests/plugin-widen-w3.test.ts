@@ -398,6 +398,7 @@ test("instruments used by the turn are not named unused in the gate correction",
     args: { agent: "researcher", prompt: "look into it" },
     result: { details: { status: "completed" }, content: [{ type: "text", text: "report" }] },
   });
+  await host.emit("turn_end", turnEnd("Noted.")); // no status yet: the session is asked for one first
   const event = turnEnd("There is no other hook in the repo.");
   const result = await host.emit("turn_end", event);
   assert.equal(result?.continue, true);

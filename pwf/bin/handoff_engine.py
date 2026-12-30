@@ -20,8 +20,9 @@ knows the work, into `items.json` beside JOB.md; picking up copies it row for ro
 THE SHAPE is version 1, agreed with claude-workforce so a handoff reads the same in both:
 `{"version": 1, "items": [...]}`, unknown fields ignored. Every entry has `id`, `title` (one line,
 60 characters), `ask` (one line), `kind` and `done_when`. Kind `resume` also has `resume`, kind
-`decision` also has `options`. Optional: `after` (ids) and `replaces` (`[{session, issue, ask}]`,
-rows already on a list).
+`decision` also has `options`. Optional: `after` (ids), `replaces` (`[{session, issue, ask}]`,
+rows already on a list) and `held` (the words with which the user told the session to wait; `render`
+copies them from a row that the entry replaces, and the row loads as held).
 
 A DECISION LOADS AS `blocked`: an open row here makes the plugin continue the turn by itself, and
 nothing can continue a choice only the user can make.
@@ -128,6 +129,7 @@ def problems(items):
             options = item.get("options")
             need(isinstance(options, list) and len(options) > 1
                  and all(one_line(o) for o in options), "a decision needs options, two or more")
+        need("held" not in item or one_line(item["held"]), "held must be one line, the user's own words")
         after = item.get("after", [])
         need(isinstance(after, list) and all(a in ids and a != item.get("id") for a in after),
              "after must list ids of other items")
@@ -179,6 +181,8 @@ def bullet(item):
         parts.append("Resume: %s" % " ".join(item["resume"].split()))
     if item["kind"] == "decision":
         parts.append("Options: %s" % " / ".join(item["options"]))
+    if item.get("held"):
+        parts.append('Held by the user, only his go starts it: "%s"' % item["held"])
     if item.get("after"):
         parts.append("After: %s" % ", ".join(item["after"]))
     return " ".join(part if part.endswith((".", "?", "!")) else part + "." for part in parts)
@@ -225,13 +229,32 @@ def session_issues(base, session):
     return rows if found else None
 
 
+def writer_issues(folder):
+    """The issues of the session that JOB.md names, or None without a record in this project."""
+    with open(os.path.join(folder, "JOB.md"), encoding="utf-8") as handle:
+        found = re.search(r"(?m)^session:[ \t]*([A-Za-z0-9_-]+)[ \t]*$", handle.read())
+    return session_issues(os.path.dirname(os.path.dirname(os.path.abspath(folder))),
+                          found.group(1) if found else "")
+
+
+def keep_holds(folder, items):
+    """Copy the user's words from every held row onto the entry that replaces it."""
+    words = dict(((issue.get("id"), str(row.get("ask"))[:ROW_MAX]), row["quote"])
+                 for issue in writer_issues(folder) or [] for row in issue.get("items") or []
+                 if row.get("status") == "held" and row.get("quote"))
+    held = [(item, words[key]) for item in items for key in
+            ((r.get("issue"), str(r.get("ask"))[:ROW_MAX]) for r in item.get("replaces", [])) if key in words]
+    for item, quote in held:
+        item["held"] = quote
+    if held:
+        write(os.path.join(folder, "items.json"),
+              json.dumps({"version": VERSION, "items": items}, indent=2, ensure_ascii=False) + "\n")
+
+
 def uncovered(folder, items):
     """The rows still open on the writing session's list that no entry replaces, as (issue, ask),
     or None when JOB.md names no session with a record in this project."""
-    with open(os.path.join(folder, "JOB.md"), encoding="utf-8") as handle:
-        found = re.search(r"(?m)^session:[ \t]*([A-Za-z0-9_-]+)[ \t]*$", handle.read())
-    issues = session_issues(os.path.dirname(os.path.dirname(os.path.abspath(folder))),
-                            found.group(1) if found else "")
+    issues = writer_issues(folder)
     if issues is None:
         return None
     named = set((r.get("issue"), str(r.get("ask"))[:ROW_MAX]) for i in items
@@ -354,6 +377,8 @@ def load(folder, items, asks_path):
             continue
         added.append({"ask": screen_text(row_text(item)), "short": screen_text(item["title"]),
                       "from": source, "status": "decision" if item["kind"] == "decision" else "open"})
+        if item.get("held"):
+            added[-1].update(status="held", quote=screen_text(item["held"]))
         for old in [] if item in many else item.get("replaces", []):
             supersede(data, old, session)
     data["items"] = (data.get("items") or []) + added
@@ -414,6 +439,7 @@ def run(argv):
             print("handoff: %d item(s): %s" % (len(items), ", ".join(
                 "%d %s" % (sum(i["kind"] == k for i in items), k) for k in KINDS)))
         elif command == "render":
+            keep_holds(folder, items)
             render(folder, items)
             print("handoff: JOB.md written from %d item(s)" % len(items))
             left = uncovered(folder, items)

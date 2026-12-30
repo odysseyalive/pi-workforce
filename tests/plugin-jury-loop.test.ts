@@ -198,7 +198,7 @@ test("a loop work turn judges only the handed-out row and a plan turn seats no j
     entry.customType === "workforce-jury"), false,
   "routine verdict stays a TUI-only entry, not a model custom_message");
   const callsBeforePlan = jurorCalls(starts).length;
-  assert.equal(callsBeforePlan, 1, "the initial reply is judged");
+  assert.equal(callsBeforePlan, 0, "nothing is judged before the session was asked about a hold");
 
   const planEvent = turnEnd("Plan: Alpha fixture. I will implement the Alpha fixture.");
   const plan = await host.emit("turn_end", planEvent);
@@ -248,7 +248,7 @@ test("the jury cap-3 notice appears and is cleared when the ask closes or a new 
     { ask: "Alpha fixture", status: "open" },
   ], "c-open");
 
-  await host.emit("turn_end", turnEnd("Context noted.")); // initial judgment (yes) then plan
+  await host.emit("turn_end", turnEnd("Context noted.")); // plan
   await host.emit("turn_end", turnEnd("Plan: Alpha fixture. I will implement the Alpha fixture.")); // plan skipped, work queued
   const noOne = await host.emit("turn_end", turnEnd("Work one."));
   assert.equal(noOne?.continue, true, "round 1 is continued");
@@ -265,7 +265,7 @@ test("the jury cap-3 notice appears and is cleared when the ask closes or a new 
   assert.equal(replan?.display, false, "re-plan prompt stays model-only");
   await host.emit("turn_end", turnEnd("Plan again: Alpha fixture. I will implement the Alpha fixture."));
   const callsBeforeCap = jurorCalls(starts).length;
-  assert.equal(callsBeforeCap, 4, "one initial yes and three no verdicts ran");
+  assert.equal(callsBeforeCap, 3, "three no verdicts ran");
   assert.equal(host.notifications.filter((entry) =>
     /^Workforce jury i1: (yes|no)\b/.test(entry.message)).length, 0,
     "routine yes/no verdicts do not notify the user");

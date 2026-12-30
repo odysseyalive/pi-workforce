@@ -151,7 +151,8 @@ for its manager at a turn limit.
    characters), `ask` (one line), `kind` and `done_when`. Kind `resume` also has `resume`, which
    works without this session: one line, no agent, task or session id, and paths relative to `$H`
    or the repository. Kind `decision` also has two or more `options`. No two entries share a title. Optional: `after`, the ids it waits on, and
-   `replaces`, `[{"session", "issue", "ask"}]`, for a row already on a work list.
+   `replaces`, `[{"session", "issue", "ask"}]`, for a row already on a work list. A row the user holds
+   stays held: name it in `replaces`, and `render` copies his words into `held`.
 
    Then write `$H/JOB.md` in exactly this shape, with the headings `## Stopped at handoff`,
    `## Open items` and `## Waiting on the user` left empty. The last command writes those three

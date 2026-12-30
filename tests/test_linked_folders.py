@@ -271,6 +271,22 @@ class Handoff(Case):
                      "handoff", "render", self.folder)
         self.ok("handoff", "render", self.folder)
 
+    def test_render_copies_the_words_of_a_held_row(self):
+        """They go into items.json, before JOB.md is written: that is not written through a link either."""
+        folder = os.path.join(self.project, ".pi", "workforce", "jobs", "handoff-held")
+        self.put(".pi/workforce/jobs/handoff-held/JOB.md",
+                 "session: ses_a\n\n## Stopped at handoff\n\n## Open items\n\n## Waiting on the user\n")
+        items = self.put(".pi/workforce/jobs/handoff-held/items.json", json.dumps({"version": 1, "items": [
+            {"id": "docs", "title": "Docs", "kind": "open", "ask": "Update the docs", "done_when": "it is done",
+             "replaces": [{"issue": "i1", "ask": "Update the docs"}]}]}))
+        self.put(".pi/workforce/issues/ses_a.i1.json", json.dumps({"id": "i1", "items": [
+            {"ask": "Update the docs", "status": "held", "quote": "wait with the docs"}]}))
+        self.refuses((".pi", ".pi/workforce", ".pi/workforce/jobs", ".pi/workforce/jobs/handoff-held"), 2,
+                     "handoff", "render", folder)
+        self.ok("handoff", "render", folder)
+        with open(items, encoding="utf-8") as handle:
+            self.assertEqual("wait with the docs", json.load(handle)["items"][0]["held"])
+
     def test_load(self):
         self.refuses((".pi", ".pi/workforce", ".pi/workforce/asks"), 2,
                      "handoff", "load", self.folder, "--asks", self.asks, "--tracked-ok")

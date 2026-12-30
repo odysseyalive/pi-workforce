@@ -13,7 +13,7 @@ import { discoverAgents, type BrokenHandbook } from "./agents.ts";
 import { openCount } from "./asks.ts";
 import { asksPathFor, captureAsks, checkAsksFile, recoverAsksFile, resolveAsksTarget } from "./asks-recovery.ts";
 import { blueprintAskItems, blueprintToLoad, currentBlueprintSteps } from "./blueprint.ts";
-import { agentSpawnIdFor, asksLine, countAsks, isUserHeld, itemDone, opensIssue, sideQuestion } from "./checklist.ts";
+import { agentSpawnIdFor, asksLine, countAsks, HOLD_LINE, isUserHeld, itemDone, openFallbackCount, opensIssue, releaseUnchecked, sideQuestion, statusWord } from "./checklist.ts";
 import { discoverJobs } from "./heal.ts";
 import { channelsForTool, hitForKind, isWriteTool, SENSES } from "./classify.ts";
 import { AGENT_DIR_VARIABLE, agentDir, ownProgram, ownPrompt } from "./config.ts";
@@ -30,7 +30,7 @@ import { registerClaudeHooks } from "./hooks.ts";
 import { registerClaudeSessionHooks, registerClaudeStopHooks } from "./session-hooks.ts";
 import { handoffAskItems, loadHandoff } from "./handoff.ts";
 import { cameWithRepository, handoffToLoad, onCommandLine, registerHandoffModel } from "./handoff-model.ts";
-import { absorbAllSessionChecklists, absorbSessionChecklist, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, openWrittenRow, queueForSession, recordAnswerReply, recordQuestionReply, repliedQuestion, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile, finishedReleasedRows, noteHeldTurn, settleReleased } from "./issues.ts";
+import { absorbAllSessionChecklists, absorbSessionChecklist, appendAskItems, carriedDocket, carriedFor, checklistPrompt, createIssue, earlierRepliesOf, fullAskFor, issueAskFull, issueHasOpenWork, issueIsAnswered, loadAskFile, loadIssue, loadLatestWork, loadSessionIssues, markAskRow, markReminderDue, openCountFor, openWrittenRow, queueForSession, recordAnswerReply, recordQuestionReply, repliedQuestion, recordIssueReply, releaseUserHeld, replyDigest, resolveCurrentWork, resolvePeerShow, updateQueueItem, writeQueueFile, finishedReleasedRows, holdUnasked, noteHoldAsked, settleReleased, type TypedText } from "./issues.ts";
 import { continuationReason, INCIDENT_QUESTIONS, incidentJurors, isJudged, judgeAndRecord, recordEnd, shouldContinue, turnsElsewhere, verdictRecord, type EvidenceRow, type SessionRecord } from "./jury.ts";
 import { emptyChannels, ledgerInput, ledgerPrintDropped, ledgerTool, ledgerTurnEnd, recordChannels } from "./ledger.ts";
 import { readMemory } from "./memory.ts";
@@ -43,7 +43,7 @@ import { registerChildStuckCheck } from "./child-stuck.ts";
 import { appendOwnedJsonl, paths, readBytesNoFollow, readJsonFile, recordsLink, safeId, sha256, tellLinkedFolder, withStateLock, writeOwnedJson } from "./state.ts";
 import { causeAskBlocker, claimTrips, evidenceHearing, failedAttempt, failedWebSearch, gateTrips, hasLimitText, hasWebSearchTool, loadThresholds, seat, sampleRate } from "./seating.ts";
 import { declaredHold, unfinished } from "./stop.ts";
-import { initialLoopState, listNews, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
+import { initialLoopState, isHandoff, listNews, shouldContinue as shouldContinueQueue, type LoopState } from "./worklist-continue.ts";
 import { HEAD, WAITING, fileRows, heldByAgent, rowKey, signature, workable } from "./queue.ts";
 import { agentSayShowIds } from "./peer.ts";
 import { modelRowName, normalizeAgentDescription, renderCommand, renderSystemSection, renderVisibleList, renderWidget, shortAgentDescription, shortRowText } from "./worklist.ts";
@@ -435,6 +435,11 @@ function start(pi: ExtensionAPI): void {
   const guardStates = new Map<string, WorkItemGuardState>();
   const currentItemHints = new Map<string, string>();
   const seenAnswers = new Map<string, Map<string, string | null>>();
+  /** What the user typed himself for the turn that runs now; without it the session cannot free a held
+   * row. `queued`: how Pi delivers a message that he typed during a turn. */
+  const typedNow = new Map<string, { texts: TypedText[]; queued?: string }>();
+  /** Held rows that the user's last go left alone. */
+  const stillHeld = new Map<string, string[]>();
   const turnOrigins = new Map<string, { kind: string; source?: string; text?: string; bareContinue?: boolean }>();
   const gateDisabled = process.env.PI_WORKFORCE_GATE === "off" || process.env.OWF_GATE === "off";
   const juryDisabled = process.env.PI_WORKFORCE_JURY === "off" || process.env.OWF_JURY === "off";
@@ -728,7 +733,7 @@ function start(pi: ExtensionAPI): void {
     if (!link) return false;
     tellLinkedFolder(ctx.cwd, link);
     for (const map of [currentIssue, currentItemHints, issueInputText, loops, sideIssues, turnQuestions, refusedQuestions,
-      asksRepairs, waitingMarked, closedThisTurn, unjudgedRows]) map.delete(session);
+      asksRepairs, waitingMarked, closedThisTurn, unjudgedRows, typedNow, stillHeld]) map.delete(session);
     for (const entry of pendingSessionEntries(session)) pendingJury.delete(entry.key);
     skipGateTurn.delete(session);
     if (juryNotices.delete(session)) setJudgeStatus(ctx, undefined);
@@ -1508,15 +1513,18 @@ function start(pi: ExtensionAPI): void {
     name: "workforce_done",
     label: "Workforce Done",
     description: "Tick or add a row in the current Workforce issue asks checklist " +
-      "(status: done, answered, dropped, standing, blocked, waiting, waiting: user, open, or working)",
+      "(status: done, answered, dropped, standing, blocked, waiting, waiting: user, held, open, or working)",
     promptSnippet: "Tick or add a Workforce asks row with optional one-line proof",
     promptGuidelines: [
       "Use only workforce_done { item, status, proof } to change a row's status or add a row " +
         "for the current issue; do not edit the asks checklist by hand.",
+      "When the user asks you to wait with something, its row is \"held\" with \"quote\", his own words: only " +
+        "his go frees it. A row that waits for his answer to your question is \"waiting: user\".",
     ],
     parameters: Type.Object({
       item: Type.String({ description: "The row's full ask or short text to update, or the new row text" }),
-      status: Type.String({ description: "done, answered, dropped, standing, blocked, waiting, waiting: user, open, or working" }),
+      status: Type.String({ description: "done, answered, dropped, standing, blocked, waiting, waiting: user, held, open, or working" }),
+      quote: Type.Optional(Type.String({ description: "For held: the user's words that ask you to wait" })),
       proof: Type.Optional(Type.String({ description: "Optional one-line proof or reason" })),
     }),
     executionMode: "sequential",
@@ -1544,6 +1552,7 @@ function start(pi: ExtensionAPI): void {
         const result = markAskRow(ctx.cwd, session, issueId, {
           item: params.item, status: params.status,
           ...(params.proof !== undefined ? { proof: params.proof } : {}),
+          quote: params.quote, typed: typedNow.get(session)?.texts,
         });
         if (result.closed) noteClosedIssue(session, result.targetIssue || issueId);
         currentIssue.set(session, issueId);
@@ -1637,12 +1646,21 @@ function start(pi: ExtensionAPI): void {
       const userTyped = ["interactive", "rpc"].includes(event.source) && opensIssue(text) &&
         !PEER_NOTE_INPUT.test(text) && !/^\s*\[agent-msg\s/i.test(text);
       if (userTyped) turnQuestions.set(session, new Set(sideIssues.get(session)));
-      const released = userTyped ? releaseUserHeld(ctx.cwd, session) : 0;
-      if (released) absorbAllSessionChecklists(ctx.cwd, session);
-      const previousWork = resolveCurrentWork(ctx.cwd, session, currentIssue.get(session));
-      const bareContinue = /^\s*(?:(?:ok|okay|yes|yeah|sure|right|alright)[,\s]+)*(?:please\s+)?(?:go\s+on|go\s+ahead|continue|resume|carry\s+on|keep\s+going|proceed|next)(?:[\s,.:;!-]+(?:please|now|then|with\s+(?:it|that|the\s+rest|the\s+list))?)*[\s.!?]*$/i.test(text);
+      const queued = event.streamingBehavior;
+      if (userTyped && !inChildSession()) {
+        typedNow.set(session, { queued, texts: [...(queued ? typedNow.get(session)?.texts ?? [] : []),
+          { text, at: new Date().toISOString() }] });
+      } else if (!queued) typedNow.delete(session);
+      const bareContinue = userTyped && /^\s*(?:(?:ok|okay|yes|yeah|sure|right|alright)[,\s]+)*(?:please\s+)?(?:(?<go>go(?:\s+(?:on|ahead|for\s+it))?|start)|continue|resume|carry\s+on|keep\s+going|proceed|next)(?:[\s,.:;!-]+(?:please|now|then|with\s+(?:it|that|the\s+rest|the\s+list))?)*[\s.!?]*$/i.exec(text);
+      const released = userTyped ? releaseUserHeld(ctx.cwd, session, text,
+        Boolean(bareContinue && bareContinue.groups?.go && !text.includes("?")),
+        resolveCurrentWork(ctx.cwd, session, currentIssue.get(session))?.issue.id) : undefined;
+      if (released?.freed) absorbAllSessionChecklists(ctx.cwd, session);
+      if (released?.kept.length) stillHeld.set(session, released.kept);
       // A bare "go on" after a hold is the user freeing the held rows, not a new ask.
-      const continueExisting = Boolean(userTyped && released > 0 && bareContinue && previousWork);
+      const goesOn = Boolean(released?.issue && (bareContinue || released.ordered));
+      const previousWork = resolveCurrentWork(ctx.cwd, session, goesOn ? released!.issue : currentIssue.get(session));
+      const continueExisting = Boolean(goesOn && previousWork);
       const admitted = opensIssue(event.text) && !continueExisting;
       const previous = admitted
         ? previousWork
@@ -1650,7 +1668,7 @@ function start(pi: ExtensionAPI): void {
       const question = Boolean(admitted && sideQuestion(event.text));
       const side = Boolean(question && previous && issueHasOpenWork(previous.issue) && !repliedQuestion(previous.issue));
       const work = admitted
-        ? createIssue(ctx.cwd, session, event.text, question ? { carry: false } : {})
+        ? createIssue(ctx.cwd, session, event.text, { typed: userTyped && !inChildSession(), ...(question ? { carry: false } : {}) })
         : (previousWork ?? loadLatestWork(ctx.cwd, session));
       if (!work) return { action: "continue" };
       if (question) {
@@ -1702,6 +1720,7 @@ function start(pi: ExtensionAPI): void {
       const startEvent: any = _event || {};
       if (startEvent.messageType === "custom" || startEvent.message?.customType) {
         const message = startEvent.message || {};
+        typedNow.delete(session);
         rememberTurnOrigin(session, {
           source: "extension", customType: message.customType,
           text: message.content, details: message.details,
@@ -1739,7 +1758,10 @@ function start(pi: ExtensionAPI): void {
         currentIssue.set(session, view.issue.id);
         _event.systemPromptOptions.sections["workforce"] = renderSystemSection(view)
           + "\nUse the question tool when human input is required; a question stops the work-list loop."
-          + "\n" + checklistPrompt(ctx.cwd, session, view.issue.id);
+          + "\n" + checklistPrompt(ctx.cwd, session, view.issue.id)
+          + (stillHeld.has(session) ? "\nThe user's go answers your question. Say in one line of your reply that this is " +
+            "still held and that \"go\" frees it: " + stillHeld.get(session)!.join("; ") : "");
+        stillHeld.delete(session);
         _event.systemPromptOptions.sections["workforce-work-list"] =
           "Show this work list as the first text of your reply, before any next tool call: print\n" +
           "every line below exactly as shown, including the and N more items line, and add no others:\n" +
@@ -1945,6 +1967,11 @@ function start(pi: ExtensionAPI): void {
     }
     try {
       toolCounts.set(session, (toolCounts.get(session) ?? 0) + 1);
+      const answer = event.toolName === "question" ? (event as any).result?.details : undefined;
+      if (answer?.custom && answer.answer) {
+        typedNow.set(session, { ...typedNow.get(session), texts: [...(typedNow.get(session)?.texts ?? []),
+          { text: String(answer.answer), at: new Date().toISOString() }] });
+      }
       const args = toolArgs.get(event.toolCallId) ?? (event as any).args ?? (event as any).input ?? {};
       toolArgs.delete(event.toolCallId);
       // A call that only started an agent, or was refused, is no evidence yet.
@@ -2023,6 +2050,10 @@ function start(pi: ExtensionAPI): void {
     }
     let issueId = currentIssue.get(session);
     const reply = assistantText(event.message);
+    const lastStep = !(event as any).toolResults?.length || ["aborted", "error"].includes((event as any).outcome);
+    const typed = typedNow.get(session);
+    if (typed?.queued && (lastStep || typed.queued === "steer")) delete typed.queued;
+    else if (lastStep) typedNow.delete(session);
     let replyHistoryTargets: Array<{ issueId: string; reply: string }> = [];
     const incomingEntries = Array.isArray(event.entries) ? event.entries.slice() : [];
     const incomingCount = incomingEntries.length;
@@ -2036,9 +2067,6 @@ function start(pi: ExtensionAPI): void {
     // custom messages this handler added when the turn really ends, keeping their text.
     const finishEntries = (): any[] => {
       closedThisTurn.delete(session);
-      if (!["aborted", "error"].includes((event as any).outcome)) {
-        try { noteHeldTurn(ctx.cwd, session); } catch (error) { degrade(ctx, "held_turn", error); }
-      }
       if (!printMode) return event.entries;
       const added = Array.isArray(event.entries) ? event.entries.slice(incomingCount) : [];
       const dropped = added.filter((entry: any) => entry?.type === "custom_message");
@@ -2201,15 +2229,40 @@ function start(pi: ExtensionAPI): void {
           asks((typeof kind === "string" ? hitForKind(kind) : kind)?.sense)) } };
       });
       const askRows = (target: any): any[] => (target?.items ?? []).filter((item: any) =>
-        item && !item.channel && item.ask && (!item.fallback || item.freed));
+        item && !item.channel && item.ask && statusWord(item) !== "superseded" && (!item.fallback || item.freed));
       // The current request is nothing but released rows, each judged on its own when finished.
       const askedNow = workedNow?.row ? [workedNow.row] : askRows(workedNow?.rowIssue ?? issue);
       const onlyReleased = askedNow.some((item) => item.freed && itemDone(item)) &&
         askedNow.every((item) => item.freed);
-      const apart = apartRows(issue);
+      // Nothing is demanded for a row that waits for the user, nor for an open one before the session was
+      // asked whether he holds it: that comes with the loop's next message (HOLD_LINE).
+      // Nor for a request that its rows replaced: only its place is kept, for the numbers of the others.
+      const ownRows = (issue.items ?? []).filter((item: any) =>
+        item && !item.channel && item.ask && statusWord(item) !== "superseded");
+      const noStatus = ownRows.every((item: any) => item.fallback === true);
+      const unasked = Boolean(loop && !loopDisabled && !loop.choiceSent && loop.count < loop.cap) && !workedNow &&
+        !answeredSide && holdUnasked(issue) && !(noStatus && turnQuestions.get(session)?.has(issueId));
+      const waits = workedNow ? [] : ownRows.filter((item: any) => !itemDone(item) && (isUserHeld(item) || unasked));
+      const heldNow = waits.length > 0 && waits.length === ownRows.length;
+      const worked = (rows: any[]) => rows.some((row: any) => !["workforce_done", "question"].includes(row.name));
+      // A reply or a request that ends in a question stops the loop. It still asks when there is work to
+      // judge, or when the gate would send this reply back.
+      const mustAsk = heldNow && unasked && (isHandoff(reply) || /\?\s*$/.test(loop!.prompt || "")) &&
+        (noStatus && worked(evidenceRows) || !gateDisabled && decideGate({ counts: numericCounts, continuation: false,
+          enabled: true, ask: { injected: false, senses: issue.senses ?? [],
+            kinds: (issue.kinds ?? []).map((kind: any) => hitForKind(kind)).filter(Boolean) as any[] } }).block);
+      // Once the user has freed rows of this message, the ones that were done or checked before ask
+      // for nothing, and a freed one that is still open only for what this turn has opened for it.
+      const past = workedNow || openFallbackCount(issue) ? [] : askRows(issue).filter((item) =>
+        item.freed && !(releaseUnchecked(item) && itemDone(item)));
+      const met = (sense: any) => numericCounts[sense] > 0;
+      const begun = past.filter((item) => !itemDone(item)).map((item) => ({
+        senses: (item.senses ?? []).filter(met),
+        kinds: (item.kinds ?? []).filter((kind: any) => met((typeof kind === "string" ? hitForKind(kind) : kind)?.sense)) }));
+      const apart = [...new Set([...apartRows(issue), ...past, ...(heldNow ? [] : waits)])];
       if (apart.length) {
         // Nothing may be demanded for these: go on with what else the message asked.
-        const items = askRows(issue).filter((item) => !isApart(issue, work.asks, item.ask));
+        const items = askRows(issue).filter((item) => !apart.includes(item) && !isApart(issue, work.asks, item.ask));
         const ask = items.map((item) => item.ask).join("\n");
         // A row without own tags keeps those of the message that none of these rows brought.
         const ended = mergeTags(apart);
@@ -2217,11 +2270,13 @@ function start(pi: ExtensionAPI): void {
           senses: (issue.senses ?? []).filter((sense: any) => !ended.senses.includes(sense)) };
         const tags = mergeTags(items.filter((item) => !item.freed).map((item) =>
           item.kinds?.length || item.senses?.length ? item : rest));
-        issue = { ...issue, ...tags, items, ask, askFull: ask };
+        issue = { ...issue, ...tags, items, ask, askFull: ask,
+          // Its finished rows are judged on this reply, though the message still has open ones.
+          ...((past.length || waits.length) && !issueIsAnswered(issue) ? { answerDigest: replyDigest(reply) } : {}) };
         work = { ...work, issue, asks: { ...work.asks, prompt: ask, promptFull: ask, items } };
       }
-      const turnTags = mergeTags([bareCarryOnly ? {} : rowTagChoice(workedNow?.row, issue.kinds, issue.senses),
-        ...released.map((entry) => entry.tags)]);
+      const turnTags = mergeTags([bareCarryOnly || heldNow ? {} : rowTagChoice(workedNow?.row, issue.kinds, issue.senses),
+        ...begun, ...released.map((entry) => entry.tags)]);
       const rowStarts = rowEvidenceStarts.get(session) ?? new Map<string, number>();
       rowEvidenceStarts.set(session, rowStarts);
       const fullIssueAskNow = issueAskFull(issue, work.asks);
@@ -2578,7 +2633,8 @@ function start(pi: ExtensionAPI): void {
           return { entries: finishEntries() };
         }
       }
-      if (!answeredSide) {
+      const plannedHeld = Boolean(loop?.planned) && loopRows().some((row) => row.ask === loop!.planned && isUserHeld(row.item));
+      if (!answeredSide && (!heldNow || released.length || (loop?.planned && !plannedHeld))) {
         markReminderDue(ctx.cwd, session, issueId);
         const key = `${session}.${issueId}`;
         const claim = claimTrips({ reply, evidence: evidenceRows, injected: Boolean(issue.injected),
@@ -2590,18 +2646,18 @@ function start(pi: ExtensionAPI): void {
         const trips = claim.trips.filter((trip: string) =>
           trip !== "stuck" || (webToolActive && !askRowWidened));
         const stuckClaim = webToolActive && !askRowWidened ? claim.stuck : null;
-        const worked = workedNow;
         const gateUnused = unusedForAsk(fullAskFor(issue, work.asks,
-          worked?.rowAsk || loop?.planned || fullIssueAskNow || work.asks?.prompt || issue.ask || ""));
+          workedNow?.rowAsk || loop?.planned || fullIssueAskNow || work.asks?.prompt || issue.ask || ""));
         const gateTags = turnTags;
         const gateKinds = gateTags.kinds.map((kind: any) =>
           typeof kind === "string" ? hitForKind(kind) : kind).filter(Boolean) as any[];
         const askForGate: any = { injected: Boolean(issue.injected), senses: gateTags.senses,
           kinds: gateKinds.concat(gateTrips(trips)),
           ...(stuckClaim ? { blocker: stuckClaim } : {}) };
-        const line = asksLine(work.asks.prompt || issue.ask || "", reply);
+        const line = heldNow ? "" : asksLine(work.asks.prompt || issue.ask || "", reply);
         const gateSkipped = skipGateTurn.delete(session);
-        const promise = unfinished(reply, { running });
+        // "I will delete it when you say go" is no promise to hold the session to.
+        const promise = waits.length ? null : unfinished(reply, { running });
         if (promise) {
           appendTuiEntry(ctx, WHY_ENTRY_TYPE, whyEntryData("gate",
             "reply promised work and ended: " + oneLine(promise)));
@@ -2681,7 +2737,7 @@ function start(pi: ExtensionAPI): void {
         }
         if (!gateDisabled && !gateSkipped && !limitStop) {
           // The plan turn names its row and intended action before work starts.
-          if (loop && loop.phase === "plan" && loop.planned && reply.trim()) {
+          if (loop && loop.phase === "plan" && loop.planned && !plannedHeld && reply.trim()) {
             const bad = planCheck(reply, loop.planned);
             if (bad) {
               appendTuiEntry(ctx, WHY_ENTRY_TYPE, whyEntryData("gate",
@@ -2718,7 +2774,7 @@ function start(pi: ExtensionAPI): void {
         const planTurn = Boolean(loop && loop.phase === "plan" && loop.planned);
         const releasedOutcome = await judgeReleased();
         if (releasedOutcome) return releasedOutcome;
-        if (!juryDisabled && !planTurn && !onlyReleased) {
+        if (!juryDisabled && !planTurn && !onlyReleased && !heldNow) {
           let targetWork = { issue, asks: work.asks };
           let targetId = issueId;
           let rowOptions: { rowAsk?: string; rowStatus?: string; rowKinds?: any[]; rowSenses?: any[] } = {};
@@ -2751,7 +2807,7 @@ function start(pi: ExtensionAPI): void {
           if (outcome.continue) return { entries: outcome.entries, continue: true };
         }
       } else {
-        // The gate never runs on a side question's turn; the released rows' jurors do.
+        // The gate never runs on the turn of a side question or a held request; the released rows' jurors do.
         const releasedOutcome = await judgeReleased();
         if (releasedOutcome) return releasedOutcome;
       }
@@ -2791,6 +2847,12 @@ function start(pi: ExtensionAPI): void {
           try { updateQueueItem(ctx.cwd, session, workRow, (item: any) => {
             item.tries = (item.tries || 0) + 1;
           }); } catch (error) { degrade(ctx, "queue_item", error); }
+          const since = rowStarts.get([workRow.issue, String(workRow.ask || "")].join("\n")) ?? 0;
+          if (workRow.untouched && !workRow.item.freed && !worked(evidenceRows.slice(since))) {
+            // Asked, and it neither began nor gave a status: that is not pushed a second time.
+            (loop.passedHandled ??= []).push(workedKey);
+            loop.still = 0;
+          }
         }
         if (moved) {
           const at = passed.indexOf(workedKey);
@@ -2809,7 +2871,7 @@ function start(pi: ExtensionAPI): void {
         return { entries: finishEntries() };
       }
       let queueWork = workable(rows, {
-        current: issueId, prompt: loop.prompt || "", passed,
+        current: issueId, prompt: mustAsk ? "" : loop.prompt || "", passed,
         running: loop.count > 0, wrote: wrote(),
       });
       if (loop.planned && !news && queueWork[0]?.ask !== loop.planned) {
@@ -2820,7 +2882,7 @@ function start(pi: ExtensionAPI): void {
           queueWork = queueWork.filter((row: any) => row !== planned);
         }
       }
-      const waiting = rows.filter((row: any) => row.rank === WAITING && row.status !== "standing")
+      const waiting = rows.filter((row: any) => row.rank === WAITING && !["standing", "held"].includes(row.status))
         .map((row: any) => modelRowName(row));
       const blockedOwn = rows.filter((row: any) => row.rank === WAITING && row.status === "blocked");
       loop.blockedHandled ??= [];
@@ -2844,12 +2906,15 @@ function start(pi: ExtensionAPI): void {
         mark: (row: any) => " (mark it with workforce_done { \"item\": " +
           JSON.stringify(row.ask) + ", \"status\": \"done\", \"proof\": \"<commit, file or run>\" })",
         reply, running, done: loop.count, cap: loop.cap, enabled: true, planned: loop.planned,
-        resumePrompt: loop.prompt || fullAskFor(issue, work.asks, work.asks?.prompt || issue.ask || ""),
+        resumePrompt: queueWork[0]?.untouched ? issueAskFull(loadIssue(ctx.cwd, session, queueWork[0].issue)) : "",
+        unasked: mustAsk,
       });
+      let handed: any[] = wl.continue && !wl.choice ? wl.batch ?? [wl.item] : [];
       if (!closedWithNoWork && !wl.continue && !busy && !queueWork.length && freshBlocked.length) {
         // Hand a blocked row out once more before the session ends; if it still waits on the
         // user or the outside world, main must say so plainly to the user.
         for (const row of freshBlocked) loop.blockedHandled!.push(rowKey(row));
+        handed = freshBlocked;
         const names = freshBlocked.map((row: any) => modelRowName(row));
         const asks = freshBlocked.map((row: any) => String(row.ask));
         wl = {
@@ -2869,6 +2934,7 @@ function start(pi: ExtensionAPI): void {
         // Every remaining open row was already marked passed. Hand each out once more; if a
         // row still does not move, main must name it and why to the user, then the loop stops.
         for (const row of freshPassed) loop.passedHandled!.push(rowKey(row));
+        handed = freshPassed;
         loop.still = 0;
         const names = freshPassed.map((row: any) => modelRowName(row));
         const asks = freshPassed.map((row: any) => String(row.ask));
@@ -2894,6 +2960,14 @@ function start(pi: ExtensionAPI): void {
         loop.planned = "";
         refreshWorkforceUi(ctx, session, issueId);
         return { entries: finishEntries() };
+      }
+      for (const id of new Set(handed.map((row: any) => row.issue))) {
+        const owner = loadIssue(ctx.cwd, session, id);
+        const asks = holdUnasked(owner);
+        if (!asks && !(owner.typed && handed.some((row: any) => row.issue === id && row.item.fallback && !row.item.freed))) continue;
+        if (asks) noteHoldAsked(ctx.cwd, session, id);
+        if (!wl.reason!.includes(HOLD_LINE)) wl.reason += HOLD_LINE;
+        if (id !== issueId && !handed[0].item.fallback) wl.reason += " His message was: " + issueAskFull(owner);
       }
       loop.count += 1;
       loop.result = false;
@@ -3019,7 +3093,8 @@ function start(pi: ExtensionAPI): void {
         try {
           const message = ownPrompt("workforce", trimmed);
           // The work list takes the request as if it was typed without the command.
-          await receiveInput({ source: "interactive", text: trimmed }, ctx, `/workforce ${trimmed}`);
+          await receiveInput({ source: "interactive", text: trimmed,
+            streamingBehavior: ctx.isIdle?.() === false ? "followUp" : undefined }, ctx, `/workforce ${trimmed}`);
           await pi.sendUserMessage(message, ctx.isIdle?.() === false ? { deliverAs: "followUp" } : undefined);
           if (ctx.hasUI) return;
           // Without a window Pi ends after the command: wait for the answer, which starts a moment later.
@@ -3044,7 +3119,7 @@ function start(pi: ExtensionAPI): void {
     turnQuestions.set(session, new Set(sideIssues.get(session)));
     const work = loadLatestWork(ctx.cwd, session);
     if (work && work.issue.state !== "closed" && !repliedQuestion(work.issue)) return { issueId: work.issue.id, opened: false };
-    const issueId = createIssue(ctx.cwd, session, prompt).issue.id;
+    const issueId = createIssue(ctx.cwd, session, prompt, { typed: true }).issue.id;
     currentIssue.set(session, issueId);
     return { issueId, opened: true };
   }
@@ -3091,7 +3166,7 @@ function start(pi: ExtensionAPI): void {
       const latest = loadLatestWork(ctx.cwd, session);
       // withRequest kept the request that it opened for these words; beside an open one they are a new one.
       const kept = latest?.issue.items.some((item) => !itemDone(item) && oneLine(item.ask) === oneLine(text));
-      const work = latest && kept ? latest : createIssue(ctx.cwd, session, text);
+      const work = latest && kept ? latest : createIssue(ctx.cwd, session, text, { typed: true });
       startRequest(ctx, session, work, text);
       writeQueueFile(ctx.cwd, session, work.issue.id);
       refreshWorkforceUi(ctx, session, work.issue.id);

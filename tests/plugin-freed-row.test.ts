@@ -188,9 +188,9 @@ function driver(host: any, project: string, session: string) {
   const calls = () => jurorCalls(process.env.PWF_TEST_STARTS!);
   const drive = {
     host, project, session, calls,
-    mark: async (item: string, status: string) => {
+    mark: async (item: string, status: string, quote?: string) => {
       const result = await host.tools.get("workforce_done").execute("c-mark",
-        { item, status }, undefined, undefined, host.ctx);
+        { item, status, quote }, undefined, undefined, host.ctx);
       assert.equal(result.isError, undefined, result.content?.[0]?.text);
     },
     say: async (text: string, source = "interactive") => {
@@ -370,7 +370,7 @@ test("a message that clears the evidence does not end the check of a done row: o
     // The row's own message stays the current one after the build note.
     for (const ask of ["acknowledged", HELD_ONE]) {
       const row = ask === HELD_ONE ? HELD_ONE : TOUCH_ROW;
-      const held = await heldSession(t, `freed-ended-${name}-${ask.length}`, ask, ask === HELD_ONE ? [] : [row]);
+      const held = await heldSession(t, `freed-ended-${name}-${ask.length}`, ask, [row]);
       await held.say("yes");
       await held.run();
       await held.mark(row, "done");
@@ -619,35 +619,6 @@ test("a row finished without evidence is still sent back after a message", SLOW,
   assert.match(own[0], /git log --oneline/);
 });
 
-test("fix 1: a message typed in the middle of the first turn lifts no hold", SLOW, async (t) => {
-  const third = "List the parser flags";
-  const ask = `Three jobs: 1. ${TOUCH_ROW}. 2. ${WHY_ROW}. 3. ${third}. Only the first, then stop.`;
-  const between: Record<string, (held: any) => Promise<any>> = {
-    working: (held) => held.run(),
-    aborted: async (held) => { while ((await held.stop("I am on", "aborted")).again); },
-    // The gate sends the reply back, so the turn goes on.
-    continued: async (held) => assert.ok((await held.stop("All done.")).again),
-  };
-  for (const [name, middle] of Object.entries(between)) {
-    const held = await heldSession(t, "freed-middle-" + name, ask, [], false);
-    await middle(held);
-    await held.say("use tabs");
-    await held.rewrite([TOUCH_ROW, WHY_ROW, third].map((row) => ({ ask: row, status: "open" })));
-    const statuses = () => [TOUCH_ROW, WHY_ROW, third].map((row) => held.row(row)?.status);
-    assert.deepEqual(statuses(), ["open", "waiting: user", "waiting: user"], name);
-    // Now rows are held, so the next message frees them.
-    await held.say("go on");
-    assert.deepEqual(statuses(), ["open", "open", "open"], name);
-  }
-  // The same for a message that is held as a whole, until a turn has ended under the hold.
-  const whole = await heldSession(t, "freed-middle-whole", HELD_ONE, [], false);
-  await whole.say("use tabs");
-  assert.equal(whole.row(HELD_ONE).freed, undefined);
-  await whole.finish("Held until you write.");
-  await whole.say("go on");
-  assert.ok(whole.row(HELD_ONE).freed);
-});
-
 test("2: rows split out of a held whole message inherit its check", SLOW, async (t) => {
   // By rewriting the checklist, as the model does.
   const file = await heldSession(t, "freed-split-file", HELD_TWO, []);
@@ -668,7 +639,7 @@ test("2: rows split out of a held whole message inherit its check", SLOW, async 
   assert.equal(first.line, TOUCH_LINE);
   assert.equal(first.jurors.filter(judges(TOUCH_ROW)).length, 1);
 
-  const whole = await heldSession(t, "freed-split-whole", HELD_ONE, []);
+  const whole = await heldSession(t, "freed-split-whole", HELD_ONE, [HELD_ONE]);
   await whole.say("yes");
   await whole.run();
   await whole.mark(HELD_ONE, "done");
@@ -769,7 +740,7 @@ test("6: hold words in a message that held nothing release nothing", SLOW, async
   const looked = await heldSession(t, "freed-word-looked", HELD_ONE, []);
   await looked.host.emit("tool_execution_end", { toolCallId: "c-read", toolName: "read", isError: false,
     args: { path: "README.md" }, result: {} });
-  await looked.say("continue");
+  await looked.say("go on");
   assert.ok(looked.row(HELD_ONE).freed);
 });
 
@@ -827,10 +798,13 @@ test("9: the current request keeps its own juror, and each verdict goes to its o
   await held.mark(WHY_ROW, "done");
   process.env.PWF_TEST_VERDICT = "yes";
   const first = await held.stop("The log names the reason.");
-  assert.equal(first.line, "Stop says: WIDEN work + history claim · needed touch/hearing · NOT opened: touch · opened: hearing");
-  assert.deepEqual(first.jurors.map(docketOf), [["hearing"], ["touch"]]);
+  // The request has no status yet, so the session is asked for one before anything is judged about it.
+  assert.equal(first.line, "Stop says: WIDEN history claim · needed hearing · opened");
+  const next = await held.stop("The parser tests were not run.");
+  assert.equal(next.line, "Stop says: WIDEN work claim · needed touch · NOT opened: touch");
+  assert.deepEqual([first, next].map((stop) => stop.jurors.map(docketOf)), [[["hearing"]], [["touch"]]]);
   assert.ok(askOf(first.jurors[0]).includes(WHY_ROW) && !askOf(first.jurors[0]).includes(request));
-  assert.ok(askOf(first.jurors[1]).includes(request) && !askOf(first.jurors[1]).includes(WHY_ROW));
+  assert.ok(askOf(next.jurors[0]).includes(request) && !askOf(next.jurors[0]).includes(WHY_ROW));
   assert.deepEqual(seatsFiled(held.project, held.session, "i1"), [["hearing"]]);
   assert.deepEqual(seatsFiled(held.project, held.session, "i2"), [["touch"]]);
   const second = await held.stop("The parser tests were not run.");
@@ -840,6 +814,7 @@ test("9: the current request keeps its own juror, and each verdict goes to its o
   const history = await heldSession(t, "freed-history");
   await history.say("Yes, and run the parser tests.");
   process.env.PWF_TEST_VERDICT = "no";
+  await history.stop("I begin.");
   await history.stop("An earlier parser reply.");
   process.env.PWF_TEST_VERDICT = "yes";
   await history.run();
@@ -1155,4 +1130,106 @@ test("a row without own tags keeps those of its message when another row is left
   await held.mark(TOUCH_ROW, "done");
   await held.say(BUILD_NOTE);
   assert.equal((await held.stop("Noted.")).line, "Stop says: WIDEN incident claim · needed hearing · NOT opened: hearing");
+});
+
+const LOADER = "Rename the loader in src/load.py";
+
+const NEEDS: Record<string, { job: string; command: string; kind: string }> = {
+  touch: { job: LOADER, command: "pytest -q tests/test_load.py", kind: "work" },
+  hearing: { job: WHY_ROW, command: "git log --oneline", kind: "history" },
+};
+const needLine = (sense: string, opened = true) => `Stop says: WIDEN ${NEEDS[sense].kind} claim · needed ${sense} · ` +
+  (opened ? "opened" : "NOT opened: " + sense);
+
+for (const word of ["go", "go on"]) for (const marked of [false, true]) {
+  const by = `"${word}", ${marked ? "marked by the model" : "unmarked"}`;
+  const quote = "Hold this until I say go";
+  const label = `need-${word.replace(" ", "-")}-${marked}-`;
+
+  test(`${by}: the line and the docket name what a freed whole message needs`, SLOW, async (t) => {
+    for (const [sense, { job, command }] of Object.entries(NEEDS)) for (const done of [true, false]) {
+      const held = await heldSession(t, label + "whole-" + sense + done, `Hold this until I say go. ${job}`, [], false);
+      if (marked) await held.mark(job, "held", quote);
+      await held.finish("Held until you say go.");
+      await held.say(word);
+      await held.run(command);
+      if (done) await held.mark(job, "done");
+      const stop = await held.stop("The work is finished.");
+      assert.equal(stop.line, needLine(sense), sense + done);
+      assert.ok(!stop.types.includes("workforce-gate-correction"), stop.text);
+      if (done) assert.deepEqual(stop.jurors.map(docketOf), [[sense]]);
+    }
+  });
+
+  if (!marked) continue;
+  test(`${by}: the line and the docket name what a freed part needs, not the part done before`, SLOW, async (t) => {
+    for (const [sense, { job, command }] of Object.entries(NEEDS)) {
+      const other = NEEDS[sense === "touch" ? "hearing" : "touch"];
+      const start = async (name: string) => {
+        const held = await heldSession(t, label + "part-" + sense + name, `${other.job}. Hold this until I say go: ${job}`, [], false);
+        await held.rewrite([{ ask: other.job, status: "open" }, { ask: job, status: "held", quote }]);
+        await held.run(other.command);
+        await held.mark(other.job, "done");
+        await held.finish("That part is finished.");
+        assert.equal(held.row(job).status, "held");
+        await held.say(word);
+        assert.equal(held.row(job).status, "open");
+        return held;
+      };
+      const finished = await start("done");
+      await finished.run(command);
+      await finished.mark(job, "done");
+      const stop = await finished.stop("The work is finished.");
+      assert.equal(stop.line, needLine(sense));
+      assert.deepEqual([stop.types, stop.jurors.map(docketOf)], [[], [[sense]]]);
+
+      // Work on it that is not marked as finished yet.
+      const begun = await start("begun");
+      await begun.run(command);
+      const half = await begun.stop("The work is under way.");
+      assert.equal(half.line, needLine(sense));
+      assert.ok(!half.types.includes("workforce-gate-correction"), half.text);
+
+      // Finished without the channel: only this row's is asked for.
+      const without = await start("without");
+      await without.mark(job, "done");
+      const sent = await without.stop("The work is finished.");
+      assert.equal(sent.line, needLine(sense, false));
+      // Missing work alone sends no reply back, missing history does.
+      if (sense === "hearing") assert.deepEqual(sent.types, ["workforce-gate-correction"]);
+    }
+  });
+
+  test(`${by}: a turn that frees a row and works on another is not asked for the freed one`, SLOW, async (t) => {
+    for (const [sense, { job }] of Object.entries(NEEDS)) {
+      const worked = sense === "touch" ? "hearing" : "touch";
+      const other = NEEDS[worked];
+      const held = await heldSession(t, label + "other-" + sense, `${other.job}. Hold this until I say go: ${job}`, [], false);
+      // The model's file is the last thing written before the user's word.
+      await held.rewrite([{ ask: other.job, status: "open" }, { ask: job, status: "held", quote }]);
+      await held.say(word);
+      assert.equal(held.row(job).status, "open", sense);
+      await held.run(other.command);
+      await held.mark(other.job, "done");
+      const stop = await held.stop("The other part is finished.");
+      assert.equal(stop.line, needLine(worked));
+      assert.ok(!stop.types.includes("workforce-gate-correction"), stop.text);
+      assert.deepEqual(stop.jurors.map(docketOf), [[worked]]);
+      assert.equal(askOf(stop.jurors[0]).includes(job), false, "nor is its text judged");
+      assert.equal(held.row(job).status, "open");
+    }
+  });
+}
+
+test("a message beside a held row is asked for its own channel only", SLOW, async (t) => {
+  const held = await heldSession(t, "need-new", `Hold this until I say go. ${WHY_ROW}`, [], false);
+  await held.mark(WHY_ROW, "held", "Hold this until I say go");
+  await held.finish("Held until you say go.");
+  await held.say(LOADER);
+  assert.equal(loadSessionIssues(held.project, held.session).length, 2);
+  await held.run(NEEDS.touch.command);
+  await held.mark(LOADER, "done");
+  const stop = await held.stop("The loader is renamed.");
+  assert.equal(stop.line, needLine("touch"));
+  assert.ok(!stop.types.includes("workforce-gate-correction"), stop.text);
 });
