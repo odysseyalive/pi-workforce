@@ -76,7 +76,7 @@ def shape(text, version):
 def place(address):
     """Host and path of a repository's address: the same for https and for ssh."""
     scheme, _, rest = address.strip().rpartition("://")
-    rest = re.sub(r"\A[^/@]*@", "", rest)
+    rest = re.sub(r"\A[^/]*@", "", rest)
     if not scheme:
         rest = rest.replace(":", "/", 1)
     return re.sub(r"(\.git)?/*\Z", "", re.sub("//+", "/", rest)).lower()

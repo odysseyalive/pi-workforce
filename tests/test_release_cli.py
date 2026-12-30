@@ -1243,7 +1243,7 @@ class WrapWhereAPushGoes(WrapCase):
         sys.path.insert(0, os.path.join(ROOT, "pwf", "bin"))
         self.addCleanup(sys.path.remove, sys.path[0])
         from release_engine import place
-        same = {place(text) for text in ("https://github.com/Own/thing.git", "https://token@github.com/own/thing/",
+        same = {place(text) for text in ("https://github.com/Own/thing.git", "https://token@github.com/own/thing/", "https://me:p@ss@github.com/own/thing",
                                          "git@github.com:own/thing.git", "ssh://git@github.com/own/thing")}
         self.assertEqual({"github.com/own/thing"}, same)
         for other in ("https://gitlab.com/own/thing", "git@github.com:own/thing2", "http://github.com:81/own/thing"):
