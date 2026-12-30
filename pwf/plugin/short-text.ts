@@ -219,8 +219,16 @@ export function firstPromptSentence(value: unknown): string {
   const line = text.split("\n").map((part) => screenText(part).trim()).find(Boolean) ?? "";
   if (!line) return "";
   const cleaned = stripLeadingItemCode(line);
-  const match = cleaned.match(/^(.+?[.!?])(?=\s|$)/);
-  return match ? match[1] : cleaned;
+  // A list stands in one line here. The dot of "1." ends no sentence when a "2." follows, nor does that of
+  // each next number; a sentence that ends in a number ends there.
+  let next = /^1[.)]\s/.test(line) ? 2 : 1;
+  for (const { index } of cleaned.matchAll(/[.!?](?=\s|$)/g)) {
+    if (!index) continue;
+    const number = /(?:^|\s)(\d{1,3})\.$/.exec(cleaned.slice(Math.max(0, index - 4), index + 1))?.[1];
+    if (Number(number) !== next || (next === 1 && !/\s2\.\s/.test(cleaned.slice(index)))) return cleaned.slice(0, index + 1);
+    next += 1;
+  }
+  return cleaned;
 }
 
 /** Stored short agent description with held work-list row and first prompt sentence fallbacks. */

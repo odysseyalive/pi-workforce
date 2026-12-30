@@ -153,6 +153,9 @@ function start(pi: ExtensionAPI): void {
   const agentListStates = new Map<string, AgentListState>();
   const agentEditorBindings = new Map<string, AgentListEditorBinding>();
   const agentOverlays = new Map<string, AgentOverlayController>();
+  /** How many lines the panel had. Under an open view it gets no shorter: Pi would then draw the whole
+   * page again and drop what the terminal held from before it started. */
+  const panelHeights = new Map<string, number>();
   const agentDrafts = new Map<string, Map<string, string>>();
   const mainPromptNotices = new Map<string, Map<string, MainPromptNotice>>();
   let mainPromptSequence = 0;
@@ -1033,13 +1036,12 @@ function start(pi: ExtensionAPI): void {
         } else {
           ctx.ui.setWidget(AGENT_LIST_WIDGET, undefined);
         }
-        if (!view || (!panelHasWork(view, session, liveForPanel) && !notice)) {
-          ctx.ui.setWidget("workforce", undefined);
-        } else {
-          const lines = renderWidget(view);
-          if (notice) lines.push(screenText(notice));
-          ctx.ui.setWidget("workforce", lines);
-        }
+        const lines = view && (panelHasWork(view, session, liveForPanel) || notice) ? renderWidget(view) : [];
+        if (lines.length && notice) lines.push(screenText(notice));
+        // Pi leaves out a line that is empty, so these hold a code that shows nothing.
+        while (overlayOpen && lines.length < (panelHeights.get(session) ?? 0)) lines.push("\x1b[0m");
+        panelHeights.set(session, lines.length);
+        ctx.ui.setWidget("workforce", lines.length ? lines : undefined);
         agentOverlays.get(session)?.requestRender();
       }
       return view;
@@ -3538,6 +3540,7 @@ function start(pi: ExtensionAPI): void {
     activeTools.delete(session);
     liveAgents.delete(session);
     agentListStates.delete(session);
+    panelHeights.delete(session);
     sessionContexts.delete(session);
     currentIssue.delete(session);
     asksWrites.clear();

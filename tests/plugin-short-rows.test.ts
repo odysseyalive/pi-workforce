@@ -192,6 +192,21 @@ test("an untitled work list omits the word untitled from the panel and visible l
   assert.doesNotMatch(visible, /untitled/i);
 });
 
+test("the number of a list item ends no sentence, and a sentence that ends in a number does", () => {
+  for (const [text, first] of [
+    ["Do these two things: 1. Fix the login page 2. Update the docs", "Do these two things: 1. Fix the login page 2. Update the docs"],
+    ["1. Fix the login page 2. Update the docs", "Fix the login page 2. Update the docs"],
+    ["Do these: 1. Fix the login page. 2. Update the docs.", "Do these: 1. Fix the login page."],
+    ["Upgrade the parser to version 12. Then run the tests.", "Upgrade the parser to version 12."],
+    ["Move the parser to version 1. Then run the tests.", "Move the parser to version 1."],
+    ["Set the limit to 2. Then run the tests.", "Set the limit to 2."],
+    ["1. Set the limit to 30. Then run the tests.", "Set the limit to 30."],
+    ["Do both: 1. Fix a 2. Set b to 7. Then rest", "Do both: 1. Fix a 2. Set b to 7."],
+    ["Build version 1.2.3 now. Then rest.", "Build version 1.2.3 now."],
+  ]) assert.equal(firstPromptSentence(text), first);
+  assert.equal(shortRowText(undefined, "P1A 1. Inspect fixture 2. Report result"), "P1A 1. Inspect fixture 2. Report result");
+});
+
 test("fallback without short derives a short row from old rows, prompts and peer messages", { concurrency: false }, (t) => {
   const { project } = isolated(t);
   assert.equal(shortRowText(undefined, "I1: Fix the widget. Then do more."), "Fix the widget.");
