@@ -281,6 +281,21 @@ class Changes(unittest.TestCase):
                     self.block = block
         self.each(check)
 
+    def test_a_zone_that_the_host_refuses_leaves_the_shell_open(self):
+        def check(tmp):
+            if "unknown zone" not in self.block:
+                return
+            stub = os.path.join(tmp, "bin", "date")
+            os.mkdir(os.path.dirname(stub))
+            with open(stub, "w") as handle:
+                handle.write("#!/bin/sh\nexit 1\n")
+            os.chmod(stub, 0o755)
+            before = self.state(tmp)
+            out = self.run_block(tmp, PATH=os.path.dirname(stub) + os.pathsep + os.environ["PATH"])
+            self.assertEqual("unknown zone: America/New_York; nothing written\nshell still open\n", out)
+            self.assertEqual(before, self.state(tmp))
+        self.each(check)
+
     def test_each_skill_says_what_to_do_after_a_stop(self):
         for path in self.FILES:
             with open(os.path.join(ROOT, path), encoding="utf-8") as handle:

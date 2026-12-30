@@ -36,8 +36,8 @@ A zone the host does not know is refused rather than passed through: `TZ=Nonsens
    ```bash
    F="${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/timezone"; L=; for p in "${F%/*/*}" "${F%/*}" "$F"; do [ -L "$p" ] && L=$p; done
    ZONE='America/New_York'
-   if [ -n "$L" ]; then echo "stop: $L is a link; nothing written"; else
-     TZ="$ZONE" date +%Z >/dev/null 2>&1 || { echo "unknown zone: $ZONE"; exit 1; }
+   if [ -n "$L" ]; then echo "stop: $L is a link; nothing written"
+   elif ! TZ="$ZONE" date +%Z >/dev/null 2>&1; then echo "unknown zone: $ZONE; nothing written"; else
      mkdir -p "${F%/*}"; printf '%s\n' "$ZONE" > "$F"
    fi
    ```
