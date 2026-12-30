@@ -1,10 +1,49 @@
 # OpenCode Workforce parity tracker
 
-*Status: RECONCILED and census-closed (2026-12-27). All OpenCode 0.6.0 audit mechanisms are ported with adapted tests; bridge/map remain native Pi adaptations; the live e2e-proof-mcp browser proof is recorded as `P11.BROWSER`.*
+*Status after 1.5.1: the 2026-12-27 census is closed; the gap under "Open" below remains. The sections after "Current state" are a dated record.*
+
+## Current state
+
+Compared with OpenCode Workforce 0.7.0 on 2026-12-28. Its 0.8.x releases have not been compared.
+
+### Open
+
+| Gap | State |
+|---|---|
+| Handoff origin without git | A handoff that arrives with a project without git, or whose git has no index file, counts as written here, so nobody is asked (`tracked` in `pwf/bin/handoff_engine.py`). One that is reached through a link does not: it loads only with the user's yes. |
+
+### Closed since the comparison, or missing from it
+
+| Area | Where and test |
+|---|---|
+| Incident judges | `incidentJurors`, called in `pwf/plugin/index.ts`; `tests/plugin-jury-incident.test.ts`. |
+| Blocks marked immutable | `pwf/plugin/directives.ts`; `tests/plugin-directives.test.ts`. Stricter than the source: the markers are protected too. Shell commands are not covered, as in the source. |
+| Turn budget and resume | `pwf/plugin/subagent.ts`; `tests/plugin-subagent-stepcap.test.ts`, `tests/plugin-agent-resume.test.ts`. |
+| Where a handoff came from | `pwf handoff origin` (`pwf/bin/handoff_engine.py`); `tests/test_handoff_cli.py`. The case without git is open above. |
+| `/wrap` publishes | `pwf/commands/wrap.md`, `pwf release --state` and `--ready`; `tests/test_release_cli.py`, `tests/e2e/wrap-prompt.test.ts`. What Pi adds is in the "Release/wrap" row under "Reconciliation closure". |
+| Memory ledger | `pwf memory`, `pwf/plugin/memory.ts`; `tests/plugin-memory.test.ts`, `tests/test_memory_cli.py`. Only for Pi's own `.pi/workforce/memory.json`; see "Memory ledger" below. |
+| Whose code is in a file | `pwf/plugin/code-origin.ts`; `tests/plugin-code-origin.test.ts`. |
+| Only the user or the session closes a typed request | `tests/plugin-side-question.test.ts`, `tests/plugin-final-close.test.ts`; text in `pwf/references/work-list.md`, "What closes a request". |
+| Gate on tool rounds; `planned` kept after a work step | `pwf/plugin/index.ts` returns before the gate when the response ran tools, and clears `loop.planned` on a work step. `tests/plugin-worklist-live.test.ts` ("the gate waits for the finished reply and does not judge a tool round", "a row that stays open after its work step is planned again"). |
+
+### Deliberately different
+
+| Difference | Reason and test |
+|---|---|
+| A session shows and works only its own rows. The queue first came from the unreleased OpenCode branch `worklist-queue`, not from 0.7.0, and also showed quiet sessions' rows. | User decision: other work moves by handoff. `tests/plugin-own-rows.test.ts`. |
+| The line on a stale handoff (`pwf/plugin/stale.ts`) gives facts, not an order to update; it omits the current HEAD and handoffs that came with the project. | A prompt that changes with every commit is paid for anew; a project's handoff is not ours to update. `tests/plugin-stale-handoff.test.ts`. |
+| The plugin also closes a request that a handoff or blueprint command opened and that got no row. | The command opened it, not the user's words. `tests/plugin-handoff-command.test.ts`. |
+| The continuation cap choice is sent once; the source repeats it. | A reply that ignores it must not keep the session running. `tests/plugin-workflow.test.ts`. |
+| An earlier message of another session that never got rows stays open, and the loop asks the session about it; the source (`track_message` in `issues.js`) closes it when a later message arrives. | A line too many costs a glance; a request closed too early is lost work, and an error, an aborted turn or a side question can leave one unfinished. No test of its own. |
+| A row in an "Issue:" line is numbered by its place in its issue, closed rows counted; the source counts the open ones. | A number that was given out must not come to mean another row. `tests/plugin-row-numbers.test.ts`. |
+| A row can be `held`: the user told the session to wait, and only his own go frees it. The source has no hold. | No text pattern told a hold from ordinary words, so the model marks it, with the user's words as proof. `tests/plugin-worklist-hold.test.ts`. |
+| Only a file with both human and AI lines gets a report on whose lines they are; the source reports every file. | See "Whose code is in a file" below. `tests/plugin-code-origin.test.ts`. |
+| Records are kept out of git by a `.pi/workforce/.gitignore` of their own, and nothing is written through a linked folder of a project; with a link on the way to them there is no work list, gate or jury. | A clone can bring a link that leads out of the project, and records hold the user's words. `tests/plugin-ignore-records.test.ts`, `tests/plugin-linked-folders.test.ts`, `tests/test_linked_folders.py`. |
+| No `/owf`; `/handoff PATH` and `/blueprint load PATH` replace `/workforce-handoff` and `/workforce-blueprint`. | `/owf` was the OpenCode name; the others predate the short names. `tests/plugin-handoff-command.test.ts` ("the old names of the two commands are gone"). |
 
 ## Source of truth
 
-Pi Workforce is a port of `/home/user/lab/opencode-workforce` at version `0.6.0`.
+Pi Workforce is a port of `/home/user/lab/opencode-workforce` at version `0.6.0` (later comparison: see "Current state").
 The OpenCode implementation, its skills, and its tests are the behavioral oracle. Claude
 Workforce is upstream provenance already carried by that project; it is not a competing
 semantic source for this port.
@@ -24,6 +63,8 @@ the port complete, reconcile every applicable row in the OpenCode `plan/conversi
 `plan/mechanism-manifest.md`, and `owf/provenance.md`.
 
 ## Confirmed deviations
+
+*Initial inventory of 2026-12-27; closed by "Reconciliation closure" below.*
 
 | Area | OpenCode Workforce mechanism | Current Pi deviation | Required parity evidence |
 |---|---|---|---|
@@ -128,6 +169,8 @@ the port complete, reconcile every applicable row in the OpenCode `plan/conversi
   work step where OpenCode clears it.
 
 ## Skill, senses, and jury reconciliation — 2026-12-27
+
+*Superseded: these findings, `/wrap` and the release command included, describe Pi before "Reconciliation closure".*
 
 Read-only reconciliation of `owf/skills`, `owf/commands`, `owf/references`, `owf/bin`, and the
 senses/jury runtime against `pwf/`. No source file was modified. This is the skill/review portion of
@@ -251,7 +294,7 @@ OpenCode source file was modified.
 
 | Area | Resolution | Evidence |
 |---|---|---|
-| Command surface | 18 source command markdown files install as `.pi/prompts/*.md` / `<agent>/prompts/*.md`; `/owf`, `/wrap`, `/code-eval`, `/text-eval`, `/security-evaluator`, `/ui-design`, and the rest are available as commands or skills; `/workforce` routes org/skill/release/handoff actions. | `tests/test_payload_parity.py`; Phase 1c E2E |
+| Command surface | 18 source command markdown files install as `.pi/prompts/*.md` / `<agent>/prompts/*.md`; `/wrap`, `/code-eval`, `/text-eval`, `/security-evaluator`, `/ui-design`, and the rest are available as commands or skills; `/workforce` routes org/skill/release/handoff actions. | `tests/test_payload_parity.py`; Phase 1c E2E |
 | Handoff skill, schema, rendering, pickup | Full 305-line handoff skill and 211-line blueprint skill ported; source schema/renderer in `handoff.ts`; `pwf handoff check|render|load` covers validation, ordered rows, decisions blocked, duplicate load, tracked refusal, replacements, and legacy fallback; session-start job/handoff discovery in `heal.ts`. | `tests/test_handoff_cli.py`; `tests/plugin-workflow.test.ts` |
 | Blueprint workflow | Source blueprint authoring/tracking/revising skill plus loader; plan-only contract and one-row-per-step rules copied. | `tests/test_payload_parity.py`; `tests/plugin-workflow.test.ts` |
 | Checklist authority and statuses | Empty checklist file + fallback pointer row; session-written decomposition; forward/late mark absorption on input and turn end; independent statuses; stale row reconciliation via `liveItems`; no blanket gate closure. | `tests/plugin-request-rows.test.ts`; `tests/plugin-worklist-parity.test.ts`; `tests/plugin-checklist.test.ts` |
@@ -265,6 +308,8 @@ OpenCode source file was modified.
 | Timezone | Pi-native project `.pi/workforce/timezone` file validated and injected into shell calls by the extension. | `tests/plugin-timezone.test.ts` |
 
 ## Host command and audit port — 2026-12-27 (continuation)
+
+*Its list of parts still to port was closed by "Audit census and browser proof closure".*
 
 Continued the remaining mechanism census with the host commands named in the handoff. The
 following source-derived modules now live under `pwf/audit/` and are exercised by adapted
@@ -325,7 +370,7 @@ map helper; the source bridge's `.opencode/` writes are forbidden in Pi (native 
 the fact is recorded in `pwf/platform.md` as `P11.BROWSER`, and `tests/test_browser_proof.py`
 guards the record.
 
-Remaining handoff work: fill the release note's cost/measured sections, verify the full
+Remaining handoff work at that date (releases have been cut since): fill the release note's cost/measured sections, verify the full
 suite on the release commit, and cut the release (no push until explicitly authorized).
 
 ## Work-list duplicate/continuation and visible senses/jury — 2026-12-27
@@ -349,7 +394,8 @@ installed E2E, and 152 Node tests passing.
 **Changed 2026-12-29, decision of the user:** the port also showed the rows of quiet sessions. A
 session now shows and works only its own rows; other sessions' work moves here through a handoff.
 
-Ported the queue behaviour from `opencode-workforce` 0.7.0 / the agreed worklist-queue spec:
+Ported the queue behaviour from the agreed spec on the `opencode-workforce` branch `worklist-queue`
+(`9112f34`, not part of 0.7.0):
 
 - `pwf/plugin/queue.ts` builds one queue over the current session and quiet ended sessions
   (24h), orders working/current/user/handoff/peer/earlier/waiting rows, shows the first five

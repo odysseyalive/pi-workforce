@@ -4,7 +4,7 @@ Read `plan/pi-workforce.md` in full before acting. It is the build plan, invaria
 
 ## Where things stand
 
-- **Source-of-truth correction (2026-12-27): this is a port of `~/lab/opencode-workforce` 0.6.0, and its mechanisms must not be redesigned.** The existing phases are Pi host implementation evidence, not semantic parity proof. Read `plan/opencode-parity.md`; its confirmed command, work-tree, handoff, blueprint, gate, and continuation deviations are open.
+- **Source-of-truth correction (2026-12-27): this is a port of `~/lab/opencode-workforce` 0.6.0, and its mechanisms must not be redesigned.** The existing phases are Pi host implementation evidence, not semantic parity proof. Read `plan/opencode-parity.md`: "Current state" says what is open, closed and deliberately different; the deviations confirmed on that date are closed.
 - **Phases 0–5 are implemented on Pi 1.10.0.** Source-parity reconciliation for the skill/command payload, senses/gate/seating/jury runtime, request decomposition, and agent/peer work-list rows is implemented on 2026-12-27; see `plan/opencode-parity.md` § Reconciliation closure. Phase 0 probes (P00–P10) remain green: 35 measured PASS facts, 0 FAIL, 2 explicit UNAVAILABLE limits. See `pwf/platform.md` and `tests/probes/evidence/`.
 - **Phase 1:** project/user installer, ownership-checked atomic work tree, deterministic channels, one-correction gate, question UI, handoff/blueprint, 25-cap plan/work loop. Evidence: `tests/e2e/evidence/phase1a`, `phase1b`, `phase1c`.
 - **Phase 2:** child spawner, handbook discovery, inherited model/thinking, depth/tool scoping, spawn rows, read-only juror/no cap, canary, step cap. Evidence: `tests/e2e/evidence/phase2/result.json`.

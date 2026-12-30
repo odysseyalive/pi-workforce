@@ -257,6 +257,42 @@ test("promise, asks, plan, and gate continuations stay model-only; Stop lines st
   assert.match(gateCorrection.content, /Stop hook reported a problem/);
 });
 
+test("the gate waits for the finished reply and does not judge a tool round", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  process.env.PI_WORKFORCE_GATE = "on";
+  const host = await createHost(t, project, "ses-tool-round");
+  await host.emit("input", { source: "interactive", text: "Verify the build." });
+  await host.emit("turn_end", turnEnd("Ready.")); // no status yet: the session is asked for one first
+  const gated = async (toolResults: any[]) => {
+    const event = { ...turnEnd("It is done."), toolResults };
+    const result = await host.emit("turn_end", event);
+    return customEntries(result, event).map((entry) => entry.customType);
+  };
+  assert.deepEqual(await gated([{ toolName: "read", content: [] }]), [], "a tool round is not judged");
+  assert.deepEqual(await gated([]), ["workforce-gate-correction"], "the same reply without tools is");
+});
+
+test("a row that stays open after its work step is planned again", { concurrency: false }, async (t) => {
+  const { project } = isolated(t);
+  const session = "ses-plan-again";
+  const host = await createHost(t, project, session);
+  await host.emit("input", { source: "interactive", text: "Implement the pump and the valve." });
+  const issueId = loadLatestWork(project, session)!.issue.id;
+  const rows = [{ ask: "Implement the pump", status: "open" }, { ask: "Implement the valve", status: "open" }];
+  await writeChecklistRows(host, project, session, issueId, rows, "rows-first");
+  const step = async (text: string) => {
+    const event = turnEnd(text);
+    const result = await host.emit("turn_end", event);
+    return customEntries(result, event).find((entry) => entry.customType === "workforce-loop")?.content ?? "";
+  };
+  assert.match(await step("Ready."), /PLAN THIS ASK.*Implement the pump/);
+  assert.match(await step("Plan: implement the pump."), /The ask you planned is: Implement the pump/);
+  // The work step finds another row, so the pump is not passed over and comes first again.
+  await writeChecklistRows(host, project, session, issueId,
+    [...rows, { ask: "Implement the hose", status: "open" }], "rows-more");
+  assert.match(await step("The pump needs a hose."), /PLAN THIS ASK.*Implement the pump/);
+});
+
 test("work-list UI clears when there is no tracked work", { concurrency: false }, async (t) => {
   const { project } = isolated(t);
   const host = await createHost(t, project, "ses-empty");
