@@ -78,6 +78,8 @@ Only the user's own word frees it:
 `go` can be meant for something else: a question of yours is open on the list, the turn before asked him something
 or spoke of a go for other work, or it was cut off, by him or by an error. That go leaves the rows held. The next
 `go` frees the rows that were named to him then, unless he typed anything else in between.
+Right after a message that asked for nothing but the wait, `go` counts at once when your reply asks no question
+and says nothing but that this work waits ("Held. Say go and I delete the old branch.").
 
 When a go leaves rows held, you are told so with that message. Do what the go was for, and tell him in one line
 that they are still held and that "go" frees them. In that turn the plugin refuses to open them, and it puts the

@@ -1683,8 +1683,8 @@ function start(pi: ExtensionAPI): void {
       const released = userTyped ? releaseUserHeld(ctx.cwd, session, text, go,
         resolveCurrentWork(ctx.cwd, session, currentIssue.get(session))?.issue.id, Boolean(queued)) : undefined;
       if (released?.freed) absorbAllSessionChecklists(ctx.cwd, session);
-      // What he took back out of Pi's queue, he did not say.
-      if (!queued || ctx.hasPendingMessages?.() === false) stillHeld.delete(session);
+      // What he took back out of Pi's queue, he did not say, and what he typed after a go can correct it.
+      if (!queued || userTyped && !go || ctx.hasPendingMessages?.() === false) stillHeld.delete(session);
       if (released?.left || go && queued) stillHeld.add(session);
       // A go or a bare "continue" that goes on with a request is not a new ask.
       const goesOn = Boolean(released?.issue && (bareContinue || released.ordered));

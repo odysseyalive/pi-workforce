@@ -758,6 +758,28 @@ const OFFERS = ["I can also fix the parser if you like.", "Tell me if you want t
   "Confirm and I will fix the parser.", 'Reply "yes" to fix the parser.', "OK to proceed.", "If that's fine, I'll fix it next.",
   "Fix it now, or leave it for later: your choice."];
 
+// Replies right after the hold: after these the first "go" counts.
+const ACKNOWLEDGED = ["Held. Say go and I'll delete the old branch.", "Held. Say go and I start.", "Held. Let me know when to start.",
+  "Understood. I won't delete the old branch until you say go.", "Okay, on hold. Just say go when you're ready.", "Got it. Waiting for your go.",
+  "Noted: nothing happens until you say **go**.", "I've marked it as held. I'm not deleting anything before your go-ahead.",
+  "Sure, I'll wait. Tell me when to go.", 'Parked. Say "go" and the deletion starts.', "The old branch stays untouched until you give me the go.",
+  "I'll keep the branch as it is and won't proceed without your go.", "Acknowledged. The task is paused until you confirm with go.",
+  "Understood, I'm holding off. Say the word whenever you want it deleted.", "Will do: I leave it alone and wait for your go.",
+  "OK, I'll hold off on deleting the old branch until you say go.", "Held. I'll delete it as soon as you say go.",
+  "Holding. Nothing has been deleted. Say go to start.", "Understood, I'm not going to delete it yet. Say go when you're ready.",
+  "Marked as held on the work list. It starts when you say go.", "Okay. I'm standing by for your go.", "Alright, waiting for your go.",
+  "Held. Let me know when you want me to go ahead.", "No problem, I'll hold this. Say go and I'll take care of it.",
+  "On hold. I'll run the deletion once you say go.", "Held. Ping me with go when it's time."];
+// After these it is left once: they offer something else, or say more than that the work waits.
+const OFFERED = ["Held. While it is on hold, say go and I'll fix the broken README link.", "Held. Say go and I'll fix the parser until then.",
+  "Held. Let me know if you want the parser branch renamed meanwhile.", "Held. Waiting on that; say go if I should start on the parser.",
+  "Held. Say go and I'll delete the release branch.", "Held. Say go and I'll fix the parser.",
+  "Held. The release branch is stale. Say go and I'll delete it.", "Held. The README link is broken. Say go and I'll do it.",
+  "Held. Say go and I'll delete the old branches.", "Held. Say go and I'll delete all the old ones.", "Held. Say go and I'll start with `parser.py`.",
+  "Held. Say go and I hold the deploy as well.", "Held. Until then I can tag the old branch, say go.", "Held. Say go and I delete the old branch of the fork.",
+  // These are about the hold, and cost one more go all the same.
+  "Held. Shall I wait for your go?", "Held. The branch has two commits that are not merged. Say go and I'll delete it."];
+
 test("a longer go never frees held work, also not right after the hold (H1, H4)", SERIAL, async (t) => {
   const replies = [...OFFERS, "Held.", "Held. Shall I wait for your go?", "I leave it. The README link is broken. Want me to fix it?",
     "Tell me and I will put the old branch on hold.", "Say go and I will delete all the old ones."];
@@ -903,6 +925,20 @@ test("nothing typed while a turn runs frees a held row: he is told with it, and 
     other.host.ctx.hasPendingMessages = () => true;
     await other.reply("The guide is written.");
     assert.equal(other.toldNow, 0);
+    // A correction behind the go, both sent: nothing is named, so the next go is a first one. An agent's message is none.
+    const both = await start("both");
+    await both.input("[agent-msg from=pi-dev] The build is green.", "interactive", how);
+    await both.input("no, wait, keep that held", "interactive", how);
+    await both.reply("The guide is written.");
+    both.kept.user("no, wait, keep that held");
+    assert.equal(both.toldNow, 0);
+    await both.end("It stays held. Shall I commit the guide?");
+    assert.match(await both.say("go"), TOLD);
+    assert.equal(both.status(HELD), "held");
+    const peer = await start("peer");
+    await peer.input("[agent-msg from=pi-dev] The build is green.", "interactive", how);
+    await peer.reply("The guide is written.");
+    assert.equal(peer.toldNow, 1);
   }
 });
 
@@ -940,6 +976,25 @@ test("a first go is left when it can be for something else, and the word never n
     assert.equal(d.status(HELD), status, reply);
     await d.end(reply);
     if (status === "held") await d.say("go");
+    assert.equal(d.status(HELD), "open", reply);
+  }
+  for (const [at, reply] of ACKNOWLEDGED.entries()) {
+    const d = await drive(t, "ses-tries-ack-" + at);
+    await d.say(HELD);
+    await d.done(HELD, "held", QUOTE);
+    await d.end(reply);
+    await d.say("go");
+    assert.equal(d.status(HELD), "open", reply);
+  }
+  for (const [at, reply] of OFFERED.entries()) {
+    const d = await drive(t, "ses-tries-offer-" + at);
+    await d.say(HELD);
+    await d.done(HELD, "held", QUOTE);
+    await d.end(reply);
+    assert.match(await d.say("go"), TOLD, reply);
+    assert.equal(d.status(HELD), "held", reply);
+    await d.end(reply);
+    await d.say("go");
     assert.equal(d.status(HELD), "open", reply);
   }
   // Not when that message asked for more than the wait.
