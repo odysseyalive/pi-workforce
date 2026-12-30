@@ -19,14 +19,15 @@ const SAFE = ["--no-pager", ...["core.fsmonitor=false", "safe.bareRepository=exp
 const KEPT = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"];
 const MAX_OUTPUT = 16 * 1024 * 1024;
 export const MAX_READ = 5 * 1024 * 1024;
+const MAX_REFS = 256 * 1024 * 1024; // more than two million refs
 
 /** The program and the arguments that start git with at most 1 GiB of memory (`ulimit` counts in KiB). It
  * reads some files of a .git whole, a ref for one, and one that a project brings can be without an end.
- * Without a shell, or where the system does not hold to such a limit, git runs as it is. With the settings a
- * big pack is mapped in parts and a big index read by one thread, or an honest repository would not fit. */
+ * The limit counts what a program writes to (`-d`), as in `pwf/audit/__init__.py`: node and git-lfs reserve
+ * far more, and git maps a big pack. What git maps and reads whole has a check of its own in `readable`.
+ * Without a shell, or where the system does not hold to such a limit, git runs as it is. */
 export function gitCall(args: string[]): [string, string[]] {
-  const all = ["-c", "core.packedGitWindowSize=32m", "-c", "core.packedGitLimit=256m", "-c", "index.threads=1", ...args];
-  return existsSync("/bin/sh") ? ["/bin/sh", ["-c", 'ulimit -v 1048576 2>/dev/null; exec git "$@"', "git", ...all]] : ["git", all];
+  return existsSync("/bin/sh") ? ["/bin/sh", ["-c", 'ulimit -d 1048576 2>/dev/null; exec git "$@"', "git", ...args]] : ["git", args];
 }
 
 /** The settings of every call at a root. */
@@ -66,7 +67,8 @@ export function gitPath(folder: string, path: string): string {
 }
 
 /** False where git would read a file whole that can be without an end: `commondir`, or a list of other
- * object folders, which can name further lists. The memory limit does not hold on every system. */
+ * object folders, which can name further lists. The memory limit does not hold on every system, and it does
+ * not count `packed-refs`, which git maps: that one may be of any size that a real project has. */
 export function readable(root: string): boolean {
   const there = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
   const named = (file: string, folder: string, start = ""): string => {
@@ -82,7 +84,8 @@ export function readable(root: string): boolean {
     // In a worktree or a submodule .git is a file that names the folder; a worktree's names the common one.
     if (!statSync(folder).isDirectory()) folder = named(folder, root, "gitdir: ");
     if (there(join(folder, "commondir"))) folder = named(join(folder, "commondir"), folder);
-    return !there(join(folder, "objects", "info", "alternates"));
+    const refs = statSync(join(folder, "packed-refs"), { throwIfNoEntry: false });
+    return !there(join(folder, "objects", "info", "alternates")) && (refs?.size ?? 0) <= MAX_REFS;
   } catch { return false; }
 }
 

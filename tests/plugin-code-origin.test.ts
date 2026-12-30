@@ -541,13 +541,13 @@ async function withGit(body: string, run: (bin: string) => Promise<void>) {
 }
 
 /** The same, and it notes the limit that each git was started with. */
-const NOTES = 'ulimit -v >> "$bin/limits"\n';
+const NOTES = 'ulimit -d >> "$bin/limits"\n';
 const limits = (bin: string): string[] => [...new Set(readFileSync(join(bin, "limits"), "utf8").trim().split("\n"))];
 const ONE_GIB = ["1048576"]; // as ulimit counts
 
-// Every git here gets 512 MB at most. Without that limit a case that goes wrong takes many gigabytes.
+// Every git here gets 512 MB at most, and what it maps counts too. Without that a case that goes wrong takes many gigabytes.
 const CAPPED = NOTES + 'ulimit -v 524288 || exit 99\n"$real" "$@" 2> "$bin/err.$$"\ncode=$?\ncat "$bin/err.$$" >&2\n' +
-  'grep -qi "out of memory" "$bin/err.$$" && echo "$*" >> "$bin/full"\nexit $code';
+  'grep -qiE "out of memory|mmap failed" "$bin/err.$$" && echo "$*" >> "$bin/full"\nexit $code';
 const endless = (r: Repo, path: string | Buffer) => symlinkSync("/dev/zero", typeof path === "string" ? join(r.root, path) : path);
 /** A file that says 8 GiB and takes no room. */
 const vast = (r: Repo, path: string) => { writeFileSync(join(r.root, path), ""); truncateSync(join(r.root, path), 8 * 1024 ** 3); };
@@ -587,6 +587,16 @@ const ENDLESS: Record<string, Case> = {
     r.write("\ufffd", "");
     endless(r, Buffer.concat([Buffer.from(r.root + "/"), BYTE]));
     ignoring(r, BYTE);
+  } },
+  "packed refs, a vast file": { set: (r) => vast(r, ".git/packed-refs") },
+  "packed refs of a worktree, a vast file": { set: (r) => {
+    mkdirSync(join(r.root, ".git/worktrees"));
+    renameSync(join(r.root, ".git"), join(r.root, "g"));
+    mkdirSync(join(r.root, "g/worktrees/w"));
+    writeFileSync(join(r.root, "g/worktrees/w/HEAD"), readFileSync(join(r.root, "g/HEAD")));
+    writeFileSync(join(r.root, "g/worktrees/w/commondir"), "../..\n");
+    writeFileSync(join(r.root, ".git"), "gitdir: ./g/worktrees/w\n");
+    vast(r, "g/packed-refs");
   } },
   commondir: { set: (r) => endless(r, ".git/commondir") },
   "commondir with a blank at the end": { set: (r) => { elsewhere(r, ".git/x "); mkdirSync(join(r.root, ".git/x")); r.write(".git/commondir", "x \n"); } },
@@ -684,7 +694,7 @@ test("checks that hold up Pi for long cost their repository the report, once", a
 
 test("git runs without the limit where there is no shell or the system refuses it", (t) => {
   const [program, args] = gitCall(["version"]);
-  const refused = spawnSync("/bin/sh", ["-c", 'ulimit -v 524288; exec "$@"', "sh", program, ...args], { encoding: "utf8" });
+  const refused = spawnSync("/bin/sh", ["-c", 'ulimit -d 524288; exec "$@"', "sh", program, ...args], { encoding: "utf8" });
   assert.match(refused.stdout, /^git version /);
   assert.equal(refused.stderr, "");
   const real = fs.existsSync;
@@ -693,6 +703,12 @@ test("git runs without the limit where there is no shell or the system refuses i
   syncBuiltinESMExports();
   assert.equal(gitCall(["version"])[0], "git");
   assert.equal(gitCall(["version"])[1].at(-1), "version");
+});
+
+test("a program that git starts has room under the limit, also one that reserves a lot", () => {
+  const [program, args] = gitCall(["-c", `alias.x=!'${process.execPath}' -e 'console.log("ran")'`, "x"]);
+  const done = spawnSync(program, args, { cwd: HOME, encoding: "utf8" });
+  assert.equal(done.stdout, "ran\n", done.stderr);
 });
 
 test("a repository with a pack larger than the limit keeps its report", async () => {
@@ -784,7 +800,7 @@ test("the report, the handoff check and the stale line start git with the same s
     assert.notEqual(await say(r, "a.py"), "");
     const report = calls();
     assert.equal(report.length, 1, report.join("\n"));
-    assert.match(report[0], /core\.packedGitLimit=256m .*index\.threads=1 .*core\.fsmonitor=false .*safe\.bareRepository=explicit .*GIT_ALLOW_PROTOCOL= .*GIT_GRAFT_FILE=\S+ .*GIT_NO_LAZY_FETCH=1/);
+    assert.match(report[0], /core\.fsmonitor=false .*safe\.bareRepository=explicit .*GIT_ALLOW_PROTOCOL= .*GIT_GRAFT_FILE=\S+ .*GIT_NO_LAZY_FETCH=1/);
     assert.deepEqual(cameWithRepository(r.root, [job]), []);
     assert.deepEqual(calls(), report);
     assert.match(staleHandoffLine(r.root), /not in the history/);
