@@ -35,7 +35,7 @@ Pi Workforce turns that instinct into a company. One command installs a team, ea
 
 One command, and the same one updates it later. You need [Pi](https://pi.dev), Python 3 and `curl`.
 
-Current release: v1.4.1.
+Current release: v1.5.0.
 
 Linux / macOS:
 ```bash
@@ -197,6 +197,8 @@ Pi doesn't remind you that a handoff is waiting, so you have to say it.
 The model you used comes back too, and a line starting with `Model from the handoff:` tells you so. If you already chose another model, or you're not logged in to that provider, Pi doesn't switch and tells you why.
 
 You can pick up a handoff once. After that, its rows live in the new session. Handoffs are kept in `.pi/workforce/jobs/` and aren't put in git, so they stay on this computer.
+
+Text you put between `<!-- origin: user | immutable: true -->` and `<!-- /origin -->` is left alone by Pi's write and edit tools; shell commands are not checked.
 
 ## Quick start
 
