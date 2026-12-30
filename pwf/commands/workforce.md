@@ -57,7 +57,7 @@ skill that owns it and follow that skill:
 - a code map before searching -> `records-code-map`
 - rules kept in the project memory file -> `reconcile-memory`
 - the time zone commands are shown in -> `timezone`
-- roll the session's commits into a release -> `wrap`
+- commit the session's work, or publish it as a release -> `wrap`
 
 If nothing matches, say what the install can do and stop. Do not invent a capability the manifest
 does not list.

@@ -2389,3 +2389,19 @@ test("in a partial clone a git clean that says nothing is no answer", (t) => {
   git(clone, "clean", "-fdX");
   assert.equal(existsSync(state), false, "the real command removes it");
 });
+
+test("no guard refuses a command of /wrap", { concurrency: false }, async (t) => {
+  const root = isolated(t);
+  const text = readFileSync(join(import.meta.dirname, "..", "pwf", "commands", "wrap.md"), "utf8");
+  const commands = [...text.matchAll(/^ *```bash\n([\s\S]*?)^ *```$/gm)].map((match) => match[1].replace("<patch|minor|major>", "minor"));
+  assert.equal(commands.length, 6, "look, census, draft, write, publish, check");
+  const { handlers, ctx } = guardHarness(root, "session-wrap");
+  for (const command of ["git status --short --untracked-files=all", "git rev-parse --git-path pwf-wrap", "git push", ...commands]) {
+    const result = await handlers.get("tool_call")!({ toolName: "bash", toolCallId: "call-wrap", input: { command } }, ctx);
+    assert.equal(result, undefined, `${command}\n${result?.reason}`);
+  }
+  for (const name of ["note.md", "head", "summary", "lines"]) {
+    const input = { path: `.git/pwf-wrap/${name}`, content: "x" };
+    assert.equal(await handlers.get("tool_call")!({ toolName: "write", toolCallId: "call-draft", input }, ctx), undefined, name);
+  }
+});
