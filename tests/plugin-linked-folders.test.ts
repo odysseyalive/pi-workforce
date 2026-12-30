@@ -134,7 +134,7 @@ async function goesOnWithout(h: Awaited<ReturnType<typeof host>>, project: strin
     await h.command("handoff", JOB);
     if (linked) {
       assert.deepEqual(h.sent, []);
-      assert.match(h.notes.pop()!, /--tracked-ok/);
+      assert.match(h.notes.pop()!, /^pwf handoff: \.pi[/\w-]* is a link, so it may not be from a session here\. .*--tracked-ok/);
       await h.command("handoff", `${JOB} --tracked-ok`);
     }
     assert.equal(h.sent.length, 1);

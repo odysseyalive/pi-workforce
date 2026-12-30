@@ -41,7 +41,7 @@ import { bindReportContext, currentReportContext, reportDegrade, reportNotice } 
 import { DELEGATION_GUIDANCE, registerNestedStepCap, registerSubagentTool, WAITING_ROW_GUIDANCE, type LiveAgentSnapshot } from "./subagent.ts";
 import { registerChildModelCheck } from "./child-model.ts";
 import { registerChildStuckCheck } from "./child-stuck.ts";
-import { appendOwnedJsonl, paths, readBytesNoFollow, readJsonFile, recordsLink, safeId, sha256, tellLinkedFolder, withStateLock, writeOwnedJson } from "./state.ts";
+import { appendOwnedJsonl, linkedFolder, paths, readBytesNoFollow, readJsonFile, recordsLink, safeId, sha256, tellLinkedFolder, withStateLock, writeOwnedJson } from "./state.ts";
 import { causeAskBlocker, claimTrips, evidenceHearing, failedAttempt, failedWebSearch, gateTrips, hasLimitText, hasWebSearchTool, loadThresholds, seat, sampleRate } from "./seating.ts";
 import { declaredHold, unfinished } from "./stop.ts";
 import { initialLoopState, isHandoff, lastTurn, listNews, shouldContinue as shouldContinueQueue, type LastTurn, type LoopState } from "./worklist-continue.ts";
@@ -3201,8 +3201,11 @@ function start(pi: ExtensionAPI): void {
   }
 
   /** The words of `pwf/bin/handoff_engine.py`, which is not asked where there are no rows to load. */
-  const TRACKED_HANDOFF = "pwf handoff: git tracks this handoff, or cannot rule it out, so it may not be from a session here. " +
-    "Ask the user, and load it with --tracked-ok on their yes";
+  const handoffFromElsewhere = (cwd: string, folder: string): string => {
+    const link = linkedFolder(cwd, folder);
+    return `pwf handoff: ${link ? `${relative(cwd, link)} is a link` : "git tracks this handoff, or cannot rule it out"}, ` +
+      "so it may not be from a session here. Ask the user, and load it with --tracked-ok on their yes";
+  };
 
   pi.registerCommand("handoff", {
     description: "Write or pick up a handoff; with the path of one, load its rows onto the work list and go on with it",
@@ -3223,8 +3226,9 @@ function start(pi: ExtensionAPI): void {
         const rows = Boolean(handoff?.folder && existsSync(join(handoff.folder, "items.json")));
         const trackedOk = splitQuoted(text).filter((word) => word === "--tracked-ok");
         if (off && rows && !trackedOk.length && cameWithRepository(ctx.cwd, [handoff!.folder!]).length) {
-          notify(ctx, TRACKED_HANDOFF, "warning"); // what `pwf handoff load` says elsewhere
-          if (handoff!.more) await goOnWithout(ctx, text, TRACKED_HANDOFF);
+          const why = handoffFromElsewhere(ctx.cwd, handoff!.folder!); // what `pwf handoff load` says elsewhere
+          notify(ctx, why, "warning");
+          if (handoff!.more) await goOnWithout(ctx, text, why);
           return;
         }
         const hasRows = !off && rows;

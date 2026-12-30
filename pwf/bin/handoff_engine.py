@@ -337,6 +337,17 @@ def tracked(folder):
     return said[0] != root + "\n" or bool(said[1])  # a name can end with a blank
 
 
+def link_on_the_way(folder):
+    """The first link from the project down to the handoff, named from there, or None."""
+    path = os.path.abspath(folder)
+    at = project = project_of(path) or os.path.dirname(os.path.dirname(path))
+    for name in os.path.relpath(path, project).split(os.sep):
+        at = os.path.join(at, name)
+        if os.path.islink(at):
+            return os.path.relpath(at, project)
+    return None
+
+
 def origin(folder):
     """Say where a job folder comes from. A path that is none gets no answer, but an error."""
     path = os.path.abspath(folder)
@@ -419,9 +430,11 @@ def run(argv):
         return origin(folder)
     # Before the file is read: what is wrong with it is said in its own words.
     if command == "load" and "--tracked-ok" not in argv and tracked(folder):
-        sys.stderr.write("pwf handoff: git tracks this handoff, or cannot rule it out, so "
-                         "it may not be from a session here. Ask the user, and load it "
-                         "with --tracked-ok on their yes\n")
+        link = link_on_the_way(folder)
+        sys.stderr.write("pwf handoff: %s, so it may not be from a session here. Ask the user, "
+                         "and load it with --tracked-ok on their yes\n" % (
+                             "%s is a link" % link if link else
+                             "git tracks this handoff, or cannot rule it out"))
         return 3
     items, wrong = read(folder)
     many = [] if wrong else bundled(items)
