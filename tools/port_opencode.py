@@ -14,6 +14,10 @@ SKILLS = [
     "working-files",
 ]
 
+# The list of review gates and the texts about it. The source writes the mark of a review there, Pi Workforce
+# does not (AGENTS.md, "Review gates"), so a run leaves these three as they are here.
+OURS = ["bin/wf-code-eval", "commands/code-eval.md", "skills/code-evaluator/SKILL.md"]
+
 LITERAL = [
     (".opencode/workforce/", ".pi/workforce/"),
     (".opencode/skills/", ".pi/skills/"),
@@ -92,6 +96,10 @@ def copy_tree(src, dst):
 
 
 def main():
+    ours = {}
+    for name in OURS:
+        with open(os.path.join(DST, name), "rb") as handle:
+            ours[name] = handle.read()
     for skill in SKILLS:
         src = os.path.join(SRC, "skills", skill)
         dst = os.path.join(DST, "skills", skill)
@@ -121,7 +129,7 @@ def main():
             handle.write(text)
     bin_dst = os.path.join(DST, "bin")
     os.makedirs(bin_dst, exist_ok=True)
-    for name in ("wf-code-eval", "wf-map", "wf-memory"):
+    for name in ("wf-map", "wf-memory"):
         with open(os.path.join(SRC, "bin", name), "r", encoding="utf-8") as handle:
             text = rewrite(handle.read())
         dst = os.path.join(bin_dst, name)
@@ -130,6 +138,10 @@ def main():
         os.chmod(dst, 0o755)
     for name in ("task-kinds.json", "thresholds.json"):
         shutil.copyfile(os.path.join(SRC, "data", name), os.path.join(DST, "data", name))
+    for name in OURS:
+        with open(os.path.join(DST, name), "wb") as handle:
+            handle.write(ours[name])
+    print("kept ours: %s" % ", ".join(OURS))
     print("ported skills, references, commands, helpers, data")
 
 

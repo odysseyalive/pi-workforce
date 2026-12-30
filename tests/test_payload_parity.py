@@ -42,6 +42,30 @@ class PayloadParityTests(unittest.TestCase):
         self.assertTrue((ROOT / "pwf" / "skills" / "decompile" / "bin" / "wf-decompile-id").is_file())
         self.assertTrue((ROOT / "pwf" / "skills" / "code-evaluator" / "references" / "guards.md").is_file())
 
+    def test_the_port_tool_keeps_our_list_of_review_gates(self):
+        """Run in a copy, with a source whose every text says that it is the source's."""
+        import os, shutil, subprocess
+        ours = ["bin/wf-code-eval", "commands/code-eval.md", "skills/code-evaluator/SKILL.md"]
+        with tempfile.TemporaryDirectory(prefix="pwf-port-") as tmp:
+            here, source = Path(tmp) / "here", Path(tmp) / "home" / "lab" / "opencode-workforce" / "owf"
+            shutil.copytree(str(ROOT / "pwf"), str(here / "pwf"))
+            shutil.copytree(str(ROOT / "pwf"), str(source))
+            (here / "tools").mkdir()
+            shutil.copy(str(ROOT / "tools" / "port_opencode.py"), str(here / "tools"))
+            (source / "commands" / "workforce.md").rename(source / "commands" / "owf.md")
+            (source / "bin" / "wf-memory").write_text("", encoding="utf-8")
+            theirs = ours + ["bin/wf-map", "commands/wrap.md", "skills/code-evaluator/references/guards.md"]
+            for name in theirs:
+                (source / name).write_text("theirs\n", encoding="utf-8")
+            done = subprocess.Popen([sys.executable, str(here / "tools" / "port_opencode.py")],
+                                    env=dict(os.environ, HOME=str(Path(tmp) / "home")), stdout=subprocess.PIPE)
+            self.assertIn(b"kept ours: bin/wf-code-eval", done.communicate()[0])
+            self.assertEqual(0, done.returncode)
+            for name in theirs:
+                kept = (here / "pwf" / name).read_bytes()
+                self.assertEqual((ROOT / "pwf" / name).read_bytes() if name in ours else b"theirs\n", kept, name)
+            self.assertTrue(os.access(str(here / "pwf" / "bin" / "wf-code-eval"), os.X_OK))
+
     def test_source_skill_procedures_and_row_splitting_are_carried(self):
         handoff = (ROOT / "pwf" / "skills" / "handoff" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("## Pick up", handoff)
