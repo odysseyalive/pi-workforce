@@ -9,8 +9,8 @@ The project's time zone lives in one file, `.pi/workforce/timezone`, as one IANA
 (`America/New_York`, `Europe/Berlin`, `UTC`). The Workforce extension reads that file before
 each shell command and sets `TZ` for that command unless the command already sets its own.
 
-A zone the host does not know is refused rather than passed through: `TZ=Nonsense/Zone` makes
-`date` print UTC on glibc, which looks like a working setting and is not.
+Step 3 writes only a zone that the host's zone database holds. Do not test a name with `date`: with
+`TZ=Nonsense/Zone` it shows the time in UTC and exits 0, which looks like a working setting and is not.
 
 ## Steps
 
@@ -31,16 +31,21 @@ A zone the host does not know is refused rather than passed through: `TZ=Nonsens
    that **none** removes the setting.
 
 3. **Apply.** Validate the name, write the one file, then read it back. For **none**, remove the
-   file. Never write `TZ=Nonsense/Zone`; validate with the host's own zone database:
+   file. The name counts when the host's zone database has a zone file of that name:
 
    ```bash
    F="${PI_WORKFORCE_PROJECT_DIR:-$PWD}/.pi/workforce/timezone"; L=; for p in "${F%/*/*}" "${F%/*}" "$F"; do [ -L "$p" ] && L=$p; done
-   ZONE='America/New_York'
+   ZONE='America/New_York'; K=
+   for d in "${TZDIR:-/usr/share/zoneinfo}" /etc/zoneinfo /usr/share/lib/zoneinfo; do [ "$(head -c 4 "$d/$ZONE" 2>/dev/null)" = TZif ] && K=1; done
+   case "$ZONE" in *[!A-Za-z0-9_+/-]*) K=;; esac
    if [ -n "$L" ]; then echo "stop: $L is a link; nothing written"
-   elif ! TZ="$ZONE" date +%Z >/dev/null 2>&1; then echo "unknown zone: $ZONE; nothing written"; else
+   elif [ -z "$K" ]; then echo "unknown zone: $ZONE; nothing written"; else
      mkdir -p "${F%/*}"; printf '%s\n' "$ZONE" > "$F"
    fi
    ```
+
+   `unknown zone` for a name that is right means that this host has no zone database (often a package
+   named `tzdata`), and then `TZ` does nothing here: tell the user.
 
    For **none**:
 

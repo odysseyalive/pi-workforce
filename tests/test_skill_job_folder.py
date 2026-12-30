@@ -208,6 +208,9 @@ class Changes(unittest.TestCase):
                             self.project = os.path.join(tmp, "a project")
                             self.outside = os.path.join(tmp, "outside")
                             os.mkdir(self.outside)
+                            os.makedirs(os.path.join(tmp, "zones", "America"))
+                            with open(os.path.join(tmp, "zones", "America", "New_York"), "wb") as handle:
+                                handle.write(b"TZif2")
                             for name, text in self.KEEP.items():
                                 file = os.path.join(self.project, name)
                                 os.makedirs(os.path.dirname(file), exist_ok=True)
@@ -223,7 +226,8 @@ class Changes(unittest.TestCase):
 
     def run_block(self, tmp, **more):
         proc = subprocess.Popen(self.shell + [self.block + "\necho shell still open"], cwd=self.project,
-                                env=dict(os.environ, HOME=tmp, PI_WORKFORCE_PROJECT_DIR=self.project, **more),
+                                env=dict(dict(os.environ, HOME=tmp, TZDIR=os.path.join(tmp, "zones"),
+                                              PI_WORKFORCE_PROJECT_DIR=self.project), **more),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         out = proc.communicate()[0]
         self.assertIn("shell still open", out)
@@ -278,19 +282,38 @@ class Changes(unittest.TestCase):
                     self.block = block
         self.each(check)
 
-    def test_a_zone_that_the_host_refuses_leaves_the_shell_open(self):
+    def test_a_zone_that_the_host_does_not_know_is_not_written(self):
+        """`date` takes any name and prints UTC, so the zone database is asked."""
         def check(tmp):
             if "unknown zone" not in self.block:
                 return
-            stub = os.path.join(tmp, "bin", "date")
-            os.mkdir(os.path.dirname(stub))
-            with open(stub, "w") as handle:
-                handle.write("#!/bin/sh\nexit 1\n")
-            os.chmod(stub, 0o755)
-            before = self.state(tmp)
-            out = self.run_block(tmp, PATH=os.path.dirname(stub) + os.pathsep + os.environ["PATH"])
-            self.assertEqual("unknown zone: America/New_York; nothing written\nshell still open\n", out)
-            self.assertEqual(before, self.state(tmp))
+            zones = os.path.join(tmp, "zones")
+            for name, text in (("Asia/Tokyo", b"TZif2\0\0"), ("leapseconds", b"# a list"), ("Odd/a b", b"TZif2"), ("Empty", b"")):
+                os.makedirs(os.path.dirname(os.path.join(zones, name)), exist_ok=True)
+                with open(os.path.join(zones, name), "wb") as handle:
+                    handle.write(text)
+            block = self.block
+            for zone in ("Nonsense/Zone", "Asia", "leapseconds", "Empty", "Odd/a b", "", "../zones/Asia/Tokyo", "Asia/Tokyo"):
+                self.block = block.replace("America/New_York", zone)
+                self.assertNotEqual(block, self.block)
+                before = self.state(tmp)
+                out = self.run_block(tmp)
+                if zone == "Asia/Tokyo":
+                    self.assertEqual("shell still open\n", out)
+                    with open(os.path.join(self.project, ".pi/workforce/timezone")) as handle:
+                        self.assertEqual("Asia/Tokyo\n", handle.read())
+                else:
+                    self.assertEqual("unknown zone: %s; nothing written\nshell still open\n" % zone, out)
+                    self.assertEqual(before, self.state(tmp), zone)
+        self.each(check)
+
+    def test_the_zone_that_the_skill_names_is_known_here(self):
+        if not os.path.isfile("/usr/share/zoneinfo/America/New_York"):
+            self.skipTest("no zone database")
+
+        def check(tmp):
+            if "unknown zone" in self.block:
+                self.assertEqual("shell still open\n", self.run_block(tmp, TZDIR=""))
         self.each(check)
 
     def test_each_skill_says_what_to_do_after_a_stop(self):
