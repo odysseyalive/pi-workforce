@@ -50,7 +50,7 @@ test("the words after /wrap reach the text", { timeout: 120000 }, async (t) => {
     assert.ok(prompt.includes(`Asked for: \`${want}\``), `${typed}: ${prompt.slice(0, 200)}`);
     // Pi fills in $1 and $@; the shell variables must come through as they are.
     for (const line of ['for PWF in "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" .pi/workforce/bin/pwf; do',
-      '"$PWF" release --state', 'READY=$("$PWF" release --ready) || exit 1', 'git tag -a "$T" -m "$MESSAGE" "$C"',
-      'git push --atomic --no-follow-tags --recurse-submodules=check "$REMOTE" $PUSH', "Only patch, minor or major is a yes."]) assert.ok(prompt.includes(line), line);
+      '"$PWF" release --state', 'READY=$("$PWF" release --ready) &&', 'git tag -a "$T" -m "$MESSAGE" "$C"',
+      'git push --atomic --no-follow-tags --recurse-submodules=check "$REMOTE" $(echo "$PUSH")', "Only patch, minor or major is a yes."]) assert.ok(prompt.includes(line), line);
   }
 });

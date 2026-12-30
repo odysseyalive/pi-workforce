@@ -85,22 +85,25 @@ Then do the steps in order, and stop at any step that reports a problem.
    Only patch, minor or major is a yes. Anything else ends the wrap here, with no version written:
    the last choice, any other words, a cancelled question, or no answer.
 
-5. **Write the release** with the answer. This commits `VERSION`, `changes/<version>.md` and the version
+5. **Write the release** with the answer, and with the word on the `draft` line that step 4 printed for the
+   draft you showed: a draft that is another one by now is refused. This commits `VERSION`, `changes/<version>.md` and the version
    lines, nothing else, named as the last release was:
 
    ```bash
    for PWF in "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" .pi/workforce/bin/pwf; do [ -x "$PWF" ] && break; done
    D=$(git rev-parse --git-path pwf-wrap)
-   "$PWF" release --bump <patch|minor|major> --draft "$D" || exit 1
+   "$PWF" release --bump <patch|minor|major> --draft "$D" --shown <word> || exit 1
+   OLD=$(git rev-parse HEAD)
    git add -f --pathspec-from-file="$D/files" &&
      git commit -F "$D/message" --pathspec-from-file="$D/files" || {
        git restore --source=HEAD --staged --worktree --pathspec-from-file="$D/made" &&
          git reset -q --pathspec-from-file="$D/files" &&
-         echo "Not committed: all files are as before."
+         echo "Not committed: all files are as before." ||
+         echo "Not committed, and some files could not be put back: look at git status."
        exit 1
      }
    # What a hook put into the commit is not in the index yet; the next commit would undo it.
-   git reset -q --pathspec-from-file="$D/files" && git read-tree -i -m HEAD~1 HEAD ||
+   git reset -q --pathspec-from-file="$D/files" && git read-tree -i -m "$OLD" HEAD ||
      echo "Committed. What git diff --cached shows now would undo a part of it: tell the user."
    ```
 
@@ -111,19 +114,25 @@ Then do the steps in order, and stop at any step that reports a problem.
 
    ```bash
    for PWF in "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/workforce/bin/pwf" .pi/workforce/bin/pwf; do [ -x "$PWF" ] && break; done
-   READY=$("$PWF" release --ready) || exit 1
-   { read -r T; read -r C; read -r REMOTE; read -r PUSH; read -r MESSAGE; read -r TITLE; read -r NOTE; } <<< "$READY"
+   look() {
+     READY=$("$PWF" release --ready) &&
+       { read -r T; read -r C; read -r REMOTE; read -r PUSH; read -r MESSAGE; read -r TITLE; read -r NOTE; } <<< "$READY"
+   }
+   look || exit 1
    MADE=
-   case "$PUSH" in *refs/tags/*)
-     git rev-parse -q --verify "refs/tags/$T" ||
-       { git tag -a "$T" -m "$MESSAGE" "$C" && MADE=1; } || exit 1 ;;
+   # No tag here yet. The second look gives the tag as an object, so what it saw is what is pushed.
+   case " $PUSH" in *" refs/tags/"*)
+     git tag -a "$T" -m "$MESSAGE" "$C" && MADE=1 && look || {
+       [ -z "$MADE" ] || git tag -d "$T"
+       exit 1
+     } ;;
    esac
-   [ -z "$PUSH" ] || git push --atomic --no-follow-tags --recurse-submodules=check "$REMOTE" $PUSH || {
+   [ -z "$PUSH" ] || git push --atomic --no-follow-tags --recurse-submodules=check "$REMOTE" $(echo "$PUSH") || {
      [ -z "$MADE" ] || git tag -d "$T"
      echo "The push was refused: no release was created."
      exit 1
    }
-   git show "$NOTE" | gh release create "$T" --verify-tag --title "$TITLE" --notes-file -
+   git --no-replace-objects show "$NOTE" | gh release create "$T" --verify-tag --title "$TITLE" --notes-file -
    ```
 
    When something is refused, tell the user why, what has to happen first (get the missing commits,
