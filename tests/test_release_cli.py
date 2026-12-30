@@ -231,7 +231,7 @@ class WrapCase(unittest.TestCase):
 
     def back(self, out):
         """The command that a line gives to take the commit back."""
-        return re.search(r"To take the commit back: (\(cd .*?\)) \(what else was in it stays, staged\)\.", out).group(1)
+        return re.search(r"To take the commit back: (git .*?) \(what else was in it ", out).group(1)
 
     def look(self, ok=True):
         self.assertIn("release --state", self.blocks[0])
@@ -599,7 +599,7 @@ class WrapStops(WrapCase):
 
     def test_a_branch_behind_origin(self):
         self.elsewhere()
-        self.assert_stop("main on origin has commits that are missing here", "git pull --rebase origin main")
+        self.assert_stop("main on origin has commits that are missing here", "First commit or stash", "work pull --rebase origin main")
 
     def test_a_version_that_was_written_and_not_committed(self):
         self.draft()
@@ -690,8 +690,8 @@ class WrapFailures(WrapCase):
             self.sh(tag)
             out = self.publish(ok=False)
             self.assertIn("the local tag v1.0.1 holds words that nobody was shown", out)
-            self.assert_nothing_online("v1.0.1")
-            self.sh(re.search("git tag -d v1.0.1", out).group(0))
+            self.assertEqual((["refs/heads/main"], None), (self.online(), self.created()))
+            self.sh(re.search("Give it another name with: (git .*)", out).group(1))
         self.sh("git tag v1.0.1")
         self.publish()
         self.assert_published()
@@ -699,9 +699,15 @@ class WrapFailures(WrapCase):
     def test_a_local_tag_on_another_commit_is_not_published(self):
         self.write()
         self.sh("git tag v1.0.1 HEAD~1")
-        self.assertIn("git tag -d v1.0.1", self.publish(ok=False))
+        self.assertIn("is not on the release commit", self.publish(ok=False))
         self.assert_nothing_online("v1.0.1")
-        self.assertIn("git tag -d v1.0.1", self.look(ok=False))
+        old = self.sh("git rev-parse v1.0.1")
+        self.sh("git tag v1.0.1-old HEAD")
+        self.sh(re.search("Give it another name with: (git .*)", self.look(ok=False)).group(1), self.top)
+        self.assertEqual("v1.0.1-old\nv1.0.1-old-old", self.sh("git tag"))
+        self.assertEqual(old, self.sh("git rev-parse v1.0.1-old-old"))
+        self.publish()
+        self.assertEqual(["refs/heads/main", "refs/tags/v1.0.1"], self.online())
 
     def the_remote_moved(self, pull):
         self.write()
@@ -961,8 +967,8 @@ class WrapPublishesWhatWasShown(WrapCase):
         self.write()
         self.hook(os.path.join(self.root, ".git"), "pre-commit", None)
         self.commit("later", "later.txt")
-        self.assertIn("Set VERSION back to 1.0.0, as it was before, and commit it.", self.look(ok=False))
-        self.sh("echo 1.0.0 > VERSION && git commit -qam 'the version'")
+        self.sh(self.back(self.look(ok=False)), self.top)
+        self.assertEqual(("1.0.0", True), (self.sh("cat VERSION"), os.path.exists(os.path.join(self.root, "later.txt"))))
         self.look()
 
     def test_the_next_commit_does_not_undo_what_a_hook_put_into_the_release(self):
@@ -1062,7 +1068,9 @@ class WrapPublishesWhatWasShown(WrapCase):
             self.assertIn("is called 'a new release' and holds 1.0.1 in VERSION, and `pwf release` called it 'release 1.0.1'", out)
         self.assertEqual("", self.sh("git tag"))
         self.commit("later", "later.txt")
-        self.assertIn("WARN     the commit", self.look())
+        out = self.look()
+        self.assertIn("WARN     the commit", out)
+        self.assertIn(" revert --no-edit ", self.back(out))
         self.sh("git reset -q --hard HEAD~1")
         self.sh(self.back(self.look(ok=False)))
         self.assertEqual(before, self.tree())
@@ -1155,7 +1163,7 @@ class WrapPublishesWhatWasShown(WrapCase):
         self.assertNotIn("Committed.", self.write())
         self.assertEqual("3", self.sh("git rev-list --count HEAD"))
         out = self.look()
-        self.assertNotIn("take the commit back", out)
+        self.assertIn("work revert --no-edit ", self.back(out))
         self.assertEqual("", self.sh("git status --porcelain"))
         self.shown(out)
         self.publish()
@@ -1199,35 +1207,65 @@ class WrapGivesNoCommandThatLosesWork(WrapCase):
         commit = self.sh("git rev-parse HEAD")
         self.work()
         command = self.back(look())
-        # Typed when one of the files has changes: nothing happens.
-        for change in ("echo 'a paragraph' >> README.md", "git add README.md", "echo more >> README.md",
-                       "git show HEAD:./README.md > README.md"):
+        generated = self.sh("git ls-files generated.txt", self.repository)
+        others = self.state()
+        partly = "echo 'a paragraph' >> README.md && git add README.md && echo more >> README.md"
+        for row, change, back in (
+                ("unstaged", "echo 'a paragraph' >> README.md", False), ("partly staged", partly, False),
+                ("staged and set back in the folder", "echo x >> README.md && git add README.md && "
+                 "git show HEAD:./README.md > README.md", False),
+                ("a mark", "git update-index --assume-unchanged README.md && echo x >> README.md", False),
+                ("the other mark", "git update-index --skip-worktree README.md && echo x >> README.md", False),
+                ("only touched", "touch -d 2001-01-01 README.md", True), ("removed", "rm README.md", True),
+                ("nothing", "true", True)):
             self.sh(change)
             before = self.state(self.readme)
-            self.assertIn("Nothing was taken back", self.sh(command, self.repository, ok=False))
-            self.assertEqual((commit, before), (self.sh("git rev-parse HEAD"), self.state(self.readme)), change)
-            out = look()
-            self.assertNotIn("(cd ", out)
-            self.assertIn("first put the changes in README.md away with: git stash", out)
-        self.sh("git reset -q -- README.md && git checkout -q README.md && echo 'a paragraph' >> README.md && "
-                "git add README.md && echo more >> README.md")
-        before = self.state()
-        self.assertIn("git stash pop --index", look())
-        self.sh("git stash")
-        self.sh(self.back(look()), self.repository)
-        self.assertEqual(self.sh("git rev-parse %s^" % commit), self.sh("git rev-parse HEAD"))
-        self.assertIn(self.sh("git diff --cached --name-only"), ("", "generated.txt"))
-        self.sh("git reset -q && git stash pop --index")
-        self.assertEqual(before, self.state())
-        self.assertEqual("Now: 1.0.0\n\na\n\nb\n\nc\na paragraph", self.sh("git show :./README.md"))
-        self.assertEqual("Now: 1.0.0\n\na\n\nb\n\nc\na paragraph\nmore", self.sh("cat README.md"))
+            for shell in ("bash", "zsh") if shutil.which("zsh") else ("bash",):
+                self.shell = shell
+                self.sh(command, self.repository, ok=back and shell == "bash")
+                self.shell = "bash"
+                if back:
+                    self.assertEqual(self.sh("git rev-parse %s^" % commit), self.sh("git rev-parse HEAD"), row)
+                    self.assertEqual(("1.0.0", "Now: 1.0.0"), (self.sh("cat VERSION"), self.sh("head -1 README.md")), row)
+                    self.assertFalse(os.path.exists(os.path.join(self.root, "changes", "1.0.1.md")), row)
+                    self.assertEqual(others, self.state(), row)
+                    if generated:
+                        self.assertEqual("gen", self.sh("git show :generated.txt", self.repository), row)
+                else:
+                    self.assertEqual((commit, before), (self.sh("git rev-parse HEAD"), self.state(self.readme)), row)
+            if row in ("unstaged", "partly staged"):
+                self.assertIn("To take the commit back, first commit or stash README.md. Then run /wrap again", look())
+            self.sh("git update-index --no-assume-unchanged README.md; git update-index --no-skip-worktree README.md; "
+                    "git reset -q --hard %s && git clean -fdq" % commit)
+            self.work()
+        # He commits what is in the way: then there is a way back too, and it keeps that commit.
+        self.sh("git reset -q --hard && git clean -fdq && echo 'a paragraph' >> README.md")
+        self.assertIn("first commit or stash README.md", look())
+        self.sh("git commit -qam 'a paragraph'")
+        self.sh(command, self.repository, ok=False)
+        self.assertEqual("a paragraph", self.sh("git log -1 --format=%s"))
+        self.sh("echo x > s.txt && git add s.txt")
+        self.assertIn("first commit or stash what is staged", self.look())
+        self.sh("git rm -qf s.txt")
+        self.sh(self.back(self.look()), self.repository)
+        self.assertEqual("Now: 1.0.0\n\na\n\nb\n\nc\na paragraph", self.sh("cat README.md"))
+        self.assertEqual("1.0.0", self.sh("cat VERSION"))
+        self.assertIn("- a paragraph\n", self.step("--bump patch && "))
+
+    def test_what_was_amended_into_a_file_of_the_release_stays(self):
+        self.hook(os.path.join(self.root, ".git"), "pre-commit", "echo gen > generated.txt; git add generated.txt")
+        self.write(lines="README.md:1")
+        self.sh("echo 'a paragraph' >> README.md && git commit -qa --amend --no-edit")
+        self.sh(self.back(self.look()), self.repository)
+        for text in (self.sh("cat README.md"), self.sh("git show :README.md")):
+            self.assertIn("a paragraph", text)
+        self.assertEqual("M  README.md\nA  generated.txt", self.sh("git status --porcelain"))
         self.assertEqual("1.0.0", self.sh("cat VERSION"))
 
     def test_a_release_commit_with_more_in_it(self):
         self.hook(os.path.join(self.root, ".git"), "pre-commit", "echo gen > generated.txt; git add generated.txt")
         self.write(lines="README.md:1")
         self.taken_back(self.look)
-        self.assertEqual("gen", self.sh("cat generated.txt"))
 
     def test_a_project_in_a_folder_of_its_repository(self):
         self.sh("mkdir app && git mv VERSION README.md app && git commit -qm move && git push -q origin HEAD")
@@ -1242,35 +1280,45 @@ class WrapGivesNoCommandThatLosesWork(WrapCase):
         self.taken_back(lambda: self.look(ok=False))
 
     def test_the_command_leaves_all_other_work(self):
+        self.sh("echo older > u.txt && git stash")
         self.write(lines="README.md:1")
         self.sh("git tag v1.0.1 HEAD~1 && git push -q origin v1.0.1 && git tag -d v1.0.1")
         command = self.back(self.look(ok=False))
         self.commit("on top", "top.txt")
         self.work()
         before = self.state()
-        self.assertIn("Nothing was taken back", self.sh(command, ok=False))
+        self.sh(command, ok=False)
         self.assertEqual((before, "on top"), (self.state(), self.sh("git log -1 --format=%s")))
         self.sh("git reset -q --soft HEAD~1")
         self.sh(command, self.repository)
+        self.assertEqual(before, self.state())
+        self.sh(command, ok=False)
         self.assertEqual(before, self.state())
         self.assertEqual("1.0.0", self.sh("cat VERSION"))
         self.assertFalse(os.path.exists(os.path.join(self.root, "changes", "1.0.1.md")))
 
     def test_getting_the_commits_of_someone_else(self):
         self.elsewhere()
-        get = lambda: re.search("Get them with: (if .*; fi) - look at them", self.look(ok=False)).group(1)
+        def get():
+            out = self.look(ok=False)
+            self.assertIn("First commit or stash your changes, if there are any, then get them with: ", out)
+            return re.search("get them with: (git .*?), look at them", out).group(1)
         self.sh("echo older > u.txt && git stash")
-        # Nothing to put away, so the older stash stays where it is.
-        self.sh(get())
-        self.assertEqual("one", self.sh("cat u.txt"))
-        self.assertIn("stash@{0}", self.sh("git stash list"))
-        self.assertIn("other", self.sh("git log --format=%s").splitlines())
-        self.sh("cd ../other && echo c > c.txt && git add . && git commit -qm second && git push -q origin HEAD")
         self.work()
         before = self.state()
-        self.sh(get())
+        self.sh(get(), self.top, ok=False)
         self.assertEqual(before, self.state())
-        self.assertIn("second", self.sh("git log --format=%s").splitlines())
+        self.sh("git reset -q --hard && git clean -fdq")
+        stash = self.sh("git stash list")
+        self.sh(get(), self.top)
+        self.assertEqual((stash, "one"), (self.sh("git stash list"), self.sh("cat u.txt")))
+        self.assertIn("other", self.sh("git log --format=%s").splitlines())
+        # What stands in a merge commit alone is not left out.
+        self.sh("git checkout -q -b side HEAD~1 && echo side > side.txt && git add . && git commit -qm side && git checkout -q main && "
+                "git merge -q --no-commit --no-ff side && echo merged > merged.txt && git add . && git commit -qm merge")
+        self.sh("cd ../other && echo c > c.txt && git add . && git commit -qm second && git push -q origin HEAD")
+        self.sh(get(), self.top)
+        self.assertEqual("merged", self.sh("cat merged.txt"))
         self.look()
 
     def test_a_number_that_was_written_and_not_committed(self):
