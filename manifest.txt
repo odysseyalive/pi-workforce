@@ -138,6 +138,7 @@ pwf/plugin/question.ts	0644
 pwf/plugin/queue.ts	0644
 pwf/plugin/regex-cost.ts	0644
 pwf/plugin/removal-check.ts	0644
+pwf/plugin/report-check.ts	0644
 pwf/plugin/report.ts	0644
 pwf/plugin/seating.ts	0644
 pwf/plugin/session-hooks.ts	0644
