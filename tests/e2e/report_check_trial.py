@@ -320,11 +320,11 @@ def main():
                                         "kept": saw_task_rpc and saw_r1_rpc}
 
             # 4. The corrected report R2 is handed in and delivered to the parent.
-            rows = trial.wait_trace(lambda rs: bool(trial.parent_requests(rs, "PARENT_FINAL R2")),
+            rows = trial.wait_trace(lambda rs: bool(trial.parent_requests(rs, R2_CORE)),
                                     "R2 delivery to parent")
             r2_rows = trial.parent_requests(rows, R2_CORE)
             delivery2_texts = [t for row in r2_rows for t in request_texts(row)
-                               if "Subagent worker (" in t]
+                               if "Subagent worker (" in t and R2_CORE in t]
             rpc_mode["second_delivery_text"] = delivery2_texts[0] if delivery2_texts else ""
             trial.check("rpc: corrected report R2 handed in and delivered to parent",
                         bool(delivery2_texts) and R2_CORE in (delivery2_texts[0] if delivery2_texts else ""))
