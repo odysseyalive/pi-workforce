@@ -30,7 +30,7 @@ function pidNumber(value: unknown): number | undefined {
   return Number.isInteger(pid) && pid > 0 ? pid : undefined;
 }
 
-function pidAlive(value: unknown): boolean {
+export function pidAlive(value: unknown): boolean {
   const pid = pidNumber(value);
   if (pid === undefined) return false;
   try {
@@ -42,7 +42,7 @@ function pidAlive(value: unknown): boolean {
 }
 
 /** Field 22 of /proc/<pid>/stat, matching the sidecars' startTime sampler. */
-function processStartTime(pid: number): number | undefined {
+export function processStartTime(pid: number): number | undefined {
   try {
     const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
     const close = raw.lastIndexOf(")");
@@ -54,6 +54,26 @@ function processStartTime(pid: number): number | undefined {
   } catch {
     return undefined;
   }
+}
+
+function startTimeNumber(value: unknown): number | undefined {
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+/** True only when a stored pid/startTime pair is complete and names a process that no longer runs:
+ * the pid is dead, or its start time differs (the pid was reused). A row without both fields is not gone. */
+export function savedProcessGone(pidValue: unknown, startTimeValue: unknown): boolean {
+  const pid = pidNumber(pidValue);
+  const expected = startTimeNumber(startTimeValue);
+  if (pid === undefined || expected === undefined) return false;
+  if (!pidAlive(pid)) return true;
+  const current = processStartTime(pid);
+  return current !== undefined && current !== expected;
 }
 
 function backgroundAlive(job: any): boolean {
@@ -166,13 +186,11 @@ function subagentsDirectory(): string {
   return process.env.WORKFORCE_SUBAGENTS_DIR || join(tmpdir(), "workforce-subagents");
 }
 
-/** Live machine-wide subagent slots, from the existing agent slot state. Read only: a dead or
- * recycled pid is left out without rewriting the sidecar state. */
-function liveSubagentSlots(): any[] {
-  if (!agentSlotsSidecar()) return [];
+function machineRunningSubagents(): number | undefined {
+  if (!agentSlotsSidecar()) return undefined;
   try {
     const state = readState(join(subagentsDirectory(), "state.json"));
-    if (!state || !Array.isArray(state.active)) return [];
+    if (!state || !Array.isArray(state.active)) return 0;
     return state.active.filter((slot: any) => {
       if (!slot || typeof slot !== "object") return false;
       const pid = pidNumber(slot.pid);
@@ -181,22 +199,10 @@ function liveSubagentSlots(): any[] {
       const current = processStartTime(pid);
       if (current === undefined) return false;
       return Number(slot.startTime) === current;
-    });
-  } catch { return []; }
-}
-
-/** Sessions with a live machine-wide subagent slot. */
-export function liveSubagentSessions(): Set<string> {
-  const sessions = new Set<string>();
-  for (const slot of liveSubagentSlots()) {
-    if (typeof slot.session === "string" && slot.session) sessions.add(slot.session);
+    }).length;
+  } catch {
+    return 0;
   }
-  return sessions;
-}
-
-function machineRunningSubagents(): number | undefined {
-  if (!agentSlotsSidecar()) return undefined;
-  return liveSubagentSlots().length;
 }
 
 function runningSubagents(cwd: string): number {

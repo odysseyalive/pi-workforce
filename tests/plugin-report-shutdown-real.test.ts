@@ -161,6 +161,8 @@ async function runScenario(t: any, scenario: "foreground" | "background", signal
   assert.notEqual(row.state, "returned");
   const rowText = `${row.note ?? ""} ${row.error ?? ""}`;
   assert.ok(rowText.includes(relative), `the row names the report: ${rowText}`);
+  assert.equal(row.pid, main.pid, `the row records the saving pi process pid: ${row.pid} vs ${main.pid}`);
+  assert.equal(Number.isInteger(row.startTime), true, `the row records the saving pi process start time: ${row.startTime}`);
 
   const freshOutput = await startNext(`fresh-${scenario}-${signal.toLowerCase()}`);
   const shown = freshOutput.split("\n").filter((line) => line.includes("undelivered report"));

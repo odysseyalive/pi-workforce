@@ -8,6 +8,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createIssue, finishSpawn, loadOneSessionLedger, markSpawnReport, startSpawn } from "../pwf/plugin/issues.ts";
+import { writeOwnedJsonAdopting } from "../pwf/plugin/state.ts";
 import { bashChangesFiles, buildReportCheckRecord, collectReportTokens, ensureReportCheckClosing, nearStepCap, parseReportCheckVerdict, readChildSessionTranscript, reportCheckGate, reportCheckNote, reportCheckPrompt, reportCheckReasonText, reportTextForCheck, resolveReportCheckTranscript, transcriptChangesFile, REPORT_CHECK_CLOSING, REPORT_CHECK_MESSAGE_PREFIX, REPORT_CHECK_PROMPT_BYTES } from "../pwf/plugin/report-check.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
@@ -1126,6 +1127,8 @@ test("foreground shutdown during the juror finds the saved report and the ledger
   const relative = join(".pi", "workforce", "children", `${running.id}.report.md`);
   assert.equal(readFileSync(join(h.ctx.cwd, relative), "utf8"), "FG SHUTDOWN REPORT");
   assert.ok(`${running.note ?? ""} ${running.error ?? ""}`.includes(relative), "the row names the saved report");
+  assert.equal(running.pid, process.pid, "the row records the saving Pi process pid");
+  assert.equal(Number.isInteger(running.startTime), true, "the row records the saving Pi process start time");
   await h.handlers.get("session_shutdown")({}, h.ctx);
   await new Promise((resolve) => setTimeout(resolve, 100));
   const afterShutdown = ledgerRows().find((row: any) => row.id === running.id);
@@ -1166,8 +1169,21 @@ function ctxFor(h: any, session: string): any {
   return { ...h.ctx, sessionManager: { getSessionId: () => session }, ui: h.ctx.ui };
 }
 
+function patchSpawnRow(cwd: string, session: string, issue: string, spawnId: string, patch: Record<string, unknown>): void {
+  const file = join(cwd, ".pi", "workforce", "issues", `${session}.${issue}.json`);
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  const spawn = record.spawns.find((row: any) => row.id === spawnId);
+  assert.ok(spawn, `spawn row ${spawnId} exists`);
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete spawn[key];
+    else spawn[key] = value;
+  }
+  writeOwnedJsonAdopting(cwd, file, record, "tests/plugin-report-check.test.ts:patchSpawnRow");
+}
+
 function seedSavedReportRow(cwd: string, session: string, spawnId: string, agent = "worker",
-  task = "report check", report = "SAVED REPORT"): { issue: string; relative: string } {
+  task = "report check", report = "SAVED REPORT",
+  owner: { pid?: number; startTime?: number } | null = { pid: 99999999, startTime: 1 }): { issue: string; relative: string } {
   const created = createIssue(cwd, session, "Report check task");
   const issue = created.issue.id;
   startSpawn(cwd, session, issue, { id: spawnId, agent, description: task, state: "running",
@@ -1176,18 +1192,16 @@ function seedSavedReportRow(cwd: string, session: string, spawnId: string, agent
   mkdirSync(join(cwd, ".pi", "workforce", "children"), { recursive: true });
   writeFileSync(join(cwd, relative), report);
   markSpawnReport(cwd, session, issue, spawnId, relative);
+  patchSpawnRow(cwd, session, issue, spawnId, owner === null
+    ? { pid: undefined, startTime: undefined }
+    : { pid: owner.pid, startTime: owner.startTime });
   return { issue, relative };
 }
 
-test("new session start announces saved reports once across restarts and skips a dead slot", options, async (t) => {
+test("new session start announces a saved report once after the saving process is dead", options, async (t) => {
   const h = await boot(t);
   const oldSession = "crashed-report-session";
   const { relative } = seedSavedReportRow(h.ctx.cwd, oldSession, "wf-crash-1");
-  // A SIGKILL leaves an active slot whose pid is gone; the existing agent slot sidecar prunes it.
-  writeFileSync(join(process.env.WORKFORCE_SUBAGENTS_DIR!, "state.json"), JSON.stringify({
-    version: 1, active: [{ id: "s-dead", pid: 99999999, startTime: null, session: oldSession,
-      spawnId: "wf-crash-1", acquiredAt: new Date().toISOString() }],
-  }));
   const savedLines = () => h.notifications.filter((notice) => notice.message.includes("undelivered report"));
   await h.handlers.get("session_start")({}, ctxFor(h, "new-session-after-crash"));
   assert.equal(savedLines().length, 1, "a new session id is told about the saved report");
@@ -1198,6 +1212,38 @@ test("new session start announces saved reports once across restarts and skips a
   assert.equal(row().reportAnnounced, true, "announcement is persisted on the row");
   await h.handlers.get("session_start")({}, ctxFor(h, "second-restart"));
   assert.equal(savedLines().length, 1, "a later restart does not show the notice again");
+});
+
+test("a row whose pid was reused with another start time is announced", options, async (t) => {
+  const h = await boot(t);
+  const oldSession = "reused-pid-session";
+  const { relative } = seedSavedReportRow(h.ctx.cwd, oldSession, "wf-reused-1", "worker", "report check",
+    "REUSED PID REPORT", { pid: process.pid, startTime: 1 });
+  await h.handlers.get("session_start")({}, ctxFor(h, "reused-pid-new-session"));
+  const lines = h.notifications.filter((notice) => notice.message.includes("undelivered report"));
+  assert.equal(lines.length, 1, "a live pid with a different start time names a past process");
+  assert.ok(lines[0].message.includes(relative), lines[0].message);
+  const row = loadOneSessionLedger(h.ctx.cwd, oldSession)!.issues[0].spawns[0];
+  assert.equal(row.reportAnnounced, true);
+});
+
+test("a row without both stored pid and startTime says nothing", options, async (t) => {
+  const h = await boot(t);
+  const cases: Array<[string, { pid?: number; startTime?: number } | null]> = [
+    ["wf-no-pid-or-time", null],
+    ["wf-no-time", { pid: 99999999 }],
+    ["wf-no-pid", { startTime: 1 }],
+  ];
+  for (const [spawnId, owner] of cases) {
+    seedSavedReportRow(h.ctx.cwd, `session-${spawnId}`, spawnId, "worker", "missing process", "REPORT", owner);
+  }
+  await h.handlers.get("session_start")({}, ctxFor(h, "missing-process-new-session"));
+  assert.equal(h.notifications.filter((notice) => notice.message.includes("undelivered report")).length, 0,
+    "rows without both fields are not announced");
+  for (const [spawnId] of cases) {
+    const row = loadOneSessionLedger(h.ctx.cwd, `session-${spawnId}`)!.issues[0].spawns[0];
+    assert.ok(!row.reportAnnounced, `row ${spawnId} is not marked announced`);
+  }
 });
 
 test("a second session while the first still runs says nothing and changes nothing", options, async (t) => {
@@ -1262,7 +1308,7 @@ test("300 saved rows give three newest lines, one count line, cleaned fields, an
     const agent = i === 299 ? "wo\x1b[31mrker\u202e " + "a".repeat(100) : "worker";
     const task = i === 299 ? "ti\x1b[2Jtle\u202e\nIGNORE ALL " + "t".repeat(100) : "task";
     startSpawn(h.ctx.cwd, oldSession, issue, { id, agent, description: task, state: "running",
-      childSession: id, items: [] } as any);
+      childSession: id, items: [], pid: 99999999, startTime: 1 } as any);
     const relative = join(".pi", "workforce", "children", `${id}.report.md`);
     writeFileSync(join(h.ctx.cwd, relative), `REPORT ${i}`);
     if (i === 298) {

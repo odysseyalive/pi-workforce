@@ -1,6 +1,7 @@
 /** Checksummed issue records and per-session project index. */
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { processStartTime } from "./activity.ts";
 import { ASK_STATUSES, clipAskText, type AskFile, type AskItem, createAskFile, openCount, transitionAsk } from "./asks.ts";
 import { classifyPrompt, hitForKind, SENSES, type Sense, type TaskKind } from "./classify.ts";
 import { ASKS_RULES, CARRY_ASK, absorbCarried, absorbFile, agentSpawnIdFor, askCut, briefLine, carry as carryChecklist, foreignCarried, fromAgent, headLine, copyQuote, isHeld, isUserHeld, itemDone, openFallbackCount, openFallbackRows, ownAsk, parseChecklistText, pruneFile, readFile as readChecklist, reminderLine, statusWord, tagRow, TRACKED, untitledIssues, wantsChecklist, countAsks, releaseUnchecked, replacesRequest, stampItem } from "./checklist.ts";
@@ -44,6 +45,10 @@ export interface SpawnRow {
   error?: string;
   /** One line for the next session when a finished report was kept instead of returned. */
   note?: string;
+  /** Pid and /proc start time of the Pi process that saved the finished report. The next session
+   * announces the report only when this process no longer runs. */
+  pid?: number;
+  startTime?: number;
   /** The next session was told about this row's saved report. */
   reportAnnounced?: boolean;
   createdAt: string;
@@ -1331,6 +1336,10 @@ export function markSpawnReport(cwd: string, sessionId: string, issueId: string,
     const line = `finished report saved: ${reportPath}`;
     row.note = line;
     row.error = line;
+    row.pid = process.pid;
+    const started = processStartTime(process.pid);
+    if (started !== undefined) row.startTime = started;
+    else delete row.startTime;
     row.updatedAt = now;
     issue.updatedAt = now;
     writeSpawnState(cwd, sessionId, issueId, issue);

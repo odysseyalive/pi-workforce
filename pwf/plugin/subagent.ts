@@ -11,7 +11,7 @@ import { Type } from "typebox";
 import { agentSlotsSidecar, waitForAgentSlot } from "./agent-slots.ts";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
 import { isRefusedResult } from "./bash-refusal.ts";
-import { liveSubagentSessions } from "./activity.ts";
+import { savedProcessGone } from "./activity.ts";
 import { agentDir } from "./config.ts";
 import { gitAtRoot, gitRoot, readable } from "./git.ts";
 import { jurorGitSettings } from "./guards.ts";
@@ -1575,6 +1575,9 @@ function noticeField(value: unknown, limit = 80): string {
 function savedReportNoticeCandidate(cwd: string, issue: any, row: any): SavedReportNotice | undefined {
   if (!row || row.state === "returned" || row.reportAnnounced) return undefined;
   if (!namesSavedReport(row)) return undefined;
+  // Only a report whose saving Pi process no longer runs is undelivered; a row without both
+  // stored fields (pid and startTime) is never announced.
+  if (!savedProcessGone(row.pid, row.startTime)) return undefined;
   let id: string;
   try { id = safeId(String(row.id ?? "")); } catch { return undefined; }
   const relativePath = join(".pi", "workforce", "children", `${id}.report.md`);
@@ -1595,14 +1598,6 @@ function savedReportNoticeCandidate(cwd: string, issue: any, row: any): SavedRep
     relative: relativePath,
     absolute,
   };
-}
-
-function liveReportSessions(backgroundAgents: Map<string, { ownerSession: string }>,
-  syncAgents: Map<string, { ownerSession: string }>): Set<string> {
-  const live = liveSubagentSessions();
-  for (const entry of backgroundAgents.values()) if (entry.ownerSession) live.add(entry.ownerSession);
-  for (const entry of syncAgents.values()) if (entry.ownerSession) live.add(entry.ownerSession);
-  return live;
 }
 
 function untrackedReportCandidates(cwd: string, rows: SavedReportNotice[]): SavedReportNotice[] {
@@ -3014,8 +3009,6 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           }
         }
         if (!candidates.length) return;
-        const live = liveReportSessions(backgroundAgents, syncAgents);
-        candidates = candidates.filter((candidate) => !live.has(candidate.session));
         candidates = untrackedReportCandidates(cwd, candidates);
         if (!candidates.length) return;
         candidates.sort((left, right) =>
