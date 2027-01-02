@@ -7,7 +7,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createIssue } from "../pwf/plugin/issues.ts";
-import { bashChangesFiles, buildReportCheckRecord } from "../pwf/plugin/report-check.ts";
+import { bashChangesFiles, buildReportCheckRecord, readChildSessionTranscript, reportCheckGate, reportCheckPrompt, resolveReportCheckTranscript, transcriptChangesFile } from "../pwf/plugin/report-check.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 registerHooks({
@@ -61,6 +61,25 @@ const FAKE_PI = [
   "const append = (name, value) => fs.appendFileSync(path.join(dir, name), JSON.stringify(value) + '\\n');",
   "const readJson = (name, fallback) => { try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return fallback; } };",
   "const isJuror = process.env.PI_WORKFORCE_JUROR === '1';",
+  "const writeChildSession = (id, commands) => {",
+  "  const sessionDir = process.env.PI_CODING_AGENT_SESSION_DIR;",
+  "  if (!sessionDir) return;",
+  "  const rows = [{ type: 'session', version: 3, id, timestamp: new Date().toISOString(), cwd: process.cwd() }];",
+  "  let parentId = null;",
+  "  let n = 0;",
+  "  for (const item of commands) {",
+  "    n += 1;",
+  "    const callId = 'call_' + n;",
+  "    const assistantId = 'entry-a-' + n;",
+  "    rows.push({ type: 'message', id: assistantId, parentId, timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'toolCall', id: callId, name: 'bash', arguments: { command: item.command } }] } });",
+  "    parentId = assistantId;",
+  "    const resultId = 'entry-r-' + n;",
+  "    rows.push({ type: 'message', id: resultId, parentId, timestamp: new Date().toISOString(), message: { role: 'toolResult', toolCallId: callId, toolName: 'bash', content: [{ type: 'text', text: item.output || '' }], isError: false } });",
+  "    parentId = resultId;",
+  "  }",
+  "  fs.mkdirSync(sessionDir, { recursive: true });",
+  "  fs.writeFileSync(path.join(sessionDir, '2027-01-02T00-00-00.000Z_' + id + '.jsonl'), rows.map((row) => JSON.stringify(row)).join('\\n') + '\\n');",
+  "};",
   "if (isJuror) {",
   "  const prompt = args[args.length - 1] || '';",
   "  append('juror.jsonl', { prompt });",
@@ -91,7 +110,14 @@ const FAKE_PI = [
   "    const finish = () => {",
   "      if (plan.cut) process.stderr.write('PWF_STEP_CAP_REACHED: step cap reached\\n');",
   "      emit({ type: 'session', id });",
-  "      if (plan.edit !== false) {",
+  "      if (Array.isArray(plan.sessionCommands)) {",
+  "        writeChildSession(id, plan.sessionCommands);",
+  "        plan.sessionCommands.forEach((item, index) => {",
+  "          const callId = 'call_' + (index + 1);",
+  "          emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'toolCall', id: callId, name: 'bash', arguments: { command: item.command } }] } });",
+  "          emit({ type: 'tool_execution_end', toolCallId: callId, toolName: 'bash', result: { content: [{ type: 'text', text: item.output || '' }] } });",
+  "        });",
+  "      } else if (plan.edit !== false) {",
   "        emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'edit', args: { path: 'x.ts' } });",
   "        emit({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'edit', args: { path: 'x.ts' }, result: { content: [{ type: 'text', text: 'ok' }] } });",
   "      }",
@@ -137,17 +163,18 @@ async function boot(t: any) {
     if (/^(PI_WORKFORCE_|PWF_|WORKFORCE_)/.test(key)) delete process.env[key];
   }
   const root = mkdtempSync(join(tmpdir(), "pwf-report-check-"));
-  const [home, agentDir, project, bin, rc, slots] = ["home", "agent", "project", "bin", "rc", "slots"]
+  const [home, agentDir, project, bin, rc, slots, sessions] = ["home", "agent", "project", "bin", "rc", "slots", "sessions"]
     .map((name) => join(root, name));
   const agents = join(agentDir, "workforce", "agents");
-  for (const directory of [home, agents, project, bin, rc, slots]) mkdirSync(directory, { recursive: true });
+  for (const directory of [home, agents, project, bin, rc, slots, sessions]) mkdirSync(directory, { recursive: true });
   writeFileSync(join(agents, "worker.md"),
     "---\nname: worker\ndescription: report check worker\ntools: [read, edit]\nspawn: false\nreadonly: false\nsteps: 10\n---\nWork.\n");
   writeFileSync(join(agents, "juror.md"),
     "---\nname: juror\ndescription: report check juror\ntools: [read]\nspawn: false\nreadonly: true\n---\nJudge.\n");
   writeFileSync(join(bin, "pi"), FAKE_PI, { mode: 0o755 });
   Object.assign(process.env, {
-    HOME: home, PI_CODING_AGENT_DIR: agentDir, WORKFORCE_SUBAGENTS_DIR: slots,
+    HOME: home, PI_CODING_AGENT_DIR: agentDir, PI_CODING_AGENT_SESSION_DIR: sessions,
+    WORKFORCE_SUBAGENTS_DIR: slots,
     PI_WORKFORCE_BG: "off", PI_WORKFORCE_HEAVY: "off", PI_WORKFORCE_GATE: "off",
     PI_WORKFORCE_JURY: "off", PI_WORKFORCE_LOOP: "off", PWF_RC_DIR: rc,
     PATH: bin + ":" + (process.env.PATH || ""),
@@ -211,6 +238,131 @@ test("a long call keeps head and tail, is marked cut, and makes the call list in
   assert.match(short, /every call is listed: yes/);
 });
 
+test("a real child session file gives the complete record and gate full commands and output", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pwf-report-check-session-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sessions = join(root, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const spawnId = "wf-session-report-check-1";
+  const longCommand = "sed -n 1p a; " + "grep -c something file.txt; ".repeat(25) +
+    "python3 -m unittest tests.test_real";
+  const longWrite = "sed -n 1p a; " + "grep -c something file.txt; ".repeat(25) +
+    "echo hi > out.txt; python3 -m unittest tests.test_real > test-output.log";
+  const longOutput = "y".repeat(60000) + "\nRan 77 tests\nOK\n";
+  const calls = [
+    { id: "call_a", command: longCommand, output: "Ran 3 tests\nOK" },
+    { id: "call_b", command: longWrite, output: "" },
+    { id: "call_c", command: "python3 run.py", output: longOutput },
+  ];
+  const rows: any[] = [
+    { type: "session", version: 3, id: spawnId, timestamp: "2027-01-02T00:00:00.000Z", cwd: "/tmp/work" },
+  ];
+  let parentId: string | null = null;
+  calls.forEach((call, index) => {
+    const assistantId = `entry-a-${index}`;
+    rows.push({
+      type: "message", id: assistantId, parentId, timestamp: "2027-01-02T00:00:01.000Z",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: call.id, name: "bash", arguments: { command: call.command } }],
+      },
+    });
+    parentId = assistantId;
+    const resultId = `entry-r-${index}`;
+    rows.push({
+      type: "message", id: resultId, parentId, timestamp: "2027-01-02T00:00:02.000Z",
+      message: {
+        role: "toolResult", toolCallId: call.id, toolName: "bash",
+        content: [{ type: "text", text: call.output }], isError: false,
+      },
+    });
+    parentId = resultId;
+  });
+  writeFileSync(join(sessions, `2027-01-02T00-00-00.000Z_${spawnId}.jsonl`),
+    rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+
+  // Record the same events through the real display transcript path.
+  const transcript = subagent.createAgentTranscript({ spawnId, agent: "coder" } as any);
+  subagent.applyAgentTranscriptEvent(transcript, { type: "session", id: spawnId });
+  calls.forEach((call) => {
+    subagent.applyAgentTranscriptEvent(transcript, {
+      type: "message_end",
+      message: { role: "assistant",
+        content: [{ type: "toolCall", id: call.id, name: "bash", arguments: { command: call.command } }] },
+    });
+    subagent.applyAgentTranscriptEvent(transcript, {
+      type: "tool_execution_end", toolCallId: call.id, toolName: "bash",
+      result: { content: [{ type: "text", text: call.output }] },
+    });
+  });
+  const displayTools = transcript.entries.filter((entry: any) => entry.kind === "tool");
+  assert.equal(displayTools[0].text.includes("tests.test_real"), false, "display call text stays cut");
+  assert.ok(displayTools[2].result.length < 9000, "display result stays cut");
+  assert.equal(displayTools[2].result.includes("Ran 77 tests"), false, "display result loses the end");
+  assert.equal(transcriptChangesFile(transcript), false, "display transcript misses the write at the end");
+  assert.equal(reportCheckGate({
+    agentName: "coder", status: "completed", finalText: "report", transcript, stepCap: 10,
+  }), "no changed file");
+
+  const session = { sessionDir: sessions, childSessionId: spawnId, spawnId };
+  const resolved = readChildSessionTranscript(session);
+  assert.equal(resolved?.source, "session");
+  assert.equal(transcriptChangesFile(resolved), true, "session file sees the long command's write");
+  assert.equal(reportCheckGate({
+    agentName: "coder", status: "completed", finalText: "report", transcript, stepCap: 10, session,
+  }), undefined);
+  const record = buildReportCheckRecord(transcript, "Ran 77 tests pass", session);
+  assert.match(record, /record source: agent session file/);
+  assert.match(record, /every call is listed: yes/);
+  assert.match(record, /tests\.test_real/, "long command's test run at the end is in the record");
+  assert.match(record, /Ran 77 tests/, "60k output's end result is in the record");
+  const firstCall = record.split("\n").find((line) => line.startsWith("C1 CALL")) ?? "";
+  assert.match(firstCall, /shortened/);
+  assert.match(firstCall, /cut/i);
+  const prompt = reportCheckPrompt({
+    spawnId, agent: "coder", firstOrder: "order", report: "Ran 77 tests pass", transcript, session,
+  });
+  assert.match(prompt, /every call is listed: yes/);
+  assert.match(prompt, /tests\.test_real/);
+  assert.match(prompt, /Ran 77 tests/);
+});
+
+test("a missing or unreadable session file falls back to the display transcript and marks the record incomplete", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pwf-report-check-fallback-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sessions = join(root, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const spawnId = "wf-fallback-1";
+  const transcript = subagent.createAgentTranscript({ spawnId, agent: "coder" } as any);
+  const longCommand = "sed -n 1p a; " + "grep -c something file.txt; ".repeat(25) +
+    "python3 -m unittest tests.test_real";
+  subagent.applyAgentTranscriptEvent(transcript, { type: "session", id: spawnId });
+  subagent.applyAgentTranscriptEvent(transcript, {
+    type: "message_end",
+    message: { role: "assistant",
+      content: [{ type: "toolCall", id: "call_a", name: "bash", arguments: { command: longCommand } }] },
+  });
+  subagent.applyAgentTranscriptEvent(transcript, {
+    type: "tool_execution_end", toolCallId: "call_a", toolName: "bash",
+    result: { content: [{ type: "text", text: "Ran 3 tests\nOK" }] },
+  });
+  const session = { sessionDir: sessions, childSessionId: spawnId, spawnId };
+  assert.equal(readChildSessionTranscript(session), undefined);
+  const missing = buildReportCheckRecord(transcript, "tests passed", session);
+  assert.match(missing, /every call is listed: no/);
+  assert.match(missing, /incomplete/i);
+  assert.match(missing, /display transcript/i);
+  assert.match(missing, /C1 CALL bash:/);
+  assert.equal(resolveReportCheckTranscript(transcript, session).source, "display");
+
+  writeFileSync(join(sessions, `2027-01-02T00-00-00.000Z_${spawnId}.jsonl`), "{not json\n");
+  assert.equal(readChildSessionTranscript(session), undefined);
+  const unreadable = buildReportCheckRecord(transcript, "tests passed", session);
+  assert.match(unreadable, /every call is listed: no/);
+  assert.match(unreadable, /incomplete/i);
+  assert.match(unreadable, /display transcript/i);
+});
+
 test("echo with a quoted redirect is not a file change, while a real redirect is", () => {
   assert.equal(bashChangesFiles('echo "a > b"'), false);
   assert.equal(bashChangesFiles("echo 'a > b'"), false);
@@ -233,6 +385,35 @@ test("a resumed agent keeps its first order and reports the resume prompt as new
   assert.match(orderOf(jurors[1].prompt), /ORIGINAL ORDER/, "the retained agent keeps its first order");
   assert.doesNotMatch(orderOf(jurors[1].prompt), /FOLLOW UP/);
   assert.match(jurors[1].prompt.split("## NEWEST MESSAGE TO THE AGENT")[1] ?? "", /FOLLOW UP/);
+});
+
+test("the report check reads the child session file for the gate and record", options, async (t) => {
+  const h = await boot(t);
+  const longCommand = "sed -n 1p a; " + "grep -c something file.txt; ".repeat(25) +
+    "python3 -m unittest tests.test_real";
+  const longWrite = "sed -n 1p a; " + "grep -c something file.txt; ".repeat(25) +
+    "echo hi > out.txt";
+  const longOutput = "y".repeat(60000) + "\nRan 77 tests\nOK\n";
+  writeJson(join(h.rc, "worker-config.json"), {
+    run: {
+      report: "Ran 77 tests pass and changed out.txt",
+      sessionCommands: [
+        { command: longCommand, output: "Ran 3 tests\nOK" },
+        { command: longWrite, output: "ok" },
+        { command: "python3 run.py", output: longOutput },
+      ],
+    },
+  });
+  writeJson(join(h.rc, "juror-verdict.json"), { ok: true, reason: "ok" });
+  const result = await h.run({ prompt: "ORDER edit and run tests" });
+  assert.match(result.last.message.content, /Ran 77 tests pass/);
+  const jurors = h.rows("juror.jsonl");
+  assert.equal(jurors.length, 1, "the session file's long write lets the gate run");
+  const prompt = jurors[0].prompt;
+  assert.match(prompt, /record source: agent session file/);
+  assert.match(prompt, /every call is listed: yes/);
+  assert.match(prompt, /tests\.test_real/);
+  assert.match(prompt, /Ran 77 tests/);
 });
 
 test("a throw in the report check delivers the finished report unchecked", options, async (t) => {

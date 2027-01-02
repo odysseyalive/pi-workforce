@@ -23,7 +23,7 @@ import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
 import { heldNote, missingFromOrder, orderLine, orderRows, type OrderLedger } from "./peer.ts";
 import { workable } from "./queue.ts";
 import { bindReportContext, reportDegrade, reportNotice } from "./report.ts";
-import { ensureReportCheckClosing, parseReportCheckVerdict, reportCheckGate, reportCheckNote, reportCheckPrompt, type ReportCheckTranscript } from "./report-check.ts";
+import { ensureReportCheckClosing, parseReportCheckVerdict, readChildSessionTranscript, reportCheckGate, reportCheckNote, reportCheckPrompt, resolveReportCheckTranscript, type ReportCheckTranscript } from "./report-check.ts";
 import { LinkedFolderError, appendOwnedJsonl, paths, recordsLink, safeId, utcNow, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
 import { cutToWidth, normalizeAgentDescription, shortAgentDescription, visibleWidth } from "./worklist.ts";
 
@@ -1520,6 +1520,14 @@ async function checkChildReport(request: ReportCheckRunOptions): Promise<ChildRe
 
 async function runReportCheck(request: ReportCheckRunOptions): Promise<ChildResult> {
   const result = request.result;
+  const displayTranscript = request.transcript as ReportCheckTranscript;
+  const sessionTranscript = readChildSessionTranscript({
+    sessionDir: request.sessionDir,
+    agentDir: request.agentDir,
+    childSessionId: result.childSessionId ?? request.transcript?.childSessionId,
+    spawnId: request.spawnId,
+  });
+  const checkTranscript = sessionTranscript ?? resolveReportCheckTranscript(displayTranscript);
   const gate = reportCheckGate({
     agentName: request.agent?.name,
     readonly: request.agent?.readonly,
@@ -1527,7 +1535,7 @@ async function runReportCheck(request: ReportCheckRunOptions): Promise<ChildResu
     cut: result.cut,
     finalText: result.finalText,
     partialNote: result.partialNote,
-    transcript: request.transcript as ReportCheckTranscript,
+    transcript: checkTranscript,
     stepCap: request.stepCap ?? (request.agent?.steps ?? 0),
   });
   if (gate) return result;
@@ -1539,7 +1547,7 @@ async function runReportCheck(request: ReportCheckRunOptions): Promise<ChildResu
     firstOrder: request.firstOrder,
     newestMessage: request.newestMessage,
     report,
-    transcript: request.transcript as ReportCheckTranscript,
+    transcript: checkTranscript,
     transcriptPath: result.transcriptPath,
   });
   const controller = new AbortController();
