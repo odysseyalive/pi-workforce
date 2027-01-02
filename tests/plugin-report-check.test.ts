@@ -1,0 +1,336 @@
+// Report-check prototype: call-text cuts, retained first order, throw safety, cut continuation,
+// newest typed message, message during the juror, and quote-aware bash write detection.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createIssue } from "../pwf/plugin/issues.ts";
+import { bashChangesFiles, buildReportCheckRecord } from "../pwf/plugin/report-check.ts";
+
+const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "typebox") {
+      return { url: "data:text/javascript," + encodeURIComponent(TYPEBOX_STUB), shortCircuit: true };
+    }
+    if (specifier === "@earendil-works/pi-coding-agent") {
+      return { url: "data:text/javascript,export class CustomEditor {}", shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const subagent = await import("../pwf/plugin/subagent.ts");
+
+const SESSION = "session-report-check";
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+function writeJson(path: string, value: unknown): void {
+  writeFileSync(path, JSON.stringify(value));
+}
+
+function readJsonLines(path: string): any[] {
+  try {
+    return readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  } catch {
+    return [];
+  }
+}
+
+async function waitFor(check: () => boolean, label: string, timeoutMs = 6000): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+const FAKE_PI = [
+  "#!/usr/bin/env node",
+  "const fs = require('node:fs');",
+  "const path = require('node:path');",
+  "const args = process.argv.slice(2);",
+  "const dir = process.env.PWF_RC_DIR;",
+  "const emit = (value) => process.stdout.write(JSON.stringify(value) + '\\n');",
+  "const append = (name, value) => fs.appendFileSync(path.join(dir, name), JSON.stringify(value) + '\\n');",
+  "const readJson = (name, fallback) => { try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return fallback; } };",
+  "const isJuror = process.env.PI_WORKFORCE_JUROR === '1';",
+  "if (isJuror) {",
+  "  const prompt = args[args.length - 1] || '';",
+  "  append('juror.jsonl', { prompt });",
+  "  const finish = () => {",
+  "    const verdict = readJson('juror-verdict.json', { ok: true, reason: 'checked' });",
+  "    const text = JSON.stringify(verdict);",
+  "    emit({ type: 'session', id: 'child-juror' });",
+  "    emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }] } });",
+  "    emit({ type: 'agent_settled', aborted: false });",
+  "  };",
+  "  if (fs.existsSync(path.join(dir, 'juror-wait'))) {",
+  "    const wait = () => fs.existsSync(path.join(dir, 'juror-release')) ? finish() : setTimeout(wait, 15);",
+  "    wait();",
+  "  } else finish();",
+  "} else {",
+  "  const modeAt = args.indexOf('--mode');",
+  "  const mode = modeAt >= 0 ? args[modeAt + 1] : 'json';",
+  "  const idAt = args.indexOf('--session-id');",
+  "  const id = idAt >= 0 ? args[idAt + 1] : 'child-worker';",
+  "  let runs = 0;",
+  "  try { runs = Number(fs.readFileSync(path.join(dir, 'worker-runs.txt'), 'utf8')) || 0; } catch {}",
+  "  const runWorker = (prompt) => {",
+  "    runs += 1;",
+  "    fs.writeFileSync(path.join(dir, 'worker-runs.txt'), String(runs));",
+  "    append('worker.jsonl', { run: runs, prompt, mode, id });",
+  "    const config = readJson('worker-config.json', {});",
+  "    const plan = Array.isArray(config.runs) ? (config.runs[runs - 1] || config.runs[config.runs.length - 1] || {}) : (config.run || {});",
+  "    const finish = () => {",
+  "      if (plan.cut) process.stderr.write('PWF_STEP_CAP_REACHED: step cap reached\\n');",
+  "      emit({ type: 'session', id });",
+  "      if (plan.edit !== false) {",
+  "        emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'edit', args: { path: 'x.ts' } });",
+  "        emit({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'edit', args: { path: 'x.ts' }, result: { content: [{ type: 'text', text: 'ok' }] } });",
+  "      }",
+  "      const report = plan.report ?? ('REPORT:' + String(prompt).slice(0, 40));",
+  "      emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: report }] } });",
+  "      emit({ type: 'agent_settled', aborted: false });",
+  "      if (mode === 'rpc') { try { process.stdin.pause(); process.stdin.destroy(); } catch {} }",
+  "    };",
+  "    if (plan.waitFor) {",
+  "      const wait = () => fs.existsSync(path.join(dir, plan.waitFor)) ? finish() : setTimeout(wait, 15);",
+  "      wait();",
+  "    } else finish();",
+  "  };",
+  "  if (mode === 'rpc') {",
+  "    let buffer = '';",
+  "    let started = false;",
+  "    process.stdin.setEncoding('utf8');",
+  "    process.stdin.on('data', (chunk) => {",
+  "      buffer += chunk;",
+  "      let index;",
+  "      while ((index = buffer.indexOf('\\n')) >= 0) {",
+  "        const line = buffer.slice(0, index);",
+  "        buffer = buffer.slice(index + 1);",
+  "        if (!line.trim()) continue;",
+  "        let record; try { record = JSON.parse(line); } catch { continue; }",
+  "        if (record.type === 'steer') append('steers.jsonl', { message: record.message });",
+  "        if (record.type === 'prompt' && !started) {",
+  "          started = true;",
+  "          emit({ type: 'response', id: record.id, command: 'prompt', success: true, data: { disposition: 'started' } });",
+  "          runWorker(String(record.message ?? ''));",
+  "        }",
+  "      }",
+  "    });",
+  "  } else {",
+  "    runWorker(args[args.length - 1] || '');",
+  "  }",
+  "}",
+].join("\n") + "\n";
+
+async function boot(t: any) {
+  const saved = { ...process.env };
+  for (const key of Object.keys(process.env)) {
+    if (/^(PI_WORKFORCE_|PWF_|WORKFORCE_)/.test(key)) delete process.env[key];
+  }
+  const root = mkdtempSync(join(tmpdir(), "pwf-report-check-"));
+  const [home, agentDir, project, bin, rc, slots] = ["home", "agent", "project", "bin", "rc", "slots"]
+    .map((name) => join(root, name));
+  const agents = join(agentDir, "workforce", "agents");
+  for (const directory of [home, agents, project, bin, rc, slots]) mkdirSync(directory, { recursive: true });
+  writeFileSync(join(agents, "worker.md"),
+    "---\nname: worker\ndescription: report check worker\ntools: [read, edit]\nspawn: false\nreadonly: false\nsteps: 10\n---\nWork.\n");
+  writeFileSync(join(agents, "juror.md"),
+    "---\nname: juror\ndescription: report check juror\ntools: [read]\nspawn: false\nreadonly: true\n---\nJudge.\n");
+  writeFileSync(join(bin, "pi"), FAKE_PI, { mode: 0o755 });
+  Object.assign(process.env, {
+    HOME: home, PI_CODING_AGENT_DIR: agentDir, WORKFORCE_SUBAGENTS_DIR: slots,
+    PI_WORKFORCE_BG: "off", PI_WORKFORCE_HEAVY: "off", PI_WORKFORCE_GATE: "off",
+    PI_WORKFORCE_JURY: "off", PI_WORKFORCE_LOOP: "off", PWF_RC_DIR: rc,
+    PATH: bin + ":" + (process.env.PATH || ""),
+  });
+  createIssue(project, SESSION, "Report check task");
+  const handlers = new Map<string, (event: any, ctx: any) => any>();
+  const tools = new Map<string, any>();
+  const messages: Array<{ message: any; options: any }> = [];
+  const pi: any = {
+    on(name: string, handler: any) { handlers.set(name, handler); },
+    registerTool(tool: any) { tools.set(tool.name, tool); },
+    registerCommand() {},
+    sendMessage(message: any, options: any) { messages.push({ message, options }); },
+    sendUserMessage: async () => {},
+  };
+  const runtime = subagent.registerSubagentTool(pi);
+  const ctx: any = {
+    cwd: project, hasUI: true, mode: "rpc",
+    model: { provider: "stub", id: "model" }, thinkingLevel: "off",
+    sessionManager: { getSessionId: () => SESSION },
+    ui: { notify() {}, setWidget() {}, setStatus() {}, select: async () => undefined, input: async () => undefined },
+    abort: async () => {},
+  };
+  t.after(async () => {
+    writeFileSync(join(rc, "worker-release"), "go");
+    writeFileSync(join(rc, "run2-release"), "go");
+    writeFileSync(join(rc, "juror-release"), "go");
+    await handlers.get("session_shutdown")?.({}, ctx);
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+    Object.assign(process.env, saved);
+    rmSync(root, { recursive: true, force: true });
+  });
+  const call = (params: any) => tools.get("subagent").execute("call",
+    { agent: "worker", description: "report check", ...params }, undefined, undefined, ctx);
+  const rows = (name: string) => readJsonLines(join(rc, name));
+  const run = async (params: any) => {
+    const before = messages.length;
+    const started = await call(params);
+    assert.equal(started.details.status, "running", started.content?.[0]?.text ?? JSON.stringify(started));
+    await waitFor(() => messages.length > before && runtime.liveAgents().length === 0, "delivered result");
+    return { id: started.details.spawnId, started, last: messages[messages.length - 1] };
+  };
+  return { root, rc, ctx, runtime, messages, call, rows, run };
+}
+
+const options = { concurrency: false, timeout: 20000 };
+
+test("a long call keeps head and tail, is marked cut, and makes the call list incomplete", () => {
+  const longCommand = "bash -lc 'echo " + "a".repeat(300) + " && python3 -m unittest tests.test_real'";
+  const transcript = {
+    entries: [{ kind: "tool", toolName: "bash", text: longCommand, result: "OK" }],
+  };
+  const record = buildReportCheckRecord(transcript, "ran python3 -m unittest tests.test_real");
+  const callLine = record.split("\n").find((line) => line.startsWith("C1 CALL")) ?? "";
+  assert.match(callLine, /^C1 CALL bash: bash -lc /, "the head of the command is kept");
+  assert.match(callLine, /python3 -m unittest tests\.test_real/, "the tail of the command is kept");
+  assert.match(callLine, /cut/i, "the cut is marked with the word the prompt names");
+  assert.match(record, /every call is listed: no/, "a cut call text means the list is not complete");
+  const short = buildReportCheckRecord(
+    { entries: [{ kind: "tool", toolName: "bash", text: "echo hi", result: "hi" }] }, "hi");
+  assert.match(short, /every call is listed: yes/);
+});
+
+test("echo with a quoted redirect is not a file change, while a real redirect is", () => {
+  assert.equal(bashChangesFiles('echo "a > b"'), false);
+  assert.equal(bashChangesFiles("echo 'a > b'"), false);
+  assert.equal(bashChangesFiles('echo "a > b" > out.txt'), true);
+  assert.equal(bashChangesFiles("echo hi 2>/dev/null"), false);
+});
+
+test("a resumed agent keeps its first order and reports the resume prompt as newest", options, async (t) => {
+  const h = await boot(t);
+  writeJson(join(h.rc, "worker-config.json"), { runs: [{ report: "FIRST REPORT" }, { report: "SECOND REPORT" }] });
+  writeJson(join(h.rc, "juror-verdict.json"), { ok: true, reason: "looks right" });
+  const first = await h.run({ prompt: "ORIGINAL ORDER edit x and report" });
+  assert.match(first.last.message.content, /FIRST REPORT/);
+  const second = await h.run({ resume: first.id, prompt: "FOLLOW UP update report" });
+  assert.match(second.last.message.content, /SECOND REPORT/);
+  const jurors = h.rows("juror.jsonl");
+  assert.equal(jurors.length, 2);
+  const orderOf = (prompt: string) => prompt.split("## ORDER")[1]?.split("## NEWEST MESSAGE")[0] ?? "";
+  assert.match(orderOf(jurors[0].prompt), /ORIGINAL ORDER/);
+  assert.match(orderOf(jurors[1].prompt), /ORIGINAL ORDER/, "the retained agent keeps its first order");
+  assert.doesNotMatch(orderOf(jurors[1].prompt), /FOLLOW UP/);
+  assert.match(jurors[1].prompt.split("## NEWEST MESSAGE TO THE AGENT")[1] ?? "", /FOLLOW UP/);
+});
+
+test("a throw in the report check delivers the finished report unchecked", options, async (t) => {
+  const h = await boot(t);
+  writeJson(join(h.rc, "worker-config.json"), { runs: [{ report: "GOOD REPORT", waitFor: "worker-release" }] });
+  writeJson(join(h.rc, "juror-verdict.json"), { ok: true, reason: "ok" });
+  const before = h.messages.length;
+  const started = await h.call({ prompt: "ORDER edit and report" });
+  assert.equal(started.details.status, "running");
+  const id = started.details.spawnId;
+  await waitFor(() => h.rows("worker.jsonl").length === 1, "worker started");
+  const transcript = h.runtime.agentTranscript(id);
+  assert.ok(transcript);
+  transcript.entries.push(null as any);
+  writeFileSync(join(h.rc, "worker-release"), "go");
+  await waitFor(() => h.messages.length > before && h.runtime.liveAgents().length === 0, "result delivered");
+  const delivered = h.messages[h.messages.length - 1];
+  assert.match(delivered.message.content, /GOOD REPORT/);
+  assert.equal(delivered.message.details.status, "completed");
+});
+
+test("a cut continuation does not replace the first report", options, async (t) => {
+  const h = await boot(t);
+  writeJson(join(h.rc, "worker-config.json"), {
+    runs: [{ report: "FIRST REPORT with claim" }, { report: "CUT CONTINUATION REPORT", cut: true }],
+  });
+  writeJson(join(h.rc, "juror-verdict.json"), { ok: false, reason: "Your report claims a test passed that did not run." });
+  const result = await h.run({ prompt: "ORDER edit and report" });
+  assert.match(result.last.message.content, /FIRST REPORT with claim/);
+  assert.doesNotMatch(result.last.message.content, /CUT CONTINUATION REPORT/);
+  assert.match(result.last.message.content, /earlier report is delivered/);
+  assert.equal(h.rows("worker.jsonl").length, 2);
+});
+
+test("a user message typed during a resumed run is the newest message in the check", options, async (t) => {
+  const h = await boot(t);
+  writeJson(join(h.rc, "worker-config.json"), {
+    runs: [{ report: "FIRST REPORT" }, { report: "SECOND REPORT", waitFor: "run2-release" }],
+  });
+  writeJson(join(h.rc, "juror-verdict.json"), { ok: true, reason: "ok" });
+  const first = await h.run({ prompt: "ORIGINAL ORDER edit and report" });
+  const before = h.messages.length;
+  const started = await h.call({ resume: first.id, prompt: "MAIN FOLLOW UP" });
+  assert.equal(started.details.status, "running");
+  await waitFor(() => h.rows("worker.jsonl").length >= 2, "resumed worker started");
+  const sent = await h.runtime.sendAgentMessage(h.ctx, first.id, "USER NEWER", SESSION);
+  assert.equal(sent.ok, true);
+  writeFileSync(join(h.rc, "run2-release"), "go");
+  await waitFor(() => h.messages.length > before && h.runtime.liveAgents().length === 0, "second result");
+  const jurors = h.rows("juror.jsonl");
+  assert.equal(jurors.length, 2);
+  const newest = jurors[1].prompt.split("## NEWEST MESSAGE TO THE AGENT")[1] ?? "";
+  assert.match(newest, /USER NEWER/, "a later typed message is newer than the resumed prompt");
+  assert.doesNotMatch(newest, /MAIN FOLLOW UP/);
+});
+
+test("an older user message from before a main resume is not the newest message", options, async (t) => {
+  const h = await boot(t);
+  writeJson(join(h.rc, "worker-config.json"), {
+    runs: [{ report: "FIRST REPORT", waitFor: "run1-release" }, { report: "SECOND REPORT" }],
+  });
+  writeJson(join(h.rc, "juror-verdict.json"), { ok: true, reason: "ok" });
+  const before = h.messages.length;
+  const started = await h.call({ prompt: "ORIGINAL ORDER edit and report" });
+  assert.equal(started.details.status, "running");
+  await waitFor(() => h.rows("worker.jsonl").length === 1, "first worker started");
+  const sent = await h.runtime.sendAgentMessage(h.ctx, started.details.spawnId, "OLD USER MESSAGE", SESSION);
+  assert.equal(sent.ok, true);
+  writeFileSync(join(h.rc, "run1-release"), "go");
+  await waitFor(() => h.messages.length > before && h.runtime.liveAgents().length === 0, "first result");
+  const resumed = await h.run({ resume: started.details.spawnId, prompt: "MAIN FOLLOW UP" });
+  assert.match(resumed.last.message.content, /SECOND REPORT/);
+  const jurors = h.rows("juror.jsonl");
+  assert.equal(jurors.length, 2);
+  const newest = jurors[1].prompt.split("## NEWEST MESSAGE TO THE AGENT")[1] ?? "";
+  assert.match(newest, /MAIN FOLLOW UP/);
+  assert.doesNotMatch(newest, /OLD USER MESSAGE/);
+});
+
+test("a message typed while the juror reads arrives even when the juror says yes", options, async (t) => {
+  const h = await boot(t);
+  writeJson(join(h.rc, "worker-config.json"), {
+    runs: [{ report: "FIRST REPORT" }, { report: "ANSWER TO USER DURING CHECK" }],
+  });
+  writeJson(join(h.rc, "juror-verdict.json"), { ok: true, reason: "ok" });
+  writeFileSync(join(h.rc, "juror-wait"), "1");
+  const before = h.messages.length;
+  const started = await h.call({ prompt: "ORIGINAL ORDER edit and report" });
+  assert.equal(started.details.status, "running");
+  const id = started.details.spawnId;
+  await waitFor(() => h.rows("juror.jsonl").length === 1, "juror reading");
+  const sent = await h.runtime.sendAgentMessage(h.ctx, id, "USER DURING CHECK", SESSION);
+  assert.equal(sent.ok, true);
+  writeFileSync(join(h.rc, "juror-release"), "go");
+  await waitFor(() => h.messages.length > before && h.runtime.liveAgents().length === 0, "result delivered");
+  const delivered = h.messages[h.messages.length - 1];
+  assert.match(delivered.message.content, /ANSWER TO USER DURING CHECK/);
+  const workerRuns = h.rows("worker.jsonl");
+  assert.equal(workerRuns.length, 2);
+  assert.match(workerRuns[1].prompt, /USER DURING CHECK/);
+});

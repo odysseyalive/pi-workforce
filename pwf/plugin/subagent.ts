@@ -1463,6 +1463,8 @@ interface ReportCheckRunOptions {
   onEvent?: (event: any) => void;
   onControl?: (control: ChildRunControl | undefined) => void;
   onPromptAccepted?: () => void;
+  /** Take messages the user typed while the juror read, so they are not lost. */
+  takePendingSteers?: () => string[];
 }
 
 function logReportCheck(cwd: string, spawnId: string, record: any, ctx?: any): void {
@@ -1475,12 +1477,21 @@ function logReportCheck(cwd: string, spawnId: string, record: any, ctx?: any): v
   }
 }
 
-function newestMessageFor(meta: { firstOrder?: string; prompt?: string; userMessages?: string[] }): string | undefined {
+function newestMessageFor(meta: {
+  firstOrder?: string;
+  prompt?: string;
+  userMessages?: string[];
+  userMessagesAtPromptStart?: number;
+}): string | undefined {
   const first = meta.firstOrder ?? meta.prompt ?? "";
+  const userMessages = Array.isArray(meta.userMessages) ? meta.userMessages : [];
+  const start = Number.isFinite(Number(meta.userMessagesAtPromptStart))
+    ? Math.max(0, Math.min(userMessages.length, Math.floor(Number(meta.userMessagesAtPromptStart))))
+    : 0;
+  const newer = userMessages.length > start ? userMessages[userMessages.length - 1] : undefined;
+  if (newer && newer !== first) return newer;
   if (meta.prompt && meta.prompt !== first) return meta.prompt;
-  const last = meta.userMessages && meta.userMessages.length
-    ? meta.userMessages[meta.userMessages.length - 1] : undefined;
-  return last && last !== first ? last : undefined;
+  return undefined;
 }
 
 /** The ONE report check used by both the background and foreground subagent callers.
@@ -1488,6 +1499,26 @@ function newestMessageFor(meta: { firstOrder?: string; prompt?: string; userMess
  * Any error, timeout, unavailable juror or stop returns the report unchanged (deliver unchecked).
  * A no sends the same reason back to the same child session once; only then is its report delivered. */
 async function checkChildReport(request: ReportCheckRunOptions): Promise<ChildResult> {
+  const result = request.result;
+  try {
+    return await runReportCheck(request);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    try {
+      logReportCheck(request.cwd, request.spawnId, {
+        v: 1, record: "report-check", at: utcNow(), spawnId: request.spawnId,
+        agent: request.agent?.name ?? "", decision: "unchecked", ok: null, error: message,
+      }, request.ctx);
+    } catch { /* logging must never escape */ }
+    try {
+      reportDegrade({ ctx: request.ctx, cwd: request.cwd, session: request.ownerSession, where: "report_check",
+        message: `agent ${request.agent?.name ?? ""} report was delivered unchecked: ${message}` });
+    } catch { /* reporting must never escape */ }
+    return result;
+  }
+}
+
+async function runReportCheck(request: ReportCheckRunOptions): Promise<ChildResult> {
   const result = request.result;
   const gate = reportCheckGate({
     agentName: request.agent?.name,
@@ -1570,45 +1601,81 @@ async function checkChildReport(request: ReportCheckRunOptions): Promise<ChildRe
     ms: elapsed, jurorStatus: jurorResult?.status ?? "failed", jurorDiagnostic: diagnostic,
     jurorExit: jurorResult?.exit ?? null,
   };
+  const continueChild = async (promptText: string) => {
+    try {
+      const continued = await runChild({
+        cwd: request.cwd, agentDir: request.agentDir,
+        ...(request.sessionDir ? { sessionDir: request.sessionDir } : {}),
+        model: request.model,
+        ...(request.login !== undefined ? { login: request.login } : {}),
+        thinking: request.thinking,
+        ...(request.registry ? { registry: request.registry } : {}),
+        agent: request.agent, prompt: promptText, mode: request.mode,
+        spawnId: request.spawnId, parentSession: request.parentSession,
+        ...(request.signal ? { signal: request.signal } : {}),
+        ...(request.stepCap !== undefined && request.stepCap > 0 ? { stepCap: request.stepCap } : {}),
+        ...(request.stepsFile ? { stepsFile: request.stepsFile } : {}),
+        ...(request.onStart ? { onStart: request.onStart } : {}),
+        ...(request.onEvent ? { onEvent: request.onEvent } : {}),
+        ...(request.onControl ? { onControl: request.onControl } : {}),
+        ...(request.onPromptAccepted ? { onPromptAccepted: request.onPromptAccepted } : {}),
+      });
+      return { continued } as { continued?: ChildResult; error?: string };
+    } catch (error) {
+      return { error: startError(error) };
+    }
+  };
+  const continueForPendingMessages = async (decision: string, reason?: string): Promise<ChildResult | undefined> => {
+    let pending: string[] = [];
+    try { pending = request.takePendingSteers?.() ?? []; } catch { pending = []; }
+    if (!pending.length) return undefined;
+    const promptText = pending.join("\n\n");
+    const { continued, error } = await continueChild(promptText);
+    const continuedOk = Boolean(continued && continued.status === "completed" && !continued.cut &&
+      String(continued.finalText ?? "").trim());
+    if (continuedOk && continued) {
+      logReportCheck(request.cwd, request.spawnId, {
+        ...baseLog, decision: `${decision}-continued-user-message`,
+        ...(reason !== undefined ? { reason } : {}), sentBack: false,
+        continuedUserMessages: pending.length, continuedStatus: continued.status,
+      }, request.ctx);
+      return continued;
+    }
+    const why = continued
+      ? `${continued.status}${continued.cut ? " (cut)" : ""}${continued.error ? ": " + continued.error : ""}`
+      : `error: ${error ?? "continuation failed"}`;
+    const note = `\n\nUser message continuation did not finish with a new completed report (${why}), so the earlier report is delivered.`;
+    const delivered = { ...result, finalText: `${String(result.finalText ?? "")}${note}` };
+    logReportCheck(request.cwd, request.spawnId, {
+      ...baseLog, decision: `${decision}-continued-user-message`,
+      ...(reason !== undefined ? { reason } : {}), sentBack: false,
+      continuedUserMessages: pending.length, continuedStatus: continued?.status ?? "error",
+      ...(error ? { continuationError: error } : {}),
+      ...(continued?.error ? { continuedError: continued.error } : {}),
+      deliveredFirstReport: true, deliveredStatus: delivered.status, note,
+    }, request.ctx);
+    return delivered;
+  };
   if (!parsed) {
     logReportCheck(request.cwd, request.spawnId, { ...baseLog, decision: "unchecked", ok: null }, request.ctx);
     if (diagnostic) {
       reportDegrade({ ctx: request.ctx, cwd: request.cwd, session: request.ownerSession, where: "report_check",
         message: `agent ${request.agent?.name ?? ""} report was delivered unchecked: ${diagnostic}` });
     }
-    return result;
+    const continuedForUser = await continueForPendingMessages("unchecked");
+    return continuedForUser ?? result;
   }
   if (parsed.ok) {
     logReportCheck(request.cwd, request.spawnId,
       { ...baseLog, decision: "checked", ok: true, reason: parsed.reason, sentBack: false }, request.ctx);
-    return result;
+    const continuedForUser = await continueForPendingMessages("checked", parsed.reason);
+    return continuedForUser ?? result;
   }
   const sentReason = ensureReportCheckClosing(parsed.reason);
   try { appendUserMessageToTranscript(request.transcript, sentReason); } catch { /* transcript is advisory */ }
-  let continued: ChildResult | undefined;
-  let continuationError: string | undefined;
-  try {
-    continued = await runChild({
-      cwd: request.cwd, agentDir: request.agentDir,
-      ...(request.sessionDir ? { sessionDir: request.sessionDir } : {}),
-      model: request.model,
-      ...(request.login !== undefined ? { login: request.login } : {}),
-      thinking: request.thinking,
-      ...(request.registry ? { registry: request.registry } : {}),
-      agent: request.agent, prompt: sentReason, mode: request.mode,
-      spawnId: request.spawnId, parentSession: request.parentSession,
-      ...(request.signal ? { signal: request.signal } : {}),
-      ...(request.stepCap !== undefined && request.stepCap > 0 ? { stepCap: request.stepCap } : {}),
-      ...(request.stepsFile ? { stepsFile: request.stepsFile } : {}),
-      ...(request.onStart ? { onStart: request.onStart } : {}),
-      ...(request.onEvent ? { onEvent: request.onEvent } : {}),
-      ...(request.onControl ? { onControl: request.onControl } : {}),
-      ...(request.onPromptAccepted ? { onPromptAccepted: request.onPromptAccepted } : {}),
-    });
-  } catch (error) {
-    continuationError = startError(error);
-  }
-  const continuedOk = Boolean(continued && continued.status === "completed" && String(continued.finalText ?? "").trim());
+  const { continued, error: continuationError } = await continueChild(sentReason);
+  const continuedOk = Boolean(continued && continued.status === "completed" && !continued.cut &&
+    String(continued.finalText ?? "").trim());
   let extra = "";
   let delivered: ChildResult;
   if (continuedOk && continued) {
@@ -1616,7 +1683,7 @@ async function checkChildReport(request: ReportCheckRunOptions): Promise<ChildRe
   } else {
     delivered = result;
     const why = continued
-      ? `${continued.status}${continued.error ? ": " + continued.error : ""}`
+      ? `${continued.status}${continued.cut ? " (cut)" : ""}${continued.error ? ": " + continued.error : ""}`
       : `error: ${continuationError ?? "continuation failed"}`;
     extra = `The continuation did not finish with a new completed report (${why}), so the earlier report is delivered.`;
   }
@@ -1625,6 +1692,7 @@ async function checkChildReport(request: ReportCheckRunOptions): Promise<ChildRe
   logReportCheck(request.cwd, request.spawnId, {
     ...baseLog, decision: "sent-back", ok: false, reason: sentReason, note, sentBack: true,
     continuedStatus: continued?.status ?? "error",
+    ...(continued?.cut ? { continuedCut: true } : {}),
     ...(continuationError ? { continuationError } : {}),
     ...(continued?.error ? { continuedError: continued.error } : {}),
     deliveredFirstReport: !continuedOk, deliveredStatus: delivered.status,
@@ -1795,6 +1863,8 @@ interface BackgroundAgentMeta {
   stepsFile?: string;
   /** Only what the user typed. The main session's own messages are counted, never listed here. */
   userMessages: string[];
+  /** How many userMessages were already in effect when this run's prompt was set. */
+  userMessagesAtPromptStart?: number;
   deliveredUserMessages: number;
   mainMessages: number;
   /** Messages up to the last time the main session continued the agent: that run counts its steps from 0
@@ -2352,6 +2422,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         },
         onControl: (control) => { entry.control = control; },
         onPromptAccepted: () => flushPendingSteers(entry),
+        takePendingSteers: () => entry.pendingSteers.splice(0),
         onEvent: (event) => {
           if (event && typeof event === "object" &&
             ["agent_start", "turn_start", "message_start", "message_update",
@@ -2412,10 +2483,12 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
             ...(entry.modelModeSource ? { modelModeSource: entry.modelModeSource } : {}),
             ...(entry.modelMapped !== undefined ? { modelMapped: entry.modelMapped } : {}),
             ownerSession: entry.ownerSession, issueId: entry.issueId,
-            heldItems: [...entry.heldItems], task: entry.task, description: entry.description,
+            heldItems: [...entry.heldItems], task: entry.task,
+            firstOrder: entry.firstOrder ?? entry.prompt, description: entry.description,
             startedAt: entry.startedAt, parentSession: entry.parentSession,
             baseStepCap: entry.baseStepCap, stepsFile: entry.stepsFile,
             userMessages: [...entry.userMessages],
+            userMessagesAtPromptStart: entry.userMessagesAtPromptStart,
             deliveredUserMessages: entry.deliveredUserMessages, mainMessages: entry.mainMessages,
             earlierMessages: entry.earlierMessages,
             transcript: entry.transcript,
@@ -2526,7 +2599,9 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
     const entry: BackgroundAgentEntry = {
       ...meta,
       ...(modelModeSource ? { modelModeSource } : {}),
+      firstOrder: meta.firstOrder ?? meta.prompt,
       userMessages,
+      userMessagesAtPromptStart: userMessages.length,
       mainMessages,
       earlierMessages,
       controller,
@@ -2828,7 +2903,8 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           modelMapped: !modelChoice.usesSessionModel, session: inherited,
           ownerSession, issueId: heldIssueId, heldItems: [...heldItems],
           task, firstOrder: prompt, description, startedAt, parentSession: ownerSession,
-          baseStepCap, stepsFile, userMessages: [], deliveredUserMessages: 0, mainMessages: 0, earlierMessages: 0, transcript,
+          baseStepCap, stepsFile, userMessages: [], userMessagesAtPromptStart: 0,
+          deliveredUserMessages: 0, mainMessages: 0, earlierMessages: 0, transcript,
           prompt, state: "queued",
           tokenState: createTokenUsageState(),
           pendingSteers: [],
