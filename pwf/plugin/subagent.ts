@@ -23,7 +23,8 @@ import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
 import { heldNote, missingFromOrder, orderLine, orderRows, type OrderLedger } from "./peer.ts";
 import { workable } from "./queue.ts";
 import { bindReportContext, reportDegrade, reportNotice } from "./report.ts";
-import { LinkedFolderError, paths, recordsLink, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
+import { ensureReportCheckClosing, parseReportCheckVerdict, reportCheckGate, reportCheckNote, reportCheckPrompt, type ReportCheckTranscript } from "./report-check.ts";
+import { LinkedFolderError, appendOwnedJsonl, paths, recordsLink, safeId, utcNow, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
 import { cutToWidth, normalizeAgentDescription, shortAgentDescription, visibleWidth } from "./worklist.ts";
 
 /** Remove the internal order line once orderRows() has read it; keep surrounding task text. */
@@ -1426,6 +1427,211 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
   }
 }
 
+const REPORT_CHECK_DEFAULT_TIMEOUT_MS = 30000;
+
+function reportCheckTimeoutMs(): number {
+  const raw = process.env.PI_WORKFORCE_REPORT_CHECK_TIMEOUT_MS;
+  if (raw !== undefined && String(raw).trim() !== "") {
+    const value = Number(raw);
+    if (Number.isFinite(value) && value > 0) return Math.floor(value);
+  }
+  return REPORT_CHECK_DEFAULT_TIMEOUT_MS;
+}
+
+interface ReportCheckRunOptions {
+  ctx?: any;
+  cwd: string;
+  ownerSession?: string;
+  agentDir: string;
+  sessionDir?: string;
+  agent: AgentDefinition;
+  spawnId: string;
+  parentSession: string;
+  model: string;
+  login?: string;
+  thinking: string;
+  registry?: any;
+  signal?: AbortSignal;
+  firstOrder: string;
+  newestMessage?: string;
+  result: ChildResult;
+  transcript: AgentTranscript;
+  mode: "json" | "rpc";
+  stepCap?: number;
+  stepsFile?: string;
+  onStart?: (pid: number) => void;
+  onEvent?: (event: any) => void;
+  onControl?: (control: ChildRunControl | undefined) => void;
+  onPromptAccepted?: () => void;
+}
+
+function logReportCheck(cwd: string, spawnId: string, record: any, ctx?: any): void {
+  try {
+    const target = join(paths(cwd).root, "children", `${safeId(spawnId)}.report-check.jsonl`);
+    withStateLock(cwd, () => appendOwnedJsonl(cwd, target, record, "pwf/plugin/subagent.ts:checkChildReport"));
+  } catch (error) {
+    reportDegrade({ ctx, cwd, where: "report_check_log",
+      message: `a report-check record could not be written: ${error instanceof Error ? error.message : String(error)}` });
+  }
+}
+
+function newestMessageFor(meta: { firstOrder?: string; prompt?: string; userMessages?: string[] }): string | undefined {
+  const first = meta.firstOrder ?? meta.prompt ?? "";
+  if (meta.prompt && meta.prompt !== first) return meta.prompt;
+  const last = meta.userMessages && meta.userMessages.length
+    ? meta.userMessages[meta.userMessages.length - 1] : undefined;
+  return last && last !== first ? last : undefined;
+}
+
+/** The ONE report check used by both the background and foreground subagent callers.
+ * It runs after runChild and before finalizeAgentTranscript, finishSpawn and delivery.
+ * Any error, timeout, unavailable juror or stop returns the report unchanged (deliver unchecked).
+ * A no sends the same reason back to the same child session once; only then is its report delivered. */
+async function checkChildReport(request: ReportCheckRunOptions): Promise<ChildResult> {
+  const result = request.result;
+  const gate = reportCheckGate({
+    agentName: request.agent?.name,
+    readonly: request.agent?.readonly,
+    status: result.status,
+    cut: result.cut,
+    finalText: result.finalText,
+    partialNote: result.partialNote,
+    transcript: request.transcript as ReportCheckTranscript,
+    stepCap: request.stepCap ?? (request.agent?.steps ?? 0),
+  });
+  if (gate) return result;
+  const started = Date.now();
+  const report = String(result.finalText ?? "");
+  const prompt = reportCheckPrompt({
+    spawnId: request.spawnId,
+    agent: request.agent?.name,
+    firstOrder: request.firstOrder,
+    newestMessage: request.newestMessage,
+    report,
+    transcript: request.transcript as ReportCheckTranscript,
+    transcriptPath: result.transcriptPath,
+  });
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let abortHandler: (() => void) | undefined;
+  let resolveGuard: ((value: any) => void) | undefined;
+  let guardDone = false;
+  const finishGuard = (diagnostic: string, status: string) => {
+    if (guardDone) return;
+    guardDone = true;
+    try { controller.abort(); } catch { /* abort is best effort */ }
+    resolveGuard?.({ verdict: null, diagnostic, exit: null, status, finalText: undefined });
+  };
+  const guard = new Promise<any>((resolve) => {
+    resolveGuard = resolve;
+    timer = setTimeout(() => finishGuard("report check timed out", "UNAVAILABLE"), reportCheckTimeoutMs());
+    if (request.signal) {
+      abortHandler = () => finishGuard("report check stopped", "aborted");
+      if (request.signal.aborted) abortHandler();
+      else request.signal.addEventListener("abort", abortHandler, { once: true });
+    }
+  });
+  let jurorResult: any;
+  try {
+    if (request.signal?.aborted) {
+      jurorResult = { verdict: null, diagnostic: "report check stopped", exit: null, status: "aborted", finalText: "" };
+    } else {
+      const { runJuror } = await import("./jury.ts");
+      const running = runJuror({
+        cwd: request.cwd, agentDir: request.agentDir,
+        ...(request.sessionDir ? { sessionDir: request.sessionDir } : {}),
+        model: request.model, ...(request.login !== undefined ? { login: request.login } : {}),
+        thinking: request.thinking, prompt,
+        ...(request.registry ? { modelRegistry: request.registry } : {}),
+        signal: controller.signal,
+      } as any).catch((error: unknown) => ({
+        verdict: null, diagnostic: error instanceof Error ? error.message : String(error),
+        exit: null, status: "failed", finalText: "",
+      }));
+      jurorResult = await Promise.race([running, guard]);
+    }
+  } catch (error) {
+    jurorResult = {
+      verdict: null, diagnostic: error instanceof Error ? error.message : String(error),
+      exit: null, status: "failed", finalText: "",
+    };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (request.signal && abortHandler) request.signal.removeEventListener("abort", abortHandler);
+  }
+  const elapsed = Date.now() - started;
+  const raw = typeof jurorResult?.finalText === "string" ? jurorResult.finalText : "";
+  const parsed = jurorResult?.status === "completed" && raw.trim() ? parseReportCheckVerdict(raw) : undefined;
+  const diagnostic = parsed ? ""
+    : (jurorResult?.diagnostic || (!raw.trim() ? "no report-check verdict" : "out-of-contract report-check verdict"));
+  const baseLog: any = {
+    v: 1, record: "report-check", at: utcNow(), spawnId: request.spawnId,
+    agent: request.agent?.name ?? "", reportChars: report.length, caseChars: prompt.length,
+    ms: elapsed, jurorStatus: jurorResult?.status ?? "failed", jurorDiagnostic: diagnostic,
+    jurorExit: jurorResult?.exit ?? null,
+  };
+  if (!parsed) {
+    logReportCheck(request.cwd, request.spawnId, { ...baseLog, decision: "unchecked", ok: null }, request.ctx);
+    if (diagnostic) {
+      reportDegrade({ ctx: request.ctx, cwd: request.cwd, session: request.ownerSession, where: "report_check",
+        message: `agent ${request.agent?.name ?? ""} report was delivered unchecked: ${diagnostic}` });
+    }
+    return result;
+  }
+  if (parsed.ok) {
+    logReportCheck(request.cwd, request.spawnId,
+      { ...baseLog, decision: "checked", ok: true, reason: parsed.reason, sentBack: false }, request.ctx);
+    return result;
+  }
+  const sentReason = ensureReportCheckClosing(parsed.reason);
+  try { appendUserMessageToTranscript(request.transcript, sentReason); } catch { /* transcript is advisory */ }
+  let continued: ChildResult | undefined;
+  let continuationError: string | undefined;
+  try {
+    continued = await runChild({
+      cwd: request.cwd, agentDir: request.agentDir,
+      ...(request.sessionDir ? { sessionDir: request.sessionDir } : {}),
+      model: request.model,
+      ...(request.login !== undefined ? { login: request.login } : {}),
+      thinking: request.thinking,
+      ...(request.registry ? { registry: request.registry } : {}),
+      agent: request.agent, prompt: sentReason, mode: request.mode,
+      spawnId: request.spawnId, parentSession: request.parentSession,
+      ...(request.signal ? { signal: request.signal } : {}),
+      ...(request.stepCap !== undefined && request.stepCap > 0 ? { stepCap: request.stepCap } : {}),
+      ...(request.stepsFile ? { stepsFile: request.stepsFile } : {}),
+      ...(request.onStart ? { onStart: request.onStart } : {}),
+      ...(request.onEvent ? { onEvent: request.onEvent } : {}),
+      ...(request.onControl ? { onControl: request.onControl } : {}),
+      ...(request.onPromptAccepted ? { onPromptAccepted: request.onPromptAccepted } : {}),
+    });
+  } catch (error) {
+    continuationError = startError(error);
+  }
+  const continuedOk = Boolean(continued && continued.status === "completed" && String(continued.finalText ?? "").trim());
+  let extra = "";
+  let delivered: ChildResult;
+  if (continuedOk && continued) {
+    delivered = continued;
+  } else {
+    delivered = result;
+    const why = continued
+      ? `${continued.status}${continued.error ? ": " + continued.error : ""}`
+      : `error: ${continuationError ?? "continuation failed"}`;
+    extra = `The continuation did not finish with a new completed report (${why}), so the earlier report is delivered.`;
+  }
+  const note = reportCheckNote(sentReason, extra);
+  delivered = { ...delivered, finalText: `${String(delivered.finalText ?? "")}${note}` };
+  logReportCheck(request.cwd, request.spawnId, {
+    ...baseLog, decision: "sent-back", ok: false, reason: sentReason, note, sentBack: true,
+    continuedStatus: continued?.status ?? "error",
+    ...(continuationError ? { continuationError } : {}),
+    ...(continued?.error ? { continuedError: continued.error } : {}),
+    deliveredFirstReport: !continuedOk, deliveredStatus: delivered.status,
+  }, request.ctx);
+  return delivered;
+}
+
 export interface NestedStepCapState {
   turns: () => number;
   cap: () => number;
@@ -1580,6 +1786,8 @@ interface BackgroundAgentMeta {
   issueId: string;
   heldItems: string[];
   task: string;
+  /** The first prompt given to this agent before any continuation. */
+  firstOrder?: string;
   description?: string;
   startedAt: number;
   parentSession: string;
@@ -2127,6 +2335,39 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         };
         result = { ...result, error: formatAgentRunFailure(entry.agent, modeChoice, result.error || result.status, entry.modelModeSource) };
       }
+      result = await checkChildReport({
+        ctx, cwd: entry.cwd, ownerSession: entry.ownerSession,
+        agentDir: entry.agentDir, sessionDir: entry.sessionDir, agent: entry.agentDef,
+        spawnId: entry.spawnId, parentSession: entry.parentSession,
+        model: entry.model, login: entry.login, thinking: entry.thinking, registry,
+        signal: entry.controller.signal,
+        firstOrder: entry.firstOrder ?? entry.prompt,
+        newestMessage: newestMessageFor(entry),
+        result, transcript: entry.transcript, mode: "rpc",
+        stepCap: entry.baseStepCap > 0 ? extendedStepCap(entry.baseStepCap, messageCount(entry)) : undefined,
+        stepsFile: entry.stepsFile,
+        onStart: (pid) => {
+          entry.pid = pid;
+          notifyAgents(ctx, entry.ownerSession, "pid");
+        },
+        onControl: (control) => { entry.control = control; },
+        onPromptAccepted: () => flushPendingSteers(entry),
+        onEvent: (event) => {
+          if (event && typeof event === "object" &&
+            ["agent_start", "turn_start", "message_start", "message_update",
+              "tool_execution_start", "message_end"].includes(String(event.type))) {
+            flushPendingSteers(entry);
+          }
+          const transcriptChanged = applyAgentTranscriptEvent(entry.transcript, event);
+          const latest = latestToolFromEvent(event);
+          const toolChanged = Boolean(latest && latest !== entry.latestTool);
+          if (toolChanged) entry.latestTool = latest;
+          const tokenChanged = applyTokenUsageEvent(entry.tokenState, event);
+          if (tokenChanged) entry.transcript.tokens = totalTokenUsage(entry.tokenState);
+          if (!toolChanged && !tokenChanged && !transcriptChanged) return;
+          notifyAgents(ctx, entry.ownerSession, transcriptChanged ? "transcript" : toolChanged ? "tool" : "tokens");
+        },
+      });
       entry.control = undefined;
       finalizeAgentTranscript(entry.transcript, result);
       let waitingRow = false;
@@ -2586,7 +2827,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           modelModeSource: resolution.modeSource,
           modelMapped: !modelChoice.usesSessionModel, session: inherited,
           ownerSession, issueId: heldIssueId, heldItems: [...heldItems],
-          task, description, startedAt, parentSession: ownerSession,
+          task, firstOrder: prompt, description, startedAt, parentSession: ownerSession,
           baseStepCap, stepsFile, userMessages: [], deliveredUserMessages: 0, mainMessages: 0, earlierMessages: 0, transcript,
           prompt, state: "queued",
           tokenState: createTokenUsageState(),
@@ -2674,6 +2915,31 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         if (result.status === "failed" && modelChoice.mode !== "single" && !modelChoice.usesSessionModel) {
           result = { ...result, error: formatAgentRunFailure(agent.name, modelChoice, result.error || result.status, resolution.modeSource) };
         }
+        result = await checkChildReport({
+          ctx, cwd: ctx.cwd, ownerSession, agentDir: agentDir(),
+          sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR, agent,
+          spawnId, parentSession: ownerSession,
+          model: modelChoice.model, login, thinking: modelChoice.thinking, registry: ctx.modelRegistry,
+          signal, firstOrder: prompt, result,
+          transcript: syncTranscript as AgentTranscript, mode: "json",
+          stepCap: agent.steps && agent.steps > 0 ? agent.steps : undefined,
+          onStart: (pid) => {
+            if (syncEntry) syncEntry.pid = pid;
+            notifyAgents(ctx, ownerSession, "pid");
+          },
+          onEvent: (event) => {
+            if (!syncEntry) return;
+            const transcriptChanged = syncTranscript ? applyAgentTranscriptEvent(syncTranscript, event) : false;
+            const latest = latestToolFromEvent(event);
+            const toolChanged = Boolean(latest && latest !== syncEntry.latestTool);
+            if (toolChanged) syncEntry.latestTool = latest;
+            const tokenChanged = applyTokenUsageEvent(syncEntry.tokenState, event);
+            if (tokenChanged && syncTranscript) syncTranscript.tokens = totalTokenUsage(syncEntry.tokenState);
+            if (transcriptChanged || toolChanged || tokenChanged) {
+              notifyAgents(ctx, ownerSession, transcriptChanged ? "transcript" : toolChanged ? "tool" : "tokens");
+            }
+          },
+        });
         syncResult = result;
         finalizeAgentTranscript(syncTranscript, result);
         if (spawnRecorded(ctx.cwd, heldIssueId)) finishSpawn(ctx.cwd, ownerSession, heldIssueId, spawnId,

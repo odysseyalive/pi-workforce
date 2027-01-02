@@ -799,6 +799,8 @@ export interface RunJurorResult {
   childSessionId?: string;
   exit: number | null;
   status: string;
+  /** The juror's raw final text, for callers with their own verdict contract (report check). */
+  finalText?: string;
 }
 
 export async function runJuror(request: {
@@ -812,6 +814,7 @@ export async function runJuror(request: {
   prompt: string;
   agent?: any;
   modelRegistry?: any;
+  signal?: AbortSignal;
 }): Promise<RunJurorResult> {
   const agent = request.agent ?? discoverAgents(request.cwd).find((item) => item.name === JUROR_AGENT);
   if (!agent) return { verdict: null, diagnostic: "juror handbook unavailable", exit: null, status: "UNAVAILABLE" };
@@ -837,6 +840,7 @@ export async function runJuror(request: {
     const child = await runChild({
       cwd: request.cwd, agentDir: request.agentDir, sessionDir: request.sessionDir,
       model: choice.model, login: choice.usesSessionModel ? request.login : choice.provider, thinking: choice.thinking, registry: request.modelRegistry, agent, prompt: request.prompt,
+      ...(request.signal ? { signal: request.signal } : {}),
     });
     const verdict = child.finalText ? parseVerdict(child.finalText) ?? null : null;
     let diagnostic = verdict ? "" : (child.error ?? (child.finalText ? "out-of-contract verdict" : "no verdict"));
@@ -849,6 +853,7 @@ export async function runJuror(request: {
       childSessionId: child.childSessionId,
       exit: child.exitCode,
       status: child.status,
+      finalText: child.finalText,
     };
   } catch (error) {
     return { verdict: null, diagnostic: startError(error), exit: null, status: "failed" };
