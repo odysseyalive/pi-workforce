@@ -42,6 +42,8 @@ export interface SpawnRow {
   childSession: string;
   items?: string[];
   error?: string;
+  /** One line for the next session when a finished report was kept instead of returned. */
+  note?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -1292,7 +1294,7 @@ function releaseRows(issue: IssueRecord, items: any, spawnId: string): boolean {
 }
 
 export function finishSpawn(cwd: string, sessionId: string, issueId: string, spawnId: string,
-  state: "returned" | "handoff", error?: string): void {
+  state: "returned" | "handoff", error?: string, note?: string): void {
   withStateLock(cwd, () => {
     for (const issue of issuesOfSpawn(cwd, sessionId, issueId)) {
       const row = issue.id === issueId ? issue.spawns.find((spawn) => spawn.id === spawnId) : undefined;
@@ -1303,7 +1305,7 @@ export function finishSpawn(cwd: string, sessionId: string, issueId: string, spa
       const asksReleased = releaseRows(issue, asksData?.items, spawnId);
       if (releaseRows(issue, issue.items, spawnId) || row) {
         issue.updatedAt = utcNow();
-        if (row) Object.assign(row, { state, error, updatedAt: issue.updatedAt });
+        if (row) Object.assign(row, { state, error, updatedAt: issue.updatedAt, ...(note ? { note } : {}) });
         writeSpawnState(cwd, sessionId, issue.id, issue);
       }
       if (asksReleased) writeAsksFile(cwd, asksPath, asksData, "pwf/plugin/issues.ts:finishSpawn");
