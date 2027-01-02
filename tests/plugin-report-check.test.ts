@@ -934,6 +934,39 @@ test("a mode switch to single mid-run stops mapped models for the juror and cont
   assert.equal(jurors[0].model, "stub/model", "the juror asked modelInForce again and uses single mode");
 });
 
+test("a resumed agent keeps its mapped model while its report check re-resolves the parent session mode", { concurrency: false, timeout: 20000 }, async (t) => {
+  const registry = testRegistry();
+  const h = await boot(t, { registry });
+  writeChoiceForTest(h.ctx.cwd, process.env.PI_CODING_AGENT_DIR!, { mode: "anthropic" });
+  writeJson(join(h.rc, "worker-config.json"), {
+    runs: [
+      { report: "FIRST MAPPED REPORT: claim details" },
+      { report: "SECOND MAPPED REPORT: claim details from the resumed agent" },
+      { report: "THIRD REPORT ON THE SESSION MODEL: whole corrected report with enough detail to be whole." },
+    ],
+  });
+  writeJson(join(h.rc, "juror-verdict.json"), { ok: true, reason: "ok" });
+  const first = await h.run({ prompt: "ORDER edit and report" });
+  assert.match(first.last.message.content, /FIRST MAPPED REPORT/);
+  assert.equal(h.rows("worker.jsonl")[0].model, "anthropic/claude-sonnet-5-6", "the run started on the mapped model");
+  const { setModelMode } = await import("../pwf/plugin/model-modes.ts");
+  const switched = await setModelMode({
+    cwd: h.ctx.cwd, agentDir: process.env.PI_CODING_AGENT_DIR, mode: "single", typed: true,
+  });
+  assert.equal(switched.ok, true, switched.message);
+  writeJson(join(h.rc, "juror-verdict.json"), { ok: false, reason: "the resumed claim is false" });
+  const resumed = await h.run({ resume: first.id, prompt: "FOLLOW UP edit and report" });
+  assert.match(resumed.last.message.content, /THIRD REPORT ON THE SESSION MODEL/);
+  const workers = h.rows("worker.jsonl");
+  assert.equal(workers.length, 3);
+  assert.equal(workers[1].model, "anthropic/claude-sonnet-5-6", "the resumed agent keeps its started model");
+  assert.equal(workers[1].thinking, "medium", "the resumed agent keeps its started thinking");
+  assert.equal(workers[2].model, "stub/model", "the continuation asked modelInForce with the parent session mode");
+  const jurors = h.rows("juror.jsonl");
+  assert.equal(jurors.length, 2);
+  assert.equal(jurors[1].model, "stub/model", "the juror asked modelInForce with the parent session mode on a resumed agent");
+});
+
 test("token scanning is bounded and scans only the cut report text", () => {
   const start = Date.now();
   const tokens = collectReportTokens("a".repeat(120000));

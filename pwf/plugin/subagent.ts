@@ -2461,8 +2461,10 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
           entry.state = "running";
           notifyAgents(ctx, entry.ownerSession, "running");
           reportActivity(ctx, entry.ownerSession, "subagent-acquired");
-          // The user can have changed the mode while the agent waited; `single` stops spending at once.
-          if (entry.session) {
+          // The user can have changed the mode while a fresh agent waited; `single` stops spending at once.
+          // A resumed agent keeps the model and thinking it started with; report-check still gets
+          // `entry.session` so it can re-ask modelInForce for the juror and a continuation.
+          if (entry.session && !entry.resumedBy) {
             const { resolution, choice, login, refusal } = await modelInForce(entry.agentDef, entry.session, entry.cwd, entry.agentDir, registry);
             Object.assign(entry, { model: choice.model, login, thinking: choice.thinking, modelMode: choice.mode,
               modelModeSource: resolution.modeSource, modelMapped: !choice.usesSessionModel });
