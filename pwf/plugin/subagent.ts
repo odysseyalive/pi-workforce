@@ -1580,7 +1580,7 @@ async function runReportCheck(request: ReportCheckRunOptions): Promise<ChildResu
         cwd: request.cwd, agentDir: request.agentDir,
         ...(request.sessionDir ? { sessionDir: request.sessionDir } : {}),
         model: request.model, ...(request.login !== undefined ? { login: request.login } : {}),
-        thinking: request.thinking, prompt,
+        thinking: "low", fixedThinking: "low", prompt,
         ...(request.registry ? { modelRegistry: request.registry } : {}),
         signal: controller.signal,
       } as any).catch((error: unknown) => ({

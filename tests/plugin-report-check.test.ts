@@ -7,7 +7,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createIssue } from "../pwf/plugin/issues.ts";
-import { bashChangesFiles, buildReportCheckRecord, readChildSessionTranscript, reportCheckGate, reportCheckPrompt, resolveReportCheckTranscript, transcriptChangesFile } from "../pwf/plugin/report-check.ts";
+import { bashChangesFiles, buildReportCheckRecord, nearStepCap, readChildSessionTranscript, reportCheckGate, reportCheckPrompt, resolveReportCheckTranscript, transcriptChangesFile } from "../pwf/plugin/report-check.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
 registerHooks({
@@ -56,6 +56,7 @@ const FAKE_PI = [
   "const fs = require('node:fs');",
   "const path = require('node:path');",
   "const args = process.argv.slice(2);",
+  "const arg = (name) => { const at = args.indexOf(name); return at >= 0 ? (args[at + 1] || '') : ''; };",
   "const dir = process.env.PWF_RC_DIR;",
   "const emit = (value) => process.stdout.write(JSON.stringify(value) + '\\n');",
   "const append = (name, value) => fs.appendFileSync(path.join(dir, name), JSON.stringify(value) + '\\n');",
@@ -82,7 +83,7 @@ const FAKE_PI = [
   "};",
   "if (isJuror) {",
   "  const prompt = args[args.length - 1] || '';",
-  "  append('juror.jsonl', { prompt });",
+  "  append('juror.jsonl', { prompt, model: arg('--model'), thinking: arg('--thinking') });",
   "  const finish = () => {",
   "    const verdict = readJson('juror-verdict.json', { ok: true, reason: 'checked' });",
   "    const text = JSON.stringify(verdict);",
@@ -104,7 +105,7 @@ const FAKE_PI = [
   "  const runWorker = (prompt) => {",
   "    runs += 1;",
   "    fs.writeFileSync(path.join(dir, 'worker-runs.txt'), String(runs));",
-  "    append('worker.jsonl', { run: runs, prompt, mode, id });",
+  "    append('worker.jsonl', { run: runs, prompt, mode, id, model: arg('--model'), thinking: arg('--thinking') });",
   "    const config = readJson('worker-config.json', {});",
   "    const plan = Array.isArray(config.runs) ? (config.runs[runs - 1] || config.runs[config.runs.length - 1] || {}) : (config.run || {});",
   "    const finish = () => {",
@@ -493,6 +494,47 @@ test("an older user message from before a main resume is not the newest message"
   assert.doesNotMatch(newest, /OLD USER MESSAGE/);
 });
 
+test("report-check juror always thinks low while a normal jury keeps the session thinking", options, async (t) => {
+  const h = await boot(t);
+  h.ctx.thinkingLevel = "high";
+  writeJson(join(h.rc, "worker-config.json"), { runs: [{ report: "REPORT: changed x.ts" }] });
+  writeJson(join(h.rc, "juror-verdict.json"), { ok: true, reason: "ok" });
+  await h.run({ prompt: "ORDER edit and report" });
+  const workers = h.rows("worker.jsonl");
+  assert.equal(workers[0].thinking, "high", "the checked agent keeps the session's thinking");
+  const checked = h.rows("juror.jsonl");
+  assert.equal(checked.length, 1);
+  assert.equal(checked[0].thinking, "low", "the report-check juror always runs on low");
+  assert.match(checked[0].prompt, /## REPORT \(about to be handed in\)/);
+
+  const { runJuror } = await import("../pwf/plugin/jury.ts");
+  await runJuror({
+    cwd: h.ctx.cwd, agentDir: process.env.PI_CODING_AGENT_DIR,
+    model: "stub/model", thinking: "high", prompt: "NORMAL JURY",
+  });
+  const jurors = h.rows("juror.jsonl");
+  assert.equal(jurors.length, 2);
+  assert.equal(jurors[1].thinking, "high", "the ordinary jury path still uses the session's thinking");
+});
+
+test("report-check juror falls back to the chosen model's lowest thinking level", options, async (t) => {
+  const h = await boot(t);
+  h.ctx.thinkingLevel = "off";
+  h.ctx.modelRegistry = {
+    find(provider: string, id: string) {
+      return provider === "stub" && id === "model"
+        ? { provider, id, reasoning: true, thinkingLevelMap: { low: null, medium: null, high: "high" } }
+        : undefined;
+    },
+  };
+  writeJson(join(h.rc, "worker-config.json"), { runs: [{ report: "REPORT: changed x.ts" }] });
+  writeJson(join(h.rc, "juror-verdict.json"), { ok: true, reason: "ok" });
+  await h.run({ prompt: "ORDER edit and report" });
+  const jurors = h.rows("juror.jsonl");
+  assert.equal(jurors.length, 1);
+  assert.equal(jurors[0].thinking, "minimal", "lowest supported level that still thinks");
+});
+
 test("a message typed while the juror reads arrives even when the juror says yes", options, async (t) => {
   const h = await boot(t);
   writeJson(join(h.rc, "worker-config.json"), {
@@ -514,4 +556,54 @@ test("a message typed while the juror reads arrives even when the juror says yes
   const workerRuns = h.rows("worker.jsonl");
   assert.equal(workerRuns.length, 2);
   assert.match(workerRuns[1].prompt, /USER DURING CHECK/);
+});
+
+test("a continued agent's turn count starts at its last prompt", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pwf-report-check-turns-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sessions = join(root, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const spawnId = "wf-continued-turns-1";
+  const rows: any[] = [
+    { type: "session", version: 3, id: spawnId, timestamp: "2027-01-02T00:00:00.000Z", cwd: "/tmp/work" },
+  ];
+  let parentId: string | null = null;
+  let n = 0;
+  const addUser = (text: string) => {
+    const id = "entry-u-" + (n += 1);
+    rows.push({ type: "message", id, parentId, timestamp: "2027-01-02T00:00:01.000Z",
+      message: { role: "user", content: [{ type: "text", text }] } });
+    parentId = id;
+  };
+  const addAssistant = (text: string, toolCallId?: string) => {
+    const id = "entry-a-" + (n += 1);
+    const content: any[] = [{ type: "text", text }];
+    if (toolCallId) content.push({ type: "toolCall", id: toolCallId, name: "bash", arguments: { command: "echo hi > out.txt" } });
+    rows.push({ type: "message", id, parentId, timestamp: "2027-01-02T00:00:02.000Z",
+      message: { role: "assistant", content } });
+    parentId = id;
+  };
+  addUser("FIRST RUN PROMPT");
+  for (let step = 0; step < 8; step += 1) addAssistant(`first run step ${step}`);
+  addUser("CONTINUED PROMPT");
+  addAssistant("current run step", "call-current");
+  writeFileSync(join(sessions, `2027-01-02T00-00-00.000Z_${spawnId}.jsonl`),
+    rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  const session = { sessionDir: sessions, childSessionId: spawnId, spawnId };
+  const transcript = readChildSessionTranscript(session);
+  assert.equal(nearStepCap(transcript, 10), false, "earlier runs are not counted");
+  assert.equal(reportCheckGate({
+    agentName: "coder", status: "completed", finalText: "report", stepCap: 10, session,
+  }), undefined, "a continued agent with a long first run is still checked");
+
+  addUser("NEAR CAP RUN");
+  for (let step = 0; step < 8; step += 1) addAssistant(`near cap step ${step}`);
+  addAssistant("last current step", "call-near-cap");
+  writeFileSync(join(sessions, `2027-01-02T00-00-00.000Z_${spawnId}.jsonl`),
+    rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  const near = readChildSessionTranscript(session);
+  assert.equal(nearStepCap(near, 10), true, "the current run's own turns still count");
+  assert.equal(reportCheckGate({
+    agentName: "coder", status: "completed", finalText: "report", stepCap: 10, session,
+  }), "near step cap");
 });

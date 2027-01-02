@@ -1237,6 +1237,43 @@ export async function resolveAgentModelChoiceWithRegistry(resolution: ModelModes
   return withPlan(sync, plan);
 }
 
+/** The thinking levels a model supports, following Pi's model metadata: reasoning off has only off,
+ * thinkingLevelMap null hides a level, and xhigh/max must be mapped to a string to be offered. */
+function supportedThinkingLevelsOf(model: any): string[] {
+  if (!model || !model.reasoning) return ["off"];
+  const map = model.thinkingLevelMap && typeof model.thinkingLevelMap === "object" ? model.thinkingLevelMap : {};
+  return (THINKING_LEVELS as readonly string[]).filter((level) => {
+    const mapped = map[level];
+    if (mapped === null) return false;
+    if (level === "xhigh" || level === "max") return mapped !== undefined;
+    return true;
+  });
+}
+
+async function modelRawFor(registry: ModelRegistryLike | undefined, provider: string, modelId: string): Promise<any> {
+  const direct = registryFind(registry, provider, modelId);
+  if (direct) return direct;
+  if (!registry) return undefined;
+  const catalog = await loadRegistryCatalog(registry);
+  return catalog?.entries.find((entry) => entry.provider === provider && entry.id === modelId)?.raw;
+}
+
+/** A fixed thinking level for a child: `wanted` when the chosen model has it, else the model's lowest
+ * supported level that still thinks (off when it has no thinking level, or when the model is unknown). */
+export async function resolveFixedThinking(registry: ModelRegistryLike | undefined,
+  provider: string, modelId: string, wanted: string): Promise<string> {
+  if (!provider || !modelId) return wanted;
+  const model = await modelRawFor(registry, provider, modelId);
+  if (!model) return wanted;
+  const levels = supportedThinkingLevelsOf(model);
+  if (levels.includes(wanted)) return wanted;
+  const rank = (level: string): number => (THINKING_LEVELS as readonly string[]).indexOf(level);
+  const thinking = levels
+    .filter((level) => level !== "off" && rank(level) >= 0)
+    .sort((a, b) => rank(a) - rank(b));
+  return thinking[0] ?? "off";
+}
+
 /** The choice with a thinking level that its model has: the same one, else the next lower one. */
 async function withOfferedThinking(choice: ResolvedModelChoice, offered: RegistryModelEntry[]): Promise<ResolvedModelChoice> {
   const model = offered.find((entry) => entry.provider === choice.provider && entry.id === choice.providerModelId)?.raw;

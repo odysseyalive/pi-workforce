@@ -213,7 +213,7 @@ function sessionRowsToTranscript(rows: any[]): ReportCheckTranscript {
       let text = sessionMessageText(message);
       const content = message.content;
       if (!text && typeof content === "string") text = content;
-      if (text.trim()) entries.push({ kind: "assistant", text });
+      entries.push({ kind: "assistant", text });
       if (Array.isArray(content)) {
         for (const part of content) {
           if (!part || (part.type !== "toolCall" && part.type !== "tool_use")) continue;
@@ -765,7 +765,15 @@ export function transcriptChangesFile(transcript: ReportCheckTranscript | undefi
 
 export function transcriptTurnCount(transcript: ReportCheckTranscript | undefined): number {
   const entries = Array.isArray(transcript?.entries) ? transcript.entries : [];
-  return entries.filter((entry) => entry.kind === "assistant").length;
+  let start = 0;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    if (entries[index]?.kind === "user") { start = index + 1; break; }
+  }
+  let turns = 0;
+  for (let index = start; index < entries.length; index += 1) {
+    if (entries[index]?.kind === "assistant") turns += 1;
+  }
+  return turns;
 }
 
 export function nearStepCap(transcript: ReportCheckTranscript | undefined, cap: number): boolean {

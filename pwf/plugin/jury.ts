@@ -6,7 +6,8 @@ import { reportDegrade } from "./report.ts";
 import { appendOwnedJsonl, paths, safeId, utcNow, withStateLock } from "./state.ts";
 import { runChild, startError } from "./subagent.ts";
 import { reportIgnoredChoice } from "./model-consent.ts";
-import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice } from "./model-modes.ts";
+import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, resolveAgentModelChoiceWithRegistry, resolveFixedThinking, validateAgentModelChoice } from "./model-modes.ts";
+import { loginAndId } from "./child-model.ts";
 import { normalizeVerdictCategory, parseVerdict, type Verdict } from "./verdict.ts";
 import { appendUnused } from "./instruments.ts";
 import { toolSources } from "./classify.ts";
@@ -811,6 +812,8 @@ export async function runJuror(request: {
   /** The login of `model`, when it can hold a slash (child-model.ts). */
   login?: string;
   thinking: string;
+  /** Fixed caller level (report check): `low`, or the chosen model's lowest level that still thinks. */
+  fixedThinking?: string;
   prompt: string;
   agent?: any;
   modelRegistry?: any;
@@ -825,6 +828,12 @@ export async function runJuror(request: {
     reportIgnoredChoice({ cwd: request.cwd }, resolution);
     modeSource = resolution.modeSource;
     choice = await resolveAgentModelChoiceWithRegistry(resolution, agent.name, request.model, request.thinking, request.modelRegistry);
+    if (request.fixedThinking) {
+      const [provider, modelId] = choice.provider && choice.providerModelId
+        ? [choice.provider, choice.providerModelId]
+        : loginAndId(choice.model, choice.usesSessionModel ? request.login : choice.provider);
+      choice = { ...choice, thinking: await resolveFixedThinking(request.modelRegistry, provider, modelId, request.fixedThinking) };
+    }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { verdict: null, diagnostic: `model mode configuration failed: ${reason}`, exit: null, status: "failed" };
