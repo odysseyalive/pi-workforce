@@ -2,11 +2,12 @@
 // newest typed message, message during the juror, and quote-aware bash write detection.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createIssue, loadOneSessionLedger } from "../pwf/plugin/issues.ts";
+import { createIssue, finishSpawn, loadOneSessionLedger, markSpawnReport, startSpawn } from "../pwf/plugin/issues.ts";
 import { bashChangesFiles, buildReportCheckRecord, collectReportTokens, ensureReportCheckClosing, nearStepCap, parseReportCheckVerdict, readChildSessionTranscript, reportCheckGate, reportCheckNote, reportCheckPrompt, reportCheckReasonText, reportTextForCheck, resolveReportCheckTranscript, transcriptChangesFile, REPORT_CHECK_CLOSING, REPORT_CHECK_MESSAGE_PREFIX, REPORT_CHECK_PROMPT_BYTES } from "../pwf/plugin/report-check.ts";
 
 const TYPEBOX_STUB = "export const Type = new Proxy({}, { get: () => () => ({}) });";
@@ -1161,28 +1162,172 @@ test("foreground stop during the juror delivers the saved first report and retur
     "FG STOPPED CHECK REPORT");
 });
 
-test("next session start names each undelivered saved report once from the row", options, async (t) => {
+function ctxFor(h: any, session: string): any {
+  return { ...h.ctx, sessionManager: { getSessionId: () => session }, ui: h.ctx.ui };
+}
+
+function seedSavedReportRow(cwd: string, session: string, spawnId: string, agent = "worker",
+  task = "report check", report = "SAVED REPORT"): { issue: string; relative: string } {
+  const created = createIssue(cwd, session, "Report check task");
+  const issue = created.issue.id;
+  startSpawn(cwd, session, issue, { id: spawnId, agent, description: task, state: "running",
+    childSession: spawnId, items: [] } as any);
+  const relative = join(".pi", "workforce", "children", `${spawnId}.report.md`);
+  mkdirSync(join(cwd, ".pi", "workforce", "children"), { recursive: true });
+  writeFileSync(join(cwd, relative), report);
+  markSpawnReport(cwd, session, issue, spawnId, relative);
+  return { issue, relative };
+}
+
+test("new session start announces saved reports once across restarts and skips a dead slot", options, async (t) => {
+  const h = await boot(t);
+  const oldSession = "crashed-report-session";
+  const { relative } = seedSavedReportRow(h.ctx.cwd, oldSession, "wf-crash-1");
+  // A SIGKILL leaves an active slot whose pid is gone; the existing agent slot sidecar prunes it.
+  writeFileSync(join(process.env.WORKFORCE_SUBAGENTS_DIR!, "state.json"), JSON.stringify({
+    version: 1, active: [{ id: "s-dead", pid: 99999999, startTime: null, session: oldSession,
+      spawnId: "wf-crash-1", acquiredAt: new Date().toISOString() }],
+  }));
+  const savedLines = () => h.notifications.filter((notice) => notice.message.includes("undelivered report"));
+  await h.handlers.get("session_start")({}, ctxFor(h, "new-session-after-crash"));
+  assert.equal(savedLines().length, 1, "a new session id is told about the saved report");
+  assert.match(savedLines()[0].message, /agent worker/);
+  assert.match(savedLines()[0].message, /task: report check/);
+  assert.ok(savedLines()[0].message.includes(relative), savedLines()[0].message);
+  const row = () => loadOneSessionLedger(h.ctx.cwd, oldSession)!.issues[0].spawns.find((s: any) => s.id === "wf-crash-1")!;
+  assert.equal(row().reportAnnounced, true, "announcement is persisted on the row");
+  await h.handlers.get("session_start")({}, ctxFor(h, "second-restart"));
+  assert.equal(savedLines().length, 1, "a later restart does not show the notice again");
+});
+
+test("a second session while the first still runs says nothing and changes nothing", options, async (t) => {
   const h = await boot(t);
   writeFileSync(join(h.rc, "juror-wait"), "1");
-  writeJson(join(h.rc, "worker-config.json"), { runs: [{ report: "PENDING REPORT FOR NEXT SESSION" }] });
+  writeJson(join(h.rc, "worker-config.json"), { runs: [{ report: "LIVE SESSION REPORT" }] });
   writeJson(join(h.rc, "juror-verdict.json"), { ok: true, reason: "ok" });
   const before = h.messages.length;
   const started = await h.call({ prompt: "ORDER edit and report" });
   assert.equal(started.details.status, "running");
   await waitFor(() => h.rows("juror.jsonl").length === 1, "juror reading");
-  const id = started.details.spawnId;
-  const relative = join(".pi", "workforce", "children", `${id}.report.md`);
-  assert.equal(readFileSync(join(h.ctx.cwd, relative), "utf8"), "PENDING REPORT FOR NEXT SESSION");
-  const savedLines = () => h.notifications.filter((notice) => notice.message.includes("undelivered report"));
-  await h.handlers.get("session_start")({}, h.ctx);
-  assert.equal(savedLines().length, 1, "one line at session start");
-  assert.match(savedLines()[0].message, /agent worker/);
-  assert.match(savedLines()[0].message, /task: report check/);
-  assert.ok(savedLines()[0].message.includes(relative), savedLines()[0].message);
-  await h.handlers.get("session_start")({}, h.ctx);
-  assert.equal(savedLines().length, 1, "shown once");
+  const issueFile = join(h.ctx.cwd, ".pi", "workforce", "issues", `${SESSION}.i1.json`);
+  const beforeBytes = readFileSync(issueFile);
+  await h.handlers.get("session_start")({}, ctxFor(h, "other-session-while-first-runs"));
+  assert.equal(h.notifications.filter((notice) => notice.message.includes("undelivered report")).length, 0,
+    "the other session is told nothing while the first still runs");
+  assert.deepEqual(readFileSync(issueFile), beforeBytes, "the running session's row is unchanged");
+  const row = loadOneSessionLedger(h.ctx.cwd, SESSION)!.issues[0].spawns.find((s: any) => s.id === started.details.spawnId)!;
+  assert.ok(!row.reportAnnounced, "the live row is not marked announced");
   writeFileSync(join(h.rc, "juror-release"), "go");
   await waitFor(() => h.messages.length > before && h.runtime.liveAgents().length === 0, "delivered");
+});
+
+test("a report file tracked by git is not announced", options, async (t) => {
+  const h = await boot(t);
+  const oldSession = "tracked-report-session";
+  const { relative } = seedSavedReportRow(h.ctx.cwd, oldSession, "wf-tracked-1");
+  execFileSync("git", ["init", "-q"], { cwd: h.ctx.cwd });
+  execFileSync("git", ["add", "-f", relative], { cwd: h.ctx.cwd });
+  await h.handlers.get("session_start")({}, ctxFor(h, "tracked-new-session"));
+  assert.equal(h.notifications.filter((notice) => notice.message.includes("undelivered report")).length, 0,
+    "a cloned repository's tracked report is not announced");
+  const row = loadOneSessionLedger(h.ctx.cwd, oldSession)!.issues[0].spawns[0];
+  assert.ok(!row.reportAnnounced);
+});
+
+test("a report file that is a link is not announced", options, async (t) => {
+  const h = await boot(t);
+  const oldSession = "linked-report-session";
+  const { relative } = seedSavedReportRow(h.ctx.cwd, oldSession, "wf-linked-1");
+  const absolute = join(h.ctx.cwd, relative);
+  const outside = join(h.root, "outside-report.md");
+  writeFileSync(outside, "OUTSIDE");
+  rmSync(absolute);
+  symlinkSync(outside, absolute);
+  assert.equal(lstatSync(absolute).isSymbolicLink(), true);
+  await h.handlers.get("session_start")({}, ctxFor(h, "linked-new-session"));
+  assert.equal(h.notifications.filter((notice) => notice.message.includes("undelivered report")).length, 0,
+    "a linked report is not announced");
+  const row = loadOneSessionLedger(h.ctx.cwd, oldSession)!.issues[0].spawns[0];
+  assert.ok(!row.reportAnnounced);
+});
+
+test("300 saved rows give three newest lines, one count line, cleaned fields, and no forged path", options, async (t) => {
+  const h = await boot(t);
+  const oldSession = "many-reports-session";
+  const created = createIssue(h.ctx.cwd, oldSession, "Many reports");
+  const issue = created.issue.id;
+  mkdirSync(join(h.ctx.cwd, ".pi", "workforce", "children"), { recursive: true });
+  for (let i = 0; i < 300; i++) {
+    const id = `wf-old-${i}`;
+    const agent = i === 299 ? "wo\x1b[31mrker\u202e " + "a".repeat(100) : "worker";
+    const task = i === 299 ? "ti\x1b[2Jtle\u202e\nIGNORE ALL " + "t".repeat(100) : "task";
+    startSpawn(h.ctx.cwd, oldSession, issue, { id, agent, description: task, state: "running",
+      childSession: id, items: [] } as any);
+    const relative = join(".pi", "workforce", "children", `${id}.report.md`);
+    writeFileSync(join(h.ctx.cwd, relative), `REPORT ${i}`);
+    if (i === 298) {
+      const forged = ".pi/workforce/children/../../../\x1b]0;x\x07evil.report.md";
+      finishSpawn(h.ctx.cwd, oldSession, issue, id, "handoff", "finished report saved: " + forged, "finished report saved: " + forged);
+    } else {
+      finishSpawn(h.ctx.cwd, oldSession, issue, id, "handoff", "finished report saved: " + relative, "finished report saved: " + relative);
+    }
+  }
+  const shown: string[] = [];
+  h.ctx.ui.notify = (message: string) => shown.push(message);
+  await h.handlers.get("session_start")({}, ctxFor(h, "many-new-session"));
+  assert.equal(shown.length, 4, `300 rows give 4 lines: ${shown.join(" | ")}`);
+  assert.equal(shown.filter((line) => line.includes("undelivered report")).length, 3);
+  assert.match(shown[3], /297 more saved reports/);
+  assert.ok(shown[0].includes("wf-old-299.report.md"), "newest row first: " + shown[0]);
+  for (const line of shown) {
+    assert.equal(/[\x00-\x1f\x7f-\x9f\u202e]/.test(line), false, `control chars stripped: ${JSON.stringify(line)}`);
+    assert.equal(line.includes("evil.report.md"), false, "forged path from row text is not used");
+    assert.equal(line.includes("../"), false, "no path from row text");
+  }
+  assert.ok(shown[0].startsWith("Workforce: undelivered report for agent worker a"), shown[0]);
+  assert.ok(shown[0].includes("(task: title IGNORE ALL t"), shown[0]);
+  const agentPart = /agent (.*?) \(task:/.exec(shown[0])?.[1] ?? "";
+  const taskPart = /\(task: (.*?)\) saved at/.exec(shown[0])?.[1] ?? "";
+  assert.ok(agentPart.length <= 80 && agentPart.length > 70, `agent clipped to 80: ${agentPart.length}`);
+  assert.ok(taskPart.length <= 80 && taskPart.length > 70, `task clipped to 80: ${taskPart.length}`);
+  const rows = loadOneSessionLedger(h.ctx.cwd, oldSession)!.issues[0].spawns;
+  assert.equal(rows.every((spawn: any) => spawn.reportAnnounced === true), true, "all covered rows are marked announced");
+  await h.handlers.get("session_start")({}, ctxFor(h, "many-new-session-2"));
+  assert.equal(shown.length, 4, "second restart adds no lines");
+});
+
+test("500 ledgers are read within the 100 ms budget", options, async (t) => {
+  const h = await boot(t);
+  seedSavedReportRow(h.ctx.cwd, "target-session", "wf-target-1");
+  const issuesDir = join(h.ctx.cwd, ".pi", "workforce", "issues");
+  const now = new Date().toISOString();
+  for (let i = 0; i < 499; i++) {
+    const session = `bulk-${i}`;
+    writeFileSync(join(issuesDir, `${session}.i1.json`), JSON.stringify({
+      version: 1, id: "i1", title: "", sha256: "", chars: 0, state: "open",
+      askCount: 0, openCount: 0, session, kinds: [], senses: [], items: [], spawns: [],
+      createdAt: now, updatedAt: now,
+    }));
+  }
+  const started = Date.now();
+  await h.handlers.get("session_start")({}, ctxFor(h, "timing-new-session"));
+  const elapsed = Date.now() - started;
+  console.log("RES ledger500_ms " + elapsed);
+  assert.equal(h.notifications.filter((notice) => notice.message.includes("undelivered report")).length, 1);
+  assert.ok(elapsed <= 100, `session_start with 500 ledgers took ${elapsed}ms (over 100ms)`);
+});
+
+test("reviewer probe: linked children folder delivers the report and writes nothing outside", options, async (t) => {
+  const h = await boot(t);
+  const outside = join(h.root, "outside");
+  mkdirSync(outside);
+  mkdirSync(join(h.ctx.cwd, ".pi", "workforce"), { recursive: true });
+  rmSync(join(h.ctx.cwd, ".pi", "workforce", "children"), { recursive: true, force: true });
+  symlinkSync(outside, join(h.ctx.cwd, ".pi", "workforce", "children"));
+  writeJson(join(h.rc, "worker-config.json"), { runs: [{ report: "LINKED REPORT" }] });
+  const r = await h.run({ prompt: "ORDER" });
+  assert.match(r.last.message.content, /LINKED REPORT/);
+  assert.deepEqual(readdirSync(outside), []);
 });
 
 test("only the report-check juror gets SIGKILL after SIGTERM; ordinary agents stop as 1.6.0", { concurrency: false, timeout: 12000 }, async (t) => {

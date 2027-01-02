@@ -44,6 +44,8 @@ export interface SpawnRow {
   error?: string;
   /** One line for the next session when a finished report was kept instead of returned. */
   note?: string;
+  /** The next session was told about this row's saved report. */
+  reportAnnounced?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -1332,6 +1334,35 @@ export function markSpawnReport(cwd: string, sessionId: string, issueId: string,
     row.updatedAt = now;
     issue.updatedAt = now;
     writeSpawnState(cwd, sessionId, issueId, issue);
+  });
+}
+
+/** Record that the next session was told about these rows' saved reports. One write per issue. */
+export function markSpawnReportsAnnounced(cwd: string, targets: Array<{ session: string; issue: string; spawn: string }>): void {
+  if (!targets.length) return;
+  const groups = new Map<string, { session: string; issue: string; spawns: Set<string> }>();
+  for (const target of targets) {
+    const session = safeId(target.session);
+    const issue = safeId(target.issue);
+    const key = session + "\0" + issue;
+    let group = groups.get(key);
+    if (!group) {
+      group = { session, issue, spawns: new Set() };
+      groups.set(key, group);
+    }
+    group.spawns.add(target.spawn);
+  }
+  withStateLock(cwd, () => {
+    for (const group of groups.values()) {
+      const record = loadIssue(cwd, group.session, group.issue);
+      let changed = false;
+      for (const spawn of record?.spawns ?? []) {
+        if (!spawn || !group.spawns.has(spawn.id) || spawn.reportAnnounced) continue;
+        spawn.reportAnnounced = true;
+        changed = true;
+      }
+      if (changed) writeSpawnState(cwd, group.session, group.issue, record);
+    }
   });
 }
 

@@ -166,11 +166,13 @@ function subagentsDirectory(): string {
   return process.env.WORKFORCE_SUBAGENTS_DIR || join(tmpdir(), "workforce-subagents");
 }
 
-function machineRunningSubagents(): number | undefined {
-  if (!agentSlotsSidecar()) return undefined;
+/** Live machine-wide subagent slots, from the existing agent slot state. Read only: a dead or
+ * recycled pid is left out without rewriting the sidecar state. */
+function liveSubagentSlots(): any[] {
+  if (!agentSlotsSidecar()) return [];
   try {
     const state = readState(join(subagentsDirectory(), "state.json"));
-    if (!state || !Array.isArray(state.active)) return 0;
+    if (!state || !Array.isArray(state.active)) return [];
     return state.active.filter((slot: any) => {
       if (!slot || typeof slot !== "object") return false;
       const pid = pidNumber(slot.pid);
@@ -179,10 +181,22 @@ function machineRunningSubagents(): number | undefined {
       const current = processStartTime(pid);
       if (current === undefined) return false;
       return Number(slot.startTime) === current;
-    }).length;
-  } catch {
-    return 0;
+    });
+  } catch { return []; }
+}
+
+/** Sessions with a live machine-wide subagent slot. */
+export function liveSubagentSessions(): Set<string> {
+  const sessions = new Set<string>();
+  for (const slot of liveSubagentSlots()) {
+    if (typeof slot.session === "string" && slot.session) sessions.add(slot.session);
   }
+  return sessions;
+}
+
+function machineRunningSubagents(): number | undefined {
+  if (!agentSlotsSidecar()) return undefined;
+  return liveSubagentSlots().length;
 }
 
 function runningSubagents(cwd: string): number {

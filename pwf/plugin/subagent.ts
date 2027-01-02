@@ -1,9 +1,9 @@
 /** Depth-scoped Pi child runtime shared by subagents and jurors. */
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -11,20 +11,23 @@ import { Type } from "typebox";
 import { agentSlotsSidecar, waitForAgentSlot } from "./agent-slots.ts";
 import { canSpawn, discoverAgents, stepCapReached, type AgentDefinition } from "./agents.ts";
 import { isRefusedResult } from "./bash-refusal.ts";
+import { liveSubagentSessions } from "./activity.ts";
 import { agentDir } from "./config.ts";
+import { gitAtRoot, gitRoot, readable } from "./git.ts";
 import { jurorGitSettings } from "./guards.ts";
 import { heavyQueuedSessions, SCRIPT_DESCRIPTION_GUIDANCE } from "./heavy.ts";
 import { childLoginRefusal, childModelArgs, childModelEnv, childModelRefusal, loginAndId } from "./child-model.ts";
 import { extensionLogin, loginHints, registryWithLogin } from "./login-extension.ts";
 import { askOwnSettings, reportIgnoredChoice } from "./model-consent.ts";
 import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, loginsOfAgents, resolveAgentModelChoice, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice, type ModelMode, type ModelModeSource, type ResolvedModelChoice } from "./model-modes.ts";
-import { finishSpawn, loadLatestWork, loadOneSessionLedger, markSpawnReport, queueForSession, resumeSpawn, spawnHasWaitingRow, startSpawn } from "./issues.ts";
+import { finishSpawn, loadAllSessionLedgers, loadLatestWork, loadOneSessionLedger, markSpawnReport, markSpawnReportsAnnounced, queueForSession, resumeSpawn, spawnHasWaitingRow, startSpawn } from "./issues.ts";
 import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
 import { heldNote, missingFromOrder, orderLine, orderRows, type OrderLedger } from "./peer.ts";
 import { workable } from "./queue.ts";
 import { bindReportContext, reportDegrade, reportNotice } from "./report.ts";
 import { ensureReportCheckClosing, parseReportCheckVerdict, readChildSessionTranscript, reportCheckGate, reportCheckNote, reportCheckPrompt, reportCheckReasonText, resolveReportCheckTranscript, REPORT_CHECK_MESSAGE_PREFIX, type ReportCheckTranscript } from "./report-check.ts";
-import { LinkedFolderError, appendOwnedJsonl, paths, recordsLink, safeId, utcNow, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
+import { LinkedFolderError, appendOwnedJsonl, linkedFolder, paths, recordsLink, safeId, utcNow, writeOwnedFile, writeOwnedText, withStateLock } from "./state.ts";
+import { screenText } from "./short-text.ts";
 import { cutToWidth, normalizeAgentDescription, shortAgentDescription, visibleWidth } from "./worklist.ts";
 
 /** Remove the internal order line once orderRows() has read it; keep surrounding task text. */
@@ -1558,10 +1561,90 @@ function saveCompletedReport(input: {
   return saved;
 }
 
-function savedReportPathOf(row: any): string | undefined {
+function namesSavedReport(row: any): boolean {
   const text = [row?.note, row?.error].filter((value) => typeof value === "string").join(" ");
-  const match = /(?:^|[\s:])["']?(\.pi[\\/]workforce[\\/]children[\\/][^\s"')]+\.report\.md)["']?/.exec(text);
-  return match?.[1];
+  return /(?:^|[\s:])["']?\.pi[\\/]workforce[\\/]children[\\/][^\s"')]+\.report\.md/.test(text);
+}
+
+function noticeField(value: unknown, limit = 80): string {
+  const text = screenText(value).replace(/\s+/g, " ").trim();
+  if (text.length <= limit) return text;
+  return text.slice(0, Math.max(0, limit - 3)) + "...";
+}
+
+function savedReportNoticeCandidate(cwd: string, issue: any, row: any): SavedReportNotice | undefined {
+  if (!row || row.state === "returned" || row.reportAnnounced) return undefined;
+  if (!namesSavedReport(row)) return undefined;
+  let id: string;
+  try { id = safeId(String(row.id ?? "")); } catch { return undefined; }
+  const relativePath = join(".pi", "workforce", "children", `${id}.report.md`);
+  const absolute = join(paths(cwd).root, "children", `${id}.report.md`);
+  try {
+    if (linkedFolder(cwd, absolute)) return undefined;
+    const stat = lstatSync(absolute);
+    if (!stat.isFile() || stat.isSymbolicLink()) return undefined;
+  } catch { return undefined; }
+  return {
+    session: String(issue.session ?? ""),
+    issue: String(issue.id ?? ""),
+    spawn: String(row.id ?? ""),
+    row,
+    description: row.description,
+    fallbackTask: issue.askFull ?? issue.ask,
+    stamp: String(row.updatedAt || row.createdAt || issue.updatedAt || ""),
+    relative: relativePath,
+    absolute,
+  };
+}
+
+function liveReportSessions(backgroundAgents: Map<string, { ownerSession: string }>,
+  syncAgents: Map<string, { ownerSession: string }>): Set<string> {
+  const live = liveSubagentSessions();
+  for (const entry of backgroundAgents.values()) if (entry.ownerSession) live.add(entry.ownerSession);
+  for (const entry of syncAgents.values()) if (entry.ownerSession) live.add(entry.ownerSession);
+  return live;
+}
+
+function untrackedReportCandidates(cwd: string, rows: SavedReportNotice[]): SavedReportNotice[] {
+  if (!rows.length) return rows;
+  let top: string;
+  try { top = realpathSync(cwd); } catch { top = resolve(cwd); }
+  const root = gitRoot(top);
+  if (!root) return rows;
+  if (!readable(root)) return [];
+  try {
+    if (gitAtRoot(root, 3000, "rev-parse", "--show-toplevel") !== root) return [];
+    const places = new Map<string, string>();
+    for (const row of rows) {
+      const place = relative(root, row.absolute);
+      if (!place || place.startsWith("..") || isAbsolute(place)) continue;
+      places.set(`${row.session}\0${row.issue}\0${row.spawn}`, place);
+    }
+    if (!places.size) return [];
+    const listed = gitAtRoot(root, 3000, "ls-files", "-z", "--",
+      ...[...places.values()].map((place) => `:(literal,icase)${place}`))
+      .toLowerCase().split("\0").filter(Boolean);
+    return rows.filter((row) => {
+      const place = places.get(`${row.session}\0${row.issue}\0${row.spawn}`);
+      if (!place) return false;
+      const lower = place.toLowerCase();
+      return !listed.some((name) => name === lower || name.startsWith(lower + "/"));
+    });
+  } catch {
+    return [];
+  }
+}
+
+interface SavedReportNotice {
+  session: string;
+  issue: string;
+  spawn: string;
+  row: any;
+  description?: string;
+  fallbackTask?: string;
+  stamp: string;
+  relative: string;
+  absolute: string;
 }
 
 function newestMessageFor(meta: {
@@ -2222,26 +2305,6 @@ function spawnRecorded(cwd: string, issueId: string): boolean {
   return Boolean(issueId) && !recordsLink(cwd);
 }
 
-const processShutdownCallbacks = new Set<() => void>();
-let processShutdownSignalsInstalled = false;
-function registerProcessShutdown(callback: () => void): void {
-  processShutdownCallbacks.add(callback);
-  if (processShutdownSignalsInstalled || process.env.PI_WORKFORCE_CHILD || process.env.PI_WORKFORCE_JUROR) return;
-  processShutdownSignalsInstalled = true;
-  for (const signal of ["SIGTERM", "SIGINT"] as const) {
-    const handler = () => {
-      for (const notify of processShutdownCallbacks) {
-        try { notify(); } catch { /* shutdown marking must never throw */ }
-      }
-      process.removeListener(signal, handler);
-      if (process.listenerCount(signal) === 0) {
-        try { process.kill(process.pid, signal); } catch { /* process is ending */ }
-      }
-    };
-    process.on(signal, handler);
-  }
-}
-
 export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOptions = {}): SubagentRuntime {
   const slots = new SlotPool(subagentLimit());
   const nestedSlots = new SlotPool(nestedSubagentLimit());
@@ -2267,9 +2330,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
   };
   const agentTranscripts = (): AgentTranscript[] => [...transcripts.values()];
   let shuttingDown = false;
-  let processShuttingDown = false;
   const shutdownSessions = new Set<string>();
-  registerProcessShutdown(() => { processShuttingDown = true; });
   const shutdownWaitMs = 2000;
   const stopWaitMs = 2000;
 
@@ -2654,7 +2715,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       }
       let finishState: "returned" | "handoff" = result.status === "completed" ? "returned" : "handoff";
       let finishError = result.error ?? result.partialNote;
-      const interruptedByShutdown = entry.stopReason === "shutdown" || shuttingDown || processShuttingDown;
+      const interruptedByShutdown = entry.stopReason === "shutdown" || shuttingDown;
       if (interruptedByShutdown && savedReport) {
         finishState = "handoff";
         finishError = `finished report saved before shutdown: ${savedReport.relative}`;
@@ -2942,21 +3003,47 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         const session = String(ctx?.sessionManager?.getSessionId?.() ?? "");
         if (session) shutdownSessions.delete(session);
         if (!cwd || !session) return;
-        const ledger = loadOneSessionLedger(cwd, session);
-        const seenPaths = new Set<string>();
-        for (const issue of ledger?.issues ?? []) {
-          for (const spawn of issue.spawns ?? []) {
-            if (!spawn || spawn.state === "returned") continue;
-            const reportPath = savedReportPathOf(spawn);
-            if (!reportPath || seenPaths.has(reportPath)) continue;
-            seenPaths.add(reportPath);
-            const agent = oneLine(spawn.agent) || "agent";
-            const task = oneLine(spawn.description) || oneLine(issue.askFull ?? issue.ask) || "task";
-            reportNotice({
-              ctx, cwd, session, kind: "info", once: `report-saved:${reportPath}`,
-              message: `Workforce: undelivered report for agent ${agent} (task: ${task}) saved at ${reportPath}`,
-            });
+        const ledgers = loadAllSessionLedgers(cwd);
+        let candidates: SavedReportNotice[] = [];
+        for (const ledger of ledgers.values()) {
+          for (const issue of ledger.issues ?? []) {
+            for (const spawn of issue.spawns ?? []) {
+              const candidate = savedReportNoticeCandidate(cwd, { ...issue, session: issue.session ?? ledger.sessionID }, spawn);
+              if (candidate) candidates.push(candidate);
+            }
           }
+        }
+        if (!candidates.length) return;
+        const live = liveReportSessions(backgroundAgents, syncAgents);
+        candidates = candidates.filter((candidate) => !live.has(candidate.session));
+        candidates = untrackedReportCandidates(cwd, candidates);
+        if (!candidates.length) return;
+        candidates.sort((left, right) =>
+          right.stamp.localeCompare(left.stamp) ||
+          String(right.spawn).localeCompare(String(left.spawn), undefined, { numeric: true }));
+        const shown = candidates.slice(0, 3);
+        for (const candidate of shown) {
+          const agent = noticeField(candidate.row.agent) || "agent";
+          const task = noticeField(candidate.description) || noticeField(candidate.fallbackTask) || "task";
+          reportNotice({
+            ctx, cwd, session, kind: "info",
+            message: `Workforce: undelivered report for agent ${agent} (task: ${task}) saved at ${candidate.relative}`,
+          });
+        }
+        const others = candidates.length - shown.length;
+        if (others > 0) {
+          reportNotice({
+            ctx, cwd, session, kind: "info",
+            message: `Workforce: ${others} more saved report${others === 1 ? "" : "s"} from earlier sessions, not shown here.`,
+          });
+        }
+        try {
+          markSpawnReportsAnnounced(cwd, candidates.map((candidate) => ({
+            session: candidate.session, issue: candidate.issue, spawn: candidate.spawn,
+          })));
+        } catch (error) {
+          reportDegrade({ ctx, cwd, session, where: "subagent_report_save",
+            message: `a saved-report notice could not be recorded on its spawn row: ${error instanceof Error ? error.message : String(error)}` });
         }
       } catch (error) {
         reportDegrade({ ctx, cwd: ctx?.cwd, where: "subagent_report_save",
@@ -3269,7 +3356,10 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         finalizeAgentTranscript(syncTranscript, result);
         let syncFinishState: "returned" | "handoff" = result.status === "completed" ? "returned" : "handoff";
         let syncFinishError = result.error ?? result.partialNote;
-        if ((shuttingDown || processShuttingDown || shutdownSessions.has(ownerSession)) && savedReport) {
+        // Pi aborts the turn signal on an orderly shutdown (SIGTERM) before it runs session_shutdown;
+        // the tool result is not delivered then, so the saved report stays for the next session.
+        const turnAborted = Boolean(ctx?.signal?.aborted);
+        if ((shuttingDown || shutdownSessions.has(ownerSession) || turnAborted) && savedReport) {
           syncFinishState = "handoff";
           syncFinishError = `finished report saved before shutdown: ${savedReport.relative}`;
         }
