@@ -18,7 +18,7 @@ import { childLoginRefusal, childModelArgs, childModelEnv, childModelRefusal, lo
 import { extensionLogin, loginHints, registryWithLogin } from "./login-extension.ts";
 import { askOwnSettings, reportIgnoredChoice } from "./model-consent.ts";
 import { formatAgentRunFailure, formatAgentStartFailure, loadModelModes, loginsOfAgents, resolveAgentModelChoice, resolveAgentModelChoiceWithRegistry, validateAgentModelChoice, type ModelMode, type ModelModeSource, type ResolvedModelChoice } from "./model-modes.ts";
-import { finishSpawn, loadLatestWork, loadOneSessionLedger, queueForSession, resumeSpawn, spawnHasWaitingRow, startSpawn } from "./issues.ts";
+import { finishSpawn, loadLatestWork, loadOneSessionLedger, markSpawnReport, queueForSession, resumeSpawn, spawnHasWaitingRow, startSpawn } from "./issues.ts";
 import { SlotPool, nestedSubagentLimit, subagentLimit } from "./limits.ts";
 import { heldNote, missingFromOrder, orderLine, orderRows, type OrderLedger } from "./peer.ts";
 import { workable } from "./queue.ts";
@@ -71,6 +71,9 @@ export interface ChildRequest {
   onPromptAccepted?: () => void;
   /** Write this run's transcript beside the first one instead of overwriting it. */
   transcriptSuffix?: string;
+  /** Report-check juror only: SIGKILL this child after a stop if it ignores SIGTERM for this long.
+   * Absent, an ordinary agent stops as 1.6.0 (SIGTERM only on abort). */
+  killAfterTermMs?: number;
 }
 
 export interface ChildResult {
@@ -245,15 +248,21 @@ export function isFinalAssistantAnswer(message: any): boolean {
   return assistantMessageText(message).trim().length > 0;
 }
 
-/** Raw child stderr made safe for a report or note: no control/escape bytes, one line, about 200 chars. */
-export function cleanChildErrorText(value: unknown, limit = 200): string {
+/** Raw child stderr made safe for a report or note: no control/escape bytes, one line, at most
+ * 2000 characters keeping both the head and the tail so a real error at the end survives. */
+export function cleanChildErrorText(value: unknown, limit = 2000): string {
   const text = String(value ?? "")
     .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, " ")
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   if (!Number.isFinite(limit) || limit <= 0 || text.length <= limit) return text;
-  return text.slice(0, Math.max(0, limit - 3)) + "...";
+  const marker = " ... ";
+  if (limit <= marker.length + 2) return text.slice(0, limit);
+  const room = limit - marker.length;
+  const head = Math.ceil(room / 2);
+  const tail = room - head;
+  return text.slice(0, head) + marker + text.slice(text.length - tail);
 }
 
 export function summarizeChildRun(input: {
@@ -1372,11 +1381,13 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
         if (mode === "rpc") closeStdin();
         try { child.kill("SIGTERM"); } catch { /* abort is best effort */ }
         if (abortKill !== undefined) return;
+        const killDelay = Number(request.killAfterTermMs);
+        if (!Number.isFinite(killDelay) || killDelay <= 0) return;
         abortKill = setTimeout(() => {
           if (child.exitCode === null && child.signalCode === null) {
             try { child.kill("SIGKILL"); } catch { /* child may already be gone */ }
           }
-        }, 1000);
+        }, killDelay);
       };
       if (request.signal) {
         if (request.signal.aborted) abort();
@@ -1451,6 +1462,7 @@ export async function runChild(request: ChildRequest): Promise<ChildResult> {
 }
 
 const REPORT_CHECK_DEFAULT_TIMEOUT_MS = 30000;
+const REPORT_CHECK_MODEL_DEFAULT_TIMEOUT_MS = 10000;
 
 function reportCheckTimeoutMs(): number {
   const raw = process.env.PI_WORKFORCE_REPORT_CHECK_TIMEOUT_MS;
@@ -1459,6 +1471,15 @@ function reportCheckTimeoutMs(): number {
     if (Number.isFinite(value) && value > 0) return Math.floor(value);
   }
   return REPORT_CHECK_DEFAULT_TIMEOUT_MS;
+}
+
+function reportCheckModelTimeoutMs(): number {
+  const raw = process.env.PI_WORKFORCE_REPORT_CHECK_MODEL_TIMEOUT_MS;
+  if (raw !== undefined && String(raw).trim() !== "") {
+    const value = Number(raw);
+    if (Number.isFinite(value) && value > 0) return Math.floor(value);
+  }
+  return REPORT_CHECK_MODEL_DEFAULT_TIMEOUT_MS;
 }
 
 interface ReportCheckRunOptions {
@@ -1477,6 +1498,8 @@ interface ReportCheckRunOptions {
   signal?: AbortSignal;
   firstOrder: string;
   newestMessage?: string;
+  /** Relative path of the saved finished first report, named in every send-back note. */
+  reportPath?: string;
   /** The parent session's own model, login and thinking (for re-resolving the mode in force). */
   session?: SessionModel;
   result: ChildResult;
@@ -1513,6 +1536,32 @@ function saveFinishedReport(cwd: string, spawnId: string, text: string): { relat
   } catch {
     return undefined;
   }
+}
+
+/** Save the first finished report right after runChild, before the gate or juror can run. */
+function saveCompletedReport(input: {
+  cwd: string; ownerSession?: string; issueId?: string; spawnId: string; result: ChildResult;
+}): { relative: string; absolute: string } | undefined {
+  if (input.result.status !== "completed") return undefined;
+  const text = String(input.result.finalText ?? "");
+  if (!text.trim()) return undefined;
+  const saved = saveFinishedReport(input.cwd, input.spawnId, text);
+  if (!saved) return undefined;
+  if (input.ownerSession && input.issueId && spawnRecorded(input.cwd, input.issueId)) {
+    try {
+      markSpawnReport(input.cwd, input.ownerSession, input.issueId, input.spawnId, saved.relative);
+    } catch (error) {
+      reportDegrade({ cwd: input.cwd, session: input.ownerSession, where: "subagent_report_save",
+        message: `the saved report path could not be written on the spawn row for ${input.spawnId}: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  }
+  return saved;
+}
+
+function savedReportPathOf(row: any): string | undefined {
+  const text = [row?.note, row?.error].filter((value) => typeof value === "string").join(" ");
+  const match = /(?:^|[\s:])["']?(\.pi[\\/]workforce[\\/]children[\\/][^\s"')]+\.report\.md)["']?/.exec(text);
+  return match?.[1];
 }
 
 function newestMessageFor(meta: {
@@ -1554,17 +1603,6 @@ async function checkChildReport(request: ReportCheckRunOptions): Promise<ChildRe
     } catch { /* reporting must never escape */ }
     return result;
   }
-}
-
-function isObjectionOnly(text: string): boolean {
-  const trimmed = String(text ?? "").trim();
-  if (!trimmed) return false;
-  const lines = trimmed.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  if (lines.length !== 1) return false;
-  const line = lines[0];
-  if (/\b(?:objection|check|finding|report check)\b/i.test(line) &&
-    /\b(?:wrong|incorrect|mistaken|untrue|not right|not true)\b/i.test(line)) return true;
-  return /\byou(?:'re| are)\s+(?:wrong|mistaken)\b/i.test(line);
 }
 
 async function runReportCheck(request: ReportCheckRunOptions): Promise<ChildResult> {
@@ -1627,36 +1665,41 @@ async function runReportCheck(request: ReportCheckRunOptions): Promise<ChildResu
     if (request.signal?.aborted) {
       jurorResult = { verdict: null, diagnostic: "report check stopped", exit: null, status: "aborted", finalText: "" };
     } else {
-      const jurorAgent = discoverAgents(request.cwd).find((candidate) => candidate.name === "juror");
-      let jurorModel = sessionModel.model;
-      let jurorLogin = sessionModel.login;
-      let jurorRefusal: string | undefined;
-      // The mode can be switched while the agent runs: ask again what is in force before the juror.
-      if (jurorAgent) {
-        const fresh = await modelInForce(jurorAgent, sessionModel, request.cwd, request.agentDir, request.registry);
-        jurorModel = fresh.choice.model;
-        jurorLogin = fresh.login;
-        jurorRefusal = fresh.refusal;
-      }
-      if (request.signal?.aborted) {
-        jurorResult = { verdict: null, diagnostic: "report check stopped", exit: null, status: "aborted", finalText: "" };
-      } else if (jurorRefusal) {
-        jurorResult = { verdict: null, diagnostic: jurorRefusal, exit: null, status: "failed", finalText: "" };
-      } else {
+      // Model re-resolution is inside the same timeout/stop race as the juror itself.
+      const runJurorCase = async () => {
+        const abortedResult = { verdict: null, diagnostic: "report check stopped", exit: null, status: "aborted", finalText: "" };
+        const jurorAgent = discoverAgents(request.cwd).find((candidate) => candidate.name === "juror");
+        let jurorModel = sessionModel.model;
+        let jurorLogin = sessionModel.login;
+        let jurorRefusal: string | undefined;
+        // The mode can be switched while the agent runs: ask again what is in force before the juror.
+        if (jurorAgent) {
+          const fresh = await modelInForce(jurorAgent, sessionModel, request.cwd, request.agentDir, request.registry);
+          if (controller.signal.aborted || request.signal?.aborted) return abortedResult;
+          jurorModel = fresh.choice.model;
+          jurorLogin = fresh.login;
+          jurorRefusal = fresh.refusal;
+        }
+        if (controller.signal.aborted || request.signal?.aborted) return abortedResult;
+        if (jurorRefusal) {
+          return { verdict: null, diagnostic: jurorRefusal, exit: null, status: "failed", finalText: "" };
+        }
         const { runJuror } = await import("./jury.ts");
-        const running = runJuror({
+        return runJuror({
           cwd: request.cwd, agentDir: request.agentDir,
           ...(request.sessionDir ? { sessionDir: request.sessionDir } : {}),
           model: jurorModel, ...(jurorLogin ? { login: jurorLogin } : {}),
           thinking: "low", fixedThinking: "low", prompt,
           ...(request.registry ? { modelRegistry: request.registry } : {}),
           signal: controller.signal,
-        } as any).catch((error: unknown) => ({
-          verdict: null, diagnostic: error instanceof Error ? error.message : String(error),
-          exit: null, status: "failed", finalText: "",
-        }));
-        jurorResult = await Promise.race([running, guard]);
-      }
+          killAfterTermMs: 1000,
+        } as any);
+      };
+      const running = runJurorCase().catch((error: unknown) => ({
+        verdict: null, diagnostic: error instanceof Error ? error.message : String(error),
+        exit: null, status: "failed", finalText: "",
+      }));
+      jurorResult = await Promise.race([running, guard]);
     }
   } catch (error) {
     jurorResult = {
@@ -1679,12 +1722,23 @@ async function runReportCheck(request: ReportCheckRunOptions): Promise<ChildResu
     ms: elapsed, jurorStatus: jurorResult?.status ?? "failed", jurorDiagnostic: diagnostic,
     jurorExit: jurorResult?.exit ?? null,
   };
+  const reportPathNote = request.reportPath ? `The first report is saved at ${request.reportPath}.` : "";
+  const withReportPath = (extra: string): string => [reportPathNote, extra].filter(Boolean).join(" ");
   const continueChild = async (promptText: string): Promise<{ continued?: ChildResult; error?: string }> => {
     let fresh: Awaited<ReturnType<typeof modelInForce>>;
+    const modelLimit = reportCheckModelTimeoutMs();
+    let modelTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-      fresh = await modelInForce(request.agent, sessionModel, request.cwd, request.agentDir, request.registry);
+      fresh = await Promise.race([
+        modelInForce(request.agent, sessionModel, request.cwd, request.agentDir, request.registry),
+        new Promise<never>((_, reject) => {
+          modelTimer = setTimeout(() => reject(new Error(`model resolution timed out after ${modelLimit} ms`)), modelLimit);
+        }),
+      ]);
     } catch (error) {
-      return { error: startError(error) };
+      return { error: `continuation model resolution failed: ${startError(error)}` };
+    } finally {
+      if (modelTimer !== undefined) clearTimeout(modelTimer);
     }
     if (fresh.refusal) return { error: fresh.refusal };
     if (request.signal?.aborted) return { error: "report check stopped" };
@@ -1743,7 +1797,9 @@ async function runReportCheck(request: ReportCheckRunOptions): Promise<ChildResu
       return delivered;
     }
     const why = continuationWhy(continued);
-    const note = `\n\nUser message continuation did not finish with a new completed report (${why}), so the earlier report is delivered.`;
+    const cause = !continued && error ? `: ${cleanChildErrorText(error)}` : "";
+    const note = `\n\nUser message continuation did not finish with a new completed report (${why}${cause}), so the earlier report is delivered.` +
+      (reportPathNote ? ` ${reportPathNote}` : "");
     const delivered: ChildResult = { ...result, finalText: `${String(result.finalText ?? "")}${note}` };
     logReportCheck(request.cwd, request.spawnId, {
       ...baseLog, decision: `${decision}-continued-user-message`,
@@ -1779,25 +1835,27 @@ async function runReportCheck(request: ReportCheckRunOptions): Promise<ChildResu
   const secondText = continued ? String(continued.finalText ?? "") : "";
   const firstLength = firstText.trim().length;
   const secondLength = secondText.trim().length;
-  const wholeSecond = Boolean(continuedOk && continued && !isObjectionOnly(secondText) &&
-    !(firstLength > 0 && secondLength * 2 < firstLength));
+  const shortFirst = firstLength < 1500;
+  const shortSecond = firstLength > 0 && secondLength * 2 < firstLength;
+  const wholeSecond = Boolean(continuedOk && continued && !shortFirst && !shortSecond);
   let extra = "";
   let note = "";
   let delivered: ChildResult;
   if (wholeSecond && continued) {
-    note = reportCheckNote(sentReason, "");
+    note = reportCheckNote(sentReason, withReportPath(""));
     delivered = { ...continued, finalText: `${secondText}${note}` };
   } else if (continuedOk && continued) {
     extra = "The agent answered without the whole corrected report, so the earlier report is included below.";
-    note = reportCheckNote(sentReason, extra);
+    note = reportCheckNote(sentReason, withReportPath(extra));
     const reasonShort = reportCheckReasonText(parsed.reason, 300);
     delivered = {
       ...continued,
       finalText: `${secondText}${note}\n\nEarlier report sent back by the report check (the juror's reason: ${reasonShort}):\n${firstText}`,
     };
   } else {
-    extra = `The continuation did not finish with a new completed report (${continuationWhy(continued)}), so the earlier report is delivered.`;
-    note = reportCheckNote(sentReason, extra);
+    const cause = !continued && continuationError ? `: ${cleanChildErrorText(continuationError)}` : "";
+    extra = `The continuation did not finish with a new completed report (${continuationWhy(continued)}${cause}), so the earlier report is delivered.`;
+    note = reportCheckNote(sentReason, withReportPath(extra));
     delivered = { ...result, finalText: `${firstText}${note}` };
   }
   logReportCheck(request.cwd, request.spawnId, {
@@ -2164,6 +2222,26 @@ function spawnRecorded(cwd: string, issueId: string): boolean {
   return Boolean(issueId) && !recordsLink(cwd);
 }
 
+const processShutdownCallbacks = new Set<() => void>();
+let processShutdownSignalsInstalled = false;
+function registerProcessShutdown(callback: () => void): void {
+  processShutdownCallbacks.add(callback);
+  if (processShutdownSignalsInstalled || process.env.PI_WORKFORCE_CHILD || process.env.PI_WORKFORCE_JUROR) return;
+  processShutdownSignalsInstalled = true;
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    const handler = () => {
+      for (const notify of processShutdownCallbacks) {
+        try { notify(); } catch { /* shutdown marking must never throw */ }
+      }
+      process.removeListener(signal, handler);
+      if (process.listenerCount(signal) === 0) {
+        try { process.kill(process.pid, signal); } catch { /* process is ending */ }
+      }
+    };
+    process.on(signal, handler);
+  }
+}
+
 export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOptions = {}): SubagentRuntime {
   const slots = new SlotPool(subagentLimit());
   const nestedSlots = new SlotPool(nestedSubagentLimit());
@@ -2189,6 +2267,9 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
   };
   const agentTranscripts = (): AgentTranscript[] => [...transcripts.values()];
   let shuttingDown = false;
+  let processShuttingDown = false;
+  const shutdownSessions = new Set<string>();
+  registerProcessShutdown(() => { processShuttingDown = true; });
   const shutdownWaitMs = 2000;
   const stopWaitMs = 2000;
 
@@ -2519,6 +2600,10 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         };
         result = { ...result, error: formatAgentRunFailure(entry.agent, modeChoice, result.error || result.status, entry.modelModeSource) };
       }
+      const savedReport = saveCompletedReport({
+        cwd: entry.cwd, ownerSession: entry.ownerSession, issueId: entry.issueId,
+        spawnId: entry.spawnId, result,
+      });
       result = await checkChildReport({
         ctx, cwd: entry.cwd, ownerSession: entry.ownerSession,
         agentDir: entry.agentDir, sessionDir: entry.sessionDir, agent: entry.agentDef,
@@ -2528,6 +2613,7 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         signal: entry.controller.signal,
         firstOrder: entry.firstOrder ?? entry.prompt,
         newestMessage: newestMessageFor(entry),
+        reportPath: savedReport?.relative,
         result, transcript: entry.transcript, mode: "rpc",
         stepCap: entry.baseStepCap > 0 ? extendedStepCap(entry.baseStepCap, messageCount(entry)) : undefined,
         stepsFile: entry.stepsFile,
@@ -2568,16 +2654,14 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
       }
       let finishState: "returned" | "handoff" = result.status === "completed" ? "returned" : "handoff";
       let finishError = result.error ?? result.partialNote;
-      const interruptedByShutdown = entry.stopReason === "shutdown" || shuttingDown;
-      if (interruptedByShutdown && String(result.finalText ?? "").trim()) {
-        const saved = saveFinishedReport(entry.cwd, entry.spawnId, result.finalText);
-        const reportName = saved ? saved.relative : join("children", `${safeId(entry.spawnId)}.jsonl`);
+      const interruptedByShutdown = entry.stopReason === "shutdown" || shuttingDown || processShuttingDown;
+      if (interruptedByShutdown && savedReport) {
         finishState = "handoff";
-        finishError = `finished report saved before shutdown: ${reportName}`;
+        finishError = `finished report saved before shutdown: ${savedReport.relative}`;
         logReportCheck(entry.cwd, entry.spawnId, {
           v: 1, record: "report-check", at: utcNow(), spawnId: entry.spawnId, agent: entry.agent,
           decision: "shutdown", ok: null, reportChars: String(result.finalText ?? "").length,
-          reportPath: saved?.relative ?? null,
+          reportPath: savedReport.relative,
         }, ctx);
       }
       try {
@@ -2851,8 +2935,40 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
   }
 
   if (typeof (pi as any).on === "function") {
+    pi.on("session_start", async (_event: any, ctx: any) => {
+      if (process.env.PI_WORKFORCE_CHILD || process.env.PI_WORKFORCE_JUROR) return;
+      try {
+        const cwd = String(ctx?.cwd ?? "");
+        const session = String(ctx?.sessionManager?.getSessionId?.() ?? "");
+        if (session) shutdownSessions.delete(session);
+        if (!cwd || !session) return;
+        const ledger = loadOneSessionLedger(cwd, session);
+        const seenPaths = new Set<string>();
+        for (const issue of ledger?.issues ?? []) {
+          for (const spawn of issue.spawns ?? []) {
+            if (!spawn || spawn.state === "returned") continue;
+            const reportPath = savedReportPathOf(spawn);
+            if (!reportPath || seenPaths.has(reportPath)) continue;
+            seenPaths.add(reportPath);
+            const agent = oneLine(spawn.agent) || "agent";
+            const task = oneLine(spawn.description) || oneLine(issue.askFull ?? issue.ask) || "task";
+            reportNotice({
+              ctx, cwd, session, kind: "info", once: `report-saved:${reportPath}`,
+              message: `Workforce: undelivered report for agent ${agent} (task: ${task}) saved at ${reportPath}`,
+            });
+          }
+        }
+      } catch (error) {
+        reportDegrade({ ctx, cwd: ctx?.cwd, where: "subagent_report_save",
+          message: `the saved-report notice could not be built: ${error instanceof Error ? error.message : String(error)}` });
+      }
+    });
     pi.on("session_shutdown", async (_event: any, ctx: any) => {
       shuttingDown = true;
+      try {
+        const current = ctx?.sessionManager?.getSessionId?.();
+        if (current) shutdownSessions.add(String(current));
+      } catch { /* ctx may be unavailable during shutdown */ }
       const entries = [...backgroundAgents.values()];
       for (const entry of entries) {
         entry.stopReason = "shutdown";
@@ -3120,13 +3236,16 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         if (result.status === "failed" && modelChoice.mode !== "single" && !modelChoice.usesSessionModel) {
           result = { ...result, error: formatAgentRunFailure(agent.name, modelChoice, result.error || result.status, resolution.modeSource) };
         }
+        const savedReport = saveCompletedReport({
+          cwd: ctx.cwd, ownerSession, issueId: heldIssueId, spawnId, result,
+        });
         result = await checkChildReport({
           ctx, cwd: ctx.cwd, ownerSession, agentDir: agentDir(),
           sessionDir: process.env.PI_CODING_AGENT_SESSION_DIR, agent,
           spawnId, parentSession: ownerSession,
           model: modelChoice.model, login, thinking: modelChoice.thinking, registry: ctx.modelRegistry,
           session: inherited,
-          signal, firstOrder: prompt, result,
+          signal, firstOrder: prompt, reportPath: savedReport?.relative, result,
           transcript: syncTranscript as AgentTranscript, mode: "json",
           stepCap: agent.steps && agent.steps > 0 ? agent.steps : undefined,
           onStart: (pid) => {
@@ -3150,10 +3269,9 @@ export function registerSubagentTool(pi: ExtensionAPI, options: SubagentToolOpti
         finalizeAgentTranscript(syncTranscript, result);
         let syncFinishState: "returned" | "handoff" = result.status === "completed" ? "returned" : "handoff";
         let syncFinishError = result.error ?? result.partialNote;
-        if (shuttingDown && String(result.finalText ?? "").trim()) {
-          const saved = saveFinishedReport(ctx.cwd, spawnId, result.finalText);
+        if ((shuttingDown || processShuttingDown || shutdownSessions.has(ownerSession)) && savedReport) {
           syncFinishState = "handoff";
-          syncFinishError = `finished report saved before shutdown: ${saved ? saved.relative : spawnId}`;
+          syncFinishError = `finished report saved before shutdown: ${savedReport.relative}`;
         }
         if (spawnRecorded(ctx.cwd, heldIssueId)) finishSpawn(ctx.cwd, ownerSession, heldIssueId, spawnId,
           syncFinishState, syncFinishError, syncFinishState === "handoff" && syncFinishError ? syncFinishError : undefined);

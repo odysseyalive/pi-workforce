@@ -750,8 +750,15 @@ export function ensureReportCheckClosing(reason: string): string {
   const text = cleanEvidenceText(reason).trim();
   if (!text) return REPORT_CHECK_CLOSING;
   if (text.endsWith(REPORT_CHECK_CLOSING)) return text;
-  const separator = /[.!?]$/.test(text) ? " " : ". ";
-  return text + separator + REPORT_CHECK_CLOSING;
+  // Drop any earlier copy or shortened form of the closing sentence, then add it once at the end.
+  const without = text
+    .replace(/\s*Hand in the whole corrected report again[^.!?]*[.!?]?/gi, " ")
+    .replace(/\s*If this objection is wrong, say so in one line and hand the report in again[.!?]?/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!without) return REPORT_CHECK_CLOSING;
+  const separator = /[.!?]$/.test(without) ? " " : ". ";
+  return without + separator + REPORT_CHECK_CLOSING;
 }
 
 /** Parse the report-check's own JSON contract from the juror's raw final text. */

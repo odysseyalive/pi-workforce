@@ -818,6 +818,8 @@ export async function runJuror(request: {
   agent?: any;
   modelRegistry?: any;
   signal?: AbortSignal;
+  /** Report-check juror only: SIGKILL this child when it ignores SIGTERM after a stop. */
+  killAfterTermMs?: number;
 }): Promise<RunJurorResult> {
   const agent = request.agent ?? discoverAgents(request.cwd).find((item) => item.name === JUROR_AGENT);
   if (!agent) return { verdict: null, diagnostic: "juror handbook unavailable", exit: null, status: "UNAVAILABLE" };
@@ -850,6 +852,7 @@ export async function runJuror(request: {
       cwd: request.cwd, agentDir: request.agentDir, sessionDir: request.sessionDir,
       model: choice.model, login: choice.usesSessionModel ? request.login : choice.provider, thinking: choice.thinking, registry: request.modelRegistry, agent, prompt: request.prompt,
       ...(request.signal ? { signal: request.signal } : {}),
+      ...(request.killAfterTermMs ? { killAfterTermMs: request.killAfterTermMs } : {}),
     });
     const verdict = child.finalText ? parseVerdict(child.finalText) ?? null : null;
     let diagnostic = verdict ? "" : (child.error ?? (child.finalText ? "out-of-contract verdict" : "no verdict"));

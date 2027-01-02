@@ -70,6 +70,7 @@ const PLAIN_WHERE: Record<string, string> = {
   subagent_slots: "the agent slots sidecar is unavailable; using the in-process queue",
   report_check: "an agent report was delivered without a report check",
   report_check_log: "a report-check record could not be written",
+  subagent_report_save: "a finished agent report could not be saved",
 };
 
 function contextKey(cwd: string, session: string): string {

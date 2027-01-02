@@ -1243,6 +1243,7 @@ export function resumeSpawn(cwd: string, sessionId: string, issueId: string, spa
       if (row.childSession) existing.childSession = row.childSession;
       if (Array.isArray(row.items)) existing.items = row.items;
       delete existing.error;
+      delete existing.note;
     } else {
       issue.spawns.push({ ...row, createdAt: now, updatedAt: now });
     }
@@ -1305,11 +1306,32 @@ export function finishSpawn(cwd: string, sessionId: string, issueId: string, spa
       const asksReleased = releaseRows(issue, asksData?.items, spawnId);
       if (releaseRows(issue, issue.items, spawnId) || row) {
         issue.updatedAt = utcNow();
-        if (row) Object.assign(row, { state, error, updatedAt: issue.updatedAt, ...(note ? { note } : {}) });
+        if (row) {
+          Object.assign(row, { state, error, updatedAt: issue.updatedAt });
+          if (note) row.note = note;
+          else delete row.note;
+        }
         writeSpawnState(cwd, sessionId, issue.id, issue);
       }
       if (asksReleased) writeAsksFile(cwd, asksPath, asksData, "pwf/plugin/issues.ts:finishSpawn");
     }
+  });
+}
+
+/** While a finished report waits for its check or delivery, keep its path on the running row. */
+export function markSpawnReport(cwd: string, sessionId: string, issueId: string, spawnId: string,
+  reportPath: string): void {
+  withStateLock(cwd, () => {
+    const issue = loadIssue(cwd, sessionId, issueId);
+    const row = issue?.spawns?.find((spawn) => spawn.id === spawnId);
+    if (!row || row.state === "returned") return;
+    const now = utcNow();
+    const line = `finished report saved: ${reportPath}`;
+    row.note = line;
+    row.error = line;
+    row.updatedAt = now;
+    issue.updatedAt = now;
+    writeSpawnState(cwd, sessionId, issueId, issue);
   });
 }
 
