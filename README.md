@@ -35,7 +35,7 @@ Pi Workforce turns that instinct into a company. One command installs a team, ea
 
 One command, and the same one updates it later. You need [Pi](https://pi.dev), Python 3 and `curl`.
 
-Current release: v1.6.0.
+Current release: v1.7.0.
 
 Linux / macOS:
 ```bash
